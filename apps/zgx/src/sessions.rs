@@ -11,7 +11,7 @@
 //!     devices = { { id, name, platform, here, online, seen? (while away), version? } },
 //!     projects = { { id, name, device, path, git, github?, repository?, created?,
 //!                    icon? = { emoji?, image?, hue? } } },
-//!     chats = { { id, title, project?, device, branch?, cwd?, status?,
+//!     chats = { { id, title, summary?, project?, device, branch?, cwd?, status?,
 //!                 updated, created, harness?, agent?, model?,
 //!                 running_subagents, side_chats, working_side_chats } },
 //!     children = { [parent id] = { { id, parent, title, device, status?,
@@ -241,7 +241,11 @@ struct RowWith {
     /// a review thread is made under the implement thread that started it
     /// (issue #351).
     working_side_chats: u32,
-    known_project: bool,
+    /// The project the row shows: its space, while that space is known (a
+    /// project not known leaves the chat among those with none). The id
+    /// itself, not just that some project is known: moving between two
+    /// known projects still rebuilds the row.
+    project: Option<String>,
     agent_icon: Option<String>,
     /// The last turn its agent finished, as its session row marks it
     /// (`lastCompletedTurn`): what a "finished" chime rings on moving.
@@ -249,6 +253,9 @@ struct RowWith {
     /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
     /// `+` opens instead of making another empty one (issue #212).
     empty: bool,
+    /// The chat's short 1-2 sentence summary, when the auto-titler has written
+    /// one (issue #796): shown on the sidebar's hover card.
+    summary: Option<String>,
 }
 
 /// A session row's finished turn, and whether the row is fresh: written in
@@ -777,6 +784,10 @@ fn child_row(
         at,
     );
     let harness = c["config"]["harness"].as_str();
+    let project = c["spaceId"]
+        .as_str()
+        .filter(|space| known.contains(space))
+        .map(str::to_owned);
     let with = RowWith {
         status,
         waiting: None,
@@ -789,11 +800,12 @@ fn child_row(
         unread: 0,
         side_chats: 0,
         working_side_chats: 0,
-        known_project: false,
+        project: project.clone(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
         // (A child is made to be briefed: nothing empty about it.)
         empty: false,
+        summary: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -827,10 +839,7 @@ fn child_row(
         // its pull request and checks be watched where it lives (issue #787).
         (
             "project",
-            c["spaceId"]
-                .as_str()
-                .filter(|space| known.contains(space))
-                .map_or(Value::Nil, Value::from),
+            project.as_deref().map_or(Value::Nil, Value::from),
         ),
         ("branch", opt(c["branch"].as_str())),
         ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
@@ -1077,10 +1086,15 @@ fn top_row(
         unread: unread(c),
         side_chats,
         working_side_chats,
-        known_project: project.is_some(),
+        project: project.map(str::to_owned),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
         empty: c["lastMessageAt"].is_null(),
+        summary: c["summary"]
+            .as_str()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .map(str::to_owned),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -1094,6 +1108,12 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        // (The short summary the auto-titler writes beside the title; absent
+        // until it has, so an older engine's rows stay as they were.)
+        (
+            "summary",
+            with.summary.as_deref().map_or(Value::Nil, Value::from),
+        ),
         // (The bot its row is badged with: a chat the person talks to the
         // bot in and a thread it started both carry its id — ADR 0009.)
         ("bot", opt(c["botId"].as_str())),
@@ -2816,6 +2836,31 @@ impl Sessions {
                 // How a message sent while one of its turns runs reaches
                 // it (issue #428): nil means this device's default holds.
                 ("sendMode", send_mode_of(&b["sendMode"])),
+                // The MCP servers attached to this bot (issue #659, #871),
+                // as its row keeps them: their ids. Absent on a row with no
+                // attachment — said as an empty list here (as `projects`
+                // above), so the settings pane reads one shape and a flip
+                // writes back the whole list it saw, never an empty guess
+                // that drops the servers already attached.
+                (
+                    "mcpServers",
+                    Value::from_json(
+                        &Json::Array(b["mcpServers"].as_array().cloned().unwrap_or_default())
+                            .to_string(),
+                    )
+                    .unwrap_or(Value::List(vec![].into())),
+                ),
+                // The optional zeron tool profile this bot is offered
+                // (issue #659, #871): `{profile?, categories?}`, nil for the
+                // default core-only profile (as `threads` above reads).
+                (
+                    "toolProfile",
+                    if b["toolProfile"].is_object() {
+                        Value::from_json(&b["toolProfile"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
                 (
                     "archived_at",
                     archived_at.map_or(Value::Nil, |at| Value::from(at as f64)),
@@ -4290,6 +4335,60 @@ mod tests {
         );
     }
 
+    /// A bot row as scripts read it keeps the MCP servers attached to it
+    /// and its tool profile (issue #871): dropping either made the bot
+    /// settings pane show every switch off again on return, and the next
+    /// flip write back a list built from that empty view. An absent
+    /// attachment reads as an empty list, an absent profile as nil, and
+    /// an empty-but-present profile as itself.
+    #[test]
+    fn a_bot_row_keeps_its_mcp_servers_and_tool_profile() {
+        use serde_json::json;
+
+        let s = super::Sessions::default();
+        s.heard(
+            Slot::Bots,
+            json!([
+                {
+                    "id": "ada", "name": "Ada", "deviceId": "mac",
+                    "mcpServers": ["linear", "plugin-git"],
+                    "toolProfile": { "profile": "default", "categories": ["themes"] }
+                },
+                { "id": "bob", "name": "Bob", "deviceId": "mac" },
+                {
+                    "id": "cid", "name": "Cid", "deviceId": "mac",
+                    "mcpServers": [], "toolProfile": {}
+                },
+            ]),
+        );
+        let (bots, archived) = s.bots_values();
+        assert!(archived.list().is_empty());
+        let rows = bots.list();
+        assert_eq!(rows.len(), 3);
+        let ids = |row: &Value, key: &str| -> Vec<String> {
+            row.field(key)
+                .expect(key)
+                .list()
+                .iter()
+                .map(super::text)
+                .collect()
+        };
+        // The attached servers and the profile come through whole.
+        assert_eq!(ids(&rows[0], "mcpServers"), ["linear", "plugin-git"]);
+        let profile = rows[0].field("toolProfile").expect("toolProfile");
+        assert_eq!(profile.field("profile").map(super::text).as_deref(), Some("default"));
+        assert_eq!(ids(&profile, "categories"), ["themes"]);
+        // Absent on the engine row: no servers (an empty list, never every
+        // server) and no profile — the default, said as nil.
+        assert!(ids(&rows[1], "mcpServers").is_empty());
+        assert!(matches!(rows[1].field("toolProfile"), Some(Value::Nil)));
+        // Present but empty: the empty list stays, and the profile is the
+        // empty object (also the default, but as written).
+        assert!(ids(&rows[2], "mcpServers").is_empty());
+        let empty = rows[2].field("toolProfile").expect("toolProfile");
+        assert!(matches!(&empty, Value::Map(_)), "an empty profile stays an object");
+    }
+
     /// "Delete session?" counts what the engine's `deleteChat` takes: its
     /// children on computers and theirs, archived ones too (the lists show
     /// none of those); a Cloud chat's Cloud children; never a computer's
@@ -4824,7 +4923,7 @@ mod tests {
     fn with_children(subagents_at: &str) -> super::Sessions {
         let s = super::Sessions::default();
         s.set_chats(serde_json::json!([
-            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
+            { "id": "p", "title": "Parent", "summary": "A parent chat.", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
             { "id": "a", "parentChatId": "p", "title": "", "lastMessagePreview": "Looking at the tests", "deviceId": "d",
               "createdAt": "2026-11-01T10:05:00Z", "lastMessageAt": "2026-11-01T10:06:00Z", "config": { "harness": "codex" },
               "childKind": "subagent" },
@@ -4960,6 +5059,10 @@ mod tests {
                 .is_none_or(|k| matches!(k, zgx_script::Value::Nil))
         );
         let p = chat(&v, "p");
+        assert_eq!(
+            p.field("summary").map(crate::auth::text).as_deref(),
+            Some("A parent chat.")
+        );
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
         assert_eq!(
             p.field("working_side_chats").and_then(|n| n.as_f64()),
@@ -5113,6 +5216,20 @@ mod tests {
             Some("Renamed")
         );
         assert!(same(&kid(&first, 0), &kid(&after, 0)));
+        // A summary landing on this chat alone builds its row again.
+        let before_summary = s.value();
+        let mut with_summary = s.chats.borrow().clone();
+        with_summary[0]["summary"] = serde_json::json!("A fresh summary.");
+        s.heard(super::Slot::Chats, with_summary);
+        let after_summary = s.value();
+        assert!(!same(chat(&before_summary, "p"), chat(&after_summary, "p")));
+        assert_eq!(
+            chat(&after_summary, "p")
+                .field("summary")
+                .map(crate::auth::text)
+                .as_deref(),
+            Some("A fresh summary.")
+        );
         // Its live state's change shows, whatever its entry.
         s.heard(
             super::Slot::Live,

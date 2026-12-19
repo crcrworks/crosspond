@@ -14,7 +14,7 @@
 //!   investigation: start it, the thread finishes, close it `done`.
 //! - **A workflow task freezes its acceptance criteria at the start.** Naming a
 //!   `workflow` (`development`: implement → review → fix loop → merge-proposal →
-//!   done) requires the criteria, and the engine freezes them with the task: the
+//!   merge → done) requires the criteria, and the engine freezes them with the task: the
 //!   goal agreed before the work started cannot quietly get easier. The task's
 //!   thread walks the stages with `workflow_state` / `advance`.
 //!

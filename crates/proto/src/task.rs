@@ -64,6 +64,10 @@ pub enum TaskStatus {
     InProgress,
     /// Blocked on the person (a question, a decision, an approval).
     WaitingUser,
+    /// Parked on a durable workflow wait the engine watches and will wake the
+    /// run for (issue #845): nobody human is being asked, and it is not plain
+    /// work in flight either.
+    WaitingWorkflow,
     /// The work is done, and the bot said so.
     Done,
     /// Abandoned (superseded, no longer wanted, the work went elsewhere).
@@ -76,6 +80,7 @@ impl TaskStatus {
             Self::Open => "open",
             Self::InProgress => "inProgress",
             Self::WaitingUser => "waitingUser",
+            Self::WaitingWorkflow => "waitingWorkflow",
             Self::Done => "done",
             Self::Cancelled => "cancelled",
         }
@@ -94,6 +99,7 @@ impl TaskStatus {
             "open" => Some(Self::Open),
             "inprogress" | "running" | "working" => Some(Self::InProgress),
             "waitinguser" | "waiting" | "blocked" => Some(Self::WaitingUser),
+            "waitingworkflow" | "waitingcondition" => Some(Self::WaitingWorkflow),
             "done" | "completed" | "complete" => Some(Self::Done),
             "cancelled" | "canceled" => Some(Self::Cancelled),
             _ => None,

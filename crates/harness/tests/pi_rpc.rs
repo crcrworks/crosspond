@@ -446,6 +446,39 @@ async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
 }
 
 #[tokio::test]
+async fn a_run_loads_the_bash_default_timeout_guard_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, tx, _) = controls();
+    drop(tx);
+    let stream = harness()
+        .with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "hello"), c)
+        .await
+        .unwrap();
+    let events: Vec<_> =
+        tokio::time::timeout(Duration::from_secs(5), stream.map(Result::unwrap).collect())
+            .await
+            .unwrap();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, AgentEvent::Done { status, .. } if *status == DoneStatus::Completed)
+        ),
+        "{events:?}"
+    );
+    let extensions: Vec<String> = serde_json::from_slice(
+        &std::fs::read(dir.path().join("extensions.json"))
+            .expect("the fixture records every --extension argument"),
+    )
+    .unwrap();
+    assert!(
+        extensions
+            .iter()
+            .any(|ext| ext.ends_with("zeron-bash-timeout.mjs")),
+        "a run with no MCP server still loads the bash timeout guard: {extensions:?}"
+    );
+}
+
+#[tokio::test]
 async fn discovers_model_specific_thinking_and_extension_commands() {
     let h = harness();
     let models = h.models().await.unwrap();

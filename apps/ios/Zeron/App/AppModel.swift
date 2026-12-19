@@ -1005,8 +1005,9 @@ final class AppModel {
     /// archived bot, a leader that went away).
     ///
     /// Desktop's `+` rule (ADR 0044, issue #212): a chat with nothing said in
-    /// it yet is reopened rather than making a second empty chat. Only when no
-    /// empty chat of the bot exists on its device does this call `NewBotChat`.
+    /// it yet is reopened rather than making a second empty chat, and an
+    /// archived one is not reused (issue #863). Only when no live empty chat
+    /// of the bot exists on its device does this call `NewBotChat`.
     func newBotConversation(botId: String, completion: @escaping (String?) -> Void) {
         guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
         if let empty = BotRows.newestEmptyChat(

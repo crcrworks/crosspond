@@ -48,6 +48,9 @@ pub enum RunStanding {
     /// The run cannot move until the person decides (`WorkflowAttention` with
     /// `for_person`).
     WaitingOnPerson,
+    /// The run parked on an external fact the engine watches (`WorkflowWait`,
+    /// issue #845): nobody human is being asked, and the engine will wake it.
+    WaitingOnWait,
     /// Everything else: stages still to walk, and the exceptions the run's own
     /// thread answers.
     Working,
@@ -65,6 +68,9 @@ pub fn standing_of(run: &WorkflowRun) -> RunStanding {
     }
     if run.attention.as_ref().is_some_and(|row| row.for_person) {
         return RunStanding::WaitingOnPerson;
+    }
+    if run.open_wait().is_some() {
+        return RunStanding::WaitingOnWait;
     }
     RunStanding::Working
 }
@@ -539,12 +545,32 @@ impl TaskStore {
                     run_waiting = false;
                 }
                 RunStanding::WaitingOnPerson => {
-                    if task.status == TaskStatus::InProgress {
+                    if task.status == TaskStatus::InProgress
+                        || (task.status == TaskStatus::WaitingWorkflow && task.run_waiting)
+                    {
                         status = Some(TaskStatus::WaitingUser);
                         run_waiting = true;
+                    } else if task.status == TaskStatus::WaitingUser {
+                        run_waiting = task.run_waiting;
                     }
                 }
-                RunStanding::Working if run_waiting && task.status == TaskStatus::WaitingUser => {
+                RunStanding::WaitingOnWait => {
+                    if task.status == TaskStatus::InProgress
+                        || (task.status == TaskStatus::WaitingUser && task.run_waiting)
+                    {
+                        status = Some(TaskStatus::WaitingWorkflow);
+                        run_waiting = true;
+                    } else if task.status == TaskStatus::WaitingWorkflow {
+                        run_waiting = task.run_waiting;
+                    }
+                }
+                RunStanding::Working
+                    if run_waiting
+                        && matches!(
+                            task.status,
+                            TaskStatus::WaitingUser | TaskStatus::WaitingWorkflow
+                        ) =>
+                {
                     status = Some(TaskStatus::InProgress);
                     run_waiting = false;
                 }
@@ -1357,6 +1383,68 @@ stages:
             store.get(&other.task_id).unwrap().status,
             TaskStatus::WaitingUser
         );
+    }
+
+    /// Issue #845: an open workflow wait is its own standing — not the
+    /// person's wait and not plain work in flight — and the task follows it
+    /// back to working when the wait closes.
+    #[test]
+    fn a_workflow_wait_stands_the_task_waiting_workflow_distinct_from_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let (task, workflows, run_id) = walking(&store, dir.path(), now);
+        let (run, wait) = workflows
+            .start_wait(
+                &run_id,
+                crate::workflows::NewWait {
+                    id: "wait-1".into(),
+                    kind: crate::workflows::WaitKind::ChangeRequestCi,
+                    reason: "waiting for CI on the head".into(),
+                    subject: crate::workflows::WaitSubject {
+                        branch: Some("feature/x".into()),
+                        head_oid: Some("aaaa".into()),
+                        ..Default::default()
+                    },
+                    expect: "ci-passed".into(),
+                    created_by: None,
+                    expires_at: None,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(standing_of(&run), RunStanding::WaitingOnWait);
+        let row = store
+            .reconcile_run(&run, standing_of(&run), now)
+            .unwrap()
+            .expect("the task moved");
+        assert_eq!(row.status, TaskStatus::WaitingWorkflow);
+        assert!(row.run_waiting);
+        assert_ne!(row.status, TaskStatus::WaitingUser);
+        assert_eq!(
+            TaskStatus::parse("waitingWorkflow"),
+            Some(TaskStatus::WaitingWorkflow)
+        );
+
+        let closed = workflows
+            .close_wait(
+                &run_id,
+                &wait.id,
+                crate::workflows::WaitStatus::Satisfied,
+                "CI passed",
+                now,
+            )
+            .unwrap()
+            .expect("closed once")
+            .0;
+        assert_eq!(standing_of(&closed), RunStanding::Working);
+        let row = store
+            .reconcile_run(&closed, standing_of(&closed), now)
+            .unwrap()
+            .expect("the task moved back");
+        assert_eq!(row.status, TaskStatus::InProgress);
+        assert!(!row.run_waiting);
+        assert_eq!(task.task_id, row.task_id);
     }
 
     /// The boot's half (issue #339): every open workflow task is read against

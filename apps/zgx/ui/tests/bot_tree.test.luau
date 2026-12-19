@@ -794,6 +794,20 @@ test("an empty chat keeps its draft when `+` returns to it from another place (i
 	expect(app:error()).to_be(nil)
 end)
 
+test("a `+` does not reuse this device's archived empty chat, and makes a fresh one (issue #863)", function()
+	local app = open()
+	-- (An empty chat put away in the archive is not one `+` reopens: pressing
+	-- `+` makes a new chat on this device rather than pulling the archived
+	-- one back up — otherwise it is reused forever and no new chat is made.)
+	app:command("fixture.bot_own_archived_empty_chat")
+	app:frames(30)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(times(app:state("calls"), "new_bot_chat:umi")).to_be(1)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:error()).to_be(nil)
+end)
+
 test("a chat with a message counts as used: `+` then makes a fresh one", function()
 	local app = open()
 	app:click("#bot-new-chat-umi")

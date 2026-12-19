@@ -319,6 +319,7 @@ fn change_request_lookup(root: &std::path::Path) -> Arc<StaticChangeRequestLooku
             state: ChangeRequestState::Open,
             base_ref: "main".into(),
             head_ref: "feature/status".into(),
+            head_ref_oid: String::new(),
             signals: None,
         },
         resolves: AtomicUsize::new(0),
@@ -3176,6 +3177,26 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
             now,
         )
         .expect("run on B");
+    // The bundled `development` template now enters at the judged `triage`
+    // gate (issue #810), which declares no deliverables: route it into the
+    // `feature` subgraph first, or `implementation-report` is refused by name.
+    workflows
+        .record_verdict(
+            &run.id,
+            zeron_proto::Verdict::Advance,
+            Some("feature"),
+            "a feature change, not an investigation",
+            &[],
+            &[],
+            "person",
+            None,
+            None,
+            now,
+        )
+        .expect("triage verdict on B");
+    workflows
+        .advance(&run.id, "implement", Some("triage-implement"), None, now)
+        .expect("triage to implement on B");
     workflows
         .record_artifact(
             &run.id,
@@ -3287,9 +3308,10 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
             "{method}: {refused}"
         );
     }
+    // One verdict is already on B's run: the `triage` verdict that seeded it.
+    let seeded_verdicts = workflows.get(&run.id).expect("run B").verdicts.len();
     assert_eq!(
-        workflows.get(&run.id).expect("run B").verdicts.len(),
-        0,
+        seeded_verdicts, 1,
         "the refused agent call recorded nothing on B"
     );
 
@@ -3308,7 +3330,7 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
     assert_eq!(judged["run"]["id"], run.id);
     assert_eq!(
         workflows.get(&run.id).expect("run B").verdicts.len(),
-        1,
+        seeded_verdicts + 1,
         "the verdict landed on B"
     );
     assert!(

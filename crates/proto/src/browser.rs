@@ -12,10 +12,13 @@
 //! Two rules the types carry rather than the words around them:
 //!
 //! - **A snapshot is bounded.** [`Snapshot`] holds at most
-//!   [`MAX_NODES`](crate::MAX_NODES) nodes, each with a short ref, role, name
-//!   and a few states, and the host says when it cut the tree
-//!   ([`Snapshot::truncated`]). A page of a thousand links is a page of a
-//!   thousand lines only if the host was asked for them.
+//!   [`MAX_NODES`] nodes, each with a short ref, role, name and a few states,
+//!   and the host says when it cut the tree ([`Snapshot::truncated`]). The walk
+//!   itself is bounded separately by [`MAX_SCAN`] elements, so navigating past
+//!   wrapper-heavy chrome does not spend the node budget on bare `div`/`span`
+//!   containers; body text is a separate bounded channel ([`Snapshot::text`]).
+//!   A page of a thousand links is a page of a thousand lines only if the host
+//!   was asked for them.
 //! - **A ref is its element's, not a selector's.** Frames, roles and names
 //!   were read in the page the snapshot came from; a new snapshot keeps the
 //!   ref of a node still there, and only a replaced document or a node that
@@ -26,10 +29,16 @@ use serde::{Deserialize, Serialize};
 
 /// The most nodes one snapshot carries, however large the page.
 pub const MAX_NODES: usize = 400;
+/// How many elements one snapshot scans before stopping, however few of them
+/// are enumerated. Kept separate from [`MAX_NODES`] so wrapper-heavy pages are
+/// not cut off before their real controls are reached.
+pub const MAX_SCAN: u32 = 10_000;
 /// The deepest a snapshot walks the page (the body is 0).
 pub const MAX_DEPTH: u32 = 24;
 /// The longest name, label or description a node carries (in characters).
 pub const MAX_TEXT: usize = 200;
+/// The longest body text [`Snapshot::text`] carries (in characters).
+pub const MAX_PAGE_TEXT: usize = 8_000;
 /// The default a `wait` waits, in milliseconds, and its longest.
 pub const DEFAULT_WAIT_MS: u64 = 1_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
@@ -73,6 +82,16 @@ pub struct BrowserCall {
     pub text_as: Option<String>,
     /// `screenshot`: the longest side of the picture, in pixels.
     pub max_side: Option<u32>,
+    /// `snapshot`: narrow the walk to one ref's subtree or a landmark name
+    /// (`main`, `navigation`, or a tag such as `main`/`nav`). A ref is resolved
+    /// to its page node; a landmark is matched by role or tag, never by script.
+    pub scope: Option<String>,
+    /// `snapshot`: only nodes whose ARIA role (or element name) is this
+    /// (case-insensitive).
+    pub role: Option<String>,
+    /// `snapshot`: only nodes whose name contains this text
+    /// (case-insensitive).
+    pub name_contains: Option<String>,
     /// An act or a navigation: also answer with a fresh snapshot, in the same
     /// reply (default: false). The snapshot after an act is what a caller
     /// would otherwise ask for as a second call.
@@ -150,6 +169,9 @@ pub struct Node {
     /// password, a payment, a one-time code or a confirmation).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sensitive: bool,
+    /// Whether the element's box intersected the viewport when it was read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_view: bool,
     /// Its depth from the page body (the body's children are 1).
     pub depth: u32,
 }
@@ -171,10 +193,32 @@ pub struct Snapshot {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The nodes, depth first, in the page's order.
+    /// The nodes, viewport-first then depth first in the page's order.
     pub nodes: Vec<Node>,
-    /// Whether nodes were left out (`MAX_NODES` or `MAX_DEPTH`).
+    /// Readable body text, viewport first and bounded to [`MAX_PAGE_TEXT`].
+    /// Separate from `nodes`; a sensitive field's value is never included.
+    #[serde(default)]
+    pub text: String,
+    /// Whether elements, nodes or text were left out (`MAX_NODES`, `MAX_SCAN`,
+    /// `MAX_DEPTH`, or the text limit).
     pub truncated: bool,
+    /// How many elements the walk scanned before stopping (at most [`MAX_SCAN`]).
+    #[serde(default)]
+    pub scanned: u32,
+    /// How many elements matched the snapshot's filters before the
+    /// [`MAX_NODES`] cap.
+    #[serde(default)]
+    pub matched: u32,
+    /// How many listed nodes were inside the viewport.
+    #[serde(default)]
+    pub in_view: u32,
+    /// How many listed nodes were outside the viewport.
+    #[serde(default)]
+    pub outside_view: u32,
+    /// When truncated, what was cut and how to narrow the next snapshot
+    /// (`scope`, `role`, `nameContains`, or scrolling).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// One host action's answer.
@@ -353,10 +397,17 @@ mod tests {
                     reference: "e1".into(),
                     role: "heading".into(),
                     name: "Example Domain".into(),
+                    in_view: true,
                     depth: 1,
                     ..Default::default()
                 }],
+                text: "Example Domain".into(),
                 truncated: false,
+                scanned: 2,
+                matched: 1,
+                in_view: 1,
+                outside_view: 0,
+                hint: None,
             }),
             ..Default::default()
         };

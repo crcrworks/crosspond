@@ -281,7 +281,7 @@ local model = {
 		{ id = "borealis", name = "Borealis", device = "box", path = "/srv/borealis", git = true },
 	},
 	chats = {
-		{ id = "a1", title = "Fix the build", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
+		{ id = "a1", title = "Fix the build", summary = "Repairs the failing build and explains the fix.", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
 		{ id = "a2", title = "Write the docs", project = "atlas", device = "mac", branch = "docs", updated = NOW - HOUR, created = NOW - 3 * HOUR, agent = "openai", harness = "codex", harness_session = "th 7/a" },
 		{ id = "a3", title = "Tidy the tests", project = "atlas", device = "mac", updated = NOW - 2 * HOUR, created = NOW - 5 * HOUR, agent = "claude" },
 		{ id = "b1", title = "Ship the release", project = "borealis", device = "box", status = "input", updated = NOW - 3 * HOUR, created = NOW - 6 * HOUR, agent = "claude" },
@@ -1248,9 +1248,9 @@ ui.command {
 		publish()
 	end,
 }
--- This device's own empty, archived chat under Umi (issue #605): the pinned
--- behavior is that `+` still reopens it — it is this device's chat, and
--- archiving an empty one does not retire it from reuse.
+-- This device's own empty, archived chat under Umi (issue #605): an archived
+-- empty chat is not reused by `+` (issue #863) — archiving one retires it, so
+-- a `+` makes a new chat rather than pulling the archived one back up.
 ui.command {
 	id = "fixture.bot_own_archived_empty_chat",
 	title = "Fixture: a bot with its own device's empty archived chat",

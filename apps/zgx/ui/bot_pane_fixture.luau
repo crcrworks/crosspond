@@ -842,6 +842,9 @@ tasks.seed("z1", {
 		open = true,
 		workflow = "ship",
 		stage = "review",
+		-- (The GitHub issue linked to this task — issue #861; the GitHub plugin
+		-- draws it beside the PRs of the task's threads in the task detail.)
+		issue = { url = "https://github.com/zeronsh/zgx/issues/861", number = 861 },
 		-- (A `confirm` run whose proposal its reviewer certified (issue #341,
 		-- ADR 0058): the detail asks the person for their word, because the
 		-- engine will not take the last step without it.)

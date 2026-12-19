@@ -122,6 +122,7 @@ mod send_mode;
 pub mod sessions;
 mod unread;
 pub mod settings_bot;
+pub mod seeded;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
@@ -141,6 +142,7 @@ pub mod voice;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod workflow_publish;
+pub mod workflow_waits;
 pub mod workflows;
 pub mod workspace_files;
 pub mod workspace_host;
@@ -176,6 +178,7 @@ pub use terminals::Terminals;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
 pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
+pub use workflow_waits::WorkflowWaits;
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
@@ -422,6 +425,8 @@ pub struct EngineCore {
     /// caller substitutes one (a test's scripted forge); the RPC service then
     /// keeps the engine's own `gh`.
     forge: std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>,
+    /// The engine-side watcher for durable workflow waits (issue #845).
+    workflow_waits: WorkflowWaits,
     /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
     /// off until the runtime's listener starts and records the host it
     /// advertises.
@@ -579,6 +584,20 @@ impl EngineCore {
             bot_model_default.mark_existing_bots_snapshotted();
         }
         doc_host.set_workspace(workspace.clone());
+        let backfilled = doc_host.reconcile_missing_chat_activity(&workspace);
+        if backfilled > 0 {
+            if workspace.writes_are_local_only() {
+                tracing::info!(
+                    backfilled,
+                    "chat rows backfilled with lastMessageAt from their documents (local-only, authoritative)"
+                );
+            } else {
+                tracing::info!(
+                    queued = backfilled,
+                    "chat rows with missing lastMessageAt queued for backfill from their documents (not yet authoritative)"
+                );
+            }
+        }
         async_delegation.set_workspace(workspace.clone());
         // Remote spawns (ADR 0084 §3): the parent's durable intents, and the
         // target's accept state. Both exist before boot recovery, because a
@@ -915,6 +934,12 @@ impl EngineCore {
                 Err(err) => tracing::error!(error = %err, "task reconciliation failed on boot"),
             }
         }
+        let workflow_waits = workflow_waits::WorkflowWaits::new(
+            doc_host.clone(),
+            sessions.clone(),
+            change_requests.clone(),
+        );
+        workflow_waits.start();
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
@@ -1053,6 +1078,7 @@ impl EngineCore {
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
             forge: std::sync::Mutex::new(None),
+            workflow_waits,
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
             viewer: std::sync::Mutex::new(false),
@@ -1132,6 +1158,13 @@ impl EngineCore {
             .forge
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(forge);
+    }
+
+    /// Substitute the checkout change-request watch service (its scripted
+    /// lookup in the workflow-wait tests) and point the wait watcher at it.
+    pub fn set_change_requests(&mut self, change_requests: CheckoutChangeRequests) {
+        self.change_requests = change_requests.clone();
+        self.workflow_waits.set_change_requests(change_requests);
     }
 
     fn forge(&self) -> Option<Arc<dyn ForgePublisher>> {
@@ -1343,6 +1376,7 @@ impl EngineCore {
         if let Some(forge) = self.forge() {
             rpc = rpc.with_forge(forge);
         }
+        rpc = rpc.with_workflow_waits(self.workflow_waits.clone());
         // Direct sync's read-only view (Settings → Devices, issue #394): the
         // live listener, or off. The core holds both, so no new state moves.
         rpc = rpc.with_direct_sync(self.direct_sync());
@@ -1463,6 +1497,7 @@ impl EngineCore {
                                     zeron_proto::task::TaskStatus::Open
                                         | zeron_proto::task::TaskStatus::InProgress
                                         | zeron_proto::task::TaskStatus::WaitingUser
+                                        | zeron_proto::task::TaskStatus::WaitingWorkflow
                                 )
                             });
                     }
