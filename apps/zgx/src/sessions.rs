@@ -241,7 +241,11 @@ struct RowWith {
     /// a review thread is made under the implement thread that started it
     /// (issue #351).
     working_side_chats: u32,
-    known_project: bool,
+    /// The project the row shows: its space, while that space is known (a
+    /// project not known leaves the chat among those with none). The id
+    /// itself, not just that some project is known: moving between two
+    /// known projects still rebuilds the row.
+    project: Option<String>,
     agent_icon: Option<String>,
     /// The last turn its agent finished, as its session row marks it
     /// (`lastCompletedTurn`): what a "finished" chime rings on moving.
@@ -780,6 +784,10 @@ fn child_row(
         at,
     );
     let harness = c["config"]["harness"].as_str();
+    let project = c["spaceId"]
+        .as_str()
+        .filter(|space| known.contains(space))
+        .map(str::to_owned);
     let with = RowWith {
         status,
         waiting: None,
@@ -792,7 +800,7 @@ fn child_row(
         unread: 0,
         side_chats: 0,
         working_side_chats: 0,
-        known_project: false,
+        project: project.clone(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
         // (A child is made to be briefed: nothing empty about it.)
@@ -831,10 +839,7 @@ fn child_row(
         // its pull request and checks be watched where it lives (issue #787).
         (
             "project",
-            c["spaceId"]
-                .as_str()
-                .filter(|space| known.contains(space))
-                .map_or(Value::Nil, Value::from),
+            project.as_deref().map_or(Value::Nil, Value::from),
         ),
         ("branch", opt(c["branch"].as_str())),
         ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
@@ -1081,7 +1086,7 @@ fn top_row(
         unread: unread(c),
         side_chats,
         working_side_chats,
-        known_project: project.is_some(),
+        project: project.map(str::to_owned),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
         empty: c["lastMessageAt"].is_null(),
