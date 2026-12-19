@@ -347,7 +347,10 @@ impl EngineRpc {
         // another device would receive it as a peer and could not check that
         // identity (it would take an agent's write for the person's). An agent
         // never carries one across devices; only the person's app routes them.
-        if Self::BOT_SCOPED_METHODS.contains(&method)
+        // `DesktopRuntime` is device-wide rather than bot-scoped, but stays on
+        // this device for an agent for the same reason: the target would see a
+        // peer and skip the agent gate's ownership checks with the next `Desktop`.
+        if (Self::BOT_SCOPED_METHODS.contains(&method) || method == methods::DESKTOP_RUNTIME)
             && let Some(target) = params
                 .get("targetDeviceId")
                 .and_then(Value::as_str)
@@ -355,10 +358,17 @@ impl EngineRpc {
                 .filter(|target| !target.is_empty())
             && target != self.workspace.device_id()
         {
-            return Err(refused(format!(
-                "{method} belongs to the bot conversation on this device, and an agent's call \
-                 reaches no other device for it: only the person's app may route it there"
-            )));
+            return Err(refused(if method == methods::DESKTOP_RUNTIME {
+                format!(
+                    "{method} is answered on this device for an agent, and an agent's call \
+                     reaches no other device for it: only the person's app may route it there"
+                )
+            } else {
+                format!(
+                    "{method} belongs to the bot conversation on this device, and an agent's call \
+                     reaches no other device for it: only the person's app may route it there"
+                )
+            }));
         }
         // The same holds for everything whose subject is a chat named by
         // argument: with no chat of its own a run cannot say which chat it is
@@ -1801,5 +1811,47 @@ mod tests {
         core.commands.stop(&own).await.unwrap();
         core.commands.stop(&others).await.unwrap();
         core.sessions.shutdown().await;
+    }
+
+    /// The desktop viewer's calls are the person's app's to route to a chat's
+    /// host. An agent's token names its own chat on this device, so forwarding
+    /// one would reach the host as a peer and lose that gate; the four
+    /// bot-scoped methods and the device-wide runtime probe stay local.
+    #[tokio::test]
+    async fn an_agents_desktop_calls_stay_on_its_own_device() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for method in [
+            methods::DESKTOP,
+            methods::DESKTOP_STATUS,
+            methods::DESKTOP_STOP,
+            methods::DESKTOP_TICKET,
+            methods::DESKTOP_RUNTIME,
+        ] {
+            let refused = with_caller(agent("chat-a"), async {
+                rpc.agent_gate(
+                    method,
+                    json!({ "targetDeviceId": "device-b", "chatId": "chat-a" }),
+                )
+            })
+            .await;
+            let said = match refused {
+                Ok(params) => panic!("{method} reached device-b as an agent: {params}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                said.contains("reaches no other device"),
+                "{method}: {said}"
+            );
+            // The same call addressed here passes the forwarding guard.
+            with_caller(agent("chat-a"), async {
+                rpc.agent_gate(
+                    method,
+                    json!({ "targetDeviceId": core.device_id, "chatId": "chat-a" }),
+                )
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{method} locally: {error}"));
+        }
     }
 }

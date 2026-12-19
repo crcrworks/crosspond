@@ -2673,3 +2673,367 @@ async fn a_failing_cache_error_is_not_masked_by_the_unlearnt_peer_fallback() {
     peer.shutdown().await;
     host.shutdown().await;
 }
+
+/// A fake `smolvm` for the desktop host: records calls and answers the
+/// lifecycle commands so the supervisor can make a machine ready without a VM.
+fn desktop_fake_smolvm(dir: &std::path::Path) -> std::path::PathBuf {
+    let script = dir.join("smolvm");
+    let log = dir.join("calls.log");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+echo "$@" >> {log}
+case "$1 $2" in
+  "machine create") echo created ;;
+  "machine start") echo started ;;
+  "machine stop") echo stopped ;;
+  "machine delete") echo deleted ;;
+  "machine mount") echo mounted ;;
+  "machine ls") echo '[]' ;;
+  "machine exec")
+    case "$*" in
+      *"/run/crosspond/VERSION"*) echo {version} ;;
+      *) echo '{{"ok":true}}' ;;
+    esac ;;
+  *) echo other ;;
+esac
+"#,
+            log = log.display(),
+            version = env!("CARGO_PKG_VERSION"),
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// Just enough RFB on loopback for a screenshot, live stream and input: the
+/// version handshake, security type None, one full Raw update per request.
+fn fake_rfb(port: u16, width: u16, height: u16) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("bind fake RFB");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            std::thread::spawn(move || {
+                let _ = stream.write_all(b"RFB 003.008\n");
+                let mut version = [0u8; 12];
+                if stream.read_exact(&mut version).is_err() {
+                    return;
+                }
+                let _ = stream.write_all(&[1, 1]);
+                let mut chosen = [0u8; 1];
+                if stream.read_exact(&mut chosen).is_err() || chosen[0] != 1 {
+                    return;
+                }
+                let _ = stream.write_all(&[0, 0, 0, 0]);
+                let mut shared = [0u8; 1];
+                if stream.read_exact(&mut shared).is_err() {
+                    return;
+                }
+                let mut init = Vec::new();
+                init.extend_from_slice(&width.to_be_bytes());
+                init.extend_from_slice(&height.to_be_bytes());
+                init.extend_from_slice(&[0u8; 16]);
+                init.extend_from_slice(&0u32.to_be_bytes());
+                if stream.write_all(&init).is_err() {
+                    return;
+                }
+                loop {
+                    let mut kind = [0u8; 1];
+                    if stream.read_exact(&mut kind).is_err() {
+                        return;
+                    }
+                    match kind[0] {
+                        0 => {
+                            // SetPixelFormat: padding + 16-byte pixel format.
+                            let mut skip = [0u8; 19];
+                            if stream.read_exact(&mut skip).is_err() {
+                                return;
+                            }
+                        }
+                        2 => {
+                            let mut header = [0u8; 3];
+                            if stream.read_exact(&mut header).is_err() {
+                                return;
+                            }
+                            let count = u16::from_be_bytes([header[1], header[2]]);
+                            let mut skip = vec![0u8; usize::from(count) * 4];
+                            if stream.read_exact(&mut skip).is_err() {
+                                return;
+                            }
+                        }
+                        3 => {
+                            let mut request = [0u8; 9];
+                            if stream.read_exact(&mut request).is_err() {
+                                return;
+                            }
+                            let mut update = vec![0, 0, 0, 1];
+                            update.extend_from_slice(&0u16.to_be_bytes());
+                            update.extend_from_slice(&0u16.to_be_bytes());
+                            update.extend_from_slice(&width.to_be_bytes());
+                            update.extend_from_slice(&height.to_be_bytes());
+                            update.extend_from_slice(&0i32.to_be_bytes());
+                            update.extend_from_slice(
+                                &vec![7, 8, 9, 255]
+                                    .into_iter()
+                                    .cycle()
+                                    .take(usize::from(width) * usize::from(height) * 4)
+                                    .collect::<Vec<u8>>(),
+                            );
+                            if stream.write_all(&update).is_err() {
+                                return;
+                            }
+                        }
+                        4 => {
+                            let mut skip = [0u8; 7];
+                            if stream.read_exact(&mut skip).is_err() {
+                                return;
+                            }
+                        }
+                        5 => {
+                            let mut skip = [0u8; 5];
+                            if stream.read_exact(&mut skip).is_err() {
+                                return;
+                            }
+                        }
+                        6 => {
+                            let mut header = [0u8; 7];
+                            if stream.read_exact(&mut header).is_err() {
+                                return;
+                            }
+                            let len = u32::from_be_bytes([
+                                header[3], header[4], header[5], header[6],
+                            ]);
+                            let mut skip = vec![0u8; len as usize];
+                            if stream.read_exact(&mut skip).is_err() {
+                                return;
+                            }
+                        }
+                        _ => return,
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Issue #819: a desktop viewer paired as a viewer opens the live machine a
+/// remote chat hosts. The engine forwards each desktop call over the direct
+/// viewer link (RelayGuard, not the narrower peer list); the host's own
+/// supervisor mints and spends the ticket, and WatchDesktop/DesktopFrames stream
+/// back through the same route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_viewer_drives_a_desktop_hosted_by_its_paired_host() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    // The host's own pairing string: a viewer pairing, so the direct link gets
+    // the edge relay's surface rather than the narrow engine-peer list.
+    let pairing = server.pairing("127.0.0.1").to_string();
+    host.core()
+        .workspace
+        .create_chat(CHAT, None, Some(&host_device), None, None)
+        .expect("host chat row");
+
+    // A fake runtime and helper make the host's machine ready without a VM.
+    let fake = tempfile::tempdir().unwrap();
+    let script = desktop_fake_smolvm(fake.path());
+    let helper = fake.path().join("zeron-atspi-helper");
+    std::fs::write(&helper, b"helper").unwrap();
+    host.core()
+        .desktops
+        .install_shipped_helper(Some(&helper))
+        .unwrap();
+    let port = (5902..5940)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a low free display port");
+    let settings = zeron_desktop::DesktopSettings {
+        smolvm: script.display().to_string(),
+        display: "320x240".into(),
+        vnc_base_port: port,
+        ..Default::default()
+    };
+    host.core().desktops.set_settings(settings).await.unwrap();
+    host.core().desktops.without_display_probe();
+    host.core()
+        .desktops
+        .ensure(CHAT, false)
+        .await
+        .expect("host machine ready");
+    let machine = host.core().desktops.get(CHAT).await.expect("machine row");
+    assert_eq!(machine.vnc_port, port);
+    fake_rfb(port, 320, 240);
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(
+        viewer_dir.path(),
+        &pairing,
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        Some(&host_device),
+    );
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    // The viewer knows the chat row and its device, as the zgx viewer reads it
+    // to choose `targetDeviceId`.
+    wait_for(
+        || viewer.core().workspace.chat(CHAT).ok().flatten().is_some(),
+        "the host's chat row on the viewer",
+    )
+    .await;
+    let row = viewer.core().workspace.chat(CHAT).unwrap().unwrap();
+    assert_eq!(row.device_id, host_device);
+    let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
+    let target = json!({ "targetDeviceId": host_device });
+
+    let status = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_STATUS,
+            json!({ "chatId": CHAT, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("DesktopStatus forwards to the host");
+    assert_eq!(status["owner"], CHAT, "{status}");
+    assert_eq!(status["state"], "ready", "{status}");
+    assert_eq!(status["size"], json!([320, 240]), "{status}");
+
+    let machines = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_MACHINES,
+            target.clone(),
+        )
+        .await
+        .expect("DesktopMachines forwards to the host");
+    assert!(
+        machines
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["owner"] == CHAT),
+        "{machines}"
+    );
+
+    let runtime = rpc
+        .call(zeron_rpc::methods::DESKTOP_RUNTIME, target.clone())
+        .await
+        .expect("DesktopRuntime forwards to the host");
+    assert_eq!(runtime["state"], "override", "{runtime}");
+
+    let ticket = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_TICKET,
+            json!({ "chatId": CHAT, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("DesktopTicket is minted on the host");
+    assert_eq!(ticket["owner"], CHAT, "{ticket}");
+    assert_eq!(ticket["width"], 320, "{ticket}");
+    assert_eq!(ticket["height"], 240, "{ticket}");
+    assert_eq!(ticket["spentOnUse"], true, "{ticket}");
+    assert!(ticket.get("url").is_none(), "{ticket}");
+    let ticket_id = ticket["ticket"].as_str().expect("ticket id").to_owned();
+
+    let mut watch = rpc
+        .subscribe_scoped(
+            zeron_rpc::methods::WATCH_DESKTOP,
+            json!({ "ticket": ticket_id, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("WatchDesktop stream forwards to the host");
+    let frame = tokio::time::timeout(Duration::from_secs(15), watch.recv())
+        .await
+        .expect("a frame reaches the viewer before timeout")
+        .expect("the forwarded stream carries an item");
+    assert_eq!(frame["width"], 320, "{frame}");
+    assert_eq!(frame["height"], 240, "{frame}");
+    assert_eq!(frame["w"], 320, "{frame}");
+    assert_eq!(frame["h"], 240, "{frame}");
+    let pixels = base64::engine::general_purpose::STANDARD
+        .decode(frame["rgba"].as_str().expect("rgba"))
+        .expect("base64 pixels");
+    assert_eq!(&pixels[..4], &[7, 8, 9, 255]);
+    drop(watch);
+
+    let still = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_FRAMES,
+            json!({ "chatId": CHAT, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("DesktopFrames forwards to the host");
+    assert_eq!(still["owner"], CHAT, "{still}");
+    assert_eq!(still["width"], 320, "{still}");
+    assert_eq!(still["height"], 240, "{still}");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(still["png"].as_str().expect("png"))
+        .expect("base64 png");
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG from the host");
+
+    let taken = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_TAKEOVER,
+            json!({ "chatId": CHAT, "on": true, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("DesktopTakeover forwards to the host");
+    assert_eq!(taken["taken"], true, "{taken}");
+    let status = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_STATUS,
+            json!({ "chatId": CHAT, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("DesktopStatus after takeover");
+    assert_eq!(status["taken"], true, "{status}");
+
+    let input = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_INPUT,
+            json!({
+                "chatId": CHAT,
+                "kind": "pointer",
+                "x": 1,
+                "y": 2,
+                "buttons": 0,
+                "targetDeviceId": host_device,
+            }),
+        )
+        .await
+        .expect("DesktopInput forwards to the host");
+    assert_eq!(input["owner"], CHAT, "{input}");
+
+    let tool_status = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP,
+            json!({
+                "action": "status",
+                "chatId": CHAT,
+                "targetDeviceId": host_device,
+            }),
+        )
+        .await
+        .expect("Desktop forwards to the host");
+    assert_eq!(tool_status["owner"], CHAT, "{tool_status}");
+
+    let stopped = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_STOP,
+            json!({ "chatId": CHAT, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("DesktopStop forwards to the host");
+    assert_eq!(stopped["owner"], CHAT, "{stopped}");
+    let after = rpc
+        .call(
+            zeron_rpc::methods::DESKTOP_STATUS,
+            json!({ "chatId": CHAT, "targetDeviceId": host_device }),
+        )
+        .await
+        .expect("DesktopStatus after stop");
+    assert!(after.is_null(), "the host stopped its machine: {after}");
+
+    viewer.shutdown().await;
+    host.shutdown().await;
+}
