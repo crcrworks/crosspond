@@ -2993,6 +2993,13 @@ impl WorkflowStore {
                 if existing.chat_id == chat_id {
                     return Ok(run.clone());
                 }
+                if run.chat_id.as_deref() == Some(existing.chat_id.as_str()) {
+                    return Err(format!(
+                        "run {id}'s `{role}` thread is its work chat ({}): the context that did \
+                         the work cannot judge it — name a decision role other than the work role",
+                        existing.chat_id
+                    ));
+                }
                 return Err(format!(
                     "run {id} already reviews in thread {} for `{role}`: within one task a \
                      decision thread persists across rounds, so its findings are there next time",
@@ -7431,6 +7438,33 @@ transitions:
         assert!(refused.contains("already reviews in thread"), "{refused}");
         let sent = store.mark_thread_sent(&run.id, REVIEWER_ROLE, now).unwrap();
         assert!(sent.thread(REVIEWER_ROLE).unwrap().sent_at.is_some());
+    }
+
+    #[test]
+    fn a_decision_role_may_not_adopt_the_work_chat_as_its_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut template = development_template();
+        template
+            .contracts
+            .iter_mut()
+            .find(|contract| contract.stage == "triage")
+            .unwrap()
+            .decision_role = Some("implementer".into());
+        let mut new = new_run("chat:t1", "t1");
+        new.template = Some(template);
+        let run = store.start(new, now).unwrap();
+        let refused = store
+            .begin_review(&run.id, "another-judge", Some("implementer".into()), now)
+            .unwrap_err();
+        assert!(
+            refused.contains("work chat") && refused.contains("implementer"),
+            "{refused}"
+        );
+        let run = store.get(&run.id).unwrap();
+        assert_eq!(run.stage, "triage");
+        assert!(run.thread("reviewer").is_none());
     }
 
     #[test]

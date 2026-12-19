@@ -817,6 +817,19 @@ impl EngineRpc {
         // without sending it twice.
         let decision_role = template.decision_role_of(&run.stage).to_string();
         if let Some(existing) = run.thread(&decision_role).cloned() {
+            // The run's own chat is the work thread, whatever role the entry
+            // stage recorded it under. A decision role that names that role
+            // must never adopt the work chat as the judge: the ledger would
+            // refuse every verdict from it. Refuse the collision by name here,
+            // so the run records the refusal instead of stalling.
+            if run.chat_id.as_deref() == Some(existing.chat_id.as_str()) {
+                return Err(RpcError::Failed(format!(
+                    "stage `{}` names `{decision_role}` as its decision role, but that is the \
+                     run's work thread ({}) — the context that did the work cannot judge it: name \
+                     a decision role other than the work role, or omit it for `reviewer`",
+                    run.stage, existing.chat_id
+                )));
+            }
             // A caller that names a reviewer is answered about the thread the
             // run has: the role's binding is read at the first brief, and a
             // review thread is not swapped for another subbot mid-run — the
@@ -3670,7 +3683,10 @@ impl EngineRpc {
         // visit and no verdict for that visit has been recorded yet.
         let decision_role = template.decision_role_of(&run.stage);
         let review_running = run.thread(decision_role).is_some_and(|thread| {
-            thread.sent_at.is_some()
+            // The run's own chat is its work thread, never a review thread,
+            // even when a template names the work role as its decision role.
+            run.chat_id.as_deref() != Some(thread.chat_id.as_str())
+                && thread.sent_at.is_some()
                 && thread.briefed_stage.as_deref() == Some(run.stage.as_str())
                 && thread.briefed_visit == Some(run.visit_of(&run.stage))
                 && run.unspent_verdict(&run.stage).is_none()

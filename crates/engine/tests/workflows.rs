@@ -9771,3 +9771,65 @@ transitions:
         "the run did not move past a refused decision model"
     );
 }
+
+
+/// A `decisionRole` naming the role the work chat is recorded under must not
+/// adopt that chat as the decision thread: the work context cannot judge its
+/// own stage. The engine refuses the collision by name and records the
+/// refusal on the run instead of exposing a review thread that can never
+/// produce an accepted verdict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let mut template = zeron_engine::workflows::development_template();
+    template
+        .contracts
+        .iter_mut()
+        .find(|contract| contract.stage == "triage")
+        .unwrap()
+        .decision_role = Some("implementer".into());
+    let mut value = serde_json::to_value(&template).expect("the template as data");
+    value.as_object_mut().expect("an object").remove("id");
+    rig.write_template(
+        "ada",
+        "development",
+        &serde_json::to_string_pretty(&value).expect("the template as JSON"),
+        zeron_engine::workflows::DEVELOPMENT_SKILL,
+    );
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the decision role is usable"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(
+        started["run"]["contract"]["decisionRole"], "implementer",
+        "{started}"
+    );
+    assert_eq!(
+        started["run"]["reviewRunning"], false,
+        "the work chat is not an open decision thread: {started}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(
+        run.threads.len(),
+        1,
+        "only the entry implementer thread is recorded: {:?}",
+        run.threads
+    );
+    assert_eq!(run.threads[0].role, "implementer");
+    assert_eq!(run.threads[0].chat_id, chat);
+    assert_eq!(run.stage, "triage");
+    let attention = run.attention.expect("the collision is recorded on the run");
+    assert!(
+        attention.reason.contains("work thread")
+            && attention.reason.contains("implementer")
+            && attention.reason.contains("cannot judge it"),
+        "the refusal names the role and why: {}",
+        attention.reason
+    );
+}
