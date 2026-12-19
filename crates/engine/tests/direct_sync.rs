@@ -1039,6 +1039,7 @@ async fn an_approved_paired_desktop_viewer_reaches_host_ui_rpc_but_not_local_onl
         format!("https://127.0.0.1:{}", server.port()),
         Arc::new(StaticToken(token)),
     );
+    link_config.direct_device_id = Some(host_device.clone());
     link_config.direct_tls = Some(
         zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap(),
     );

@@ -21,6 +21,7 @@ local control = require("@self/control")
 local locale = require("@self/locale")
 local status = require("@self/status")
 local subbots = require("@account/subbots")
+local TasksStore = require("@account/tasks")
 
 local M = {}
 
@@ -153,12 +154,16 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 		-- (A row around the slot: the slot region's own box inside a button
 		-- is only line-height tall in zgx, so its contributed PR chip hangs
 		-- past the chip's bottom border; the row sizes to the chip and centres
-		-- it. Issue #857. No bot/subbot name follows it, issue #884.)
-		ui.row {
+		-- it. Issue #857. No bot/subbot name follows it, issue #884. A task's
+		-- thread has its PRs on the task row, so only a loose single thread
+		-- keeps its own chip — issue #861.)
+		ui.show(function(): boolean
+			return not TasksStore.holds_thread(t.chat)
+		end, ui.row {
 			shrink = 0,
 			items = "center",
 			ui.slot("zeron.thread.pr", { shrink = 0 }),
-		},
+		}),
 		ui.show(function(): boolean
 			return word(now()) ~= nil
 		end, ui.text {

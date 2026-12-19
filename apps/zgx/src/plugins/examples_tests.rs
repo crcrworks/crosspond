@@ -231,6 +231,14 @@ fn gh_answer(world: &serde_json::Value, asked: &serde_json::Value) -> Option<ser
             };
             return out(json!({ "data": { "search": page } }));
         }
+        if query.contains("issue(number") {
+            let owner = vars["owner"].as_str().unwrap_or_default();
+            let name = vars["name"].as_str().unwrap_or_default();
+            let number = vars["number"].as_u64().unwrap_or(0);
+            let key = format!("{owner}/{name}#{number}");
+            let issue = &world["issues"][&key];
+            return out(json!({ "data": { "repository": { "issue": if issue.is_null() { json!(null) } else { issue.clone() } } } }));
+        }
         if query.contains("addPullRequestReviewThreadReply") {
             return out(json!({ "data": { "addPullRequestReviewThreadReply": { "comment": { "id": "C_reply", "author": { "login": viewer } } } } }));
         }
@@ -293,7 +301,11 @@ fn shell_hearing(items: Vec<Item>) -> (TestApp, Heard) {
 
 /// `shell_hearing`, GitHub played by `world`.
 pub(super) fn shell_with(items: Vec<Item>, github: World) -> (TestApp, Heard) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
+    app_with(items, github, PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau"))
+}
+
+/// Any UI fixture with `items` loaded, GitHub played by `world`.
+fn app_with(items: Vec<Item>, github: World, path: PathBuf) -> (TestApp, Heard) {
     let heard: Heard = Heard::default();
     let log = heard.clone();
     let app = TestApp::new(move |runtime| {
@@ -419,6 +431,141 @@ fn branch_pr(number: u64, state: &str, extra: serde_json::Value) -> serde_json::
 fn refresh_until(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) -> bool {
     assert!(app.host.run_command("github/refresh"), "no refresh command");
     app.wait_until(done)
+}
+
+/// Drive the plugin's watch until `done` holds: its rounds are batched 500 ms
+/// after rows mount and repo lookups finish (`ui.after`), so a test that only
+/// gives a few frames can race the timer. Each turn asks now (the plugin's
+/// refresh command), lets a couple of seconds of frames pass, then waits for
+/// the host calls to settle.
+fn watch_until(app: &mut TestApp, mut done: impl FnMut(&mut TestApp) -> bool) -> bool {
+    for _ in 0..8 {
+        let _ = app.host.run_command("github/refresh");
+        app.frames(120);
+        if app.wait_until(&mut done) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Issue #861: a Task row aggregates its linked GitHub issue (with open/closed
+/// state) and its thread's pull request (with the existing CI chip), and a
+/// thread held by a task no longer repeats its own PR chip.
+#[test]
+fn github_task_row_aggregates_its_issue_and_pull_request() {
+    let items = vec![builtin("github")];
+    let rollup = |state: &str| json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": state } } }] });
+    let pr = |state: &str| {
+        branch_pr(1264, "OPEN", json!({
+            "headRefName": "zeron/thread-pr",
+            "title": "Thread pull request",
+            "commits": rollup(state),
+        }))
+    };
+    let github = world(json!({
+        "viewer": "ada", "repository": "zeronsh/zgx",
+        "branches": { "zeron/thread-pr": pr("PENDING") },
+        "issues": { "zeronsh/zgx#861": {
+            "number": 861, "title": "Link issues and PRs to tasks",
+            "url": "https://github.com/zeronsh/zgx/issues/861", "state": "OPEN"
+        } },
+    }));
+    let (mut app, heard) = shell_with(items.clone(), github.clone());
+    assert_eq!(app.error(), None, "the shell with GitHub failed");
+    publish_records(&app, &items);
+    app.host.run_command("fixture.thread_pr");
+    app.frames(20);
+    publish_records(&app, &items);
+    app.host.run_command("fixture.task_pr");
+    app.frames(30);
+    publish_records(&app, &items);
+    // Open the conversation and its Tasks tray.
+    app.click("#shell-sidebar >> role:button \"Write the docs\"");
+    app.frames(30);
+    app.click("role:button \"Open Tasks\"");
+    app.frames(30);
+    assert!(
+        app.wait_until(|app| app.find("#composer-task-tk-pr >> .github-issue-chip-open >> \"#861\"").is_some()),
+        "no issue chip on the task row: {}",
+        app.tree()
+    );
+    assert!(
+        watch_until(&mut app, |app| app.find("#composer-task-tk-pr >> .github-pr-chip >> .github-pr-chip-running").is_some()),
+        "no PR/CI chip on the task row: {}",
+        app.tree()
+    );
+    // The PR's checks settle: the task row's chip follows the existing watch.
+    github.borrow_mut()["branches"]["zeron/thread-pr"] = pr("SUCCESS");
+    assert!(
+        watch_until(&mut app, |app| app.find("#composer-task-tk-pr >> .github-pr-chip >> .github-pr-chip-passing").is_some()),
+        "{}",
+        app.tree()
+    );
+    // The thread held by the task has no PR chip of its own.
+    assert!(app.find("#composer-task-thread-t-pr >> .github-pr-chip").is_none(), "{}", app.tree());
+    assert!(app.find(".thread-readonly-footer >> .github-pr-chip").is_none(), "{}", app.tree());
+    // Clicking the issue chip opens its GitHub page.
+    app.click("#composer-task-tk-pr >> .github-issue-chip");
+    app.frames(10);
+    assert!(
+        heard.borrow().iter().any(|(k, v)| k == "plugin.github.open_url" && v.contains("zeronsh/zgx/issues/861")),
+        "{:?}",
+        heard.borrow()
+    );
+}
+
+/// Issue #861: the Task detail in a bot's pane renders the task's linked issue
+/// (open state) and its thread's pull request with CI state, from the same
+/// `zeron.task.links` slot the Task rows use.
+#[test]
+fn github_task_detail_shows_its_issue_and_pull_request() {
+    let items = vec![builtin("github")];
+    let rollup = |state: &str| json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": state } } }] });
+    let pr = branch_pr(1264, "OPEN", json!({
+        "headRefName": "zeron/task-thread",
+        "title": "Task thread pull request",
+        "commits": rollup("SUCCESS"),
+    }));
+    let github = world(json!({
+        "viewer": "ada", "repository": "zeronsh/zgx",
+        "branches": { "zeron/task-thread": pr },
+        "issues": { "zeronsh/zgx#861": {
+            "number": 861, "title": "Link issues and PRs to tasks",
+            "url": "https://github.com/zeronsh/zgx/issues/861", "state": "OPEN"
+        } },
+    }));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/bot_pane_fixture.luau");
+    let (mut app, _heard) = app_with(items.clone(), github.clone(), path);
+    // The thread chat k9 works on a branch of its own (as the engine's child
+    // session records carry it).
+    let shared = app.host.shared("sessions", zgx_script::Value::Nil);
+    let mut sessions = value_json(&shared.signal().with_untracked(zgx_script::Value::clone));
+    sessions["children"] = json!({
+        "z1": [{
+            "id": "k9", "parent": "z1", "title": "Audit the parser", "device": "mac",
+            "project": "p1", "branch": "zeron/task-thread",
+            "source_branch": "zeron/task-thread",
+            "cwd": "/work/pond/.worktrees/task-thread",
+            "status": "working", "updated": 1700000000, "created": 1699999000
+        }]
+    });
+    shared.set(json_value(&sessions));
+    publish_records(&app, &items);
+    app.frames(20);
+    app.click("role:button \"Open task Fix the invoice import\"");
+    app.frames(30);
+    assert!(
+        watch_until(&mut app, |app| app.find("#panel-bot-info-task-links >> .github-issue-chip-open >> \"#861\"").is_some()),
+        "no issue chip in the task detail: {}",
+        app.tree()
+    );
+    assert!(
+        watch_until(&mut app, |app| app.find("#panel-bot-info-task-links >> .github-pr-chip >> .github-pr-chip-passing").is_some()),
+        "no PR/CI chip in the task detail: {}",
+        app.tree()
+    );
+    assert_eq!(app.error(), None);
 }
 
 #[test]
@@ -3409,7 +3556,7 @@ fn github_thread_pr_chip_shows_plain_number_on_thread_surfaces() {
     app.click("role:button \"Open Subagents\"");
     app.frames(30);
     assert!(
-        app.wait_until(|app| app.find("#chat-composer >> .github-pr-chip >> \"#1264\"").is_some()),
+        watch_until(&mut app, |app| app.find("#chat-composer >> .github-pr-chip >> \"#1264\"").is_some()),
         "no thread PR chip in the composer tray: {}",
         app.tree()
     );
@@ -3436,8 +3583,9 @@ fn github_thread_pr_chip_shows_plain_number_on_thread_surfaces() {
         (number.x - chip.x - (chip.width - number.width) / 2.).abs() < 0.5,
         "the number is not centred in the chip: chip {chip:?} number {number:?}"
     );
-    // The subagent lane's footer carries the same chip.
-    assert!(app.find(".thread-readonly-footer >> .github-pr-chip >> \"#1264\"").is_some(), "{}", app.tree());
+    // (The thread lane's footer no longer carries the chip: Task rows
+    // aggregate PRs and the footer stays a quiet branch/model bar — issue #861.)
+    assert!(app.find(".thread-readonly-footer >> .github-pr-chip").is_none(), "{}", app.tree());
 
     // A click opens the thread's pull request in the panel, addressed to the
     // thread's own chat.
@@ -3460,7 +3608,7 @@ fn github_thread_pr_chip_shows_plain_number_on_thread_surfaces() {
     // any thread surface.
     github.borrow_mut()["branches"]["zeron/thread-pr"] = serde_json::Value::Null;
     assert!(
-        refresh_until(&mut app, |app| app.find(".github-pr-chip").is_none()),
+        watch_until(&mut app, |app| app.find(".github-pr-chip").is_none()),
         "an empty chip stayed on a thread with no PR: {}",
         app.tree()
     );

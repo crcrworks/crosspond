@@ -304,9 +304,14 @@ end
 
 -- One task's row: its state, its title, where it stands, when it last moved.
 function M.task_row(prefix: string, t: TasksStore.Task, opening: (id: string) -> ()): Node
+	local task_links = ui.computed(function(): any
+		local current = TasksStore.get(t.chat, t.id) or t
+		return TasksStore.links(current)
+	end)
 	return ui.button {
 		id = `{prefix}-task-{t.id}`,
 		class = "bot-section-task",
+		provide = { task = task_links },
 		w_full = true,
 		h = ROW,
 		px = CARD_PAD,
@@ -338,11 +343,16 @@ function M.task_row(prefix: string, t: TasksStore.Task, opening: (id: string) ->
 				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
-			ui.text {
-				task_where(t),
-				truncate = true,
-				text_size = SUB,
-				color = "$text.tertiary",
+			ui.row {
+				gap = "$zeron.space.tight",
+				items = "center",
+				ui.text {
+					task_where(t),
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.slot("zeron.task.links", { direction = "row", shrink = 0, items = "center", gap = "$zeron.space.hair" }),
 			},
 		},
 		badge.Badge { task_word(t), tone = task_tone(t), size = "sm", shape = "pill" },

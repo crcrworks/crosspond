@@ -207,9 +207,9 @@ const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rat
 const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own, as you. Not a thread.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
-const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → merge (the agent merges and records `workflow_merge`) → done, and its thread records each move; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository; a repository URL is not a project yet, so do the intake first (`workflow_skill` for `development`, §0: clone into your home's `repos/`, `add_project`, then name it) — the thread gets the worktree and the clone stays a source. A small follow-up on work a thread already did is not a new task: `send_message` it to that same thread. When a fresh task must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
+const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research); wrap code changes and PR work in a task even with one thread (a plain task is fine), while read-only checks stay plain threads. Name `issue` (its URL or `owner/repo#N`) to link the GitHub issue on the task, and PRs from the task's threads are aggregated on the task row; a workflow's `publish-issue` fills the task's issue when omitted and none was named. The task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → merge (the agent merges and records `workflow_merge`) → done, and its thread records each move; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository; a repository URL is not a project yet, so do the intake first (`workflow_skill` for `development`, §0: clone into your home's `repos/`, `add_project`, then name it) — the thread gets the worktree and the clone stays a source. A small follow-up on work a thread already did is not a new task: `send_message` it to that same thread. When a fresh task must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
 const TASKS_DESCRIPTION: &str = "The tasks you hold: one unit of work each, newest first — its id, title, status (open, inProgress, waitingUser, done, cancelled), the threads doing it, and for a workflow task its stage and run. `open` shows only the ones still owed. This is what the person's sidepane lists under you; read it to answer \"what is still running\" without guessing from memory.";
-const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). Name the task by its id, a unique id prefix, or its exact title.";
+const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status and/or its GitHub issue link: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). `issue` links the task to a GitHub issue (its URL or `owner/repo#N`; an empty string clears it) — keep PR/issue work in a Task even with one thread; read-only single threads stay Threads. Name the task by its id, a unique id prefix, or its exact title.";
 
 /// The tools a run speaking for `origin` is offered: the catalog, the
 /// delegation adaptation, and the filter that hands each tool only to the
@@ -1261,6 +1261,7 @@ fn catalog() -> Vec<ToolDef> {
                     "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → merge → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
                     "path": { "type": "string", "description": "The named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; an undeclared name is refused." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
+                    "issue": { "type": "string", "description": "The GitHub issue this task works on: its URL (`https://github.com/owner/repo/issues/N`) or `owner/repo#N`. A workflow's `publish-issue` fills it when omitted." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
                     "worktree": { "type": "string", "description": "An existing worktree of that project to work in, instead of cutting a fresh `zeron/<name>` one: the `cwd` the earlier thread on this work reported (`get_chat`), so the task continues on the branch that exists. Verified against the repository's own worktree list and refused by name otherwise." },
                 },
@@ -1285,9 +1286,10 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "task": { "type": "string", "description": "The task: its id, a unique id prefix, or its exact title." },
-                    "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." }
+                    "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." },
+                    "issue": { "type": "string", "description": "Link the task to a GitHub issue (its URL or `owner/repo#N`), or an empty string to clear the link. Omit to leave it unchanged." }
                 },
-                "required": ["task", "status"]
+                "required": ["task"]
             }),
         },
         ToolDef {
@@ -5442,6 +5444,22 @@ mod tests {
                         "updatedAt": "2026-12-01T08:00:00Z",
                     } }))
                 }
+                methods::SET_TASK_ISSUE => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    let issue = params["issue"].as_str().filter(|v| !v.trim().is_empty());
+                    RpcReply::Value(json!({ "task": {
+                        "taskId": "task-1",
+                        "botId": "ada",
+                        "parentChatId": "chat-alpha-1",
+                        "title": "fix the invoice import",
+                        "status": "inProgress",
+                        "issue": issue.map(|url| json!({ "url": url, "number": 861 })),
+                        "threads": [],
+                        "open": true,
+                        "createdAt": "2026-12-01T07:00:00Z",
+                        "updatedAt": "2026-12-01T08:00:00Z",
+                    } }))
+                }
                 methods::START_COLLABORATION => {
                     self.writes
                         .lock()
@@ -9171,6 +9189,27 @@ mod tests {
         assert_eq!(one["tasks"][0]["taskId"], "task-1");
         let none = ada.call(TASKS, json!({ "task": "task-9" })).await.unwrap_err();
         assert!(none.contains("no task"), "{none}");
+
+        // Linking and clearing an issue rides on `update_task` too (issue #861).
+        let linked = ada
+            .call(
+                UPDATE_TASK,
+                json!({ "task": "task-1", "issue": "acme/crosspond#861" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(linked["task"]["issue"]["number"], 861, "{linked}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::SET_TASK_ISSUE);
+            assert_eq!(params["issue"], "acme/crosspond#861");
+        }
+        let cleared = ada
+            .call(UPDATE_TASK, json!({ "task": "task-1", "issue": "" }))
+            .await
+            .unwrap();
+        assert!(cleared["task"]["issue"].is_null(), "{cleared}");
 
         // A status move, and the record of it.
         let moved = ada

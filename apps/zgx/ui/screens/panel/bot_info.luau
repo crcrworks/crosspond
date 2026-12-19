@@ -1580,7 +1580,11 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 				},
 			},
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
+		-- (A thread a task holds has its PRs on the task row; only a loose
+		-- single thread keeps its own chip as the fallback — issue #861.)
+		ui.show(function(): boolean
+			return not TasksStore.holds_thread(t.chat)
+		end, ui.slot("zeron.thread.pr", { shrink = 0 })),
 		badge.Badge {
 			function(): string
 				return state_word(t)
@@ -2811,9 +2815,14 @@ function M.Pane(props: Props): Node
 		-- One task in the card: its state, its title, where it stands and when
 		-- it last moved. A click opens its detail in this pane.
 		local function task_row(t: TasksStore.Task): Node
+			local task_links = ui.computed(function(): any
+				local current = TasksStore.get(chat:get(), t.id) or t
+				return TasksStore.links(current)
+			end)
 			return ui.button {
 				id = `bot-info-task-{t.id}`,
 				class = "bot-info-task-row",
+				provide = { task = task_links },
 				w_full = true,
 				h = ROW,
 				px = PAD,
@@ -2855,6 +2864,7 @@ function M.Pane(props: Props): Node
 							text_size = SUB,
 							color = "$text.tertiary",
 						},
+						ui.slot("zeron.task.links", { direction = "row", shrink = 0, items = "center", gap = "$zeron.space.hair" }),
 						ui.show(function(): boolean
 							return at_word(t.updated) ~= nil
 						end, ui.text {
@@ -3149,6 +3159,22 @@ function M.Pane(props: Props): Node
 							color = "$text.tertiary",
 						}),
 					},
+				},
+				-- (The task's GitHub issue and its threads' aggregated pull
+				-- requests, with CI state — issue #861.)
+				ui.row {
+					id = "panel-bot-info-task-links",
+					provide = { task = ui.computed(function(): any
+						local n = found:get()
+						return if n then TasksStore.links(n) else nil
+					end) },
+					w_full = true,
+					px = CARD_PAD,
+					pb = "$space.2",
+					gap = "$zeron.space.tight",
+					wrap = true,
+					items = "center",
+					ui.slot("zeron.task.links", { direction = "row", wrap = true, gap = "$zeron.space.tight" }),
 				},
 				rule(),
 				-- (Where it stands, in from the card's edge as its title and its

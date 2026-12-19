@@ -5600,6 +5600,62 @@ async fn a_run_files_its_issue_at_start_and_the_pull_request_closes_it() {
     );
 }
 
+/// Issue #861: a workflow task started by `start_task` runs the entry stage's
+/// forge step at birth too, so the issue it files is linked on the task — and an
+/// issue the caller named explicitly is never overwritten by that automatic link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_task_started_by_start_task_links_the_issue_it_files() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "file its issue",
+            "brief": "Do the work with the issue on the task.",
+            "workflow": "development",
+            "criteria": ["the issue is linked to the task"],
+        }),
+    )
+    .await;
+    assert_eq!(started["task"]["issue"]["number"], 9, "{started}");
+    assert_eq!(
+        started["task"]["issue"]["url"],
+        "https://github.com/acme/zeron/issues/9"
+    );
+    assert_eq!(started["run"]["issue"]["number"], 9, "{started}");
+
+    let explicit = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "keep the explicit issue",
+            "brief": "Do the work against the issue named already.",
+            "workflow": "development",
+            "criteria": ["the explicit issue stays linked"],
+            "issue": "acme/crosspond#861",
+        }),
+    )
+    .await;
+    assert_eq!(
+        explicit["task"]["issue"]["number"], 861,
+        "the explicit link is not overwritten by the workflow's filed issue: {explicit}"
+    );
+    assert_eq!(
+        explicit["run"]["issue"]["number"], 9,
+        "the run still filed its own issue: {explicit}"
+    );
+    let issue_requests = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::Issue)
+        .count();
+    assert_eq!(issue_requests, 2, "both task starts ran publish-issue");
+}
+
 /// A person who already has an issue gets it adopted rather than a second one
 /// filed beside it (issue #362): the reference in the criteria is what the
 /// engine reads, and the row says which one it came from.

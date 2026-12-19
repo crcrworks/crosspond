@@ -845,8 +845,10 @@ pub mod methods {
     /// stage may move on with the abandonment visible.
     pub const ABANDON_WORKFLOW_FAN_OUT: &str = "AbandonWorkflowFanOut";
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
-    /// project?}` → `{task, thread, run}`: open one unit of work — a durable
-    /// container with the thread doing it (issue #47, ADR 0022).
+    /// project?, issue?}` → `{task, thread, run}`: open one unit of work — a
+    /// durable container with the thread doing it (issue #47, ADR 0022).
+    /// `issue` links the task to a GitHub issue up front (issue #861): its URL
+    /// or `owner/repo#N`; a workflow's `publish-issue` fills it when absent.
     ///
     /// A task is pure data, never a third executor: execution stays a bot's and a
     /// chat's. The thread is started through the same machinery `SpawnBotThread`
@@ -872,6 +874,11 @@ pub mod methods {
     /// `cancelled` close it: the row keeps every thread it held, and a closed
     /// task does not move again. An agent moves only its own bot's tasks.
     pub const SET_TASK_STATUS: &str = "SetTaskStatus";
+    /// `SetTaskIssue {task, issue?}` → `{task}`: link, replace or clear the
+    /// task's GitHub issue (issue #861). `issue` is a GitHub issue URL or
+    /// `owner/repo#N`; absent/empty clears the link. An agent changes only its
+    /// own bot's tasks.
+    pub const SET_TASK_ISSUE: &str = "SetTaskIssue";
     /// `GetWorkflowSkill {workflow?, chatId?}` → the template itself — `{id, title,
     /// entry, terminal, stages, loops, contracts, skill, skillFile}`: a
     /// workflow's procedure as data, and the stage names it will accept.
@@ -2011,6 +2018,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::START_TASK
             | methods::LIST_TASKS
             | methods::SET_TASK_STATUS
+            | methods::SET_TASK_ISSUE
             // A bot's own automations: its standing wirings, made and read from
             // its own conversation (ADR 0017). The engine's gate pins every one
             // of these to the bot whose conversation is calling, so an agent
