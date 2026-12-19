@@ -864,7 +864,8 @@ impl EngineRpc {
                 )
             })?;
         let path = PathBuf::from(&cwd);
-        let remote_url = crate::source_control::ChangeRequestResolver::new()
+        let resolver = crate::source_control::ChangeRequestResolver::new();
+        let remote_url = resolver
             .checkout_remote_url(&path)
             .await
             .ok_or_else(|| {
@@ -873,7 +874,9 @@ impl EngineRpc {
                      receipt URL cannot be matched to the repository this run worked in"
                 ))
             })?;
-        let url = crate::source_control::validate_merge_url(&p.url, &remote_url)
+        let url = resolver
+            .validate_merge_url(&p.url, &remote_url)
+            .await
             .map_err(RpcError::Failed)?;
         let checkout_head = self
             .repos

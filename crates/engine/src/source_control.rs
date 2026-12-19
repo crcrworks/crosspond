@@ -290,7 +290,20 @@ impl ChangeRequestResolver {
         if remote.host.eq_ignore_ascii_case("github.com") {
             return Some(slug);
         }
-        if !is_ssh_remote(remote_url) || !valid_ssh_alias(&remote.host) {
+        if !is_ssh_remote(remote_url) {
+            return None;
+        }
+        self.resolve_ssh_hostname(&remote.host)
+            .await
+            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+            .then_some(slug)
+    }
+
+    /// The hostname an SSH alias from `~/.ssh/config` points at, or `None`
+    /// when the alias is unsafe or `ssh -G` cannot read it. Local only: `-G`
+    /// prints configuration and never connects.
+    async fn resolve_ssh_hostname(&self, host: &str) -> Option<String> {
+        if !valid_ssh_alias(host) {
             return None;
         }
         let output = self
@@ -298,7 +311,7 @@ impl ChangeRequestResolver {
             .runner
             .run(ProcessRequest {
                 program: "ssh".into(),
-                args: vec!["-G".into(), remote.host.clone()],
+                args: vec!["-G".into(), host.to_string()],
                 stdin: None,
                 cwd: None,
                 env: Vec::new(),
@@ -310,9 +323,27 @@ impl ChangeRequestResolver {
         if !output.success || output.stdout_truncated {
             return None;
         }
-        ssh_config_hostname(&String::from_utf8_lossy(&output.stdout))
-            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
-            .then_some(slug)
+        ssh_config_hostname(&String::from_utf8_lossy(&output.stdout)).map(str::to_string)
+    }
+
+    /// Validate a merge receipt URL against the checkout's remote (issue #844),
+    /// resolving an SSH alias through the same local `ssh -G` seam as the
+    /// checkout's GitHub identity so a `git@github-work:...` remote matches the
+    /// `https://github.com/...` change request it points at.
+    pub async fn validate_merge_url(
+        &self,
+        url: &str,
+        remote_url: &str,
+    ) -> Result<String, String> {
+        let identity = merge_remote_identity(remote_url)?;
+        let resolved = if identity.ssh {
+            self.resolve_ssh_hostname(&identity.host)
+                .await
+                .filter(|host| !host.eq_ignore_ascii_case(&identity.host))
+        } else {
+            None
+        };
+        validate_merge_url_against(url, &identity, resolved.as_deref())
     }
 
     pub async fn resolve_github(
@@ -1530,12 +1561,122 @@ pub fn parse_git_remote(remote_url: &str) -> Option<GitRemote> {
 
 /// Validate an agent-recorded merge receipt URL against the checkout's remote
 /// (issue #844), forge-agnostically: it must be a well-formed https URL naming
-/// the same repository (host plus at least the remote's path, e.g.
+/// the same repository (host, port and at least the remote's path, e.g.
 /// `owner/repo`) as the checkout's remote. The path shape after that is the
 /// forge's business — `/pull/1`, `/-/merge_requests/3`, `/pulls/4` all pass — so
 /// a GitLab, Forgejo or self-hosted remote is not rejected for not being
 /// GitHub. Returns the trimmed URL as the canonical receipt address.
+///
+/// The remote's explicit port is carried into the identity and compared with
+/// the URL's port (443 when omitted), so a self-hosted forge on `:8443` matches
+/// its own remote and a portless remote does not. An SSH alias is resolved
+/// through the local `ssh -G` configuration; if the alias is not configured the
+/// repository path still has to match, and only an alias-shaped host (no dot)
+/// is treated that way.
 pub fn validate_merge_url(url: &str, remote_url: &str) -> Result<String, String> {
+    let identity = merge_remote_identity(remote_url)?;
+    let resolved = if identity.ssh {
+        resolve_ssh_hostname_sync(&identity.host)
+            .filter(|host| !host.eq_ignore_ascii_case(&identity.host))
+    } else {
+        None
+    };
+    validate_merge_url_against(url, &identity, resolved.as_deref())
+}
+
+/// The remote a merge receipt URL is checked against: host, effective https
+/// port (an omitted port is 443), repository path segments, and whether the
+/// remote is an SSH form whose host may be an alias.
+struct MergeRemoteIdentity {
+    host: String,
+    port: u16,
+    segments: Vec<String>,
+    ssh: bool,
+}
+
+fn merge_remote_identity(remote_url: &str) -> Result<MergeRemoteIdentity, String> {
+    let raw = remote_url.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return Err(remote_identity_error(remote_url));
+    }
+    let (scheme, authority, path) = if let Some((scheme, remainder)) = raw.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "ssh" | "http" | "https") {
+            return Err(remote_identity_error(remote_url));
+        }
+        let (authority, path) = remainder
+            .split_once('/')
+            .ok_or_else(|| remote_identity_error(remote_url))?;
+        (scheme, authority, path)
+    } else {
+        let (authority, path) = raw
+            .split_once(':')
+            .ok_or_else(|| remote_identity_error(remote_url))?;
+        if authority.contains('/') || path.starts_with('/') {
+            return Err(remote_identity_error(remote_url));
+        }
+        ("ssh".to_string(), authority, path)
+    };
+    let (host, explicit_port) = parse_authority(authority)
+        .ok_or_else(|| remote_identity_error(remote_url))?;
+    let port = explicit_port.unwrap_or(443);
+    let ssh = scheme == "ssh";
+    let path = path.trim_matches('/');
+    let mut segments: Vec<String> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect();
+    let last = segments
+        .pop()
+        .ok_or_else(|| remote_identity_error(remote_url))?;
+    let last = last.strip_suffix(".git").unwrap_or(&last).to_string();
+    if last.is_empty() {
+        return Err(remote_identity_error(remote_url));
+    }
+    segments.push(last);
+    if segments.len() < 2 {
+        return Err(remote_identity_error(remote_url));
+    }
+    Ok(MergeRemoteIdentity {
+        host: host.to_ascii_lowercase(),
+        port,
+        segments,
+        ssh,
+    })
+}
+
+fn remote_identity_error(remote_url: &str) -> String {
+    format!(
+        "the checkout's remote `{}` does not name a repository (host plus owner/repository), \
+         so the merge receipt URL cannot be matched against it",
+        remote_url.trim()
+    )
+}
+
+/// Authority `[user@]host[:port]` -> `(host, port)`, rejecting invalid ports.
+fn parse_authority(authority: &str) -> Option<(&str, Option<u16>)> {
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = match host_port.split_once(':') {
+        Some((host, port)) => {
+            if port.is_empty() {
+                (host, None)
+            } else {
+                (host, Some(port.parse::<u16>().ok()?))
+            }
+        }
+        None => (host_port, None),
+    };
+    (!host.is_empty()).then_some((host, port))
+}
+
+fn validate_merge_url_against(
+    url: &str,
+    identity: &MergeRemoteIdentity,
+    resolved_host: Option<&str>,
+) -> Result<String, String> {
     let raw = url.trim();
     if raw.is_empty() {
         return Err("a merge receipt needs the merged change request's `url`".into());
@@ -1553,21 +1694,24 @@ pub fn validate_merge_url(url: &str, remote_url: &str) -> Result<String, String>
             "the merge receipt URL `{raw}` must not carry credentials in the URL"
         ));
     }
-    if parsed.port().is_some() {
-        return Err(format!(
-            "the merge receipt URL `{raw}` must use the default https port"
-        ));
-    }
     let Some(host) = parsed.host_str() else {
         return Err(format!("the merge receipt URL `{raw}` names no host"));
     };
-    let (remote_host, remote_segments) = remote_repository_identity(remote_url).ok_or_else(|| {
-        format!(
-            "the checkout's remote `{}` does not name a repository (host plus owner/repository), \
-             so the merge receipt URL cannot be matched against it",
-            remote_url.trim()
-        )
-    })?;
+    let url_port = parsed.port().unwrap_or(443);
+    if url_port != identity.port {
+        return Err(format!(
+            "the merge receipt URL `{raw}` uses port {url_port}, but the checkout's remote \
+             names `{}/{}{}` (https port {}) — the URL must name the same repository",
+            identity.host,
+            identity.segments.join("/"),
+            if identity.port == 443 {
+                String::new()
+            } else {
+                format!(":{}", identity.port)
+            },
+            identity.port
+        ));
+    }
     let segments: Vec<&str> = parsed
         .path()
         .trim_matches('/')
@@ -1575,69 +1719,62 @@ pub fn validate_merge_url(url: &str, remote_url: &str) -> Result<String, String>
         .filter(|segment| !segment.is_empty())
         .collect();
     if segments.iter().any(|segment| *segment == "." || *segment == "..")
-        || segments.len() <= remote_segments.len()
+        || segments.len() <= identity.segments.len()
     {
         return Err(format!(
             "the merge receipt URL `{raw}` does not name a change request inside the checkout's \
-             repository `{remote_host}/{}`",
-            remote_segments.join("/")
+             repository `{}/{}{}`",
+            identity.host,
+            identity.segments.join("/"),
+            if identity.port == 443 {
+                String::new()
+            } else {
+                format!(":{}", identity.port)
+            }
         ));
     }
-    let same_repository = host.eq_ignore_ascii_case(&remote_host)
+    let host_matches = host.eq_ignore_ascii_case(&identity.host)
+        || resolved_host.is_some_and(|resolved| host.eq_ignore_ascii_case(resolved))
+        // An SSH alias with no local ssh config entry resolves to itself; its
+        // repository path still has to match exactly below, and only an
+        // alias-shaped host (no dot) gets this fallback.
+        || (identity.ssh && !identity.host.contains('.') && resolved_host.is_none());
+    let same_repository = host_matches
         && segments
             .iter()
-            .zip(remote_segments.iter())
+            .zip(identity.segments.iter())
             .all(|(left, right)| left.eq_ignore_ascii_case(right));
     if !same_repository {
         return Err(format!(
             "the merge receipt URL `{raw}` does not name the checkout's repository \
-             `{remote_host}/{}` — what was merged must be the repository this run worked in",
-            remote_segments.join("/")
+             `{}/{}{}` — what was merged must be the repository this run worked in",
+            identity.host,
+            identity.segments.join("/"),
+            if identity.port == 443 {
+                String::new()
+            } else {
+                format!(":{}", identity.port)
+            }
         ));
     }
     Ok(raw.to_string())
 }
 
-/// The host and repository path segments a Git remote names, without the
-/// GitHub restriction of [`parse_git_remote`]: GitLab nested groups and other
-/// multi-segment paths are kept whole.
-fn remote_repository_identity(remote_url: &str) -> Option<(String, Vec<String>)> {
-    let raw = remote_url.trim();
-    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+/// Resolve an SSH alias synchronously for [`validate_merge_url`] callers with
+/// no async runner seam. `ssh -G` reads local configuration only and never
+/// connects; an unsafe alias is never passed to it.
+fn resolve_ssh_hostname_sync(host: &str) -> Option<String> {
+    if !valid_ssh_alias(host) {
         return None;
     }
-    let (host, path) = if let Some((scheme, remainder)) = raw.split_once("://") {
-        if !matches!(
-            scheme.to_ascii_lowercase().as_str(),
-            "ssh" | "http" | "https"
-        ) {
-            return None;
-        }
-        let (authority, path) = remainder.split_once('/')?;
-        (host_from_authority(authority)?, path)
-    } else {
-        let (authority, path) = raw.split_once(':')?;
-        if authority.contains('/') || path.starts_with('/') {
-            return None;
-        }
-        (host_from_authority(authority)?, path)
-    };
-    let path = path.trim_matches('/');
-    let mut segments: Vec<String> = path
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .map(str::to_string)
-        .collect();
-    let last = segments.pop()?;
-    let last = last.strip_suffix(".git").unwrap_or(&last).to_string();
-    if last.is_empty() {
+    let output = std::process::Command::new("ssh")
+        .args(["-G", host])
+        .output()
+        .ok()?;
+    if !output.status.success() {
         return None;
     }
-    segments.push(last);
-    if segments.len() < 2 {
-        return None;
-    }
-    Some((host.to_ascii_lowercase(), segments))
+    ssh_config_hostname(&String::from_utf8_lossy(&output.stdout)).map(str::to_string)
 }
 
 /// The scp-like (`git@host:owner/repo`) and `ssh://` forms, whose host may
@@ -3312,10 +3449,18 @@ mod tests {
                 "https://gitlab.com/acme/platform/zeron/-/merge_requests/7",
                 "git@gitlab.com:acme/platform/zeron.git",
             ),
-            ("https://forge.example:8443/acme/zeron/pulls/3", "https://forge.example/acme/zeron.git"),
+            (
+                "https://forge.example:8443/acme/zeron/pulls/3",
+                "https://forge.example/acme/zeron.git",
+            ),
+            (
+                "https://gitlab.example:8443/acme/zeron/-/merge_requests/1",
+                "https://gitlab.example:8443/acme/zeron.git",
+            ),
+            ("https://github.com/acme/zeron/pull/1", "git@github-work:acme/zeron.git"),
         ] {
             let checked = validate_merge_url(url, remote);
-            if url.contains(":8443") {
+            if url.contains(":8443") && !remote.contains(":8443") {
                 assert!(checked.is_err(), "an explicit port is not the default https port");
             } else {
                 assert_eq!(checked.as_deref(), Ok(url), "{url} against {remote}");
@@ -3327,6 +3472,14 @@ mod tests {
             ("https://github.com/acme/other/pull/1", "git@github.com:acme/zeron.git"),
             ("https://github.com/acme/zeron-extra/pull/1", "git@github.com:acme/zeron.git"),
             ("https://github.com/acme/zeron", "git@github.com:acme/zeron.git"),
+            (
+                "https://gitlab.example/acme/zeron/-/merge_requests/1",
+                "https://gitlab.example:8443/acme/zeron.git",
+            ),
+            (
+                "https://gitlab.example:8443/acme/zeron/-/merge_requests/1",
+                "https://gitlab.example/acme/zeron.git",
+            ),
             ("https://user@github.com/acme/zeron/pull/1", "git@github.com:acme/zeron.git"),
             ("not a url", "git@github.com:acme/zeron.git"),
             ("https://github.com/acme/zeron/pull/1", "not a remote"),
@@ -3336,6 +3489,36 @@ mod tests {
                 "{url} against {remote} must be refused"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn merge_url_validation_resolves_an_ssh_alias_through_ssh_config() {
+        let runner = FakeProcessRunner::with_responses([
+            command_success("user git\nhostname github.com\nport 22\n"),
+            command_success("user git\nhostname github.com\nport 22\n"),
+        ]);
+        let resolver = ChangeRequestResolver {
+            inspector: GitCheckoutInspector::new(runner.clone()),
+            github: GitHubCli::with_runner(runner),
+        };
+        let checked = resolver
+            .validate_merge_url(
+                "https://github.com/acme/zeron/pull/1",
+                "git@github-work:acme/zeron.git",
+            )
+            .await;
+        assert_eq!(
+            checked.as_deref(),
+            Ok("https://github.com/acme/zeron/pull/1"),
+            "the alias resolves to the URL host through ssh -G"
+        );
+        let wrong = resolver
+            .validate_merge_url(
+                "https://gitlab.com/acme/zeron/-/merge_requests/1",
+                "git@github-other:acme/zeron.git",
+            )
+            .await;
+        assert!(wrong.is_err(), "a resolved alias on another host is refused: {wrong:?}");
     }
 
     #[test]
