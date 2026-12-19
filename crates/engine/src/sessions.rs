@@ -1536,6 +1536,12 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        let mut stamp_guard = DispatchStampGuard::new(
+            self.inner.clone(),
+            chat_id,
+            message_id.clone(),
+            idle,
+        );
         // A thread that names a subbot which may no longer run stops here, by
         // name (ADR 0046): retired subbots are kept as reference and start
         // nothing new, and one whose model configuration names neither the
@@ -1753,24 +1759,19 @@ impl SessionsEngine {
                     lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
                 }
                 let handle = self.doc_handle(chat_id)?;
-                handle.write_user_message_with_reply(
-                    &user_id,
-                    &request.prompt,
-                    now_ms(),
-                    request.reply_to.as_ref(),
-                )?;
                 self.note_turn_start(chat_id, &request.cwd);
                 if self.is_live(chat_id, &run_id) {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    // Working BEFORE the lastMessageAt bump: both ride the
-                    // workspace doc from this one peer, so causal order makes it
-                    // impossible for an observer to hold [new message, old status]
-                    // — that gap read as unseen-with-no-live-run = a phantom
-                    // "completed" flash on every remote send (2026-07-31).
                     self.set_status(chat_id, SessionStatus::Working, false);
-                    self.inner.note_message(chat_id, &request.prompt);
+                    handle.write_user_message_with_reply(
+                        &user_id,
+                        &request.prompt,
+                        now_ms(),
+                        request.reply_to.as_ref(),
+                    )?;
+                    stamp_guard.disarm();
                     return Ok(run_id);
                 }
                 // The run died around the send. If its exit drain already
@@ -1783,7 +1784,6 @@ impl SessionsEngine {
                     ledger.len() != before
                 };
                 if !reclaimed {
-                    self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
                 }
                 // Keep the already-written doc entry's id for the fresh run
@@ -1834,7 +1834,7 @@ impl SessionsEngine {
             // the resume lookup below turns the foreign session id away.
             self.inner
                 .note_provider_switch(chat_id, harness_id, &handle, Some(&user_id));
-            handle.write_user_message_with_reply(
+            handle.write_user_message_with_reply_unstamped(
                 &user_id,
                 &request.prompt,
                 now_ms(),
@@ -2111,12 +2111,18 @@ impl SessionsEngine {
             },
             true,
         );
-        // AFTER Working (same causal-order guarantee as the steer path): the
-        // lastMessageAt bump must never be observable ahead of the live run.
+        // Publish Working before the lastMessageAt bump (causal order: an
+        // observer must never hold a new message with the old idle status —
+        // unseen-with-no-live-run reads as a phantom completed flash).
         if !idle {
-            self.inner.note_message(chat_id, &request.prompt);
+            handle.write_user_message_with_reply(
+                &user_id,
+                &request.prompt,
+                now_ms(),
+                request.reply_to.as_ref(),
+            )?;
         }
-
+        stamp_guard.disarm();
         // Name the chat off the first prompt as soon as the agent answers —
         // not after the first exchange completes ("called New session for a
         // long time for no reason"; the titler only needs the prompt and
@@ -2438,15 +2444,11 @@ impl SessionsEngine {
             return Ok(SteerOutcome::DeferredByUpdate);
         }
         let handle = self.doc_handle(chat_id)?;
+        let at = issued_at.min(now_ms());
         // The row keeps what the steer answers, as a fresh send's does: the
         // harness got the block above, and `read_chat` exposes the same target
         // on the row the person sees (issue #123).
-        handle.write_user_message_with_reply(
-            &user_id,
-            prompt,
-            issued_at.min(now_ms()),
-            reply,
-        )?;
+        handle.write_user_message_with_reply_unstamped(&user_id, prompt, at, reply)?;
         // A routed steer is a turn too. Fired here (not only on the confirmed
         // path) — a reclaim falls back to dispatch, which just re-snapshots.
         if let Some(request) = self.last_request(chat_id) {
@@ -2457,7 +2459,7 @@ impl SessionsEngine {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
             }
             self.set_status(chat_id, SessionStatus::Working, false);
-            self.inner.note_message(chat_id, prompt);
+            handle.write_user_message_with_reply(&user_id, prompt, at, reply)?;
             return Ok(SteerOutcome::Accepted);
         }
         // The run died around the send. Exit drain claimed the entry → its
@@ -2473,7 +2475,7 @@ impl SessionsEngine {
         if reclaimed {
             return Ok(SteerOutcome::NotSteerable);
         }
-        self.inner.note_message(chat_id, prompt);
+        handle.stamp_existing_entry_early(&user_id);
         Ok(SteerOutcome::Accepted)
     }
 
@@ -4829,22 +4831,49 @@ impl Inner {
         crate::unread::note_unread(&host, ws, chat_id);
     }
 
+    /// Stamp the row's `lastMessageAt` without a preview (wake notices,
+    /// error-only assistant segments). Logs a warning when it cannot write.
+    fn note_activity(&self, chat_id: &str) {
+        match self.workspace() {
+            Some(ws) => ws.note_activity(chat_id),
+            None => tracing::warn!(chat = %chat_id,
+                "registry activity stamp skipped: workspace unavailable"),
+        }
+    }
+
     /// Sidebar freshness: push a message-persist preview into the chat's workspace row.
     fn note_message(&self, chat_id: &str, text: &str) {
         if text.is_empty() {
+            tracing::warn!(chat = %chat_id,
+                "registry last-message stamp skipped: empty message text");
             return;
         }
-        if let Some(ws) = self.workspace() {
-            // (A wake is Crosspond's, not a message anyone reads in a preview —
-            // but it is still something the chat received, so its row moves
-            // (issue #863): with no `lastMessageAt` the chat keeps reading as
-            // empty and a bot's `+` reuses it forever.)
-            if zeron_proto::delegation::wake_notice(text).is_some() {
-                ws.note_activity(chat_id);
-            } else {
-                ws.note_message(chat_id, text);
-                self.note_unread(&ws, chat_id);
-            }
+        let Some(ws) = self.workspace() else {
+            tracing::warn!(chat = %chat_id,
+                "registry last-message stamp skipped: workspace unavailable");
+            return;
+        };
+        // (A wake is Crosspond's, not a message anyone reads in a preview —
+        // but it is still something the chat received, so its row moves
+        // (issue #863): with no `lastMessageAt` the chat keeps reading as
+        // empty and a bot's `+` reuses it forever.)
+        if zeron_proto::delegation::wake_notice(text).is_some() {
+            ws.note_activity(chat_id);
+        } else {
+            ws.note_message(chat_id, text);
+            self.note_unread(&ws, chat_id);
+        }
+    }
+
+    /// Canonical assistant document writes stamp from here: `sync_segment`
+    /// when the entry is opened and `finish_segment` when it is finalized.
+    /// Error-only segments still count as activity.
+    fn note_assistant_write(&self, chat_id: &str, parts: &[MessagePart]) {
+        let text = folded_text(parts);
+        if text.is_empty() {
+            self.note_activity(chat_id);
+        } else {
+            self.note_message(chat_id, &text);
         }
     }
 
@@ -6174,6 +6203,8 @@ fn sync_segment<'a>(
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
+    chat_id: &str,
+    inner: &Inner,
 ) -> Result<(), DocError> {
     if folded.is_empty() {
         return Ok(());
@@ -6191,6 +6222,7 @@ fn sync_segment<'a>(
             w.set_speaker_bot(speaker)?;
         }
         *writer = Some(w);
+        inner.note_activity(chat_id);
     }
     if let Some(w) = writer.as_mut() {
         w.sync(&rendered)?;
@@ -6209,19 +6241,74 @@ fn finish_segment<'a>(
     started_at: i64,
     folded: &[MessagePart],
     status: MessageStatus,
+    chat_id: &str,
+    inner: &Inner,
 ) -> Result<(), DocError> {
     let rendered = render_parts(folded);
     match writer {
-        Some(w) => w.finish(&rendered, status),
+        Some(w) => {
+            w.finish(&rendered, status)?;
+            inner.note_assistant_write(chat_id, folded);
+            Ok(())
+        }
         None if !folded.is_empty() => {
             let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
             w.set_answers(answers.message_id())?;
             if let Some(speaker) = speaker {
                 w.set_speaker_bot(speaker)?;
             }
-            w.finish(&rendered, status)
+            w.finish(&rendered, status)?;
+            inner.note_assistant_write(chat_id, folded);
+            Ok(())
         }
         None => Ok(()),
+    }
+}
+
+/// Stamps a prewritten canonical user entry when a dispatch returns before it
+/// publishes `Working` and stamps the row itself (early return or error).
+/// Disarmed by the path that starts the run.
+struct DispatchStampGuard {
+    inner: Arc<Inner>,
+    chat_id: String,
+    message_id: Option<String>,
+    armed: bool,
+}
+
+impl DispatchStampGuard {
+    fn new(inner: Arc<Inner>, chat_id: &str, message_id: Option<String>, idle: bool) -> Self {
+        let armed = !idle && message_id.is_some();
+        Self {
+            inner,
+            chat_id: chat_id.to_string(),
+            message_id,
+            armed,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DispatchStampGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(id) = self.message_id.as_deref() else {
+            return;
+        };
+        let Some(host) = self.inner.doc_host() else {
+            return;
+        };
+        match host.open_local(&self.chat_id) {
+            Ok(handle) => {
+                handle.stamp_existing_entry_early(id);
+            }
+            Err(err) => tracing::warn!(chat = %self.chat_id, error = %err,
+                "dispatch early-return last-message stamp failed"),
+        }
     }
 }
 
@@ -6757,6 +6844,8 @@ async fn drive_run(
                 &device_id,
                 segment_started,
                 &folded,
+                &chat_id,
+                &inner,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "cloud setup steps write failed");
             }
@@ -7010,6 +7099,8 @@ async fn drive_run(
                     } else {
                         MessageStatus::Complete
                     },
+                    &chat_id,
+                    &inner,
                 )
             {
                 tracing::warn!(chat = %chat_id, error = %err, "setup entry finish failed");
@@ -7104,6 +7195,8 @@ async fn drive_run(
                 started_at,
                 &parts,
                 MessageStatus::Complete,
+                &chat_id,
+                &inner,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "start failure entry failed");
             }
@@ -7591,7 +7684,7 @@ async fn drive_run(
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
                             doc_ref, &mut writer, &entry_id, &mut answers, speaker.as_deref(), &device_id,
-                            segment_started, &folded,
+                            segment_started, &folded, &chat_id, &inner,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
                         }
@@ -7657,10 +7750,11 @@ async fn drive_run(
                             segment_started,
                             &folded,
                             MessageStatus::Complete,
+                            &chat_id,
+                            &inner,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "quiesce segment finish failed");
                         }
-                        inner.note_message(&chat_id, &folded_text(&folded));
                     }
                     folded.clear();
                     dirty = false;
@@ -8316,10 +8410,11 @@ async fn drive_run(
                 segment_started,
                 &folded,
                 MessageStatus::Complete,
+                &chat_id,
+                &inner,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "segment finish failed");
             }
-            inner.note_message(&chat_id, &folded_text(&folded));
             folded.clear();
             dirty = false;
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
@@ -8480,10 +8575,11 @@ async fn drive_run(
                     segment_started,
                     &folded,
                     message_status,
+                    &chat_id,
+                    &inner,
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "final segment finish failed");
                 }
-                inner.note_message(&chat_id, &folded_text(&folded));
             }
             // The turn's session has now seen the transcript through its reply.
             if let Some((session_id, cwd)) = &run_session {
