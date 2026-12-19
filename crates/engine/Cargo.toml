@@ -60,6 +60,7 @@ libc.workspace = true
 gethostname.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 sha2.workspace = true
+similar.workspace = true
 reqwest.workspace = true
 # A large chat2 checkpoint sent in parts, sliced from one buffer.
 bytes = "1"

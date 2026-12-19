@@ -5520,6 +5520,15 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::LIST_WORKFLOW_UPDATES => self.list_workflow_updates(params),
+            methods::UPDATE_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.update_workflow_seed(params)
+            }
+            methods::KEEP_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.keep_workflow_seed(params)
+            }
             methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
             methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
             methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),

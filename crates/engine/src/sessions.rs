@@ -4719,7 +4719,17 @@ impl Inner {
         }
         match crate::workflows::seed_development(&home) {
             Ok(outcome) if !outcome.is_empty() => {
-                tracing::info!(bot = %bot.id, files = ?outcome.written, "workflows: seeded `development` into an existing home")
+                if !outcome.written.is_empty() {
+                    tracing::info!(bot = %bot.id, files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                }
+                if !outcome.locally_modified.is_empty() {
+                    tracing::warn!(
+                        bot = %bot.id,
+                        files = ?outcome.locally_modified,
+                        update_available = ?outcome.update_available,
+                        "workflows: kept locally modified `development` files; update available"
+                    );
+                }
             }
             Ok(_) => {}
             Err(error) => {
@@ -4740,7 +4750,17 @@ impl Inner {
         }
         match crate::bundled_skills::seed(&home) {
             Ok(outcome) if !outcome.is_empty() => {
-                tracing::info!(bot = %bot.id, skills = ?outcome.written, "bundled skills: seeded into an existing home")
+                if !outcome.written.is_empty() {
+                    tracing::info!(bot = %bot.id, skills = ?outcome.written, "bundled skills: seeded into an existing home");
+                }
+                if !outcome.locally_modified.is_empty() {
+                    tracing::warn!(
+                        bot = %bot.id,
+                        skills = ?outcome.locally_modified,
+                        update_available = ?outcome.update_available,
+                        "bundled skills: kept locally modified copies; update available"
+                    );
+                }
             }
             Ok(_) => {}
             Err(error) => {

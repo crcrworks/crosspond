@@ -122,6 +122,7 @@ mod send_mode;
 pub mod sessions;
 mod unread;
 pub mod settings_bot;
+pub mod seeded;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
