@@ -29,6 +29,9 @@ test("the bot's message shows a chip per thread its turn started, and the prompt
 	expect(app:count(".message-user >> .message-thread-chip")).to_be(0)
 	-- (Its turn (`t9`) is no message here: no chip for it either.)
 	expect(app:has('~"Sweep the night\'s automations"')).to_be(false)
+	-- (No chip names its bot or subbot, issue #884.)
+	expect(app:has('#thread-chip-bt1 >> ~"Ada"')).to_be(false)
+	expect(app:has('#thread-chip-bt2 >> ~"Ada"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 

@@ -62,8 +62,10 @@ return ui.component(function(props: { pr: () -> any, on_open: () -> (), words: a
 		class = "github-pr-chip",
 		relative = true,
 		shrink = 0,
-		h = 18,
-		min_w = 18,
+		-- (ds/badge's sm height: inside a thread chip's pill it keeps air
+		-- above and below instead of crowding its borders, issue #884.)
+		h = 16,
+		min_w = 16,
 		px = "$zeron.space.tight",
 		gap = "$zeron.space.hair",
 		items = "center",
