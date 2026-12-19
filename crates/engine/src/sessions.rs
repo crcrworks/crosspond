@@ -4770,13 +4770,20 @@ impl Inner {
 
     /// Sidebar freshness: push a message-persist preview into the chat's workspace row.
     fn note_message(&self, chat_id: &str, text: &str) {
-        // (A wake is Crosspond's, not a message anyone reads in a preview.)
-        if text.is_empty() || zeron_proto::delegation::wake_notice(text).is_some() {
+        if text.is_empty() {
             return;
         }
         if let Some(ws) = self.workspace() {
-            ws.note_message(chat_id, text);
-            self.note_unread(&ws, chat_id);
+            // (A wake is Crosspond's, not a message anyone reads in a preview —
+            // but it is still something the chat received, so its row moves
+            // (issue #863): with no `lastMessageAt` the chat keeps reading as
+            // empty and a bot's `+` reuses it forever.)
+            if zeron_proto::delegation::wake_notice(text).is_some() {
+                ws.note_activity(chat_id);
+            } else {
+                ws.note_message(chat_id, text);
+                self.note_unread(&ws, chat_id);
+            }
         }
     }
 

@@ -1802,6 +1802,22 @@ impl WorkspaceHost {
 
     // ── host-side row writes ────────────────────────────────────────────────
 
+    /// A wake or other machinery message that is something the chat received
+    /// but not something to show as its preview (issue #863): stamps the row's
+    /// `lastMessageAt` alone, keeping the chat out of `empty` and preserving
+    /// its existing preview. Claims the row first, as `note_message` does.
+    pub fn note_activity(&self, chat_id: &str) {
+        let result = self.claim_chat(chat_id, None).and_then(|_| {
+            self.mutate(|doc| {
+                doc.set_chat_activity(chat_id, Some(Utc::now().timestamp_millis()), None)
+            })
+            .and_then(|r| r.map_err(EngineError::from))
+        });
+        if let Err(err) = result {
+            tracing::warn!(chat = %chat_id, error = %err, "registry activity write failed");
+        }
+    }
+
     /// Sidebar freshness on message persist: preview = first 120 chars of the last
     /// message's text. Claims the row first so a pre-workspace chat gains one.
     pub fn note_message(&self, chat_id: &str, text: &str) {
