@@ -215,6 +215,25 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotChildRowVM.shownWhenCollapsed, 5)
     }
 
+    /// The branch's foot row follows Desktop's pager (issue #835): folded it
+    /// counts the rest, opened it offers "Show less", and a branch that
+    /// fits has neither.
+    func testBotBranchPagerFoldsAndCloses() {
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 5, expanded: false), .none)
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 5, expanded: true), .none)
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 8, expanded: false), .more(count: 3))
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 8, expanded: true), .less)
+    }
+
+    /// "Show less" is the foot row's own wording and stop (Desktop's
+    /// `ds.sidebar.show_less`, issue #835).
+    func testBotShowLessRowSaysShowLess() {
+        let cell = BotMoreCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotMoreCell.height))
+        cell.configureShowLess(botId: "bot_1")
+        XCTAssertEqual(cell.accessibilityLabel, "Show less")
+        XCTAssertEqual(cell.accessibilityIdentifier, "bot-less-bot_1")
+    }
+
     /// A child row carries its own state and counts, not the bot's. Unread
     /// messages and running subagents are separate pills, not the attention
     /// badge (issue #692 / #781).
