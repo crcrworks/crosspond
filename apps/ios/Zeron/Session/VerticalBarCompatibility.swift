@@ -34,6 +34,8 @@ extension UITraitCollection {
 
     var verticalBarEdge: VerticalBarEdge { .unspecified }
 
+    /// No traits exist without the API; callers must skip registration rather
+    /// than pass an empty list (UIKit asserts on a zero-token registration).
     static var systemTraitsAffectingVerticalBarEdge: [UITrait] { [] }
 }
 #endif
