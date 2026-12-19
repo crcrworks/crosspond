@@ -203,6 +203,13 @@ pub fn pull_request_text(
             ));
         }
     }
+    // The same UI-screenshot check as `.github/pull_request_template.md`: a
+    // pull request the engine opens through `gh api` does not pass through the
+    // forge's template picker, so the composer carries the line itself.
+    body.push_str(
+        "\n### UI screenshots\n\n- [ ] UI screenshots attached (before/after), or noted why not \
+         applicable / not capturable\n",
+    );
     body.push_str("\n### Where the walk stands\n\n");
     for step in run
         .history
@@ -508,6 +515,22 @@ mod tests {
         let (_, with) = pull_request_text(&run, &development_template(), "implement");
         assert!(with.starts_with("Closes #9\n"), "{with}");
         assert!(with.contains("the gate holds"), "{with}");
+    }
+
+    /// Issue #839: an engine-composed pull request body carries the UI
+    /// screenshot check too, because `gh api` does not apply the forge's PR
+    /// template; the line keeps the N/A / not-capturable escape hatch.
+    #[test]
+    fn the_pull_request_body_carries_the_ui_screenshot_check() {
+        let run = started_run(&["the screen changed"], None);
+        let (_, body) = pull_request_text(&run, &development_template(), "implement");
+        assert!(body.contains("### UI screenshots"), "{body}");
+        assert!(
+            body.contains(
+                "- [ ] UI screenshots attached (before/after), or noted why not applicable / not capturable"
+            ),
+            "{body}"
+        );
     }
 
     /// A skipped issue row is not a published one: a run with no forge files
