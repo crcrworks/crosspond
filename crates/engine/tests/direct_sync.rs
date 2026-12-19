@@ -1042,6 +1042,7 @@ async fn an_approved_paired_desktop_viewer_reaches_host_ui_rpc_but_not_local_onl
     link_config.direct_tls = Some(
         zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap(),
     );
+    link_config.direct_device_id = Some(host_device.clone());
     let links = LinkCache::new(link_config);
     let direct = links
         .client(&host_device)
@@ -2828,6 +2829,28 @@ fn fake_rfb(port: u16, width: u16, height: u16) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paired_viewer_drives_a_desktop_hosted_by_its_paired_host() {
     let host_dir = tempfile::tempdir().unwrap();
+    // Configure the fake runtime before the engine boots: boot's orphan reaper
+    // resolves the runtime, and without an explicit `smolvm` there it would
+    // start fetching the pinned release in the background.
+    let fake = tempfile::tempdir().unwrap();
+    let script = desktop_fake_smolvm(fake.path());
+    let helper = fake.path().join("zeron-atspi-helper");
+    std::fs::write(&helper, b"helper").unwrap();
+    let port = (5902..5940)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a low free display port");
+    let settings = zeron_desktop::DesktopSettings {
+        smolvm: script.display().to_string(),
+        display: "320x240".into(),
+        vnc_base_port: port,
+        ..Default::default()
+    };
+    std::fs::write(
+        zeron_desktop::DesktopSettings::path(host_dir.path()),
+        serde_json::to_vec_pretty(&settings).unwrap(),
+    )
+    .unwrap();
+
     let host = assemble_host(host_dir.path()).await;
     let host_device = host.core().device_id.clone();
     let server = host.direct_server().expect("direct listener runs");
@@ -2838,26 +2861,10 @@ async fn a_paired_viewer_drives_a_desktop_hosted_by_its_paired_host() {
         .workspace
         .create_chat(CHAT, None, Some(&host_device), None, None)
         .expect("host chat row");
-
-    // A fake runtime and helper make the host's machine ready without a VM.
-    let fake = tempfile::tempdir().unwrap();
-    let script = desktop_fake_smolvm(fake.path());
-    let helper = fake.path().join("zeron-atspi-helper");
-    std::fs::write(&helper, b"helper").unwrap();
     host.core()
         .desktops
         .install_shipped_helper(Some(&helper))
         .unwrap();
-    let port = (5902..5940)
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("a low free display port");
-    let settings = zeron_desktop::DesktopSettings {
-        smolvm: script.display().to_string(),
-        display: "320x240".into(),
-        vnc_base_port: port,
-        ..Default::default()
-    };
-    host.core().desktops.set_settings(settings).await.unwrap();
     host.core().desktops.without_display_probe();
     host.core()
         .desktops
