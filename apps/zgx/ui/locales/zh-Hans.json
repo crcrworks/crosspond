@@ -2915,7 +2915,7 @@
         "allow": "允许",
         "done": "已完成：{name}",
         "couldnt": "无法完成：{name}",
-        "notice_body": "本地编辑过的 workflow 有较新的内置版本。",
+        "notice_body": "在你允许之前不会有任何更改。",
         "notice_add": "一个智能体请求添加 {name}",
         "notice_remove": "一个智能体请求移除 {name}",
         "notice_enable": "一个智能体请求开启 {name}",
@@ -3012,8 +3012,7 @@
         "updated": "已为 {bot} 更新 {name}",
         "update_failed": "未能更新 {name}",
         "kept": "已为 {bot} 保留 {name}",
-        "keep_failed": "未能保留 {name}",
-        "locally_modified": "本地已修改"
+        "keep_failed": "未能保留 {name}"
       },
       "templates": {
         "title": "模板",

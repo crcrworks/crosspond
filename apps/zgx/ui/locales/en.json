@@ -2885,7 +2885,7 @@
         "allow": "Allow",
         "done": "{name} done",
         "couldnt": "Couldn't do {name}",
-        "notice_body": "A locally edited workflow has a newer bundled version.",
+        "notice_body": "Nothing changes until you allow it.",
         "notice_add": "An agent asks to add {name}",
         "notice_remove": "An agent asks to remove {name}",
         "notice_enable": "An agent asks to turn on {name}",
@@ -2982,8 +2982,7 @@
         "updated": "Updated {name} for {bot}",
         "update_failed": "Couldn't update {name}",
         "kept": "Kept your {name} copy for {bot}",
-        "keep_failed": "Couldn't keep {name}",
-        "locally_modified": "Locally modified"
+        "keep_failed": "Couldn't keep {name}"
       },
       "templates": {
         "title": "Templates",
