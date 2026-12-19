@@ -1855,24 +1855,17 @@ fn github_s_board_lists_a_project_s_pull_requests_by_filter_and_opens_one() {
 }
 
 #[test]
-fn github_s_page_is_titled_in_the_language_shown() {
-    // Its sidebar entry follows Settings → Language as it changes: listed
-    // again under the same id, in the plugin's own words.
+fn github_does_not_list_its_board_page_for_now() {
+    // The board's sidebar page is left out for now (issue #890).
     let items = vec![builtin("github")];
     let (mut app, heard) = shell_hearing(items.clone());
     publish_records(&app, &items);
     app.frames(10);
-    let titles = |heard: &Heard| -> Vec<String> {
-        heard.borrow().iter().filter(|(k, _)| k == "plugin.github.add_page").filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).filter_map(|v| v["title"].as_str().map(str::to_string)).collect()
-    };
-    assert_eq!(titles(&heard).last().map(String::as_str), Some("Pull requests"), "{:?}", titles(&heard));
-    // (As Settings → Language sets it: the app's script, screens/language.)
-    app.host.set_state("settings_language", json_value(&json!("zh-Hans"))).unwrap();
-    app.frames(10);
-    assert_eq!(titles(&heard).last().map(String::as_str), Some("拉取请求"), "{:?}", titles(&heard));
-    app.host.set_state("settings_language", json_value(&json!("en"))).unwrap();
-    app.frames(10);
-    assert_eq!(titles(&heard).last().map(String::as_str), Some("Pull requests"), "{:?}", titles(&heard));
+    assert!(
+        !heard.borrow().iter().any(|(k, _)| k == "plugin.github.add_page"),
+        "{:?}",
+        heard.borrow().iter().filter(|(k, _)| k == "plugin.github.add_page").collect::<Vec<_>>()
+    );
     assert_eq!(app.error(), None);
 }
 

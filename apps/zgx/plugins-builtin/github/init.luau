@@ -14,8 +14,8 @@
 -- Step 2: that pull request in the chat's panel (`github-pr` tabs), the
 -- gallery's review: Summary, Code, Activity (viewer.luau).
 --
--- Step 3: the pull request board, a page of its own (board.luau). And
--- notifications as your pull requests move (notices.luau).
+-- Notifications as your pull requests move (notices.luau). (The pull request
+-- board's own page is left out of the sidebar for now, issue #890.)
 --
 -- Step 4: a GitHub overview widget for the Bot Dashboard's add-widget palette
 -- (overview.luau), opt-in and asked only while it is on a Dashboard.
@@ -29,7 +29,6 @@ local ThreadChip = require("./chip")
 local pulls = require("./pulls")(zeron)
 local watch = require("./watch")(zeron, pulls)
 local Viewer = require("./viewer")(zeron, pulls)
-local Board = require("./board")(zeron, pulls, Viewer)
 -- Merged and closed pull requests, said (notices.luau).
 require("./notices")(zeron, watch)
 -- Its Bot Dashboard widget, offered in the add palette ("widgets.add").
@@ -126,16 +125,3 @@ zeron.place {
 zeron.tab("github-pr", function(tab: any): Node
 	return Viewer { tab = tab }
 end)
-
--- Step 3: the pull request board, a page of its own in the sidebar.
-zeron.page {
-	id = "pulls",
-	-- (A function: the sidebar's entry follows the language.)
-	title = zeron.t("page.pulls"),
-	icon = "pull-request",
-	build = function(page: any): Node
-		-- (Props of its own: what a place gives is read-only. Its panel: the
-		-- page's own, where a pull request opens as a tab.)
-		return Board { page = page, panel = zeron.context("panel") }
-	end,
-}
