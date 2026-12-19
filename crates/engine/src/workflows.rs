@@ -36,10 +36,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
-    REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
-    WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep, WorkflowThread,
-    WorkflowVerdict,
+    ChildOutcome, ChildStatus, JoinRule, MERGE_RECEIPT, PublishAvailability, PublishDeclaration,
+    PublishStep, PublicationStep, REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild,
+    WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep,
+    WorkflowThread, WorkflowVerdict,
 };
 
 use crate::EngineError;
@@ -839,6 +839,20 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                 let mut publishes: Vec<PublishDeclaration> = Vec::new();
                 for written in &contract.publishes {
                     let step = written.step();
+                    // Issue #844: merge execution moved from an engine
+                    // `publishes` step to the agent's `merge` stage. A file
+                    // still declaring `merge-pr` is refused at load with the
+                    // migration named, never silently left as a no-op.
+                    if step.trim().eq_ignore_ascii_case("merge-pr") {
+                        return Err(format!(
+                            "`publishes: merge-pr` on stage `{}` is no longer an engine step: \
+                             merging moved to the agent's `merge` stage — declare a `merge` \
+                             stage whose contract produces `{MERGE_RECEIPT}`, route the approved \
+                             gate into it, and let the agent merge with its forge CLI and record \
+                             the verified receipt with `workflow_merge`",
+                            contract.stage.trim()
+                        ));
+                    }
                     let named = PublishStep::named(step).ok_or_else(|| {
                         format!(
                             "`publishes: {step}` on stage `{}` is not a step this engine takes: \
@@ -1467,31 +1481,6 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 contract.stage
             ));
         }
-    }
-    // `merge-pr` merges the pull request this run published (issue #377), so a
-    // template that declares it and never publishes one has a step that can
-    // only ever be skipped: the mistake is the template's, and the load error
-    // says so rather than leaving it to a gate that quietly does nothing.
-    let publishes_pull_request = template.contracts.iter().any(|contract| {
-        contract
-            .publishes
-            .iter()
-            .any(|declared| declared.step == PublishStep::PullRequest)
-    });
-    if !publishes_pull_request
-        && let Some(contract) = template.contracts.iter().find(|contract| {
-            contract
-                .publishes
-                .iter()
-                .any(|declared| declared.step == PublishStep::Merge)
-        })
-    {
-        return Err(format!(
-            "`{id}` publishes `merge-pr` on `{}` and never publishes a pull request: there is \
-             nothing to merge — declare `publish-pr` on the stage that opens one, or publish \
-             nothing",
-            contract.stage
-        ));
     }
     // Graph reachability (issue #653): a template that declares transitions is
     // a graph, so every declared stage has to be reachable from an entry (the
@@ -2537,6 +2526,13 @@ impl WorkflowStore {
             };
             let stage = run.stage.clone();
             let visit = run.visit_of(&stage);
+            if canonical.eq_ignore_ascii_case(MERGE_RECEIPT) {
+                return Err(format!(
+                    "`{MERGE_RECEIPT}` is not recorded with `workflow_artifact`: the merge \
+                     stage's receipt is the engine-verified record `workflow_merge` writes \
+                     after the approval, repository URL and head checks hold"
+                ));
+            }
             if let Some(existing) = run.owed_artifact(&stage, canonical) {
                 return Err(format!(
                     "stage `{stage}` already handed over `{canonical}` at {} ({}): one \
@@ -2577,6 +2573,162 @@ impl WorkflowStore {
             if run.artifacts.len() > KEEP_ARTIFACTS {
                 let excess = run.artifacts.len() - KEEP_ARTIFACTS;
                 run.artifacts.drain(..excess);
+            }
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Record the agent's verified merge receipt in the merge stage (issue
+    /// #844): the one write that records the `merge-receipt` deliverable and
+    /// the `PublicationStep::Merge` ledger row together, after checking the
+    /// approval that entered the stage and that this visit has no receipt yet.
+    /// The caller has already verified the URL against the checkout's remote
+    /// and the optional pinned head against the checkout; the checks that need
+    /// only the ledger are re-read here under the same lock as the write, so a
+    /// race cannot record two receipts or one without its approval.
+    pub fn record_merge_receipt(
+        &self,
+        id: &str,
+        url: &str,
+        head_oid: Option<&str>,
+        method: Option<&str>,
+        by: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            return Err("a merge receipt needs the merged change request's `url`".into());
+        }
+        let head_oid = head_oid
+            .map(str::trim)
+            .filter(|head| !head.is_empty())
+            .map(str::to_string);
+        let method = method
+            .map(str::trim)
+            .filter(|method| !method.is_empty())
+            .map(str::to_string);
+        let by = by
+            .map(str::trim)
+            .filter(|by| !by.is_empty())
+            .map(str::to_string);
+        let id = id.to_string();
+        let path = self.artifact_root();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let template = template_of(run);
+            if template.is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {id} is in `{}`, which ends it: it accepts no merge receipt",
+                    run.stage
+                ));
+            }
+            if !template.is_merge_stage(&run.stage) {
+                return Err(format!(
+                    "a merge receipt is recorded only in the merge stage, and this run is in \
+                     `{}`: the merge stage is the one whose contract produces `{MERGE_RECEIPT}`",
+                    run.stage
+                ));
+            }
+            let approval = run.merge_approval_verdict(&template)?.clone();
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
+            if let Some(existing) = run.merge_receipt(&stage, visit) {
+                return Err(format!(
+                    "stage `{stage}` visit {visit} already has a merge receipt ({}): a second \
+                     receipt for the same visit is refused",
+                    existing.url.as_deref().unwrap_or("no url")
+                ));
+            }
+            let Some(canonical) = template.artifact_name(&stage, MERGE_RECEIPT) else {
+                return Err(format!(
+                    "stage `{stage}` declares no `{MERGE_RECEIPT}` deliverable, so it has no \
+                     merge receipt to record"
+                ));
+            };
+            if let Some(existing) = run.owed_artifact(&stage, canonical) {
+                return Err(format!(
+                    "stage `{stage}` already handed over `{canonical}` at {} ({})",
+                    existing.at.to_rfc3339(),
+                    existing.file
+                ));
+            }
+            let detail = match method.as_deref() {
+                Some(method) => format!(
+                    "merged {url} via `{method}` (approval verdict {})",
+                    approval.id
+                ),
+                None => format!("merged {url} (approval verdict {})", approval.id),
+            };
+            let mut content = format!(
+                "# Merge receipt\n\n- Change request: {url}\n- Head: {}\n- Method: {}\n\
+                 - Approval verdict: {} ({})\n- Recorded by: {}\n- Recorded at: {}\n\n\
+                 Merged by the agent in the `{stage}` stage; the engine verified the approval \
+                 and repository checks and recorded this receipt.\n",
+                head_oid.as_deref().unwrap_or("not pinned"),
+                method.as_deref().unwrap_or("not stated"),
+                approval.id,
+                approval.word(),
+                by.as_deref().unwrap_or("person"),
+                now.to_rfc3339(),
+            );
+            if content.len() > ARTIFACT_BYTES {
+                content.truncate(ARTIFACT_BYTES);
+            }
+            let file = format!("{}/{stage}-v{visit}-{canonical}.md", run.id);
+            let full = path.join(&file);
+            if let Some(parent) = full.parent()
+                && let Err(error) = std::fs::create_dir_all(parent)
+            {
+                return Err(format!(
+                    "the merge receipt could not be written ({error}): nothing was recorded"
+                ));
+            }
+            let bytes = content.into_bytes();
+            let written = {
+                let tmp = full.with_extension("md.tmp");
+                std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &full))
+            };
+            if let Err(error) = written {
+                return Err(format!(
+                    "the merge receipt could not be written ({error}): nothing was recorded"
+                ));
+            }
+            run.artifacts.push(WorkflowArtifact {
+                name: canonical.to_string(),
+                stage: stage.clone(),
+                visit,
+                summary: format!("merged {url}"),
+                file,
+                bytes: bytes.len() as u64,
+                author: by.clone().unwrap_or_else(|| "person".to_string()),
+                at: now,
+            });
+            if run.artifacts.len() > KEEP_ARTIFACTS {
+                let excess = run.artifacts.len() - KEEP_ARTIFACTS;
+                run.artifacts.drain(..excess);
+            }
+            run.publications.push(WorkflowPublication {
+                step: PublicationStep::Merge,
+                stage,
+                visit,
+                published: true,
+                skipped: false,
+                url: Some(url.clone()),
+                head_oid: head_oid.clone(),
+                number: None,
+                detail,
+                by,
+                verdict: Some(approval.id.clone()),
+                at: now,
+            });
+            if run.publications.len() > KEEP_PUBLICATIONS {
+                let excess = run.publications.len() - KEEP_PUBLICATIONS;
+                run.publications.drain(..excess);
             }
             run.updated_at = now;
             Ok(run.clone())
@@ -3846,9 +3998,26 @@ impl WorkflowStore {
                  not a rewrite of this one)"
             ));
         }
+        // A merge stage moves on its verified receipt, never on a bare
+        // deliverable (issue #844): `workflow_merge` is the one way the
+        // deliverable is recorded, and a manually recorded `merge-receipt`
+        // artifact cannot walk the run to `done` without the publication row.
+        if template.is_merge_stage(&run.stage) {
+            let visit = run.visit_of(&run.stage);
+            if run.merge_receipt(&run.stage, visit).is_none() {
+                return Err(format!(
+                    "stage `{}` cannot move without a recorded merge receipt: call \
+                     `workflow_merge` with the merged change-request URL (and the pinned head) \
+                     after merging with the checkout remote's forge CLI — the engine records the \
+                     receipt only when the approval and repository checks hold",
+                    run.stage
+                ));
+            }
+        }
         // The last word is the person's when the workflow says so (issue
         // #298): a `confirm` template refuses the move into its terminal
-        // stage until a verdict the person recorded is unspent for the
+        // stage — or into the merge stage that now sits before it (issue
+        // #844) — until a verdict the person recorded is unspent for the
         // stage it leaves. The reviewer certified the proposal; saying the
         // task is finished is the person's call, and the engine keeps it.
         Self::check_confirm(run, &template, stage)?;
@@ -3870,7 +4039,14 @@ impl WorkflowStore {
         template: &WorkflowTemplate,
         stage: &str,
     ) -> Result<(), String> {
-        if !(template.is_finished(stage)
+        let entering_merge = template.is_merge_stage(stage);
+        // Leaving the merge stage for the terminal stage is the handover of the
+        // verified receipt, not a second person's decision (issue #844): the
+        // person's word was already consumed moving into `merge`.
+        let leaving_merge_to_terminal =
+            template.is_finished(stage) && template.is_merge_stage(&run.stage);
+        if !((entering_merge || template.is_finished(stage))
+            && !leaving_merge_to_terminal
             && template.merge_mode_for(run.path.as_deref()) == MergeMode::Confirm)
         {
             return Ok(());
@@ -3927,7 +4103,11 @@ impl WorkflowStore {
         let Some(stage) = template.stage_name(to) else {
             return Ok(false);
         };
-        if !(template.is_finished(stage)
+        let entering_merge = template.is_merge_stage(stage);
+        let leaving_merge_to_terminal =
+            template.is_finished(stage) && template.is_merge_stage(&run.stage);
+        if !((entering_merge || template.is_finished(stage))
+            && !leaving_merge_to_terminal
             && template.merge_mode_for(run.path.as_deref()) == MergeMode::Confirm)
         {
             return Ok(false);
@@ -3987,7 +4167,7 @@ impl WorkflowStore {
         let Some(step) = pending_step else {
             return Ok(None);
         };
-        if !template.is_finished(&step.to) {
+        if !(template.is_finished(&step.to) || template.is_merge_stage(&step.to)) {
             return Ok(None);
         }
         if run.unspent_person_verdict(&run.stage).is_some() {
@@ -5142,9 +5322,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        // The bundled template is `auto` (issue #379): the reviewer's verdict is
-        // the last word, so the move into `done` goes through on its own.
+        // The bundled template is `auto` (issue #379): the reviewer's verdict
+        // is the approval, the agent's receipt hands over the merge stage, and
+        // the move into `done` goes through on its own.
         let run = at_the_merge_proposal(&store, now);
+        let run = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let run = record_merge(&store, &run, now);
         let run = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
@@ -5218,6 +5403,21 @@ mod tests {
         template
     }
 
+    /// Record the agent's verified merge receipt in the merge stage, with the
+    /// approval verdict the test's walk already put on the run (issue #844).
+    fn record_merge(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
+        store
+            .record_merge_receipt(
+                &run.id,
+                "https://github.com/acme/zeron/pull/1",
+                None,
+                Some("scripted merge"),
+                Some("chat:t1"),
+                now,
+            )
+            .unwrap()
+    }
+
     #[test]
     fn a_confirm_workflow_waits_for_the_person_and_takes_their_verdict() {
         let dir = tempfile::tempdir().unwrap();
@@ -5227,7 +5427,7 @@ mod tests {
         assert_eq!(run.stage, "merge-proposal");
         // The reviewer passed the proposal; no person has spoken.
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("confirm"), "{refused}");
         assert!(refused.contains("person"), "{refused}");
@@ -5255,12 +5455,12 @@ mod tests {
             Some(Verdict::Escalate)
         );
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("escalate"), "{refused}");
         // A person's `loopBack` is a request for another round, never consent to
-        // finish (issue #312 review): the terminal move is refused by name and
-        // the run stays put.
+        // finish (issue #312 review): the move is refused by name and the run
+        // stays put.
         let looped_back = store
             .record_verdict(
                 &run.id,
@@ -5282,7 +5482,7 @@ mod tests {
             Some(Verdict::LoopBack)
         );
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("loopBack"), "{refused}");
         assert_eq!(store.get(&run.id).unwrap().stage, "merge-proposal");
@@ -5291,7 +5491,7 @@ mod tests {
                 &run.id,
                 Verdict::Advance,
                 None,
-                "I merged it",
+                "I approve the merge",
                 &[],
                 &[],
                 "person",
@@ -5300,11 +5500,154 @@ mod tests {
                 now,
             )
             .unwrap();
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        assert_eq!(merging.stage, "merge");
+        assert_eq!(merging.loop_count("merge-proposal-merge"), 1);
+        // The receipt is the handover; the person is not asked twice.
+        let receipt = record_merge(&store, &merging, now);
+        assert_eq!(receipt.stage, "merge");
+        let expected_person = merging
+            .verdicts
+            .iter()
+            .rev()
+            .find(|verdict| verdict.is_person())
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(
+            receipt
+                .merge_approval_verdict(&template_of(&receipt))
+                .ok()
+                .map(|verdict| verdict.id.as_str()),
+            Some(expected_person.as_str())
+        );
         let done = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
         assert_eq!(done.loop_count("merge-done"), 1);
+    }
+
+    #[test]
+    fn a_merge_receipt_refuses_a_missing_or_wrong_mode_approval_and_a_second_receipt() {
+        let now = Utc::now();
+
+        // An `auto` run whose move into `merge` consumed a person's verdict
+        // rather than the reviewer's: no receipt can stand on it.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let workflows = store(dir.path());
+            let run = at_the_merge_proposal(&workflows, now);
+            workflows
+                .record_verdict(
+                    &run.id,
+                    Verdict::Advance,
+                    None,
+                    "a person's word on an auto run",
+                    &[],
+                    &[],
+                    "person",
+                    None,
+                    None,
+                    now,
+                )
+                .unwrap();
+            let merging = workflows
+                .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+                .unwrap();
+            let refused = workflows
+                .record_merge_receipt(
+                    &merging.id,
+                    "https://github.com/acme/zeron/pull/1",
+                    None,
+                    Some("gh pr merge"),
+                    Some("chat:t1"),
+                    now,
+                )
+                .unwrap_err();
+            assert!(refused.contains("auto"), "{refused}");
+            assert!(refused.contains("reviewer"), "{refused}");
+            assert!(
+                workflows
+                    .get(&merging.id)
+                    .unwrap()
+                    .publications
+                    .iter()
+                    .all(|row| row.step != PublicationStep::Merge),
+                "a refused receipt writes nothing"
+            );
+        }
+
+        // A clean auto run records once; a second receipt for the same visit is
+        // refused by name and changes nothing.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let workflows = store(dir.path());
+            let run = at_the_merge_proposal(&workflows, now);
+            let merging = workflows
+                .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+                .unwrap();
+            let first = record_merge(&workflows, &merging, now);
+            assert_eq!(
+                first
+                    .publications
+                    .iter()
+                    .filter(|row| row.step == PublicationStep::Merge)
+                    .count(),
+                1
+            );
+            let second = workflows
+                .record_merge_receipt(
+                    &merging.id,
+                    "https://github.com/acme/zeron/pull/1",
+                    None,
+                    Some("gh pr merge"),
+                    Some("chat:t1"),
+                    now,
+                )
+                .unwrap_err();
+            assert!(second.contains("already has a merge receipt"), "{second}");
+            assert_eq!(
+                workflows
+                    .get(&merging.id)
+                    .unwrap()
+                    .publications
+                    .iter()
+                    .filter(|row| row.step == PublicationStep::Merge)
+                    .count(),
+                1
+            );
+        }
+
+        // A run in its merge stage with no approval verdict on the entry move:
+        // no receipt without an approval.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let workflows = store(dir.path());
+            let (template, _) = parse_template(
+                "title: Merge Only\nentry: merge\nterminal: done\nstages: [merge, done]\n\
+                 contracts:\n  - stage: merge\n    produces: [merge-receipt]\n\
+                 transitions:\n  - from: merge\n    on: deliverables\n    to: done\n",
+                "merge-only",
+            )
+            .unwrap();
+            let mut bare = new_run("chat:bare-merge", "bare-merge");
+            bare.template = Some(template);
+            let bare = workflows.start(bare, now).unwrap();
+            let refused = workflows
+                .record_merge_receipt(
+                    &bare.id,
+                    "https://github.com/acme/zeron/pull/1",
+                    None,
+                    None,
+                    None,
+                    now,
+                )
+                .unwrap_err();
+            assert!(refused.contains("no approval verdict"), "{refused}");
+        }
     }
 
     #[test]
@@ -5317,6 +5660,12 @@ mod tests {
         let run = at_the_merge_proposal(&store, now);
         assert_eq!(run.stage, "merge-proposal");
         assert_eq!(template_of(&run).merge_mode, MergeMode::Auto);
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        assert_eq!(merging.stage, "merge");
+        let receipt = record_merge(&store, &merging, now);
+        assert_eq!(receipt.stage, "merge");
         let done = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
@@ -5334,8 +5683,12 @@ mod tests {
         template.merge_mode = MergeMode::Auto;
         let run = at_the_merge_proposal_of(&store, template, now);
         // No person verdict: the reviewer's is what `auto` declared enough.
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let receipt = record_merge(&store, &merging, now);
         let done = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&receipt.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
         assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
@@ -5374,13 +5727,13 @@ mod tests {
         let run = reviewed(&store, &run, now);
         assert_eq!(run.stage, "merge-proposal");
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("confirm"), "{refused}");
         assert!(refused.contains("person"), "{refused}");
         assert!(
             store
-                .awaiting_person(&run.id, "done", Some("merge-done"))
+                .awaiting_person(&run.id, "merge", Some("merge-proposal-merge"))
                 .unwrap(),
             "the path's confirm wait is the person's gate"
         );
@@ -5398,8 +5751,12 @@ mod tests {
                 now,
             )
             .unwrap();
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let receipt = record_merge(&store, &merging, now);
         let done = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&receipt.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
 
@@ -5428,12 +5785,16 @@ mod tests {
         let run = reviewed(&store, &run, now);
         assert!(
             !store
-                .awaiting_person(&run.id, "done", Some("merge-done"))
+                .awaiting_person(&run.id, "merge", Some("merge-proposal-merge"))
                 .unwrap()
         );
         assert_eq!(store.person_merge_pending(&run.id).unwrap(), None);
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let receipt = record_merge(&store, &merging, now);
         let done = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&receipt.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
         assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
@@ -5696,7 +6057,7 @@ transitions:
         assert_eq!(
             template.path("feature").map(|path| path.stages.clone()),
             Some(
-                ["triage", "implement", "review", "fix", "merge-proposal", "done"]
+                ["triage", "implement", "review", "fix", "merge-proposal", "merge", "done"]
                     .iter()
                     .map(|stage| stage.to_string())
                     .collect::<Vec<String>>()
@@ -5729,8 +6090,8 @@ transitions:
             "review-fix",
             "fix-review",
             "review-merge",
+            "merge-proposal-merge",
             "merge-done",
-            "review-done",
             "reproduce-root-cause",
             "root-cause-fix",
             "root-cause-done",
@@ -5786,10 +6147,10 @@ transitions:
         // code.
         assert_eq!(
             template.transitions.len(),
-            55,
+            56,
             "every stage's step is declared, routes included"
         );
-        assert_eq!(template.contracts.len(), 27);
+        assert_eq!(template.contracts.len(), 28);
         // Issue #419: the named outcomes are the routes a judgment may take,
         // and each one has a transition of its own.
         assert_eq!(
@@ -5826,7 +6187,7 @@ transitions:
             template
                 .outcome_transition("review", "trivial")
                 .map(|step| step.to.as_str()),
-            Some("done")
+            Some("merge")
         );
         assert_eq!(
             template
@@ -6014,12 +6375,12 @@ transitions:
         );
         assert_eq!(
             template.next_stages_on(Some("feature"), "review"),
-            ["done", "merge-proposal", "fix"],
+            ["merge", "merge-proposal", "fix"],
             "the trivial route, the standard route and the fix loop"
         );
         assert_eq!(
             template.next_stages_on(Some("visual-parity"), "review"),
-            ["done", "merge-proposal", "fix"]
+            ["merge", "merge-proposal", "fix"]
         );
         assert_eq!(
             template.next_stages_on(Some("why"), "triage"),
@@ -6067,7 +6428,7 @@ transitions:
                 .iter()
                 .map(|declared| declared.step)
                 .collect::<Vec<_>>(),
-            [PublishStep::Review, PublishStep::Merge]
+            [PublishStep::Review]
         );
         let mut confirming = template.clone();
         confirming.merge_mode = MergeMode::Confirm;
@@ -6223,7 +6584,7 @@ transitions:
         assert!(DEVELOPMENT_YAML.contains("paths:"));
         assert!(
             DEVELOPMENT_YAML.contains(
-                "stages: [triage, implement, review, fix, merge-proposal, done]"
+                "stages: [triage, implement, review, fix, merge-proposal, merge, done]"
             ),
             "the default route starts at triage and walks the change subgraph"
         );
@@ -6932,18 +7293,10 @@ transitions:
                 "        on_unavailable: sometimes\n",
             ),
         );
-        // `merge-pr` merges the pull request the run published (issue #377): a
-        // template that declares only the merge has nothing to merge.
+        // Issue #844: a template still declaring `merge-pr` is refused at load
+        // with the agent-merge replacement named, never silently ignored.
         file(
-            "merge-nowhere.yaml",
-            concat!(
-                "  - stage: draft\n",
-                "    produces: [draft-report]\n",
-                "    publishes: [merge-pr]\n",
-            ),
-        );
-        file(
-            "merging.yaml",
+            "merge-pr-legacy.yaml",
             concat!(
                 "  - stage: draft\n",
                 "    produces: [draft-report]\n",
@@ -7006,79 +7359,86 @@ transitions:
             .expect("the issue step after the entry stage");
         assert!(late.error.contains("publish-issue"), "{}", late.error);
         assert!(late.error.contains("entry stage"), "{}", late.error);
-        // The gate that acts on the person's decision is declared where the
-        // pull request it merges is published (issue #377).
-        let merging = library
-            .get("merging")
-            .unwrap_or_else(|| panic!("the merge step: {:?}", library.rejected()));
-        assert_eq!(
-            merging.template.publishes("review"),
-            [
-                PublishDeclaration::skip(PublishStep::Review),
-                PublishDeclaration::skip(PublishStep::Merge)
-            ]
-        );
-        assert_eq!(
-            merging.template.view()["contracts"][1]["publishes"],
-            serde_json::json!([
-                { "step": "post-review", "onUnavailable": "skip" },
-                { "step": "merge-pr", "onUnavailable": "skip" },
-            ])
-        );
-        let nowhere = library
-            .rejection("merge-nowhere")
-            .expect("the merge with nothing to merge");
+        // Issue #844: `merge-pr` is refused at load, naming the `merge` stage
+        // and `workflow_merge`, and the template is not offered.
+        let legacy = library
+            .rejection("merge-pr-legacy")
+            .expect("the legacy merge-pr template is refused");
+        assert!(legacy.error.contains("merge-pr"), "{}", legacy.error);
         assert!(
-            nowhere.error.contains("never publishes a pull request"),
-            "{}",
-            nowhere.error
+            legacy.error.contains("`merge` stage"),
+            "the migration names the stage: {}",
+            legacy.error
         );
-        assert!(nowhere.error.contains("publish-pr"), "{}", nowhere.error);
+        assert!(
+            legacy.error.contains("workflow_merge"),
+            "the migration names the receipt call: {}",
+            legacy.error
+        );
+        assert!(library.get("merge-pr-legacy").is_none());
     }
 
-    /// The bundled `development` merges on the person's approval (issue #377):
-    /// `merge-proposal` declares `merge-pr` after its `post-review`, and the
-    /// policy is `skip` so a run with no pull request still finishes. `review`
-    /// declares the same pair for the `tiny` path's terminal advance (issue
-    /// #648), where `review` is the last gate.
+    /// Issue #844: the bundled `development` has a dedicated `merge` stage
+    /// whose deliverable is the verified `merge-receipt`, and no stage declares
+    /// `merge-pr` any more.
     #[test]
-    fn the_bundled_development_merges_the_pull_request_the_person_approved() {
+    fn the_bundled_development_has_a_merge_stage_and_no_merge_pr_step() {
         let template = development_template();
         assert_eq!(
             template.publishes("merge-proposal"),
-            [
-                PublishDeclaration::skip(PublishStep::Review),
-                PublishDeclaration::skip(PublishStep::Merge)
-            ]
+            [PublishDeclaration::skip(PublishStep::Review)]
         );
         assert_eq!(
             template.publishes("review"),
-            [
-                PublishDeclaration::skip(PublishStep::Review),
-                PublishDeclaration::skip(PublishStep::Merge)
-            ]
+            [PublishDeclaration::skip(PublishStep::Review)]
         );
-        // `review` merges only on the move that finishes a `tiny` run, never on
-        // the `feature` advance to `merge-proposal` or a loop-back.
-        assert!(template.publishes_on(PublishStep::Merge, TransitionOn::Advance, "done"));
-        assert!(!template.publishes_on(
-            PublishStep::Merge,
-            TransitionOn::Advance,
-            "merge-proposal"
-        ));
-        assert!(!template.publishes_on(PublishStep::Merge, TransitionOn::LoopBack, "fix"));
-        // No other stage merges: one that did would merge before anyone
-        // approved the work.
-        for stage in ["implement", "fix", "done"] {
+        assert_eq!(template.produces("merge"), ["merge-receipt"]);
+        assert!(template.is_merge_stage("merge"));
+        assert_eq!(template.role_of("merge"), Some("implementer"));
+        assert!(!template.is_judged("merge"));
+        assert!(template.publishes("merge").is_empty());
+        for contract in &template.contracts {
             assert!(
-                !template
-                    .publishes(stage)
+                !contract
+                    .publishes
                     .iter()
-                    .any(|declared| declared.step == PublishStep::Merge),
-                "`{stage}` declares a merge: {template:?}"
+                    .any(|declared| declared.step.as_str() == "merge-pr"),
+                "stage `{}` still declares merge-pr",
+                contract.stage
             );
         }
-        // The contract's exported view names it, so a reader sees the gate.
+        assert_eq!(
+            template
+                .outcome_transition("review", "trivial")
+                .map(|step| (step.to.as_str(), step.edge.as_deref())),
+            Some(("merge", Some("review-merge"))),
+            "a trivial diff enters the merge stage, not done directly"
+        );
+        assert_eq!(
+            template
+                .transition_on_path("merge-proposal", TransitionOn::Advance, Some("feature"))
+                .map(|step| (step.to.as_str(), step.edge.as_deref())),
+            Some(("merge", Some("merge-proposal-merge")))
+        );
+        assert_eq!(
+            template
+                .transition_on_path("merge", TransitionOn::Deliverables, Some("feature"))
+                .map(|step| (step.to.as_str(), step.edge.as_deref())),
+            Some(("done", Some("merge-done")))
+        );
+        // Every change path routes through merge; the conclusion paths do not.
+        for path in ["feature", "bug-fix", "perf", "refactoring", "swarm-race", "spec", "eval", "visual-parity"] {
+            assert!(
+                template.path_includes(Some(path), "merge"),
+                "path `{path}` must include merge"
+            );
+        }
+        for path in ["why", "prototype"] {
+            assert!(
+                !template.path_includes(Some(path), "merge"),
+                "conclusion path `{path}` must not include merge"
+            );
+        }
         let view = template.view();
         let proposal = view["contracts"]
             .as_array()
@@ -7088,10 +7448,7 @@ transitions:
             .expect("the proposal's contract");
         assert_eq!(
             proposal["publishes"],
-            serde_json::json!([
-                { "step": "post-review", "onUnavailable": "skip" },
-                { "step": "merge-pr", "onUnavailable": "skip" },
-            ])
+            serde_json::json!([{ "step": "post-review", "onUnavailable": "skip" }])
         );
     }
 
