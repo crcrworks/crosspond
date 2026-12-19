@@ -3228,6 +3228,119 @@ impl EngineRpc {
         RpcReply::value(&self.template_library(chat.as_deref()).view())
     }
 
+    /// `ListWorkflowUpdates {}` → `{updates}`: the locally modified seeded
+    /// `development` pairs across this device's bot homes (issue #849).
+    pub(super) fn list_workflow_updates(
+        &self,
+        _params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let store = self.bot_store();
+        let mut updates: Vec<workflows::WorkflowUpdate> = Vec::new();
+        for bot in self.workspace.read_bots().unwrap_or_default() {
+            let home = store.home(&bot.id);
+            if home.is_dir() {
+                updates.extend(workflows::list_updates(&home, &bot.id, &bot.name));
+            }
+        }
+        for subbot in self
+            .workspace
+            .read_subbots()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|subbot| !subbot.is_worker())
+        {
+            let home = store.home(&subbot.id);
+            if home.is_dir() {
+                updates.extend(workflows::list_updates(&home, &subbot.id, &subbot.name));
+            }
+        }
+        updates.sort_by(|a, b| {
+            a.bot_name
+                .cmp(&b.bot_name)
+                .then_with(|| a.bot_id.cmp(&b.bot_id))
+                .then_with(|| a.template_id.cmp(&b.template_id))
+        });
+        RpcReply::value(&json!({ "updates": updates }))
+    }
+
+    /// The home of a bot or subbot this profile holds, by id. A write that
+    /// names an unknown identity is refused rather than writing a folder.
+    fn workflow_seed_home(&self, bot_id: &str) -> Result<PathBuf, RpcError> {
+        let id = bot_id.trim();
+        if id.is_empty() {
+            return Err(RpcError::BadParams("a bot id is needed".into()));
+        }
+        let known = self
+            .workspace
+            .read_bots()
+            .unwrap_or_default()
+            .iter()
+            .any(|bot| bot.id == id)
+            || self
+                .workspace
+                .read_subbots()
+                .unwrap_or_default()
+                .iter()
+                .any(|subbot| subbot.id == id && !subbot.is_worker());
+        if !known {
+            return Err(RpcError::Failed(format!("no bot or subbot `{id}`")));
+        }
+        Ok(self.bot_store().home(id))
+    }
+
+    /// `UpdateWorkflowSeed {botId, templateId?}` → `{updated}`: explicit
+    /// overwrite of a bot's locally modified seeded workflow files with the
+    /// bundled pair (issue #849).
+    pub(super) fn update_workflow_seed(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            template_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let home = self.workflow_seed_home(&p.bot_id)?;
+        let template = p
+            .template_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(workflows::DEFAULT_WORKFLOW);
+        let updated = workflows::update_seeded_workflow(&home, template)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        RpcReply::value(&json!({ "updated": updated }))
+    }
+
+    /// `KeepWorkflowSeed {botId, templateId?}` → `{kept}`: record "Keep mine"
+    /// for the current bundled/local hashes (issue #849).
+    pub(super) fn keep_workflow_seed(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            template_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let home = self.workflow_seed_home(&p.bot_id)?;
+        let template = p
+            .template_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(workflows::DEFAULT_WORKFLOW);
+        workflows::keep_seeded_workflow(&home, template)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        RpcReply::value(&json!({ "kept": true }))
+    }
+
     /// The templates the bot behind `chat` offers (issue #145): the bundled
     /// ones plus the YAML in its home. A caller with no chat, or a chat with no
     /// bot (the app assembling a run by hand), gets the engine's own copy.

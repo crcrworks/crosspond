@@ -7413,6 +7413,109 @@ async fn an_existing_home_is_seeded_at_boot() {
     assert!(workflows.join("development.yaml").is_file());
 }
 
+/// Issue #849: the IPC behind Settings → Workflow lists locally modified
+/// seeded pairs with diffs, records Keep mine, and explicitly updates a pair
+/// with the bundled copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn locally_modified_seeded_workflows_are_listed_kept_and_explicitly_updated() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let yaml = rig.home("ada").join("workflows").join("development.yaml");
+    let old_body = zeron_engine::workflows::DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+    let old_hash = zeron_engine::seeded::content_hash(&old_body);
+    let edited = format!(
+        "{}{}\n{}",
+        zeron_engine::workflows::SEED_MARKER,
+        old_hash,
+        old_body.replace("    limit: 4", "    limit: 6")
+    );
+    std::fs::write(&yaml, &edited).unwrap();
+
+    let tools = rig.tools(&chat);
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("development");
+    assert_eq!(development["locallyModified"], json!(true), "{development}");
+    assert_eq!(development["updateAvailable"], json!(true), "{development}");
+    assert_eq!(development["staleSeeded"], json!(false), "{development}");
+
+    let updates = rig
+        .rpc(methods::LIST_WORKFLOW_UPDATES, json!({}))
+        .await
+        .expect("listWorkflowUpdates");
+    let update = updates["updates"]
+        .as_array()
+        .expect("updates")
+        .iter()
+        .find(|update| update["botId"] == "ada")
+        .expect("ada's update");
+    assert_eq!(update["templateId"], "development");
+    assert_eq!(update["locallyModified"], json!(true));
+    assert_eq!(update["updateAvailable"], json!(true));
+    assert_eq!(update["kept"], json!(false));
+    let files = update["files"].as_array().expect("files");
+    let template = files
+        .iter()
+        .find(|file| file["name"] == "development.yaml")
+        .expect("the template diff");
+    assert_eq!(template["locallyModified"], json!(true));
+    assert!(
+        template["diff"]["lines"]
+            .as_array()
+            .expect("diff lines")
+            .iter()
+            .any(|line| line["kind"] == "-" || line["kind"] == "+"),
+        "{template}"
+    );
+
+    rig.rpc(
+        methods::KEEP_WORKFLOW_SEED,
+        json!({ "botId": "ada", "templateId": "development" }),
+    )
+    .await
+    .expect("keepWorkflowSeed");
+    let kept = rig
+        .rpc(methods::LIST_WORKFLOW_UPDATES, json!({}))
+        .await
+        .expect("listWorkflowUpdates");
+    let kept_update = kept["updates"]
+        .as_array()
+        .expect("updates")
+        .iter()
+        .find(|update| update["botId"] == "ada")
+        .expect("ada's update");
+    assert_eq!(kept_update["kept"], json!(true), "{kept_update}");
+    assert_eq!(std::fs::read_to_string(&yaml).unwrap(), edited, "Keep mine leaves the file");
+
+    rig.rpc(
+        methods::UPDATE_WORKFLOW_SEED,
+        json!({ "botId": "ada", "templateId": "development" }),
+    )
+    .await
+    .expect("updateWorkflowSeed");
+    assert_eq!(
+        std::fs::read_to_string(&yaml).unwrap(),
+        zeron_engine::workflows::seeded_template_text(),
+        "explicit Update writes the bundled copy"
+    );
+    let after = rig
+        .rpc(methods::LIST_WORKFLOW_UPDATES, json!({}))
+        .await
+        .expect("listWorkflowUpdates");
+    assert!(
+        !after["updates"]
+            .as_array()
+            .expect("updates")
+            .iter()
+            .any(|update| update["botId"] == "ada"),
+        "{after}"
+    );
+}
+
 /// Issue #444: the boot walk is not the only path an existing home has to take.
 /// A home that is unseeded when the engine is already running — a bot whose
 /// `workflows/` was made by something else, or a home that appeared later — is

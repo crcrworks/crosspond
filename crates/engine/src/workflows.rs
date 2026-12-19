@@ -29,6 +29,7 @@
 //! edge past its limit (ADR 0023), and a loop count going down are all refused
 //! by name. Reading is free.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -43,6 +44,7 @@ use zeron_proto::workflow::{
 };
 
 use crate::EngineError;
+use crate::seeded::{self, Recorded, SeedDecision};
 
 /// How many stage transitions one run's history keeps (the audit trail a
 /// sidepane shows; older ones fall off the front).
@@ -188,68 +190,123 @@ pub fn development_template() -> WorkflowTemplate {
 }
 
 /// What [`seed_development`] did, so a caller can say it rather than guess: the
-/// files written this time, the ones already there, and whether an earlier seed
-/// had already recorded this home.
+/// files written or auto-updated this time, the ones left in place (with why),
+/// and whether an earlier seed had already recorded this home (issue #849).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SeedOutcome {
-    /// The files written into `<home>/workflows/` this call.
+    /// The files written into `<home>/workflows/` or auto-updated in place.
     pub written: Vec<String>,
-    /// The files that were already there and were left exactly as they were.
+    /// Everything left in place (kept current, locally modified, or person-owned).
     pub kept: Vec<String>,
     /// Whether this home's `workflows/` had already been seeded (the `.seeded`
-    /// record was there), so nothing was written at all.
+    /// record was there), so a missing file stays missing (issue #80).
     pub recorded: bool,
+    /// Kept files whose body already matches the shipped body.
+    pub up_to_date: Vec<String>,
+    /// Kept seeded files that diverged from what was seeded (never overwritten).
+    pub locally_modified: Vec<String>,
+    /// Locally modified files whose shipped version also moved.
+    pub update_available: Vec<String>,
+    /// Kept files with no seed marker: the person's own files.
+    pub person_owned: Vec<String>,
 }
 
 impl SeedOutcome {
-    /// Whether this call wrote anything.
+    /// Whether this call wrote anything or has a local edit to surface.
     pub fn is_empty(&self) -> bool {
-        self.written.is_empty()
+        self.written.is_empty() && self.locally_modified.is_empty()
     }
 }
 
-/// Seed the engine's `development` pair into `<home>/workflows/` (issue #420),
-/// following `bot_skills::sync`'s contract:
+/// Seed the engine's `development` pair into `<home>/workflows/` (issues #420,
+/// #849), using the shared three-way content-hash rule:
 ///
-/// - **create only what is absent**: a file that is there — the person's edit,
-///   the bot's rewrite, a copy from another engine — is never overwritten;
-/// - **run once per home**: the `.seeded` record means a file the person deleted
-///   stays deleted (issue #80). The engine's own copy still answers for a home
-///   with no file, and `workflow_templates` says which copy did;
+/// - **create only what is absent**: a file that is there — a person's edit, a
+///   bot's rewrite, a copy from another engine — is never blindly overwritten;
+/// - **an unmodified seeded copy auto-updates** when the shipped copy moves:
+///   its body and marker are rewritten in place;
+/// - **a locally modified seeded copy is never overwritten** and is reported as
+///   locally modified / update available;
+/// - **a file with no marker is the person's** and is never touched;
+/// - **the `.seeded` record keeps a deleted file deleted** (issue #80): a file
+///   that is absent on an already-seeded home stays absent. The engine's own
+///   copy still answers for a home with no file, and `workflow_templates` says
+///   which copy did;
 /// - **a home that predates the file is seeded too** (issue #444): the record is
-///   absent on a home made before #421, so the pair is written there exactly as
-///   it is for a home made today. What marks a home as seeded is the record,
-///   never the `workflows/` folder: a bare folder (made by another path) is not
-///   evidence that the person ever saw the pair;
+///   absent on a home made before #421, so missing files are written there;
 /// - **never fail a caller**: a seed that cannot be written is a warning, and the
 ///   engine's copy still makes `start_task` with no workflow work.
 ///
-/// A second call on a seeded home changes nothing (`recorded: true`), which is
-/// what makes it safe to call from `BotStore::ensure_home` on every path, from
-/// [`seed_development_for_bots`] at boot, and from `Sessions::seed_development`
-/// on the one home a run stands in before its turn.
+/// It is safe to call on every path: `BotStore::ensure_home`, the boot walk
+/// [`seed_development_for_bots`], and `Sessions::seed_development` before a turn.
 pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
     let dir = home.join(WORKFLOWS_DIR);
     std::fs::create_dir_all(&dir)?;
     let record = dir.join(SEED_RECORD);
     let mut outcome = SeedOutcome::default();
-    if record.exists() {
-        outcome.recorded = true;
-        return Ok(outcome);
-    }
-    for (name, body) in [
-        (format!("{DEFAULT_WORKFLOW}.yaml"), seeded_template_text()),
-        (format!("{DEFAULT_WORKFLOW}.md"), seeded_skill_text()),
+    outcome.recorded = record.exists();
+    for (name, shipped, body) in [
+        (
+            format!("{DEFAULT_WORKFLOW}.yaml"),
+            DEVELOPMENT_YAML,
+            seeded_template_text(),
+        ),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            DEVELOPMENT_SKILL,
+            seeded_skill_text(),
+        ),
     ] {
         let path = dir.join(&name);
-        if path.exists() {
-            outcome.kept.push(name);
+        let current = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(EngineError::Io(error)),
+        };
+        let Some(current) = current else {
+            if outcome.recorded {
+                // A deleted file stays deleted (issue #80).
+                continue;
+            }
+            std::fs::write(&path, body)?;
+            outcome.written.push(name);
             continue;
+        };
+        let recorded = parse_seed_marker(&current);
+        let current_body = strip_seed_prefix(&current);
+        let classified = seeded::classify(recorded, &current_body, shipped);
+        match classified.decision {
+            SeedDecision::PersonOwned => {
+                outcome.kept.push(name.clone());
+                outcome.person_owned.push(name);
+            }
+            SeedDecision::Current => {
+                if classified.legacy {
+                    // An identical legacy-marked copy gets a hashed marker so a
+                    // later update can tell it apart from an edit.
+                    std::fs::write(&path, body)?;
+                    outcome.written.push(name);
+                } else {
+                    outcome.kept.push(name.clone());
+                    outcome.up_to_date.push(name);
+                }
+            }
+            SeedDecision::AutoUpdate => {
+                std::fs::write(&path, body)?;
+                outcome.written.push(name);
+            }
+            SeedDecision::LocallyModified => {
+                outcome.kept.push(name.clone());
+                outcome.locally_modified.push(name.clone());
+                if classified.update_available {
+                    outcome.update_available.push(name);
+                }
+            }
         }
-        std::fs::write(&path, body)?;
-        outcome.written.push(name);
     }
-    std::fs::write(&record, format!("{DEFAULT_WORKFLOW}\n"))?;
+    if !outcome.recorded {
+        std::fs::write(&record, format!("{DEFAULT_WORKFLOW}\n"))?;
+    }
     Ok(outcome)
 }
 
@@ -292,7 +349,17 @@ pub fn seed_development_for_bots(
         }
         match seed_development(&home) {
             Ok(outcome) if !outcome.is_empty() => {
-                tracing::info!(home = %home.display(), files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                if !outcome.written.is_empty() {
+                    tracing::info!(home = %home.display(), files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                }
+                if !outcome.locally_modified.is_empty() {
+                    tracing::warn!(
+                        home = %home.display(),
+                        files = ?outcome.locally_modified,
+                        update_available = ?outcome.update_available,
+                        "workflows: kept locally modified `development` files; update available"
+                    );
+                }
                 written.push(home);
             }
             Ok(_) => {}
@@ -321,8 +388,9 @@ pub fn seeded_template_text() -> String {
     format!(
         "{SEED_MARKER}{}\n\
          # Seeded by Crosspond from its own `development` workflow (issue #420).\n\
-         # Edit this file freely: the engine never overwrites it, and the next run\n\
-         # reads it as it is. Delete it to be answered by the engine's copy again.\n\
+         # Edit this file freely: while it is unchanged the engine updates it with\n\
+         # its own copy; an edit is kept as it is. Delete it to be answered by the\n\
+         # engine's copy again.\n\
          \n{}",
         development_checksum(),
         DEVELOPMENT_YAML
@@ -350,12 +418,83 @@ fn strip_seed_marker(text: &str) -> &str {
     }
 }
 
+/// What a workflow file's seed marker records (issue #849): no marker, a
+/// legacy marker with no hash, or a hashed marker.
+fn parse_seed_marker(text: &str) -> Recorded {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix(SEED_MARKER) {
+            let hash = rest.trim();
+            return if hash.is_empty() {
+                Recorded::Unhashed
+            } else {
+                Recorded::Hashed(hash.to_string())
+            };
+        }
+    }
+    Recorded::Absent
+}
+
 /// The checksum a template file records, when an engine seeded it.
 fn seed_marker(text: &str) -> Option<String> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(SEED_MARKER))
-        .map(|checksum| checksum.trim().to_string())
-        .filter(|checksum| !checksum.is_empty())
+    match parse_seed_marker(text) {
+        Recorded::Hashed(hash) => Some(hash),
+        _ => None,
+    }
+}
+
+/// The body a seed file says: the marker line and the seeded header comment
+/// block are removed, so neither the marker nor this release's header wording
+/// counts as a local edit (issue #849).
+fn strip_seed_prefix(text: &str) -> String {
+    let mut lines = text.split_inclusive('\n').peekable();
+    if let Some(first) = lines.peek()
+        && first.starts_with(SEED_MARKER)
+    {
+        lines.next();
+    }
+    if let Some(line) = lines.peek()
+        && line.starts_with("# Seeded by Crosspond from its own")
+    {
+        while let Some(header) = lines.peek()
+            && header.starts_with('#')
+        {
+            lines.next();
+        }
+        if let Some(blank) = lines.peek()
+            && blank.trim().is_empty()
+        {
+            lines.next();
+        }
+    }
+    let mut body = String::new();
+    for line in lines {
+        body.push_str(line);
+    }
+    body
+}
+
+/// The classification of one half (template or procedure) of a seeded workflow
+/// pair against the engine's shipped copy (issue #849).
+#[derive(Debug, Clone)]
+pub struct SeededHalf {
+    pub decision: SeedDecision,
+    pub recorded_hash: Option<String>,
+    pub local_hash: String,
+    pub bundled_hash: String,
+    pub legacy: bool,
+    pub update_available: bool,
+    /// The local body without the seed marker/header lines.
+    pub body: String,
+}
+
+/// The hash of the shipped template+procedure pair, used in the update notice
+/// key so a change to either half re-surfaces the notice (issue #849).
+pub fn bundled_pair_hash() -> String {
+    seeded::content_hash(&format!("{DEVELOPMENT_YAML}\0{DEVELOPMENT_SKILL}"))
+}
+
+fn pair_hash(template_body: &str, skill_body: &str) -> String {
+    seeded::content_hash(&format!("{template_body}\0{skill_body}"))
 }
 
 /// One template a bot can choose from, with the procedure that goes with it
@@ -391,6 +530,17 @@ pub struct TemplateEntry {
     /// hand, so a stale procedure is reported beside a stale template rather
     /// than one silently answering for the other.
     pub skill_seeded_from: Option<String>,
+    /// The template file's body without its seed marker/header lines.
+    pub template_body: String,
+    /// The classified seed state of the template half, when this is the
+    /// engine's `development` pair and the file carries a seed marker (issue
+    /// #849). `None` for bundled entries, other templates and unmarked files.
+    pub template_seed: Option<SeededHalf>,
+    /// The classified seed state of the procedure half, when it was seeded.
+    pub skill_seed: Option<SeededHalf>,
+    /// Whether the person chose "Keep mine" for the current bundled/local pair
+    /// (issue #849): the notice stays quiet until either side changes.
+    pub kept: bool,
 }
 
 impl TemplateEntry {
@@ -580,6 +730,10 @@ impl TemplateLibrary {
                 bundled: true,
                 seeded_from: None,
                 skill_seeded_from: None,
+                template_body: DEVELOPMENT_YAML.to_string(),
+                template_seed: None,
+                skill_seed: None,
+                kept: false,
             }],
             rejected: Vec::new(),
         }
@@ -659,6 +813,7 @@ impl TemplateLibrary {
     /// The list a caller choosing a template reads: what each one offers, what
     /// it hands over, and which files could not be offered.
     pub fn view(&self) -> serde_json::Value {
+        let bundled_hash = bundled_pair_hash();
         serde_json::json!({
             "templates": self.entries.iter().map(|entry| {
                 let mut view = entry.template.view();
@@ -666,28 +821,35 @@ impl TemplateLibrary {
                     object.insert("skillFile".into(), entry.skill_file.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert("hasSkill".into(), entry.skill.is_some().into());
                     object.insert("bundled".into(), entry.bundled.into());
-                    // A seeded copy records the engine checksum it came from: a
-                    // later release whose own copy has moved is reported rather
-                    // than silently differing (issue #420, ADR 0072). An edit by
-                    // the person or the bot is not drift — it is the file they
-                    // meant — so it leaves this false; what it reports is the
-                    // one difference a reader cannot see from the home.
+                    // Where the seeded copy came from (issue #420, #578).
                     object.insert("seededFrom".into(), entry.seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert("skillSeededFrom".into(), entry.skill_seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
-                    // The template and its procedure are one seeded pair: either
-                    // half coming from an older engine is drift a reader cannot
-                    // see from the home (issue #578).
-                    object.insert(
-                        "staleSeeded".into(),
-                        (entry
-                            .seeded_from
-                            .as_deref()
-                            .is_some_and(|checksum| checksum != development_checksum())
-                            || entry.skill_seeded_from.as_deref().is_some_and(|checksum| {
-                                checksum != development_skill_checksum()
-                            }))
-                        .into(),
+                    let halves: Vec<&SeededHalf> = [entry.template_seed.as_ref(), entry.skill_seed.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    let locally_modified = halves
+                        .iter()
+                        .any(|half| half.decision == SeedDecision::LocallyModified);
+                    let auto_update = halves
+                        .iter()
+                        .any(|half| half.decision == SeedDecision::AutoUpdate);
+                    let update_available = halves.iter().any(|half| half.update_available);
+                    // Issue #849: split the old conflated `staleSeeded` into
+                    // the two facts. `staleSeeded` now only says a seeded file
+                    // is unmodified and the engine's copy moved (auto-updatable);
+                    // a locally edited file is `locallyModified` instead, and
+                    // says whether the bundled copy also moved.
+                    object.insert("staleSeeded".into(), auto_update.into());
+                    object.insert("updateAvailable".into(), update_available.into());
+                    object.insert("locallyModified".into(), locally_modified.into());
+                    let local_hash = pair_hash(
+                        &entry.template_body,
+                        entry.skill.as_deref().unwrap_or(""),
                     );
+                    object.insert("bundledHash".into(), serde_json::Value::String(bundled_hash.clone()));
+                    object.insert("localHash".into(), serde_json::Value::String(local_hash));
+                    object.insert("kept".into(), entry.kept.into());
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -741,7 +903,329 @@ impl TemplateLibrary {
                 }
             }
         }
+        let kept = read_seed_kept(dir);
+        let bundled_hash = bundled_pair_hash();
+        for entry in &mut self.entries {
+            if entry.bundled {
+                continue;
+            }
+            let local_hash = pair_hash(
+                &entry.template_body,
+                entry.skill.as_deref().unwrap_or(""),
+            );
+            entry.kept = kept
+                .get(&entry.template.id)
+                .is_some_and(|stamp| stamp.bundled_hash == bundled_hash && stamp.local_hash == local_hash);
+        }
     }
+}
+
+/// The file recording a person's "Keep mine" answer for a seeded workflow pair,
+/// keyed by template id and stamped with the bundled/local hashes it answered
+/// (issue #849). A changed hash makes the notice resurface.
+const SEED_KEPT_RECORD: &str = ".seed-kept";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SeedKeptStamp {
+    bundled_hash: String,
+    local_hash: String,
+}
+
+fn read_seed_kept(dir: &Path) -> BTreeMap<String, SeedKeptStamp> {
+    let text = std::fs::read_to_string(dir.join(SEED_KEPT_RECORD)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn write_seed_kept(
+    dir: &Path,
+    map: &BTreeMap<String, SeedKeptStamp>,
+) -> Result<(), EngineError> {
+    let path = dir.join(SEED_KEPT_RECORD);
+    if map.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return Ok(());
+    }
+    let text = serde_json::to_string_pretty(map)
+        .map_err(|error| EngineError::Other(format!("seed keep record: {error}")))?;
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+/// One line of a seed update diff, shaped like the tool diffs the app already
+/// draws (issue #849).
+#[derive(Debug, Clone, Serialize)]
+pub struct SeedDiffLine {
+    pub kind: String,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub text: String,
+}
+
+/// What applying the bundled copy would change in one seeded file.
+#[derive(Debug, Clone, Serialize)]
+pub struct SeedDiff {
+    pub added: usize,
+    pub removed: usize,
+    pub more: usize,
+    pub lines: Vec<SeedDiffLine>,
+}
+
+/// One seeded file with an update to review.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowUpdateFile {
+    pub name: String,
+    pub kind: String,
+    pub locally_modified: bool,
+    pub update_available: bool,
+    pub local_hash: String,
+    pub bundled_hash: String,
+    pub diff: SeedDiff,
+}
+
+/// One locally modified seeded workflow pair in a bot home (issue #849).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowUpdate {
+    pub bot_id: String,
+    pub bot_name: String,
+    pub template_id: String,
+    pub title: String,
+    pub bundled_hash: String,
+    pub local_hash: String,
+    pub locally_modified: bool,
+    pub update_available: bool,
+    pub kept: bool,
+    pub files: Vec<WorkflowUpdateFile>,
+}
+
+const DIFF_LINE_CAP: usize = 400;
+
+fn seed_diff(old: &str, new: &str) -> SeedDiff {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut lines = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    let mut more = 0;
+    for group in diff.grouped_ops(3) {
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let (o, n) = (first.old_range().start, first.new_range().start);
+        let (ol, nl) = (
+            last.old_range().end - o,
+            last.new_range().end - n,
+        );
+        let header = SeedDiffLine {
+            kind: "hunk".into(),
+            old: None,
+            new: None,
+            text: format!("@@ -{},{ol} +{},{nl} @@", o + 1, n + 1),
+        };
+        if lines.len() < DIFF_LINE_CAP {
+            lines.push(header);
+        } else {
+            more += 1;
+        }
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let text = change
+                    .value()
+                    .trim_end_matches(['\n', '\r'])
+                    .to_string();
+                let (kind, old, new) = match change.tag() {
+                    ChangeTag::Equal => (
+                        " ",
+                        change.old_index().map(|i| i + 1),
+                        change.new_index().map(|i| i + 1),
+                    ),
+                    ChangeTag::Delete => {
+                        removed += 1;
+                        ("-", change.old_index().map(|i| i + 1), None)
+                    }
+                    ChangeTag::Insert => {
+                        added += 1;
+                        ("+", None, change.new_index().map(|i| i + 1))
+                    }
+                };
+                let line = SeedDiffLine {
+                    kind: kind.into(),
+                    old,
+                    new,
+                    text,
+                };
+                if lines.len() < DIFF_LINE_CAP {
+                    lines.push(line);
+                } else {
+                    more += 1;
+                }
+            }
+        }
+    }
+    SeedDiff {
+        added,
+        removed,
+        more,
+        lines,
+    }
+}
+
+/// List the locally modified seeded `development` pair in one bot home
+/// (issue #849). Unmodified stale files are the seed walk's to auto-update and
+/// are not reported here as local edits; a deleted file is skipped.
+pub fn list_updates(home: &Path, bot_id: &str, bot_name: &str) -> Vec<WorkflowUpdate> {
+    let dir = home.join(WORKFLOWS_DIR);
+    let mut yaml_body = String::new();
+    let mut skill_body = String::new();
+    let mut files = Vec::new();
+    let mut any_locally_modified = false;
+    let mut any_update_available = false;
+    let pair = [
+        (
+            format!("{DEFAULT_WORKFLOW}.yaml"),
+            "template",
+            DEVELOPMENT_YAML,
+            seeded_template_text(),
+            true,
+        ),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            "skill",
+            DEVELOPMENT_SKILL,
+            seeded_skill_text(),
+            false,
+        ),
+    ];
+    for (name, kind, shipped, _seeded, is_template) in pair {
+        let path = dir.join(&name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let body = strip_seed_prefix(&text);
+        if is_template {
+            yaml_body = body.clone();
+        } else {
+            skill_body = body.clone();
+        }
+        let recorded = parse_seed_marker(&text);
+        if recorded == Recorded::Absent {
+            continue;
+        }
+        let classified = seeded::classify(recorded, &body, shipped);
+        match classified.decision {
+            SeedDecision::Current | SeedDecision::PersonOwned => continue,
+            SeedDecision::AutoUpdate | SeedDecision::LocallyModified => {}
+        }
+        let locally_modified = classified.decision == SeedDecision::LocallyModified;
+        any_locally_modified |= locally_modified;
+        any_update_available |= classified.update_available;
+        files.push(WorkflowUpdateFile {
+            name,
+            kind: kind.to_string(),
+            locally_modified,
+            update_available: classified.update_available,
+            local_hash: classified.local_hash,
+            bundled_hash: classified.bundled_hash,
+            diff: seed_diff(&body, shipped),
+        });
+    }
+    if !any_locally_modified {
+        return Vec::new();
+    }
+    let bundled_hash = bundled_pair_hash();
+    let local_hash = pair_hash(&yaml_body, &skill_body);
+    let kept = read_seed_kept(&dir)
+        .get(DEFAULT_WORKFLOW)
+        .is_some_and(|stamp| stamp.bundled_hash == bundled_hash && stamp.local_hash == local_hash);
+    vec![WorkflowUpdate {
+        bot_id: bot_id.to_string(),
+        bot_name: bot_name.to_string(),
+        template_id: DEFAULT_WORKFLOW.to_string(),
+        title: development_template().title,
+        bundled_hash,
+        local_hash,
+        locally_modified: true,
+        update_available: any_update_available,
+        kept,
+        files,
+    }]
+}
+
+/// Explicitly overwrite the locally modified seeded files of `template_id`
+/// with the engine's bundled pair (issue #849). Only files that exist and
+/// carry a seed marker are rewritten: a deleted file stays deleted, and an
+/// unmarked person file is never touched.
+pub fn update_seeded_workflow(
+    home: &Path,
+    template_id: &str,
+) -> Result<Vec<String>, EngineError> {
+    if !template_id.trim().eq_ignore_ascii_case(DEFAULT_WORKFLOW) {
+        return Err(EngineError::Other(format!(
+            "no bundled workflow `{template_id}` to update"
+        )));
+    }
+    let dir = home.join(WORKFLOWS_DIR);
+    let mut updated = Vec::new();
+    for (name, shipped, seeded) in [
+        (
+            format!("{DEFAULT_WORKFLOW}.yaml"),
+            DEVELOPMENT_YAML,
+            seeded_template_text(),
+        ),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            DEVELOPMENT_SKILL,
+            seeded_skill_text(),
+        ),
+    ] {
+        let path = dir.join(&name);
+        let Ok(current) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if parse_seed_marker(&current) == Recorded::Absent {
+            continue;
+        }
+        let body = strip_seed_prefix(&current);
+        let classified = seeded::classify(parse_seed_marker(&current), &body, shipped);
+        if classified.decision == SeedDecision::Current && !classified.legacy && current == seeded {
+            continue;
+        }
+        std::fs::write(&path, &seeded)?;
+        updated.push(name);
+    }
+    let mut kept = read_seed_kept(&dir);
+    if kept.remove(DEFAULT_WORKFLOW).is_some() {
+        write_seed_kept(&dir, &kept)?;
+    }
+    Ok(updated)
+}
+
+/// Record "Keep mine" for the current bundled/local hashes (issue #849): the
+/// local file is left as it is, and the notice stays away until either side
+/// changes.
+pub fn keep_seeded_workflow(home: &Path, template_id: &str) -> Result<(), EngineError> {
+    if !template_id.trim().eq_ignore_ascii_case(DEFAULT_WORKFLOW) {
+        return Err(EngineError::Other(format!(
+            "no bundled workflow `{template_id}`"
+        )));
+    }
+    let dir = home.join(WORKFLOWS_DIR);
+    let yaml = std::fs::read_to_string(dir.join(format!("{DEFAULT_WORKFLOW}.yaml")))
+        .map(|text| strip_seed_prefix(&text))
+        .unwrap_or_default();
+    let skill = std::fs::read_to_string(dir.join(format!("{DEFAULT_WORKFLOW}.md")))
+        .map(|text| strip_seed_prefix(&text))
+        .unwrap_or_default();
+    let mut kept = read_seed_kept(&dir);
+    kept.insert(
+        DEFAULT_WORKFLOW.to_string(),
+        SeedKeptStamp {
+            bundled_hash: bundled_pair_hash(),
+            local_hash: pair_hash(&yaml, &skill),
+        },
+    );
+    write_seed_kept(&dir, &kept)
 }
 
 /// One file as a template, validated (issue #145): parseable, an id from its
@@ -764,7 +1248,21 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     }
     let skill_text = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
     let skill_seeded_from = skill_text.as_deref().and_then(seed_marker);
-    let skill = skill_text.map(|text| strip_seed_marker(&text).to_string());
+    let template_body = strip_seed_prefix(&text);
+    let skill = skill_text
+        .as_deref()
+        .map(|text| strip_seed_marker(text).to_string());
+    let is_development = id.eq_ignore_ascii_case(DEFAULT_WORKFLOW);
+    let template_seed = is_development
+        .then(|| classify_half(&text, DEVELOPMENT_YAML))
+        .flatten();
+    let skill_seed = is_development
+        .then(|| {
+            skill_text
+                .as_deref()
+                .and_then(|text| classify_half(text, DEVELOPMENT_SKILL))
+        })
+        .flatten();
     Ok(TemplateEntry {
         template,
         skill,
@@ -772,6 +1270,30 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
         bundled: false,
         seeded_from: seed_marker(&text),
         skill_seeded_from,
+        template_body,
+        template_seed,
+        skill_seed,
+        kept: false,
+    })
+}
+
+/// Classify one seeded workflow file against its shipped body; `None` when the
+/// file has no seed marker (it is the person's own file).
+fn classify_half(text: &str, shipped: &str) -> Option<SeededHalf> {
+    let recorded = parse_seed_marker(text);
+    if recorded == Recorded::Absent {
+        return None;
+    }
+    let body = strip_seed_prefix(text);
+    let classified = seeded::classify(recorded, &body, shipped);
+    Some(SeededHalf {
+        decision: classified.decision,
+        recorded_hash: classified.recorded,
+        local_hash: classified.local_hash,
+        bundled_hash: classified.bundled_hash,
+        legacy: classified.legacy,
+        update_available: classified.update_available,
+        body,
     })
 }
 
@@ -6602,22 +7124,23 @@ transitions:
         // The shipped YAML names no `skill:`, so the procedure beside it is the
         // `<id>.md` default — the same rule a bot's own file follows.
         assert!(skill.is_none());
-        // A seed marker that names another engine is reported, not silently
-        // accepted: the file still loads (the person may have edited it), and
-        // the view says the engine's copy has moved.
+        // Issue #849: an unmodified seeded copy from an older engine has
+        // H_now == H_old != H_new: it is stale (auto-updatable), not locally
+        // modified.
         let dir = tempfile::tempdir().unwrap();
         let workflows = dir.path().join(WORKFLOWS_DIR);
         std::fs::create_dir_all(&workflows).unwrap();
-        std::fs::write(
-            workflows.join("development.yaml"),
-            seeded.replace(development_checksum(), "0ld"),
-        )
-        .unwrap();
+        let old_body = DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+        let old_yaml = format!(
+            "{SEED_MARKER}{}\n{old_body}",
+            zeron_engine_hash(&old_body)
+        );
+        std::fs::write(workflows.join("development.yaml"), &old_yaml).unwrap();
         std::fs::write(workflows.join("development.md"), DEVELOPMENT_SKILL).unwrap();
         let library = TemplateLibrary::for_bot_home(dir.path());
         let entry = library.get("development").expect("the bot's copy");
         assert!(!entry.bundled);
-        assert_eq!(entry.seeded_from.as_deref(), Some("0ld"));
+        assert_eq!(entry.seeded_from.as_deref(), Some(zeron_engine_hash(&old_body).as_str()));
         assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
         let listed = library.view();
         assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(false));
@@ -6626,36 +7149,59 @@ transitions:
             serde_json::json!(true)
         );
         assert_eq!(
-            listed["templates"][0]["seededFrom"],
-            serde_json::json!("0ld")
+            listed["templates"][0]["updateAvailable"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            listed["templates"][0]["locallyModified"],
+            serde_json::json!(false)
         );
 
-        // Issue #578: the procedure carries its own marker, so a stale
-        // markdown is reported even when the template half has not moved.
-        let current_yaml = seeded_template_text();
-        std::fs::write(workflows.join("development.yaml"), &current_yaml).unwrap();
-        let current_md = seeded_skill_text();
+        // A marker naming another engine with a *current* body is already
+        // current under content hashes: the marker alone is not drift.
         std::fs::write(
-            workflows.join("development.md"),
-            current_md.replace(development_skill_checksum(), "0ld"),
+            workflows.join("development.yaml"),
+            seeded.replace(development_checksum(), "0ld"),
         )
         .unwrap();
+        let listed = TemplateLibrary::for_bot_home(dir.path()).view();
+        assert_eq!(listed["templates"][0]["staleSeeded"], serde_json::json!(false));
+        assert_eq!(listed["templates"][0]["locallyModified"], serde_json::json!(false));
+
+        // Issue #578/#849: the procedure carries its own hash marker, so a
+        // stale unmodified markdown is reported even when the template half
+        // has not moved.
+        std::fs::write(workflows.join("development.yaml"), seeded_template_text()).unwrap();
+        let old_skill = format!(
+            "{SEED_MARKER}{}\n{}",
+            zeron_engine_hash(&DEVELOPMENT_SKILL.replace("One procedure", "Old procedure")),
+            DEVELOPMENT_SKILL.replace("One procedure", "Old procedure")
+        );
+        std::fs::write(workflows.join("development.md"), &old_skill).unwrap();
         let library = TemplateLibrary::for_bot_home(dir.path());
         assert_eq!(
             library.get("development").unwrap().skill.as_deref(),
-            Some(DEVELOPMENT_SKILL),
+            Some(DEVELOPMENT_SKILL.replace("One procedure", "Old procedure").as_str()),
             "the marker is not part of the procedure a bot reads"
         );
         let listed = library.view();
         assert_eq!(
             listed["templates"][0]["skillSeededFrom"],
-            serde_json::json!("0ld")
+            serde_json::json!(zeron_engine_hash(&DEVELOPMENT_SKILL.replace("One procedure", "Old procedure")))
         );
         assert_eq!(
             listed["templates"][0]["staleSeeded"],
             serde_json::json!(true),
             "the procedure came from another engine: {listed}"
         );
+        assert_eq!(
+            listed["templates"][0]["locallyModified"],
+            serde_json::json!(false)
+        );
+    }
+
+    fn zeron_engine_hash(text: &str) -> String {
+        crate::seeded::content_hash(text)
     }
 
     /// Issue #420: the pair is seeded into a new home once, and a second seed —
@@ -6948,17 +7494,24 @@ transitions:
         let entry = after.get("development").expect("the bot's edited copy");
         assert!(!entry.bundled);
         assert_eq!(entry.template.loop_limit("review-fix"), Some(5));
-        // The seeded file still records the engine it came from, and the edit is
-        // not drift: `staleSeeded` reports the engine's own copy having moved,
-        // which is the one difference a reader cannot see from the home (ADR
-        // 0071 §4). An edit is exactly what a person would see by opening it.
+        // Issue #849: the edit is locally modified, not merely stale. Its
+        // marker still records the current bundled copy, so no update is
+        // available yet.
         assert_eq!(entry.seeded_from.as_deref(), Some(development_checksum()));
         assert_eq!(
             after.view()["templates"][0]["staleSeeded"],
             serde_json::json!(false)
         );
-        // An older seed that the person also edited is still stale: the engine's
-        // copy moved, and the edit does not hide that.
+        assert_eq!(
+            after.view()["templates"][0]["locallyModified"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            after.view()["templates"][0]["updateAvailable"],
+            serde_json::json!(false)
+        );
+        // An older seed that the person also edited: locally modified AND
+        // update available (the bundled copy moved), never plain stale.
         std::fs::write(
             &yaml,
             std::fs::read_to_string(&yaml)
@@ -6978,8 +7531,133 @@ transitions:
         );
         assert_eq!(
             older.view()["templates"][0]["staleSeeded"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            older.view()["templates"][0]["locallyModified"],
             serde_json::json!(true)
         );
+        assert_eq!(
+            older.view()["templates"][0]["updateAvailable"],
+            serde_json::json!(true)
+        );
+    }
+
+    /// Issue #849: seeded workflows auto-update only when unmodified, never
+    /// overwrite a local edit, keep deleted files deleted, and leave unmarked
+    /// person files alone.
+    #[test]
+    fn the_seeded_workflow_state_matrix_auto_updates_only_unmodified_copies() {
+        // Unmodified old seed -> auto-updated body and marker.
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let yaml = workflows.join("development.yaml");
+        let md = workflows.join("development.md");
+        let old_body = DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+        let old_yaml = format!(
+            "{SEED_MARKER}{}\n{old_body}",
+            zeron_engine_hash(&old_body)
+        );
+        std::fs::write(&yaml, &old_yaml).unwrap();
+        std::fs::write(&md, seeded_skill_text()).unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert_eq!(outcome.written, ["development.yaml"]);
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), seeded_template_text());
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), seeded_skill_text());
+        let listed = TemplateLibrary::for_bot_home(dir.path()).view();
+        assert_eq!(listed["templates"][0]["staleSeeded"], serde_json::json!(false));
+
+        // Locally modified old seed -> never overwritten, surfaced.
+        let edited = old_yaml.replace("    limit: 4", "    limit: 6");
+        std::fs::write(&yaml, &edited).unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert!(outcome.written.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.locally_modified, ["development.yaml"]);
+        assert_eq!(outcome.update_available, ["development.yaml"]);
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), edited);
+        let listed = TemplateLibrary::for_bot_home(dir.path()).view();
+        assert_eq!(listed["templates"][0]["locallyModified"], serde_json::json!(true));
+        assert_eq!(listed["templates"][0]["updateAvailable"], serde_json::json!(true));
+        assert_eq!(listed["templates"][0]["staleSeeded"], serde_json::json!(false));
+
+        // Deleted files stay deleted (issue #80).
+        std::fs::remove_file(&yaml).unwrap();
+        std::fs::remove_file(&md).unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert!(outcome.is_empty(), "{outcome:?}");
+        assert!(!yaml.exists());
+        assert!(!md.exists());
+
+        // A person's unmarked file is never touched, even on an unseeded home.
+        let own = tempfile::tempdir().unwrap();
+        let own_workflows = own.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&own_workflows).unwrap();
+        let own_yaml = own_workflows.join("development.yaml");
+        let mine = "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n";
+        std::fs::write(&own_yaml, mine).unwrap();
+        let outcome = seed_development(own.path()).unwrap();
+        assert_eq!(outcome.person_owned, ["development.yaml"]);
+        assert_eq!(outcome.written, ["development.md"]);
+        assert_eq!(std::fs::read_to_string(&own_yaml).unwrap(), mine);
+    }
+
+    /// Issue #849: listing a locally modified pair gives a reviewable diff,
+    /// "Keep mine" silences it for exactly those hashes, and an explicit
+    /// Update overwrites with the bundled pair without resurrecting deletions.
+    #[test]
+    fn seeded_workflow_updates_report_keep_and_explicitly_update() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_development(dir.path()).unwrap();
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        let old_body = DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+        let edited = format!(
+            "{SEED_MARKER}{}\n{}",
+            zeron_engine_hash(&old_body),
+            old_body.replace("    limit: 4", "    limit: 6")
+        );
+        std::fs::write(&yaml, &edited).unwrap();
+
+        let updates = list_updates(dir.path(), "ada", "Ada");
+        let update = updates.first().expect("one locally modified update");
+        assert_eq!(update.bot_id, "ada");
+        assert_eq!(update.bot_name, "Ada");
+        assert_eq!(update.template_id, "development");
+        assert!(update.locally_modified);
+        assert!(update.update_available);
+        assert!(!update.kept);
+        assert_eq!(update.bundled_hash, bundled_pair_hash());
+        let file = update
+            .files
+            .iter()
+            .find(|file| file.kind == "template")
+            .expect("the template file");
+        assert!(file.diff.added > 0 || file.diff.removed > 0);
+        assert!(file.diff.lines.iter().any(|line| line.kind == "+" || line.kind == "-"));
+
+        keep_seeded_workflow(dir.path(), "development").unwrap();
+        let kept = list_updates(dir.path(), "ada", "Ada");
+        assert!(kept[0].kept, "kept for the current hashes");
+        // The local file is untouched.
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), edited);
+
+        // A local edit changes the local hash, so the notice resurfaces.
+        let edited_again = edited.replace("    limit: 6", "    limit: 7");
+        std::fs::write(&yaml, &edited_again).unwrap();
+        assert!(!list_updates(dir.path(), "ada", "Ada")[0].kept);
+
+        // Explicit Update overwrites the locally modified file with the bundled
+        // pair and clears the kept stamp.
+        let updated = update_seeded_workflow(dir.path(), "development").unwrap();
+        assert_eq!(updated, ["development.yaml"]);
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), seeded_template_text());
+        assert!(list_updates(dir.path(), "ada", "Ada").is_empty());
+        assert!(!dir.path().join(WORKFLOWS_DIR).join(SEED_KEPT_RECORD).exists());
+
+        // A deleted file stays deleted when Update runs.
+        std::fs::remove_file(&yaml).unwrap();
+        update_seeded_workflow(dir.path(), "development").unwrap();
+        assert!(!yaml.exists());
     }
 
     /// A bot's own workflow is a file in its home (issue #145): the stem is

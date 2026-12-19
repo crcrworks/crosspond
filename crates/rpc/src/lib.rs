@@ -890,6 +890,20 @@ pub mod methods {
     /// same way a person's sidepane does, and a file that does not load is
     /// named rather than silently missing.
     pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
+    /// `ListWorkflowUpdates {}` → `{updates}`: every locally modified seeded
+    /// `development` workflow pair across this device's bot homes (issue #849),
+    /// each with its bundled/local hashes and a per-file diff the app can show.
+    pub const LIST_WORKFLOW_UPDATES: &str = "ListWorkflowUpdates";
+    /// `UpdateWorkflowSeed {botId, templateId?}` → `{updated}`: explicitly
+    /// overwrite a bot's locally modified seeded workflow files with the
+    /// engine's bundled pair (issue #849). Never touches an unmarked person
+    /// file or resurrects a deleted one.
+    pub const UPDATE_WORKFLOW_SEED: &str = "UpdateWorkflowSeed";
+    /// `KeepWorkflowSeed {botId, templateId?}` → `{kept}`: record "Keep mine"
+    /// for the current bundled/local hashes, leaving the local file as it is
+    /// and keeping the update notice quiet until either side changes (issue
+    /// #849).
+    pub const KEEP_WORKFLOW_SEED: &str = "KeepWorkflowSeed";
     /// `GetBotDashboard {botId}` → `{dashboard}`: the bot's own Dashboard
     /// script (issue #425, Phase 2), read from `dashboard.luau` in its home
     /// on the device that holds it — `{botId, state, stamp, source?, error?,
