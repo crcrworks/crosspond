@@ -147,11 +147,21 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 			literal = true,
 			truncate = true,
 			min_w = 0,
+			grow = 1,
+			shrink = 1,
 			text_size = "$font.size.sm",
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
+		-- (A row around the slot: the slot region's own box inside a button
+		-- is only line-height tall in zgx, so its contributed PR chip hangs
+		-- past the chip's bottom border; the row sizes to the chip and centres
+		-- it. Issue #857.)
+		ui.row {
+			shrink = 0,
+			items = "center",
+			ui.slot("zeron.thread.pr", { shrink = 0 }),
+		},
 		-- (Whose thread it is: its subbot's name, or the parent bot's when it
 		-- names no subbot. Issue #717.)
 		ui.show(function(): boolean
