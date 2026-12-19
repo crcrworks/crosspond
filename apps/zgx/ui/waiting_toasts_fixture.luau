@@ -111,6 +111,35 @@ command("waiting.template_done", function()
 	pending {}
 end)
 
+-- Issue #849: a locally modified seeded workflow with a newer bundled copy.
+local workflows = require("@account/workflows")
+local function workflow_update(local_hash: string, kept: boolean?)
+	return {
+		botId = "sora",
+		botName = "Sora",
+		templateId = "development",
+		title = "Development",
+		bundledHash = "bundled-hash-2",
+		localHash = local_hash,
+		locallyModified = true,
+		updateAvailable = true,
+		kept = kept == true,
+		files = {},
+	}
+end
+command("waiting.workflow_update", function()
+	workflows.updates:set({ state = "ready", updates = { workflow_update("local-hash-1") } })
+end)
+command("waiting.workflow_update_kept", function()
+	workflows.updates:set({ state = "ready", updates = { workflow_update("local-hash-1", true) } })
+end)
+command("waiting.workflow_update_changed", function()
+	workflows.updates:set({ state = "ready", updates = { workflow_update("local-hash-2") } })
+end)
+command("waiting.workflow_update_gone", function()
+	workflows.updates:set({ state = "ready", updates = {} })
+end)
+
 -- Settings → Plugins, where each has its own Review.
 command("waiting.plugins_page", function()
 	require("@app/screens/shell/route").settings("plugins")

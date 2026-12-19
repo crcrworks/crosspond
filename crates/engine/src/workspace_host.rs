@@ -24,7 +24,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
 use zeron_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
@@ -1802,17 +1802,63 @@ impl WorkspaceHost {
 
     // ── host-side row writes ────────────────────────────────────────────────
 
+    /// Stamp the row's `lastMessageAt` (and preview when given) at an explicit
+    /// time. Claims the row first so a pre-workspace chat gains one.
+    fn stamp_chat_message(
+        &self,
+        chat_id: &str,
+        preview: Option<String>,
+        at: DateTime<Utc>,
+    ) -> Result<bool, EngineError> {
+        self.claim_chat(chat_id, None)?;
+        self.mutate(|doc| match preview {
+            Some(preview) => doc.set_chat_last_message(chat_id, &preview, at),
+            None => doc.set_chat_activity(chat_id, Some(at.timestamp_millis()), None),
+        })
+        .and_then(|r| r.map_err(EngineError::from))
+    }
+
+    /// Stamp a chat row from a message's text and time (or activity only when
+    /// `text` is None). Preview text is annotation-display and capped at 120.
+    pub(crate) fn backfill_chat_message(
+        &self,
+        chat_id: &str,
+        text: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<bool, EngineError> {
+        let preview = text.map(|text| {
+            let text = zeron_proto::annotation::annotation_display(text);
+            text.chars().take(120).collect::<String>()
+        });
+        self.stamp_chat_message(chat_id, preview, at)
+    }
+
+    /// A wake or other machinery message that is something the chat received
+    /// but not something to show as its preview (issue #863): stamps the row's
+    /// `lastMessageAt` alone, keeping the chat out of `empty` and preserving
+    /// its existing preview. Claims the row first, as `note_message` does.
+    pub fn note_activity(&self, chat_id: &str) {
+        if let Err(err) = self.backfill_chat_message(chat_id, None, Utc::now()) {
+            tracing::warn!(chat = %chat_id, error = %err, "registry activity write failed");
+        }
+    }
+
+    /// Like [`Self::note_activity`], at an explicit time.
+    pub fn note_activity_at(&self, chat_id: &str, at: DateTime<Utc>) {
+        if let Err(err) = self.backfill_chat_message(chat_id, None, at) {
+            tracing::warn!(chat = %chat_id, error = %err, "registry activity write failed");
+        }
+    }
+
     /// Sidebar freshness on message persist: preview = first 120 chars of the last
     /// message's text. Claims the row first so a pre-workspace chat gains one.
     pub fn note_message(&self, chat_id: &str, text: &str) {
-        // Annotation tokens carry their element as hex; previews read the label.
-        let text = zeron_proto::annotation::annotation_display(text);
-        let preview: String = text.chars().take(120).collect();
-        let result = self.claim_chat(chat_id, None).and_then(|_| {
-            self.mutate(|doc| doc.set_chat_last_message(chat_id, &preview, Utc::now()))
-                .map_err(EngineError::from)
-        });
-        if let Err(err) = result {
+        self.note_message_at(chat_id, text, Utc::now());
+    }
+
+    /// Like [`Self::note_message`], at an explicit time.
+    pub fn note_message_at(&self, chat_id: &str, text: &str, at: DateTime<Utc>) {
+        if let Err(err) = self.backfill_chat_message(chat_id, Some(text), at) {
             tracing::warn!(chat = %chat_id, error = %err, "registry last-message write failed");
         }
     }
@@ -2004,6 +2050,7 @@ impl WorkspaceHost {
                 id: chat_id.to_string(),
                 device_id: host_device.clone(),
                 title: None,
+                summary: None,
                 archived: false,
                 cwd: Some(cwd),
                 branch: None,
@@ -2364,6 +2411,17 @@ impl WorkspaceHost {
     /// replace once the chat has content (issue #225). `false` when no such row.
     pub fn rename_chat_auto(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))??)
+    }
+
+    /// Record the auto-titler's short chat summary (issue #796), separately
+    /// from the title so it still updates when a person has renamed the chat.
+    /// `None` clears it.
+    pub fn set_chat_summary(
+        &self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_summary(chat_id, summary))??)
     }
 
     /// Record which chat's bot opened a chat for itself (issue #455):

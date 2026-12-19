@@ -721,6 +721,14 @@ pub mod methods {
     /// engine made (`publications`). How a sidepane
     /// reads "this task is in review" without a stream.
     pub const GET_WORKFLOW_STATE: &str = "GetWorkflowState";
+    /// `WorkflowWait {action, run? | task?, kind?, reason?, expect?, branch?,
+    /// url?, headOid?, source?, filters?, at?, expiresInSecs?, wait?}` →
+    /// `{wait, waits, run, ...}`: declare, read or cancel a durable wait on a
+    /// workflow run (issue #845). The engine watches the named condition
+    /// (pinned-head CI checks, change-request state, a time, an event or a
+    /// manual cancel), closes it once on the record with evidence, and wakes
+    /// the run's chat exactly once.
+    pub const WORKFLOW_WAIT: &str = "WorkflowWait";
     /// `AdvanceWorkflow {run? | task?, stage, edge?, note?}` → the run: record a
     /// stage transition. The machine validates the write — a stage the workflow
     /// declares, a run that has not finished, a stage it is not already in — and
@@ -756,6 +764,16 @@ pub mod methods {
     /// deliverable per stage and name: the artifact is what crossed the
     /// boundary, not a scratchpad.
     pub const RECORD_WORKFLOW_ARTIFACT: &str = "RecordWorkflowArtifact";
+    /// `RecordWorkflowMerge {run? | task?, url, head_oid?, method?}` → `{run,
+    /// publication, artifact, transition}`: record the agent's verified merge
+    /// receipt in the `merge` stage (issue #844). The agent merged with the
+    /// checkout remote's forge CLI; the engine verifies the approval verdict
+    /// that entered the stage, the URL against the checkout remote's repository
+    /// (forge-agnostic, https), the pinned head and any covering `publish-pr`
+    /// row, then writes the `merge` publication and `merge-receipt` deliverable
+    /// and lets the stage move to `done`. Refused by name with nothing written
+    /// when any check fails.
+    pub const WORKFLOW_MERGE: &str = "WorkflowMerge";
     /// `StartWorkflowReview {run? | task?, subbot?}` → `{thread, run}`: open the
     /// reviewer subbot's thread on the stage the run is in (ADR 0046 §7-9,
     /// issue #240).
@@ -858,7 +876,7 @@ pub mod methods {
     /// entry, terminal, stages, loops, contracts, skill, skillFile}`: a
     /// workflow's procedure as data, and the stage names it will accept.
     /// `development` is the one this engine ships (implement → review → fix
-    /// loop → merge-proposal → done); a bot's own templates live in its home
+    /// loop → merge-proposal → merge → done); a bot's own templates live in its home
     /// (ADR 0030, [`Self::LIST_WORKFLOW_TEMPLATES`]). A template whose
     /// procedure file is missing is refused by name rather than served empty.
     pub const GET_WORKFLOW_SKILL: &str = "GetWorkflowSkill";
@@ -872,6 +890,20 @@ pub mod methods {
     /// same way a person's sidepane does, and a file that does not load is
     /// named rather than silently missing.
     pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
+    /// `ListWorkflowUpdates {}` → `{updates}`: every locally modified seeded
+    /// `development` workflow pair across this device's bot homes (issue #849),
+    /// each with its bundled/local hashes and a per-file diff the app can show.
+    pub const LIST_WORKFLOW_UPDATES: &str = "ListWorkflowUpdates";
+    /// `UpdateWorkflowSeed {botId, templateId?}` → `{updated}`: explicitly
+    /// overwrite a bot's locally modified seeded workflow files with the
+    /// engine's bundled pair (issue #849). Never touches an unmarked person
+    /// file or resurrects a deleted one.
+    pub const UPDATE_WORKFLOW_SEED: &str = "UpdateWorkflowSeed";
+    /// `KeepWorkflowSeed {botId, templateId?}` → `{kept}`: record "Keep mine"
+    /// for the current bundled/local hashes, leaving the local file as it is
+    /// and keeping the update notice quiet until either side changes (issue
+    /// #849).
+    pub const KEEP_WORKFLOW_SEED: &str = "KeepWorkflowSeed";
     /// `GetBotDashboard {botId}` → `{dashboard}`: the bot's own Dashboard
     /// script (issue #425, Phase 2), read from `dashboard.luau` in its home
     /// on the device that holds it — `{botId, state, stamp, source?, error?,
@@ -1993,6 +2025,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // write only says where the bot decided to go next.
             | methods::START_WORKFLOW
             | methods::GET_WORKFLOW_STATE
+            | methods::WORKFLOW_WAIT
             | methods::ADVANCE_WORKFLOW
             | methods::SET_WORKFLOW_CRITERIA
             | methods::LIST_WORKFLOW_RUNS
@@ -2012,6 +2045,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // the verdict; the work chat may record deliverables and open a
             // review, never verdicts of its own.
             | methods::RECORD_WORKFLOW_ARTIFACT
+            | methods::WORKFLOW_MERGE
             | methods::START_WORKFLOW_REVIEW
             | methods::RECORD_WORKFLOW_VERDICT
             // Cross-chat execution (issue #89): a stage fans out into children
