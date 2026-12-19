@@ -5,12 +5,59 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+
 use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel};
+use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_proto::{
+    AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel, SteeringMode,
+};
+
+/// A harness whose idle startup is unsupported (the trait default), so an idle
+/// dispatch fails to start before any user entry is written.
+struct IdleUnsupported;
+
+#[async_trait]
+impl Harness for IdleUnsupported {
+    fn id(&self) -> HarnessId {
+        HarnessId::Codex
+    }
+    fn display_name(&self) -> &str {
+        "IdleUnsupported"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        Ok(futures::stream::empty().boxed())
+    }
+}
 
 fn assemble(dir: &std::path::Path) -> EngineCore {
     EngineCore::assemble(dir, Arc::new(HarnessRegistry::new()), HarnessId::Mock, None)
+        .expect("engine core assembles")
+}
+
+fn assemble_with_codex(dir: &std::path::Path) -> EngineCore {
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(IdleUnsupported));
+    EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles")
 }
 
@@ -155,5 +202,50 @@ async fn a_canonical_user_message_write_stamps_the_row_even_when_dispatch_return
         "the canonical user write must stamp lastMessageAt even on an early return"
     );
     assert_eq!(row.last_message_preview.as_deref(), Some("a canonical user message"));
+    core.shutdown().await;
+}
+
+/// A canonical assistant document write (here the "Run failed to start" entry
+/// that `finish_segment` closes) must also stamp the row. With an idle
+/// dispatch there is no user entry to stamp it on the way in, so a failed
+/// start must not leave the chat reading as empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_canonical_assistant_write_stamps_the_row_without_a_user_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble_with_codex(dir.path());
+    let chat = "chat-canonical-assistant-stamp";
+    core.workspace
+        .create_chat(chat, None, Some(&core.device_id), None, None)
+        .unwrap();
+
+    let run_id = core
+        .sessions
+        .start_idle(chat, request(""))
+        .await
+        .expect("idle dispatch starts");
+    assert!(!run_id.is_empty());
+
+    let handle = core.doc_host.open(chat).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let entries = handle.doc().read_entries().unwrap_or_default();
+        if entries
+            .iter()
+            .any(|entry| entry.role == MessageRole::Assistant)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the assistant start-failure entry"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let row = core.workspace.chat(chat).unwrap().unwrap();
+    assert!(
+        row.last_message_at.is_some(),
+        "the canonical assistant write must stamp lastMessageAt without a user entry"
+    );
     core.shutdown().await;
 }
