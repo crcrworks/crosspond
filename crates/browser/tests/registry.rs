@@ -23,6 +23,8 @@ struct FakePage {
     acts: RefCell<HashMap<String, String>>,
     /// What it was asked, in order (`navigate:…`, `evaluate:…`, `close`).
     told: RefCell<Vec<String>>,
+    /// The snapshot scripts it was asked to run, in order.
+    snapshot_scripts: RefCell<Vec<String>>,
     /// The page's own generation (`window.__zeronBrowser.generation`), which
     /// a DOM swap there bumps: a snapshot answers with it, and an act whose
     /// armed generation is not it is refused as stale.
@@ -110,6 +112,9 @@ impl Page for FakePage {
                 .unwrap_or_default()
         };
         self.told.borrow_mut().push(format!("evaluate:{action}"));
+        if action == "snapshot" {
+            self.snapshot_scripts.borrow_mut().push(script.to_owned());
+        }
         let slow = *self.slow.borrow();
         if !slow.is_zero() && action != "base" {
             tokio::time::sleep(slow).await;
@@ -818,4 +823,55 @@ async fn an_act_can_answer_with_a_fresh_snapshot_and_changed() {
     assert_eq!(answered.changed, true);
     let after = answered.snapshot.expect("includeSnapshot returned no snapshot");
     assert_eq!(ref_of(&after, "Go"), go, "the fresh snapshot reissued the ref");
+}
+
+#[tokio::test]
+async fn snapshot_filters_are_json_quoted_and_a_ref_scope_resolves_to_the_page_ref() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let go = ref_of(&snapshot, "Go");
+
+    // A ref scope resolves through the live snapshot to the page's own ref
+    // (`e2`, not the caller's `e2@1`), and all three filters are quoted JSON.
+    registry
+        .call(
+            "chat-a",
+            BrowserCall {
+                action: "snapshot".into(),
+                scope: Some(go.clone()),
+                role: Some("button".into()),
+                name_contains: Some("Go\"); globalThis.pwned = true; //".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let script = page.snapshot_scripts.borrow().last().cloned().unwrap();
+    assert!(script.contains("const scopeArg = \"e2\""), "scope did not resolve to the page ref");
+    assert!(!script.contains(&format!("\"{go}\"")));
+    assert!(script.contains("roleArg = \"button\""), "{script}");
+    assert!(script.contains("globalThis.pwned"), "the filter must be quoted, not dropped");
+    assert!(script.contains("\\\"); globalThis.pwned = true; //"), "the filter must be JSON-escaped in the script");
+    assert!(!script.contains("nameArg = \");"), "the filter was pasted as raw script text");
+
+    // A ref scope that names no live ref is refused, not treated as a landmark.
+    let refused = registry
+        .call(
+            "chat-a",
+            BrowserCall {
+                action: "snapshot".into(),
+                scope: Some("e99@1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::UnknownRef { .. }), "{refused:?}");
 }

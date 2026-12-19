@@ -18,7 +18,13 @@ the contract; this is the loop it assumes and the habits that keep it short.
    yours, and naming it is an error rather than a shortcut.
 2. **Read once.** `snapshot` answers a tree of lines — indent for depth, then
    `e12@3 role "name" [states]`, and `(the person's)` on a node you may not
-   touch. Read the lines to decide what to do; the ref is what you act on.
+   touch — plus the readable body `text` on a separate bounded channel.
+   Viewport elements and text come first, and bare `div`/`span` wrappers are
+   walked through rather than listed. Narrow a large page with `scope` (a ref
+   subtree or a landmark name such as `main`), `role`, or `nameContains`
+   instead of reading everything. When the answer is truncated, read its
+   `scanned`/`matched` counts, viewport counts, and `hint` for what to narrow
+   or scroll to next.
 3. **Act by ref.** `click` a ref, `fill` one and its text, or `scroll` one;
    `press` sends a `key` to the page, or to a ref when the key belongs to one.
    Never a selector, never a coordinate, never a ref you did not read.
@@ -63,10 +69,13 @@ the contract; this is the loop it assumes and the habits that keep it short.
 
 - One tab per piece of work, titled after it. `close` a tab you opened when the
   work is done, unless the person is looking at it.
-- A snapshot is bounded (400 nodes, 24 deep) and says when it was cut. Narrow
-  with a click or a scroll rather than reading a whole page at once — the lines
-  are context you pay for.
-- `screenshot` is for when the look itself is the question, never for
-  confirming an act.
+- A snapshot is bounded (400 nodes listed after scanning up to 10,000 elements,
+  24 deep; body text capped) and says when it was cut. Narrow with `scope`
+  (a ref subtree or landmark like `main`), `role`, or `nameContains`, or scroll
+  the page, rather than reading everything at once — the lines are context you
+  pay for.
+- `screenshot` is **not available on the production host**: it is refused there
+  (the native capture hook is not implemented yet). Use the snapshot's node
+  tree and body `text` for reading and confirming state.
 - Report the page's own words when the person needs them, not your paraphrase
   of a wall of nodes.
