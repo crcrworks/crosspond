@@ -3323,6 +3323,19 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_WORKFLOW_TEMPLATES
             | methods::WORKFLOW_MERGE
             | methods::RECORD_WORKFLOW_VERDICT
+            // GUI machines run on the device that hosts the chat: its viewer
+            // asks the host's supervisor for the row, ticket and runtime, opens
+            // the host's display stream, and sends the person's input there.
+            | methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_MACHINES
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
+            | methods::WATCH_DESKTOP
+            | methods::DESKTOP_FRAMES
+            | methods::DESKTOP_TAKEOVER
+            | methods::DESKTOP_INPUT
+            | methods::DESKTOP_RUNTIME
     )
 }
 
@@ -8345,6 +8358,24 @@ mod tests {
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_GIT_STATUS));
+        // A GUI machine's supervisor — and so the ticket it mints and the
+        // stream that spends it — lives on the chat's host device.
+        for method in [
+            methods::DESKTOP,
+            methods::DESKTOP_STATUS,
+            methods::DESKTOP_MACHINES,
+            methods::DESKTOP_STOP,
+            methods::DESKTOP_TICKET,
+            methods::DESKTOP_FRAMES,
+            methods::DESKTOP_TAKEOVER,
+            methods::DESKTOP_INPUT,
+            methods::DESKTOP_RUNTIME,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
+        assert!(forwardable(methods::WATCH_DESKTOP));
+        assert!(is_stream_method(methods::WATCH_DESKTOP));
         // A bot conversation's ledgers live on its host device.
         for method in [
             methods::LIST_TASKS,

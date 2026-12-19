@@ -9639,6 +9639,29 @@ mod tests {
         assert_eq!(*sent.borrow(), vec!["config", "message"]);
     }
 
+    /// A chat's desktop calls go to the device that hosts its machine: its
+    /// row's `deviceId` when that is not this one, so the viewer names the
+    /// host in `targetDeviceId` (issue #819).
+    #[test]
+    fn a_remote_chats_desktop_calls_name_its_host_device() {
+        use super::{CHATS, host_of};
+        CHATS.with(|chats| {
+            *chats.here.borrow_mut() = Some("here".into());
+            chats.chats.borrow_mut().insert(
+                "remote".into(),
+                json!({ "id": "remote", "deviceId": "studio" }),
+            );
+            chats.chats.borrow_mut().insert(
+                "local".into(),
+                json!({ "id": "local", "deviceId": "here" }),
+            );
+        });
+        assert_eq!(host_of("remote").as_deref(), Some("studio"));
+        assert_eq!(host_of("remote--sub--agent").as_deref(), Some("studio"));
+        assert_eq!(host_of("local"), None);
+        assert_eq!(host_of("not-here-yet"), None);
+    }
+
     /// 2026-11-11, work-laptop: a queued message on the Mac hosting it said
     /// "being edited on another device" while the app didn't know yet which
     /// device it was on. Only a known, different owner is another device.
