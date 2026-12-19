@@ -1536,6 +1536,12 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        let mut stamp_guard = DispatchStampGuard::new(
+            self.inner.clone(),
+            chat_id,
+            message_id.clone(),
+            idle,
+        );
         // A thread that names a subbot which may no longer run stops here, by
         // name (ADR 0046): retired subbots are kept as reference and start
         // nothing new, and one whose model configuration names neither the
@@ -1753,18 +1759,19 @@ impl SessionsEngine {
                     lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
                 }
                 let handle = self.doc_handle(chat_id)?;
-                handle.write_user_message_with_reply(
-                    &user_id,
-                    &request.prompt,
-                    now_ms(),
-                    request.reply_to.as_ref(),
-                )?;
                 self.note_turn_start(chat_id, &request.cwd);
                 if self.is_live(chat_id, &run_id) {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
                     self.set_status(chat_id, SessionStatus::Working, false);
+                    handle.write_user_message_with_reply(
+                        &user_id,
+                        &request.prompt,
+                        now_ms(),
+                        request.reply_to.as_ref(),
+                    )?;
+                    stamp_guard.disarm();
                     return Ok(run_id);
                 }
                 // The run died around the send. If its exit drain already
@@ -1827,7 +1834,7 @@ impl SessionsEngine {
             // the resume lookup below turns the foreign session id away.
             self.inner
                 .note_provider_switch(chat_id, harness_id, &handle, Some(&user_id));
-            handle.write_user_message_with_reply(
+            handle.write_user_message_with_reply_unstamped(
                 &user_id,
                 &request.prompt,
                 now_ms(),
@@ -2104,6 +2111,18 @@ impl SessionsEngine {
             },
             true,
         );
+        // Publish Working before the lastMessageAt bump (causal order: an
+        // observer must never hold a new message with the old idle status —
+        // unseen-with-no-live-run reads as a phantom completed flash).
+        if !idle {
+            handle.write_user_message_with_reply(
+                &user_id,
+                &request.prompt,
+                now_ms(),
+                request.reply_to.as_ref(),
+            )?;
+        }
+        stamp_guard.disarm();
         // Name the chat off the first prompt as soon as the agent answers —
         // not after the first exchange completes ("called New session for a
         // long time for no reason"; the titler only needs the prompt and
@@ -2425,15 +2444,11 @@ impl SessionsEngine {
             return Ok(SteerOutcome::DeferredByUpdate);
         }
         let handle = self.doc_handle(chat_id)?;
+        let at = issued_at.min(now_ms());
         // The row keeps what the steer answers, as a fresh send's does: the
         // harness got the block above, and `read_chat` exposes the same target
         // on the row the person sees (issue #123).
-        handle.write_user_message_with_reply(
-            &user_id,
-            prompt,
-            issued_at.min(now_ms()),
-            reply,
-        )?;
+        handle.write_user_message_with_reply_unstamped(&user_id, prompt, at, reply)?;
         // A routed steer is a turn too. Fired here (not only on the confirmed
         // path) — a reclaim falls back to dispatch, which just re-snapshots.
         if let Some(request) = self.last_request(chat_id) {
@@ -2444,6 +2459,7 @@ impl SessionsEngine {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
             }
             self.set_status(chat_id, SessionStatus::Working, false);
+            handle.write_user_message_with_reply(&user_id, prompt, at, reply)?;
             return Ok(SteerOutcome::Accepted);
         }
         // The run died around the send. Exit drain claimed the entry → its
@@ -2459,6 +2475,7 @@ impl SessionsEngine {
         if reclaimed {
             return Ok(SteerOutcome::NotSteerable);
         }
+        handle.stamp_existing_entry_early(&user_id);
         Ok(SteerOutcome::Accepted)
     }
 
@@ -6245,6 +6262,53 @@ fn finish_segment<'a>(
             Ok(())
         }
         None => Ok(()),
+    }
+}
+
+/// Stamps a prewritten canonical user entry when a dispatch returns before it
+/// publishes `Working` and stamps the row itself (early return or error).
+/// Disarmed by the path that starts the run.
+struct DispatchStampGuard {
+    inner: Arc<Inner>,
+    chat_id: String,
+    message_id: Option<String>,
+    armed: bool,
+}
+
+impl DispatchStampGuard {
+    fn new(inner: Arc<Inner>, chat_id: &str, message_id: Option<String>, idle: bool) -> Self {
+        let armed = !idle && message_id.is_some();
+        Self {
+            inner,
+            chat_id: chat_id.to_string(),
+            message_id,
+            armed,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DispatchStampGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(id) = self.message_id.as_deref() else {
+            return;
+        };
+        let Some(host) = self.inner.doc_host() else {
+            return;
+        };
+        match host.open_local(&self.chat_id) {
+            Ok(handle) => {
+                handle.stamp_existing_entry_early(id);
+            }
+            Err(err) => tracing::warn!(chat = %self.chat_id, error = %err,
+                "dispatch early-return last-message stamp failed"),
+        }
     }
 }
 

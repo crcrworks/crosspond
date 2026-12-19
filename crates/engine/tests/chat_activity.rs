@@ -202,6 +202,10 @@ async fn a_canonical_user_message_write_stamps_the_row_even_when_dispatch_return
         "the canonical user write must stamp lastMessageAt even on an early return"
     );
     assert_eq!(row.last_message_preview.as_deref(), Some("a canonical user message"));
+    assert!(
+        !row.unseen(),
+        "an early-returned send must not read as an unseen completed reply"
+    );
     core.shutdown().await;
 }
 

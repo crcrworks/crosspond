@@ -1163,13 +1163,18 @@ impl ChatDocHandle {
         transcript: &zeron_proto::voice::VoiceTranscript,
     ) -> Result<Option<String>, EngineError> {
         let _owner = lock(&self.transcript_import);
-        zeron_doc::voice::commit_voice_transcript(
+        let at = chrono::Utc::now();
+        let written = zeron_doc::voice::commit_voice_transcript(
             &self.doc,
             transcript,
             &self.device_id,
-            chrono::Utc::now().timestamp_millis(),
+            at.timestamp_millis(),
         )
-        .map_err(EngineError::from)
+        .map_err(EngineError::from)?;
+        if written.is_some() {
+            self.stamp_written_message(&transcript.text, at.timestamp_millis());
+        }
+        Ok(written)
     }
 
     pub fn doc(&self) -> &SessionDoc {
@@ -1332,6 +1337,32 @@ impl ChatDocHandle {
         created_at: i64,
         reply_to: Option<&zeron_proto::ReplyTarget>,
     ) -> Result<(), DocError> {
+        self.push_user_entry(message_id, text, created_at, reply_to)?;
+        self.stamp_written_message(text, created_at);
+        Ok(())
+    }
+
+    /// Write the canonical user entry without stamping the registry row yet,
+    /// for a dispatch that must publish `Working` before `lastMessageAt` moves
+    /// (the causal-order invariant). The dispatch stamps it or its early-return
+    /// guard does.
+    pub(crate) fn write_user_message_with_reply_unstamped(
+        &self,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+        reply_to: Option<&zeron_proto::ReplyTarget>,
+    ) -> Result<(), DocError> {
+        self.push_user_entry(message_id, text, created_at, reply_to)
+    }
+
+    fn push_user_entry(
+        &self,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+        reply_to: Option<&zeron_proto::ReplyTarget>,
+    ) -> Result<(), DocError> {
         let entries = self.doc.read_entries_shared()?;
         if entries.iter().any(|e| e.id == message_id) {
             return Ok(());
@@ -1362,28 +1393,72 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
-        })?;
-        self.stamp_user_message(text, created_at);
-        Ok(())
+        })
     }
 
-    /// Canonical user-message write stamps the registry row here, so no later
-    /// dispatch step (or its early return) can leave `lastMessageAt` missing.
-    fn stamp_user_message(&self, text: &str, created_at: i64) {
+    fn message_time(created_at: i64) -> chrono::DateTime<chrono::Utc> {
+        (created_at > 0)
+            .then(|| chrono::DateTime::from_timestamp_millis(created_at))
+            .flatten()
+            .unwrap_or_else(chrono::Utc::now)
+    }
+
+    /// Stamp the registry row at a canonical document write (user message,
+    /// assistant segment/engine message, voice transcript). Wake notices move
+    /// `lastMessageAt` without replacing the preview.
+    pub(crate) fn stamp_written_message(&self, text: &str, created_at: i64) {
         let Some(ws) = self.workspace.as_ref() else {
             tracing::warn!(chat = %self.chat_id,
                 "registry last-message stamp skipped: workspace unavailable");
             return;
         };
-        let at = (created_at > 0)
-            .then(|| chrono::DateTime::from_timestamp_millis(created_at))
-            .flatten()
-            .unwrap_or_else(chrono::Utc::now);
-        if zeron_proto::delegation::wake_notice(text).is_some() {
+        let at = Self::message_time(created_at);
+        if zeron_proto::delegation::wake_notice(text).is_some() || text.is_empty() {
             ws.note_activity_at(&self.chat_id, at);
         } else {
             ws.note_message_at(&self.chat_id, text, at);
         }
+    }
+
+    /// Stamp an error-only assistant entry's activity.
+    pub(crate) fn stamp_activity(&self, created_at: i64) {
+        let Some(ws) = self.workspace.as_ref() else {
+            tracing::warn!(chat = %self.chat_id,
+                "registry activity stamp skipped: workspace unavailable");
+            return;
+        };
+        ws.note_activity_at(&self.chat_id, Self::message_time(created_at));
+    }
+
+    /// Stamp a prewritten canonical user entry on a dispatch that returned
+    /// before starting a run. Advances `lastSeenAt` too so a cancelled send
+    /// never reads as an unseen Completed reply.
+    pub(crate) fn stamp_existing_entry_early(&self, entry_id: &str) -> bool {
+        let Ok(entries) = self.doc.read_entries_shared() else {
+            return false;
+        };
+        let Some(entry) = entries.iter().find(|entry| entry.id == entry_id) else {
+            return false;
+        };
+        let text = entry
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                MessagePart::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Advance the seen marker first so the brief interval between the two
+        // writes never shows this as an unseen Completed reply.
+        if let Some(ws) = self.workspace.as_ref()
+            && let Err(err) = ws.mark_chat_seen(&self.chat_id, Self::message_time(entry.created_at))
+        {
+            tracing::warn!(chat = %self.chat_id, error = %err,
+                "early user-message seen mark failed");
+        }
+        self.stamp_written_message(&text, entry.created_at);
+        true
     }
 
     /// Record that the chat moved from provider `from` to provider `to`: a
@@ -1525,6 +1600,7 @@ impl ChatDocHandle {
             continuation_of: None,
             duration_ms: None,
         })?;
+        self.stamp_written_message(text, now_ms());
         self.publish_messages();
         Ok(true)
     }
@@ -1610,6 +1686,7 @@ impl ChatDocHandle {
         {
             return Ok(());
         }
+        let at = now_ms();
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
             speaker_bot_id: speaker.map(str::to_owned),
@@ -1617,7 +1694,7 @@ impl ChatDocHandle {
             id: id.clone(),
             role: MessageRole::Assistant,
             parts: Vec::new(),
-            created_at: now_ms(),
+            created_at: at,
             device_id: self.device_id.clone(),
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
@@ -1625,6 +1702,7 @@ impl ChatDocHandle {
         })?;
         self.doc
             .append_error_part(&id, &format!("{id}-note"), note)?;
+        self.stamp_activity(at);
         self.publish_messages();
         Ok(())
     }
@@ -9016,7 +9094,7 @@ impl DocHost {
                 // id, so the dispatch path's own execution-time write dedupes
                 // to a no-op. A provider switch's seam lands with it, above.
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
-                if let Err(err) = handle.write_user_message_with_reply(
+                if let Err(err) = handle.write_user_message_with_reply_unstamped(
                     message_id,
                     &request.prompt,
                     entry.issued_at.min(now_ms()),
@@ -9349,14 +9427,18 @@ impl DocHost {
         // transcript copy would duplicate it until the update finishes.
         if !sessions.live_run_update_pending(chat_id)
             && let Some(message_id) = message_id.as_deref()
-            && let Err(err) =
-                handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
+            && let Err(err) = handle.write_user_message_with_reply_unstamped(
+                message_id,
+                &prompt,
+                issued_at.min(now_ms()),
+                None,
+            )
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
         // A steer is read at once: while a command runs, its turn stops in
         // place first (the runtime and its background work stay).
-        match sessions
+        let steer = match sessions
             .steer_now(
                 chat_id,
                 &prompt,
@@ -9365,20 +9447,37 @@ impl DocHost {
                 issued_at,
                 None,
             )
-            .await?
+            .await
         {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                if let Some(message_id) = message_id.as_deref() {
+                    handle.stamp_existing_entry_early(message_id);
+                }
+                return Err(err);
+            }
+        };
+        match steer {
             SteerOutcome::Accepted => {
                 handle.queue_paused.store(false, Ordering::Release);
                 Ok((SessionCommandStatus::Applied, None))
             }
             SteerOutcome::NotSteerable => {
                 if let Some(message_id) = message_id.as_deref() {
-                    handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))?;
+                    handle.write_user_message_with_reply_unstamped(
+                        message_id,
+                        &prompt,
+                        issued_at.min(now_ms()),
+                        None,
+                    )?;
                 }
                 let request = sessions
                     .last_request(chat_id)
                     .or_else(|| self.request_from_chat_row(chat_id, &prompt));
                 let Some(mut request) = request else {
+                    if let Some(message_id) = message_id.as_deref() {
+                        handle.stamp_existing_entry_early(message_id);
+                    }
                     return Ok((
                         SessionCommandStatus::Rejected,
                         Some("no live run and no prior run config".into()),
@@ -9401,6 +9500,9 @@ impl DocHost {
                 ))
             }
             SteerOutcome::DeferredByUpdate => {
+                if let Some(message_id) = message_id.as_deref() {
+                    handle.stamp_existing_entry_early(message_id);
+                }
                 let id = message_id.unwrap_or_else(new_id);
                 self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
                 // The completed turn's status publication normally re-drains
