@@ -243,6 +243,10 @@ pub(crate) fn slot_bot(slot: &str) -> Option<&str> {
 }
 
 struct RunHandle {
+    /// The bot identity this run was dispatched as, stamped once so a later
+    /// kick can tell which plain-slot run belongs to which bot even after the
+    /// room's mutable speaker has moved on.
+    speaker_bot_id: Option<String>,
     voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -2218,9 +2222,14 @@ impl SessionsEngine {
             self.inner.journal.clear_user_stop(chat_id);
         }
         let mcp = self.inner.mcp_runtime_config(chat_id);
+        let writer_speaker = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.speaker_bot_id_for(chat_id, actor));
         runs.insert(
             slot.clone(),
             RunHandle {
+                speaker_bot_id: writer_speaker.clone(),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -2296,10 +2305,6 @@ impl SessionsEngine {
                 )
             });
 
-        let writer_speaker = self
-            .inner
-            .doc_host()
-            .and_then(|host| host.speaker_bot_id_for(chat_id, actor));
         let run_bot_prompt = self
             .inner
             .doc_host()
@@ -2802,32 +2807,33 @@ impl SessionsEngine {
         legacy_owner: bool,
     ) -> Result<bool, EngineError> {
         // A person-started turn in a room runs in the plain chat slot (no bot
-        // suffix) under the chat's owning bot when one is named; kicking that
-        // bot must stop it too, not only actor-keyed mention turns.
+        // suffix) under whatever identity it had at dispatch (the room's
+        // collaboration speaker or owning bot). Match it by that run's own
+        // stamped speaker, never by the room's mutable current speaker: a
+        // concurrent actor turn of another bot must not make this kick kill
+        // the person's plain-slot turn as collateral.
         let chat = self.inner.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
         let explicit_room = chat.as_ref().is_some_and(|chat| chat.is_explicit_room());
-        // A plain-slot turn may be running as the room's current speaker (a
-        // collaboration speaker set by the person's message, or a room
-        // speaker), not only as `chat.botId`.
-        let plain_speaker = self
-            .inner
-            .doc_host()
-            .and_then(|host| host.speaker_bot_id(chat_id));
-        let owns_plain = legacy_owner
-            || chat
-                .as_ref()
-                .is_some_and(|chat| chat.bot_id.as_deref() == Some(bot_id))
-            || plain_speaker.as_deref() == Some(bot_id);
         let keys: Vec<String> = {
             let runs = lock(&self.inner.runs);
             let mut keys: Vec<String> = runs
-                .keys()
-                .filter(|key| {
-                    slot_chat(key) == chat_id
-                        && (slot_bot(key) == Some(bot_id)
-                            || (owns_plain && slot_bot(key).is_none()))
+                .iter()
+                .filter(|(key, handle)| {
+                    if slot_chat(key) != chat_id {
+                        return false;
+                    }
+                    match slot_bot(key) {
+                        Some(bot) => bot == bot_id,
+                        None => {
+                            legacy_owner
+                                || handle.speaker_bot_id.as_deref() == Some(bot_id)
+                                || chat.as_ref().is_some_and(|chat| {
+                                    chat.bot_id.as_deref() == Some(bot_id)
+                                })
+                        }
+                    }
                 })
-                .cloned()
+                .map(|(key, _)| key.clone())
                 .collect();
             keys.sort();
             keys

@@ -76,7 +76,7 @@ impl Harness for Recorder {
         } else {
             "Someone"
         };
-        if request.prompt.contains("HOLD_TURN") {
+        if request.prompt.contains("HOLD_TURN") || request.prompt.contains("HOLD_PERSON") {
             let token = controls.interrupt.clone();
             let (tx, rx) = tokio::sync::mpsc::channel(4);
             tokio::spawn(async move {
@@ -799,6 +799,91 @@ async fn kick_interrupts_a_person_started_turn_in_the_plain_chat_slot() {
     assert_eq!(kicked["participant"]["status"], "kicked");
     assert_eq!(kicked["interrupted"], true, "{kicked}");
     rig.wait_for("the kicked plain-slot turn settled", |rig| {
+        !rig.core.sessions.turn_in_flight(room)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kick_interrupts_only_the_target_turn_not_a_concurrent_plain_slot_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+    let room = "concurrent-kick-room";
+    rig.room(room, "Concurrent Kick Room").await;
+    rig.core
+        .workspace
+        .set_chat_bot(room, "ada")
+        .expect("room owned by ada");
+    rig.invite(room, "ada").await;
+    rig.invite(room, "bo").await;
+    rig.wait_member(room, "ada").await;
+    rig.wait_member(room, "bo").await;
+
+    // The person's message starts Ada's plain-slot turn, held.
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": room, "text": "HOLD_PERSON please" }),
+    )
+    .await
+    .expect("person writes");
+    rig.wait_for("the person's plain-slot turn started", |rig| {
+        rig.core.sessions.turn_in_flight(room)
+            && !rig.core.sessions.turn_in_flight_actor(room, "ada")
+            && rig
+                .ran()
+                .iter()
+                .any(|p| p.contains("HOLD_PERSON") && p.contains("You are Ada"))
+    })
+    .await;
+
+    // While it runs, Ada wakes Bo's actor-keyed turn, also held.
+    rig.as_agent(
+        &ada_chat,
+        methods::ROOM_SAY,
+        json!({ "chatId": room, "text": "@bo HOLD_TURN now" }),
+    )
+    .await
+    .expect("Ada mentions Bo");
+    rig.wait_for("Bo's actor turn started alongside the person turn", |rig| {
+        rig.core.sessions.turn_in_flight_actor(room, "bo")
+            && rig
+                .ran()
+                .iter()
+                .any(|p| p.contains("HOLD_TURN") && p.contains("You are Bo"))
+    })
+    .await;
+
+    // Kicking Bo stops only Bo's actor turn; Ada's plain-slot person turn keeps
+    // running.
+    let kicked = rig
+        .rpc(
+            methods::KICK_PARTICIPANT,
+            json!({ "chatId": room, "botId": "bo" }),
+        )
+        .await
+        .expect("kick Bo");
+    assert_eq!(kicked["interrupted"], true, "{kicked}");
+    rig.wait_for("Bo's kicked turn settled", |rig| {
+        !rig.core.sessions.turn_in_flight_actor(room, "bo")
+    })
+    .await;
+    assert!(
+        rig.core.sessions.turn_in_flight(room),
+        "the person's plain-slot turn survives a kick of another bot"
+    );
+
+    // Kicking Ada now stops that plain-slot turn (by its stamped identity).
+    let kicked_ada = rig
+        .rpc(
+            methods::KICK_PARTICIPANT,
+            json!({ "chatId": room, "botId": "ada" }),
+        )
+        .await
+        .expect("kick Ada");
+    assert_eq!(kicked_ada["interrupted"], true, "{kicked_ada}");
+    rig.wait_for("the plain-slot turn settled", |rig| {
         !rig.core.sessions.turn_in_flight(room)
     })
     .await;
