@@ -179,6 +179,7 @@ fun SessionsScreen(
     selected: String? = null,
     onSearch: () -> Unit = {},
     onSettings: () -> Unit = {},
+    onBots: () -> Unit = {},
     /** Inside the search bar, before the avatar (voice, when a host can take a call). */
     searchActions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -394,6 +395,7 @@ fun SessionsScreen(
                             local.forEach { model.setGroupCollapsed(it, true) }
                         },
                         MenuAction("Group by project", ZIcons.Project, checked = groupByProject) { model.setGroupByProject(!groupByProject) },
+                        MenuAction("Bots", ZIcons.Bot, onClick = onBots),
                         MenuAction("Archived", ZIcons.Archive, onClick = onArchived),
                     ),
                 )
@@ -589,7 +591,7 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             colors = ListItemDefaults.segmentedColors(
                 containerColor = if (row.id == actions.selected) MaterialTheme.colorScheme.secondaryContainer else cardColor(),
             ),
-            leadingContent = { HarnessTile(row) },
+            leadingContent = { RoomLeading(row) },
             supportingContent = { Subline(row) },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -779,7 +781,7 @@ private fun EmptyState(filter: Filter) {
         Spacer(Modifier.height(12.dp))
         Text(
             when (filter) {
-                Filter.All -> "No sessions yet"
+                Filter.All -> "No rooms yet"
                 Filter.NeedsYou -> "Nothing needs you"
                 Filter.Working -> "No agents working"
                 Filter.Pinned -> "Nothing pinned"

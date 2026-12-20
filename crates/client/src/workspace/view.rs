@@ -18,7 +18,7 @@ use zeron_doc::WorkspaceState;
 use zeron_proto::view::{attention_rank, display_status, project_key, representative_space};
 use zeron_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
-    Device, SendMode, Session, SidebarPreferences, SleepState, Space, WaitingKind,
+    Device, RoomParticipant, SendMode, Session, SidebarPreferences, SleepState, Space, WaitingKind,
 };
 
 use crate::catalog;
@@ -167,6 +167,13 @@ pub struct SessionRow {
     /// the chat a bot's `+` reuses instead of making another empty one (issue
     /// #212, ADR 0044).
     pub empty: bool,
+    /// The room's bot participants (issue #917, Unit 8). A legacy bot-owned
+    /// chat reads its `bot_id` as its one member, so old rows and new rooms
+    /// render the same way.
+    pub participants: Vec<RoomParticipant>,
+    /// A top-level room (not a side chat, subagent or bot thread): what the
+    /// mobile room lists show.
+    pub is_room: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -266,6 +273,9 @@ pub struct BotView {
     /// issue #428): its own row, over the device's setting, over the built-in
     /// default. `None` = nobody chose here.
     pub send_mode: Option<SendMode>,
+    /// A short profile description / specialty (issue #917): shown in the
+    /// directory, invitations and the bot's home.
+    pub description: Option<String>,
     /// It steps aside: its conversation keeps working, its turns run without
     /// its identity, instructions or memory.
     pub archived: bool,
@@ -280,6 +290,7 @@ impl BotView {
             name: bot.name.clone(),
             handle: zeron_proto::bot_mention::handle_of(&bot.name, &bot.id),
             device_id: bot.device_id.clone(),
+            description: bot.description.clone(),
             home: bot.home.clone(),
             conversation_chat_id: bot.conversation_chat_id.clone(),
             harness: serde_json::to_value(bot.backend.harness)
@@ -635,6 +646,14 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.is_bot_user_chat.hash(&mut h);
     row.is_bot_child_thread.hash(&mut h);
     row.empty.hash(&mut h);
+    row.is_room.hash(&mut h);
+    for p in &row.participants {
+        p.bot_id.hash(&mut h);
+        p.name.hash(&mut h);
+        p.status.as_str().hash(&mut h);
+        p.invited_by.hash(&mut h);
+        p.left_reason.hash(&mut h);
+    }
     h.finish()
 }
 
@@ -819,6 +838,8 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         bot_id: chat.bot_id.clone(),
         is_plain_session: chat.is_plain_session(),
         empty: chat.last_message_at.is_none(),
+        participants: chat.effective_participants(),
+        is_room: chat.parent_chat_id.is_none() && !(chat.is_bot_chat() && !is_bot_user_chat),
     };
     row.revision = hash_row(&row);
     // Unchanged rows keep their Arc across snapshots (pointer-equal diffing).
@@ -1332,6 +1353,15 @@ mod tests {
         assert!(!conversation.is_plain_session);
         assert!(!second.is_plain_session);
         assert!(!thread.is_plain_session);
+        // Issue #917: every top-level chat is a room; a legacy bot-owned row
+        // reads its bot as its one member, and a thread is not a room.
+        assert!(conversation.is_room);
+        assert_eq!(conversation.participants.len(), 1);
+        assert_eq!(conversation.participants[0].bot_id, "ada");
+        assert_eq!(conversation.participants[0].status, zeron_proto::ParticipantStatus::Member);
+        assert!(second.is_room);
+        assert!(mine.is_room);
+        assert!(!thread.is_room);
 
         // The Dashboard's conversations: the main conversation first, then the
         // chats made after it in the order they were made, and never a thread

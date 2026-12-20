@@ -985,7 +985,12 @@ impl EngineRpc {
             reason: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
-        if !matches!(zeron_rpc::caller(), Caller::Local) {
+        // The person's app is Local on the host and Peer when a phone drives
+        // the host through the device relay; an agent (a bot) may not kick.
+        if !matches!(
+            zeron_rpc::caller(),
+            Caller::Local | Caller::Peer { .. }
+        ) {
             return Err(refused(
                 "Only the person kicks a bot from a room: a bot may leave instead",
             ));

@@ -2,6 +2,7 @@ package sh.zeron.android.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -35,11 +38,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import sh.zeron.android.core.AppModel
+import sh.zeron.android.core.botDirectoryRows
+import sh.zeron.android.core.botDirectoryRowsMatching
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 
 @Composable
-fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit, onOpenBot: (String) -> Unit = {}) {
     val client by model.client.collectAsState()
     val workspace by model.workspace.collectAsState()
     var query by remember { mutableStateOf("") }
@@ -56,6 +61,13 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
     val results = remember(query, workspace) {
         val q = query.trim()
         if (q.isEmpty()) workspace?.front?.recent.orEmpty() else client?.search(q, 60u)?.map { it.session }.orEmpty()
+    }
+    val botResults = remember(query, workspace) {
+        val q = query.trim()
+        if (q.isEmpty()) emptyList() else {
+            val all = botDirectoryRows(workspace?.bots.orEmpty(), model.roomRows(), model::deviceName)
+            botDirectoryRowsMatching(all, q)
+        }
     }
     LazyColumn(
         Modifier.fillMaxSize().imePadding(),
@@ -81,6 +93,35 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                             )
+                        }
+                    }
+                }
+            }
+        }
+        if (botResults.isNotEmpty()) {
+            item {
+                Text(
+                    "Bots",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 28.dp, top = 8.dp, bottom = 6.dp),
+                )
+            }
+            items(botResults, key = { "bot-${it.id}" }) { row ->
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = cardColor(),
+                        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open ${row.name}") { onOpenBot(row.id) },
+                    ) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            BotAvatar(row.id, 34.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(row.name, style = MaterialTheme.typography.titleSmallEmphasized, maxLines = 1)
+                                Text(row.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                            Text(if (row.roomCount == 1) "1 room" else "${row.roomCount} rooms", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

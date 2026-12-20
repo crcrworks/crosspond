@@ -1093,6 +1093,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func createProject(deviceId: String, path: String, gitDetected: Bool) async throws  -> String
     
     /**
+     * Start a room on `device_id` (optionally inviting a bot at once): the
+     * "Start a room" CTA on a mobile bot profile. Returns the new chat id.
+     */
+    func createRoom(deviceId: String, title: String?, inviteBotId: String?) async throws  -> String
+    
+    /**
      * Returns the new section id.
      */
     func createSection(name: String) throws  -> String
@@ -1132,6 +1138,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      */
     func frontPage()  -> FrontPage
     
+    /**
+     * Invite `bot_id` into the room `chat_id` (the mobile participant sheet).
+     */
+    func inviteParticipant(chatId: String, botId: String) async throws 
+    
     func isDemo()  -> Bool
     
     /**
@@ -1139,6 +1150,16 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * (ADR 0038): the Devices list says so, and no account is behind it.
      */
     func isDirect()  -> Bool
+    
+    /**
+     * The person removes a bot from the room `chat_id`.
+     */
+    func kickParticipant(chatId: String, botId: String) async throws 
+    
+    /**
+     * A bot leaves the room `chat_id`.
+     */
+    func leaveRoom(chatId: String, botId: String) async throws 
     
     /**
      * What an automation actually did, newest first (`limit` = how many).
@@ -1318,6 +1339,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * Pause (or resume) an automation; the row as it now is comes back.
      */
     func setAutomationPaused(deviceId: String, automationId: String, paused: Bool) async throws  -> AutomationSummary
+    
+    /**
+     * Write (or clear) a bot's short profile description.
+     */
+    func setBotDescription(botId: String, description: String?) async throws 
     
     /**
      * OS network path: `false` only for a definitive "unsatisfied".
@@ -1778,6 +1804,26 @@ open func createProject(deviceId: String, path: String, gitDetected: Bool)async 
 }
     
     /**
+     * Start a room on `device_id` (optionally inviting a bot at once): the
+     * "Start a room" CTA on a mobile bot profile. Returns the new chat id.
+     */
+open func createRoom(deviceId: String, title: String?, inviteBotId: String?)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_create_room(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterOptionString.lower(title),FfiConverterOptionString.lower(inviteBotId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * Returns the new section id.
      */
 open func createSection(name: String)throws  -> String  {
@@ -1910,6 +1956,25 @@ open func frontPage() -> FrontPage  {
 })
 }
     
+    /**
+     * Invite `bot_id` into the room `chat_id` (the mobile participant sheet).
+     */
+open func inviteParticipant(chatId: String, botId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_invite_participant(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(botId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func isDemo() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
@@ -1930,6 +1995,44 @@ open func isDirect() -> Bool  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The person removes a bot from the room `chat_id`.
+     */
+open func kickParticipant(chatId: String, botId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_kick_participant(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(botId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * A bot leaves the room `chat_id`.
+     */
+open func leaveRoom(chatId: String, botId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_leave_room(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(botId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -2520,6 +2623,25 @@ open func setAutomationPaused(deviceId: String, automationId: String, paused: Bo
             completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeAutomationSummary_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Write (or clear) a bot's short profile description.
+     */
+open func setBotDescription(botId: String, description: String?)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_set_bot_description(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(botId),FfiConverterOptionString.lower(description)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -8523,6 +8645,10 @@ public struct BotSummary: Equatable, Hashable {
      */
     public var reasoning: String?
     /**
+     * A short profile description / specialty (issue #917).
+     */
+    public var description: String?
+    /**
      * It steps aside: its conversation keeps working, its turns run without
      * its identity, instructions or memory.
      */
@@ -8555,6 +8681,9 @@ public struct BotSummary: Equatable, Hashable {
          * Wire effort (`xhigh`).
          */reasoning: String?, 
         /**
+         * A short profile description / specialty (issue #917).
+         */description: String?, 
+        /**
          * It steps aside: its conversation keeps working, its turns run without
          * its identity, instructions or memory.
          */archived: Bool, createdAtMs: Int64, updatedAtMs: Int64?) {
@@ -8567,6 +8696,7 @@ public struct BotSummary: Equatable, Hashable {
         self.harness = harness
         self.model = model
         self.reasoning = reasoning
+        self.description = description
         self.archived = archived
         self.createdAtMs = createdAtMs
         self.updatedAtMs = updatedAtMs
@@ -8597,6 +8727,7 @@ public struct FfiConverterTypeBotSummary: FfiConverterRustBuffer {
                 harness: FfiConverterString.read(from: &buf), 
                 model: FfiConverterOptionString.read(from: &buf), 
                 reasoning: FfiConverterOptionString.read(from: &buf), 
+                description: FfiConverterOptionString.read(from: &buf), 
                 archived: FfiConverterBool.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 updatedAtMs: FfiConverterOptionInt64.read(from: &buf)
@@ -8613,6 +8744,7 @@ public struct FfiConverterTypeBotSummary: FfiConverterRustBuffer {
         FfiConverterString.write(value.harness, into: &buf)
         FfiConverterOptionString.write(value.model, into: &buf)
         FfiConverterOptionString.write(value.reasoning, into: &buf)
+        FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.updatedAtMs, into: &buf)
@@ -13705,6 +13837,92 @@ public func FfiConverterTypeRgba_lower(_ value: Rgba) -> RustBuffer {
 }
 
 
+/**
+ * One bot participant of a room (issue #917, Unit 8): what the mobile room
+ * list avatars and the participant sheet read.
+ */
+public struct RoomParticipant: Equatable, Hashable {
+    public var botId: String
+    public var name: String
+    /**
+     * `invited`, `member`, `left` or `kicked`.
+     */
+    public var status: String
+    /**
+     * Whether the participant may speak and be mentioned (`invited`/`member`).
+     */
+    public var isActive: Bool
+    public var invitedBy: String?
+    public var leftReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(botId: String, name: String, 
+        /**
+         * `invited`, `member`, `left` or `kicked`.
+         */status: String, 
+        /**
+         * Whether the participant may speak and be mentioned (`invited`/`member`).
+         */isActive: Bool, invitedBy: String?, leftReason: String?) {
+        self.botId = botId
+        self.name = name
+        self.status = status
+        self.isActive = isActive
+        self.invitedBy = invitedBy
+        self.leftReason = leftReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RoomParticipant: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRoomParticipant: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RoomParticipant {
+        return
+            try RoomParticipant(
+                botId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                isActive: FfiConverterBool.read(from: &buf), 
+                invitedBy: FfiConverterOptionString.read(from: &buf), 
+                leftReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RoomParticipant, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.botId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterBool.write(value.isActive, into: &buf)
+        FfiConverterOptionString.write(value.invitedBy, into: &buf)
+        FfiConverterOptionString.write(value.leftReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomParticipant_lift(_ buf: RustBuffer) throws -> RoomParticipant {
+    return try FfiConverterTypeRoomParticipant.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomParticipant_lower(_ value: RoomParticipant) -> RustBuffer {
+    return FfiConverterTypeRoomParticipant.lower(value)
+}
+
+
 public struct RoomState: Equatable, Hashable {
     public var connected: Bool
     public var retryAtMs: Int64?
@@ -14391,6 +14609,15 @@ public struct SessionRow: Equatable, Hashable {
      * `+` reopens instead of making another empty one (ADR 0044, issue #212).
      */
     public var empty: Bool
+    /**
+     * The room's bot participants (issue #917): explicit rows, or the legacy
+     * `bot_id` read as its one member.
+     */
+    public var participants: [RoomParticipant]
+    /**
+     * A top-level room (not a side chat, subagent or bot thread).
+     */
+    public var isRoom: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14496,7 +14723,14 @@ public struct SessionRow: Equatable, Hashable {
         /**
          * Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
          * `+` reopens instead of making another empty one (ADR 0044, issue #212).
-         */empty: Bool) {
+         */empty: Bool, 
+        /**
+         * The room's bot participants (issue #917): explicit rows, or the legacy
+         * `bot_id` read as its one member.
+         */participants: [RoomParticipant], 
+        /**
+         * A top-level room (not a side chat, subagent or bot thread).
+         */isRoom: Bool) {
         self.id = id
         self.revision = revision
         self.title = title
@@ -14544,6 +14778,8 @@ public struct SessionRow: Equatable, Hashable {
         self.isBotUserChat = isBotUserChat
         self.isBotChildThread = isBotChildThread
         self.empty = empty
+        self.participants = participants
+        self.isRoom = isRoom
     }
 
     
@@ -14608,7 +14844,9 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 isBotConversation: FfiConverterBool.read(from: &buf), 
                 isBotUserChat: FfiConverterBool.read(from: &buf), 
                 isBotChildThread: FfiConverterBool.read(from: &buf), 
-                empty: FfiConverterBool.read(from: &buf)
+                empty: FfiConverterBool.read(from: &buf), 
+                participants: FfiConverterSequenceTypeRoomParticipant.read(from: &buf), 
+                isRoom: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -14660,6 +14898,8 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isBotUserChat, into: &buf)
         FfiConverterBool.write(value.isBotChildThread, into: &buf)
         FfiConverterBool.write(value.empty, into: &buf)
+        FfiConverterSequenceTypeRoomParticipant.write(value.participants, into: &buf)
+        FfiConverterBool.write(value.isRoom, into: &buf)
     }
 }
 
@@ -24304,6 +24544,31 @@ fileprivate struct FfiConverterSequenceTypeRepoRef: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRoomParticipant: FfiConverterRustBuffer {
+    typealias SwiftType = [RoomParticipant]
+
+    public static func write(_ value: [RoomParticipant], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRoomParticipant.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RoomParticipant] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RoomParticipant]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRoomParticipant.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeRowPlacement: FfiConverterRustBuffer {
     typealias SwiftType = [RowPlacement]
 
@@ -25488,6 +25753,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_create_project() != 59427) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_create_room() != 50810) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_create_section() != 53295) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25521,10 +25789,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_front_page() != 3792) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_invite_participant() != 17784) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_is_demo() != 28119) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_is_direct() != 52480) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_kick_participant() != 13124) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_leave_room() != 63899) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_list_automation_runs() != 41188) {
@@ -25645,6 +25922,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_set_automation_paused() != 23259) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_set_bot_description() != 53636) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_set_network_online() != 33835) {

@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.onSizeChanged
@@ -104,6 +105,8 @@ fun SessionScreen(
     onOpenSideChat: (String) -> Unit = {},
     /** An agent message's sender caption: the chat that sent it. */
     onOpenChat: (String) -> Unit = {},
+    /** Open a bot's profile from the room participant sheet (issue #917). */
+    onOpenBot: (String) -> Unit = {},
     onOpenTerminal: (chatId: String, terminalId: String?) -> Unit = { _, _ -> },
     onOpenSubagent: (parentId: String, docId: String, title: String, running: Boolean) -> Unit = { _, _, _, _ -> },
     /** Debug launch extra: open a companion once the session is up (`companions`, `terminal`, `side-chat:<id>`, `subagent:<tool id>`). */
@@ -226,6 +229,7 @@ fun SessionScreen(
     val companions = rememberCompanions(model, chatId, includeSideChats = parentId == null)
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
+    var roomSheet by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     fun newSideChat() {
         val id = model.createSideChat(parentId ?: chatId) ?: return model.toast("Couldn't start a side chat")
@@ -275,8 +279,24 @@ fun SessionScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TonalCircleButton(ZIcons.Back, "Back", onClick = onBack, container = MaterialTheme.colorScheme.surfaceContainerHighest)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMediumEmphasized)
+                val isRoom = parentId == null && row?.isRoom == true
+                val activeParticipants = row?.participants.orEmpty().filter { it.isActive }
+                Column(
+                    Modifier.weight(1f).padding(horizontal = 12.dp).then(
+                        if (isRoom) Modifier.clickable(onClickLabel = "Room participants") { roomSheet = true } else Modifier
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                        Text(headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f, fill = false))
+                        if (isRoom) {
+                            if (activeParticipants.isNotEmpty()) {
+                                RoomAvatarStack(activeParticipants, size = 20.dp)
+                            } else {
+                                ZIcon(ZIcons.Bot, "Room participants", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                     Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box {
@@ -375,6 +395,22 @@ fun SessionScreen(
     }
 
     viewing?.let { ImageViewer(it) { viewing = null } }
+
+    if (roomSheet) {
+        RoomParticipantsSheet(
+            model = model,
+            chatId = chatId,
+            onDismiss = { roomSheet = false },
+            onOpenBot = { botId ->
+                roomSheet = false
+                onOpenBot(botId)
+            },
+            onOpenChat = { id ->
+                roomSheet = false
+                onOpenChat(id)
+            },
+        )
+    }
 
     if (showCompanions) {
         CompanionsSheet(

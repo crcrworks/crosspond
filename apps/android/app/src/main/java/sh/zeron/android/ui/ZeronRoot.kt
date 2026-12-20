@@ -118,6 +118,8 @@ object Routes {
     const val SEARCH = "search"
     const val SETTINGS = "settings"
     const val ARCHIVED = "archived"
+    const val BOTS = "bots"
+    const val BOT = "bot/{id}"
     const val VOICE = "voice"
     const val VOICE_SETTINGS = "voice-settings"
     const val PROVIDERS = "providers?target={target}"
@@ -130,6 +132,7 @@ object Routes {
     const val TERMINAL = "terminal/{chat}?id={id}"
     const val SUBAGENT = "subagent/{parent}/{doc}?title={title}&running={running}"
     fun chat(id: String) = "chat/$id"
+    fun bot(id: String) = "bot/${Uri.encode(id)}"
     fun providers(target: String?) = "providers" + (target?.let { "?target=${Uri.encode(it)}" } ?: "")
     fun accounts(target: String, signIn: Boolean) = "accounts/${Uri.encode(target)}?signin=$signIn"
     fun welcome(step: String?) = "welcome" + (step?.let { "?step=${Uri.encode(it)}" } ?: "")
@@ -175,6 +178,8 @@ private fun MainNav(model: AppModel) {
             "settings", "more" -> if (wide) shell.settings = Routes.SETTINGS else nav.navigate(Routes.SETTINGS)
             "archived" -> nav.navigate(Routes.ARCHIVED)
             "chat" -> open(route.removePrefix("chat:"))
+            "bots" -> nav.navigate(Routes.BOTS)
+            "bot" -> nav.navigate(Routes.bot(route.removePrefix("bot:")))
             "welcome" -> nav.navigate(Routes.welcome(parts.getOrNull(1)))
             // Cloud pages straight away (screenshots, tests): `cloud` · `cloud:billing` ·
             // `cloud:repos` · `billing` · `providers[:cloud|:<device id>]` · `accounts:<target>`.
@@ -219,6 +224,7 @@ private fun MainNav(model: AppModel) {
             // On the phone the sender's chat goes over this one, so Back returns
             // here; beside the sidebar it takes the main column (as on iPad).
             onOpenChat = { chat -> if (beside) shell.select(chat) else nav.navigate(Routes.chat(chat)) },
+            onOpenBot = { bot -> nav.navigate(Routes.bot(bot)) },
             onOpenTerminal = { chat, terminal -> if (beside) shell.push(chat, InspectorPage.Terminal(terminal)) else nav.navigate(Routes.terminal(chat, terminal)) },
             onOpenSubagent = { parent, doc, title, running ->
                 if (beside) shell.push(id, InspectorPage.Subagent(parent, doc, title, running)) else nav.navigate(Routes.subagent(parent, doc, title, running))
@@ -260,6 +266,7 @@ private fun MainNav(model: AppModel) {
                     onSearch = { nav.navigate(Routes.SEARCH) },
                     onNew = { nav.navigate(Routes.NEW) },
                     onArchived = { nav.navigate(Routes.ARCHIVED) },
+                    onBots = { nav.navigate(Routes.BOTS) },
                     onVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
                     onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
                 )
@@ -275,7 +282,7 @@ private fun MainNav(model: AppModel) {
                             SearchScreen(model, onBack = { shell.searching = false }, onOpen = { id ->
                                 shell.searching = false
                                 open(id)
-                            })
+                            }, onOpenBot = { id -> nav.navigate(Routes.bot(id)) })
                         } else {
                             Home(
                                 model,
@@ -285,6 +292,7 @@ private fun MainNav(model: AppModel) {
                                 onSearch = { shell.searching = true },
                                 onNew = { shell.newSession() },
                                 onArchived = { shell.settings = Routes.ARCHIVED },
+                                onBots = { nav.navigate(Routes.BOTS) },
                                 onVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
                                 onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
                             )
@@ -371,7 +379,14 @@ private fun MainNav(model: AppModel) {
             SearchScreen(model, onBack = { nav.popBackStack() }, onOpen = { id ->
                 if (wide) nav.popBackStack()
                 open(id)
-            })
+            }, onOpenBot = { id -> nav.navigate(Routes.bot(id)) })
+        }
+        composable(Routes.BOTS) {
+            BotDirectoryScreen(model, onBack = { nav.popBackStack() }, onOpenBot = { id -> nav.navigate(Routes.bot(id)) })
+        }
+        composable(Routes.BOT, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val id = entry.arguments?.getString("id") ?: return@composable
+            BotProfileScreen(model, id, onBack = { nav.popBackStack() }, onOpenChat = { chat -> nav.navigate(Routes.chat(chat)) })
         }
         composable(Routes.WELCOME, arguments = listOf(navArgument("step") { type = NavType.StringType; nullable = true })) { entry ->
             OnboardingScreen(model, entry.arguments?.getString("step")) { startSession ->
@@ -570,6 +585,7 @@ private fun Home(
     onSearch: () -> Unit,
     onNew: () -> Unit,
     onArchived: () -> Unit,
+    onBots: () -> Unit,
     onVoice: () -> Unit,
     onVoiceSettings: () -> Unit,
 ) {
@@ -592,6 +608,7 @@ private fun Home(
                 selected = selected,
                 onSearch = onSearch,
                 onSettings = onSettings,
+                onBots = onBots,
                 searchActions = {
                     // Tap calls (or opens the live call); hold picks the host and style.
                     if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {

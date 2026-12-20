@@ -467,6 +467,58 @@ impl CoreClient {
         .await
     }
 
+    // ── room participation / bot profile (issue #917, Unit 8) ───────────────
+
+    /// Invite `bot_id` into the room `chat_id` (the mobile participant sheet).
+    pub async fn invite_participant(&self, chat_id: String, bot_id: String) -> CoreResult<()> {
+        let client = self.client.clone();
+        on_runtime(async move { client.invite_participant(&chat_id, &bot_id).await }).await
+    }
+
+    /// A bot leaves the room `chat_id`.
+    pub async fn leave_room(&self, chat_id: String, bot_id: String) -> CoreResult<()> {
+        let client = self.client.clone();
+        on_runtime(async move { client.leave_room(&chat_id, &bot_id).await }).await
+    }
+
+    /// The person removes a bot from the room `chat_id`.
+    pub async fn kick_participant(&self, chat_id: String, bot_id: String) -> CoreResult<()> {
+        let client = self.client.clone();
+        on_runtime(async move { client.kick_participant(&chat_id, &bot_id).await }).await
+    }
+
+    /// Write (or clear) a bot's short profile description.
+    pub async fn set_bot_description(
+        &self,
+        bot_id: String,
+        description: Option<String>,
+    ) -> CoreResult<()> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .set_bot_description(&bot_id, description.as_deref())
+                .await
+        })
+        .await
+    }
+
+    /// Start a room on `device_id` (optionally inviting a bot at once): the
+    /// "Start a room" CTA on a mobile bot profile. Returns the new chat id.
+    pub async fn create_room(
+        &self,
+        device_id: String,
+        title: Option<String>,
+        invite_bot_id: Option<String>,
+    ) -> CoreResult<String> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .create_room(&device_id, title.as_deref(), invite_bot_id.as_deref())
+                .await
+        })
+        .await
+    }
+
     // ── workspace writes ───────────────────────────────────────────────────
 
     /// Mint a chat row (born on chat2). Returns the new chat id.
