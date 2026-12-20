@@ -451,6 +451,7 @@ mod gate_tests {
             last_completed_turn: None,
             chat_id: "chat".into(),
             device_id: "dev".into(),
+            actor_bot_id: None,
             status: SessionStatus::Working,
             started_at: None,
             updated_at,

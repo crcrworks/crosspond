@@ -853,6 +853,7 @@ pub(crate) fn seed(
                 background_tasks: Vec::new(),
                 chat_id: demo.id.into(),
                 device_id: demo.device.into(),
+                actor_bot_id: None,
                 status,
                 started_at: Some(ms(now - 95_000)),
                 updated_at: Utc::now(),

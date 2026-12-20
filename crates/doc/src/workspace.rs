@@ -539,7 +539,17 @@ impl WorkspaceDoc {
         let chats = self.doc.get_map("chats");
         let existed = chats.get(chat_id).is_some();
         chats.delete(chat_id)?;
-        self.doc.get_map("sessions").delete(chat_id)?;
+        let sessions = self.doc.get_map("sessions");
+        sessions.delete(chat_id)?;
+        let prefix = format!("{chat_id}\u{1f}");
+        let stale: Vec<String> = sessions
+            .keys()
+            .filter(|key| key.starts_with(&prefix))
+            .map(|key| key.to_string())
+            .collect();
+        for key in stale {
+            sessions.delete(&key)?;
+        }
         self.doc.commit();
         Ok(existed)
     }
@@ -549,9 +559,17 @@ impl WorkspaceDoc {
     /// Upsert a session-status row (writer discipline: each device writes only its
     /// own runs' rows). Staleness is checked client-side against `updatedAt`.
     pub fn upsert_session(&self, session: &Session) -> Result<(), DocError> {
-        let row = self.row("sessions", &session.chat_id)?;
+        self.upsert_session_at(&session.row_key(), session)
+    }
+
+    /// [`Self::upsert_session`] under an explicit row key, so a room's bot
+    /// actors keep their own status rows instead of overwriting the chat's
+    /// (issue #917).
+    pub fn upsert_session_at(&self, key: &str, session: &Session) -> Result<(), DocError> {
+        let row = self.row("sessions", key)?;
         row.insert("chatId", session.chat_id.as_str())?;
         row.insert("deviceId", session.device_id.as_str())?;
+        set_opt_str(&row, "actorBotId", session.actor_bot_id.as_deref())?;
         row.insert("status", status_str(session.status))?;
         set_opt_str(
             &row,
@@ -1236,6 +1254,8 @@ pub(crate) struct RawSession {
     last_completed_turn: Option<String>,
     chat_id: String,
     device_id: String,
+    #[serde(default)]
+    actor_bot_id: Option<String>,
     status: SessionStatus,
     #[serde(default)]
     started_at: Option<i64>,
@@ -1267,6 +1287,7 @@ impl From<RawSession> for Session {
             last_completed_turn: raw.last_completed_turn,
             chat_id: raw.chat_id,
             device_id: raw.device_id,
+            actor_bot_id: raw.actor_bot_id,
             status: raw.status,
             started_at: raw.started_at.map(dt),
             updated_at: dt(raw.updated_at),
@@ -1398,6 +1419,7 @@ mod tests {
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: device_id.into(),
+            actor_bot_id: None,
             status,
             started_at: Some(ts(3_000)),
             updated_at: ts(3_500),

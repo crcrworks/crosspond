@@ -1114,6 +1114,7 @@ mod tests {
             last_completed_turn: None,
             chat_id: "a".into(),
             device_id: "mac".into(),
+            actor_bot_id: None,
             status,
             started_at: None,
             updated_at: Utc::now(),

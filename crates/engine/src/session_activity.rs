@@ -40,7 +40,7 @@ impl SessionsEngine {
                 let now = Utc::now();
                 let previous_by_id: HashMap<_, _> = previous
                     .iter()
-                    .map(|row| (row.chat_id.as_str(), row))
+                    .map(|row| (row.row_key(), row))
                     .collect();
                 let mut current = project(
                     &inner.device_id,
@@ -53,7 +53,7 @@ impl SessionsEngine {
                 // heartbeat (each refresh is a stored write) unless an actual
                 // program report changed.
                 for row in &mut current {
-                    if let Some(old) = previous_by_id.get(row.chat_id.as_str())
+                    if let Some(old) = previous_by_id.get(&row.row_key())
                         && old.terminal_activity == row.terminal_activity
                         && row
                             .terminal_activity
@@ -65,7 +65,7 @@ impl SessionsEngine {
                         let native_at = native
                             .borrow()
                             .iter()
-                            .find(|s| s.chat_id == row.chat_id)
+                            .find(|s| s.row_key() == row.row_key())
                             .map(|s| s.updated_at);
                         row.updated_at = native_at.unwrap_or(old.updated_at).max(old.updated_at);
                     }
@@ -79,20 +79,20 @@ impl SessionsEngine {
                 let mut unpublished = std::collections::HashSet::new();
                 for row in &current {
                     if previous_by_id
-                        .get(row.chat_id.as_str())
+                        .get(&row.row_key())
                         .is_none_or(|old| *old != row)
                     {
                         if workspace.chat(&row.chat_id).ok().flatten().is_some() {
                             workspace.record_session(row);
                         } else {
-                            unpublished.insert(row.chat_id.clone());
+                            unpublished.insert(row.row_key());
                         }
                     }
                 }
                 let current_ids: std::collections::HashSet<_> =
-                    current.iter().map(|row| row.chat_id.as_str()).collect();
+                    current.iter().map(|row| row.row_key()).collect();
                 for old in &previous {
-                    if !current_ids.contains(old.chat_id.as_str())
+                    if !current_ids.contains(&old.row_key())
                         && workspace.chat(&old.chat_id).ok().flatten().is_some()
                     {
                         let mut cleared = old.clone();
@@ -115,7 +115,7 @@ impl SessionsEngine {
                 let leasing = leases_running(&current);
                 previous = current
                     .into_iter()
-                    .filter(|row| !unpublished.contains(&row.chat_id))
+                    .filter(|row| !unpublished.contains(&row.row_key()))
                     .collect();
                 drop(inner);
                 tokio::select! {
@@ -142,7 +142,7 @@ impl SessionsEngine {
         };
         let mut final_rows = self.inner.sessions_tx.borrow().clone();
         for old in tx.borrow().iter() {
-            if !final_rows.iter().any(|row| row.chat_id == old.chat_id) {
+            if !final_rows.iter().any(|row| row.row_key() == old.row_key()) {
                 let mut cleared = old.clone();
                 cleared.terminal_activity = None;
                 cleared.status = SessionStatus::Idle;
@@ -150,7 +150,11 @@ impl SessionsEngine {
                 final_rows.push(cleared);
             }
         }
-        final_rows.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+        final_rows.sort_by(|a, b| {
+            a.chat_id
+                .cmp(&b.chat_id)
+                .then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id))
+        });
         if let Some(workspace) = self.inner.workspace() {
             for row in &final_rows {
                 if workspace.chat(&row.chat_id).ok().flatten().is_some() {
@@ -180,35 +184,48 @@ fn project(
     terminals: &[(String, TerminalActivity)],
     now: chrono::DateTime<Utc>,
 ) -> Vec<Session> {
-    let mut rows: std::collections::BTreeMap<_, _> = native
-        .iter()
-        .map(|row| (row.chat_id.clone(), row.clone()))
-        .collect();
+    // Preserve every native row as its own row: a room may have one status
+    // row per `(chat, bot)` actor (issue #917).
+    let mut rows: Vec<Session> = native.to_vec();
     for (chat, activity) in terminals {
-        let row = rows.entry(chat.clone()).or_insert_with(|| Session {
-            chat_id: chat.clone(),
-            device_id: device.into(),
-            status: SessionStatus::Idle,
-            started_at: None,
-            updated_at: activity.updated_at,
-            running_subagents: 0,
-            background_tasks: Vec::new(),
-            last_completed_turn: None,
-            last_turn_outcome: None,
-            terminal_activity: None,
-            waiting: None,
-            blocked_on_wait: false,
-        });
-        row.terminal_activity = Some(activity.clone());
-        // OSC 7501 has no heartbeat requirement. The PTY owner supplies the
-        // registry lease, even for a quiet blocked program with no viewers.
-        row.updated_at = row.updated_at.max(if activity.report.state.active() {
-            now
-        } else {
-            activity.updated_at
-        });
+        let mut matched = false;
+        for row in rows.iter_mut().filter(|row| &row.chat_id == chat) {
+            matched = true;
+            row.terminal_activity = Some(activity.clone());
+            row.updated_at = row.updated_at.max(if activity.report.state.active() {
+                now
+            } else {
+                activity.updated_at
+            });
+        }
+        if !matched {
+            rows.push(Session {
+                chat_id: chat.clone(),
+                device_id: device.into(),
+                actor_bot_id: None,
+                status: SessionStatus::Idle,
+                started_at: None,
+                updated_at: if activity.report.state.active() {
+                    now
+                } else {
+                    activity.updated_at
+                },
+                running_subagents: 0,
+                background_tasks: Vec::new(),
+                last_completed_turn: None,
+                last_turn_outcome: None,
+                terminal_activity: Some(activity.clone()),
+                waiting: None,
+                blocked_on_wait: false,
+            });
+        }
     }
-    rows.into_values().collect()
+    rows.sort_by(|a, b| {
+        a.chat_id
+            .cmp(&b.chat_id)
+            .then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id))
+    });
+    rows
 }
 
 #[cfg(test)]
@@ -259,12 +276,49 @@ mod tests {
         .expect("the held status is published once the chat row exists");
     }
 
+    /// A room's actors keep separate session rows in both raw and merged
+    /// watches: one actor settling must not make another actor read Idle.
+    #[test]
+    fn actor_rows_in_one_chat_are_not_collapsed() {
+        let now = Utc::now();
+        let working = Session {
+            chat_id: "room".into(),
+            device_id: "device".into(),
+            actor_bot_id: Some("ada".into()),
+            status: SessionStatus::Working,
+            started_at: Some(now),
+            updated_at: now,
+            running_subagents: 0,
+            background_tasks: Vec::new(),
+            last_completed_turn: None,
+            last_turn_outcome: None,
+            terminal_activity: None,
+            waiting: None,
+            blocked_on_wait: false,
+        };
+        let mut idle = working.clone();
+        idle.actor_bot_id = Some("bo".into());
+        idle.status = SessionStatus::Idle;
+        idle.started_at = None;
+        let rows = project("device", &[working.clone(), idle], &[], now);
+        assert_eq!(rows.len(), 2, "both actor rows survive projection");
+        assert!(rows.iter().any(|row| row.status == SessionStatus::Working));
+        let merged = crate::workspace_host::merge_sessions_for_test(
+            "device",
+            &[],
+            &[working, rows[1].clone()],
+        );
+        assert_eq!(merged.len(), 2, "merged watch keeps both actors");
+        assert!(merged.iter().any(|row| row.status == SessionStatus::Working));
+    }
+
     #[test]
     fn terminal_projection_preserves_native_receipts_and_control_state() {
         let now = Utc::now();
         let native = Session {
             chat_id: "chat".into(),
             device_id: "device".into(),
+            actor_bot_id: None,
             status: SessionStatus::Working,
             started_at: Some(now),
             updated_at: now,

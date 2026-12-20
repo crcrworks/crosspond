@@ -3596,9 +3596,16 @@ impl RegistryDoc {
     /// Upsert a session-status row (writer discipline: each device writes only
     /// its own runs' rows). Staleness is checked client-side via `updatedAt`.
     pub fn upsert_session(&mut self, session: &Session) -> Result<(), DocError> {
+        self.upsert_session_at(&session.row_key(), session)
+    }
+
+    /// [`Self::upsert_session`] under an explicit row key for a room actor's
+    /// own session row (issue #917).
+    pub fn upsert_session_at(&mut self, key: &str, session: &Session) -> Result<(), DocError> {
         let set = fields([
             ("chatId", json!(session.chat_id)),
             ("deviceId", json!(session.device_id)),
+            ("actorBotId", json!(session.actor_bot_id)),
             ("status", serde_json::to_value(session.status)?),
             ("lastCompletedTurn", json!(session.last_completed_turn)),
             ("lastTurnOutcome", json!(session.last_turn_outcome)),
@@ -3616,7 +3623,7 @@ impl RegistryDoc {
             ("waiting", serde_json::to_value(&session.waiting)?),
             ("blockedOnWait", json!(session.blocked_on_wait)),
         ]);
-        self.write(KIND_SESSIONS, &session.chat_id.clone(), OpKind::Upsert, set);
+        self.write(KIND_SESSIONS, &key.to_owned(), OpKind::Upsert, set);
         Ok(())
     }
 

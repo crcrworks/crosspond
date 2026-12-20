@@ -636,11 +636,11 @@ async fn a_named_chat_that_is_not_the_targets_own_is_still_refused() {
     rig.core.shutdown().await;
 }
 
-/// Issue #580: a delegation's question is in the sender's transcript, not only
-/// the target's — attributed to the sending bot, carrying the exact words and
-/// the chat they went to (now a new user-facing chat of the target).
+/// Issue #917 Unit 2: a delegation is not mirrored into the sender's own
+/// transcript — no new `BotMail` row is written. The message lives once, in
+/// the recipient's chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_question_a_bot_sent_is_recorded_in_its_own_transcript() {
+async fn the_question_a_bot_sent_is_not_mirrored_into_its_own_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     rig.bot("ada", "Ada").await;
@@ -657,6 +657,7 @@ async fn the_question_a_bot_sent_is_recorded_in_its_own_transcript() {
         .expect("messageBot");
     let pond_chat = sent["chatId"].as_str().expect("the new chat");
     assert!(!pond_chat.starts_with("bot-inbox-"));
+    assert_eq!(rig.person_chats_of("ada").len(), 1);
 
     let entries = rig
         .core
@@ -666,43 +667,19 @@ async fn the_question_a_bot_sent_is_recorded_in_its_own_transcript() {
         .doc()
         .read_entries()
         .expect("entries");
-    let mail = entries
+    let mirrored = entries
         .iter()
         .flat_map(|entry| entry.parts.iter())
-        .find_map(|part| match part {
-            zeron_doc::MessagePart::BotMail {
-                bot_id,
-                bot_name,
-                to_bot_id,
-                to_bot_name,
-                chat_id,
-                chat_title,
-                mail,
-                text,
-                ..
-            } => Some((
-                bot_id.clone(),
-                bot_name.clone(),
-                to_bot_id.clone(),
-                to_bot_name.clone(),
-                chat_id.clone(),
-                chat_title.clone(),
-                mail.clone(),
-                text.clone(),
-            )),
-            _ => None,
-        })
-        .expect("the question is in the sender's transcript");
-    assert_eq!(mail.0, "ada");
-    assert_eq!(mail.1, "Ada");
-    assert_eq!(mail.2, "pond");
-    assert_eq!(mail.3, "Pond");
-    assert_eq!(mail.4, pond_chat);
-    assert_eq!(mail.5, "Pond 1");
-    assert_eq!(mail.6, "message");
-    assert_eq!(mail.7, "do not print secrets; check the setup");
-    // The sender's own chat list is untouched: this is a record in its
-    // transcript, not a new chat of Ada's.
-    assert_eq!(rig.person_chats_of("ada").len(), 1);
+        .any(|part| matches!(part, zeron_doc::MessagePart::BotMail { .. }));
+    assert!(!mirrored, "no new BotMail mirror is written (issue #917 Unit 2)");
+    assert!(
+        entries.iter().all(|entry| !entry.parts.iter().any(|part| match part {
+            zeron_doc::MessagePart::Text { text, .. } => {
+                text.contains("do not print secrets; check the setup")
+            }
+            _ => false,
+        })),
+        "the sent words appear once, in the recipient's chat"
+    );
     rig.core.shutdown().await;
 }

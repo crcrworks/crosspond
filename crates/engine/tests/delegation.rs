@@ -622,6 +622,7 @@ fn remote_row(chat: &str, completed: Option<&str>, status: SessionStatus) -> Ses
         last_completed_turn: completed.map(str::to_owned),
         chat_id: chat.into(),
         device_id: "other-device".into(),
+        actor_bot_id: None,
         status,
         started_at: None,
         updated_at: now,

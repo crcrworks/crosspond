@@ -320,6 +320,7 @@ fn session(chat_id: &str, device_id: &str, status: SessionStatus) -> Session {
         background_tasks: Vec::new(),
         chat_id: chat_id.into(),
         device_id: device_id.into(),
+        actor_bot_id: None,
         status,
         started_at: Some(ts(3_000)),
         updated_at: ts(3_500),

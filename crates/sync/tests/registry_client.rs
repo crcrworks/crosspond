@@ -137,6 +137,7 @@ async fn two_clients_converge_and_stream_live_updates() {
             background_tasks: Vec::new(),
             chat_id: "chat-1".into(),
             device_id: "dev-a".into(),
+            actor_bot_id: None,
             status: SessionStatus::Working,
             started_at: Some(ts(3_000)),
             updated_at: ts(3_500),
@@ -559,6 +560,7 @@ async fn churn_stays_bounded_no_history_growth() {
                 background_tasks: Vec::new(),
                 chat_id: "chat-1".into(),
                 device_id: "dev-a".into(),
+                actor_bot_id: None,
                 status: if i % 2 == 0 {
                     SessionStatus::Working
                 } else {

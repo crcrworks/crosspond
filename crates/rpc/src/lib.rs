@@ -25,7 +25,7 @@ pub mod ipc_auth;
 mod server;
 mod ws;
 
-pub use caller::{Caller, caller, with_caller};
+pub use caller::{Caller, actor_bot, caller, with_actor_bot, with_caller, with_caller_actor};
 pub use client::{RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ws};
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
@@ -35,8 +35,8 @@ pub use device_room::{
     serve_peer_frames,
 };
 pub use server::{
-    agent_service, serve_connection, serve_connection_as, serve_ws_listener,
-    serve_ws_listener_scoped,
+    agent_service, agent_service_actor, serve_connection, serve_connection_as,
+    serve_ws_listener, serve_ws_listener_scoped,
 };
 
 /// RPC method names — single source of truth for both ends.
@@ -584,6 +584,12 @@ pub mod methods {
     /// `[result for …]` turn. Bounded by what the bot has open (issue #453):
     /// a few at once, and a settling thread gives its slot back.
     pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
+    /// `StartWork {brief, title?, project?, worktree?, device?, subbot?,
+    /// chatId?}` → the thread row: start a bot's thread of work from the room
+    /// it is taking part in (issue #917, Unit 2). The room's active speaker is
+    /// the owner; the thread's result wakes that owner back in the room as an
+    /// internal result turn and leaves one short work card there.
+    pub const START_WORK: &str = "StartWork";
     /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
@@ -2028,6 +2034,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // only ever start a thread as itself — the child inherits that
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
+            | methods::START_WORK
             | methods::LIST_BOT_THREADS
             // A bot opens a new top-level conversation of its own (issue
             // #455, ADR 0086): the engine pins it to the bot whose conversation

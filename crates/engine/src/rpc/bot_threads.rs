@@ -357,7 +357,11 @@ impl EngineRpc {
             .chat(&parent_chat_id)
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such chat: {parent_chat_id}")))?;
-        if parent.bot_id.as_deref() != Some(bot.id.as_str()) {
+        // A room carries its bots in `participants` (issue #917): a participant
+        // bot starts work from the room itself, and the result wakes it there.
+        let room_participant =
+            parent.is_explicit_room() && parent.is_active_participant(&bot.id);
+        if parent.bot_id.as_deref() != Some(bot.id.as_str()) && !room_participant {
             return Err(RpcError::Failed(format!(
                 "chat {parent_chat_id} is not {}'s conversation",
                 bot.id
@@ -1046,6 +1050,26 @@ impl EngineRpc {
         let Some(chat) = chat else {
             return Err(RpcError::Failed(format!("no such chat: {chat_id}")));
         };
+        // A room's calling actor is the bot whose run token named this chat
+        // (issue #917): it stays the owner even while another actor in the room
+        // is live. The engine's single-speaker fallback serves callers that
+        // carry no actor identity (older in-process clients/tests).
+        if chat.is_explicit_room() {
+            let actor_bot = zeron_rpc::actor_bot()
+                .and_then(|id| self.workspace.bot(&id).map_err(failed).ok().flatten())
+                .filter(|bot| chat.is_active_participant(&bot.id));
+            if let Some(bot) = actor_bot.or_else(|| self.doc_host.run_speaker(chat_id)) {
+                if bot.is_archived() {
+                    return Err(RpcError::Failed(format!(
+                        "bot {} is archived: it starts no threads",
+                        bot.id
+                    )));
+                }
+                if chat.is_active_participant(&bot.id) {
+                    return Ok(bot.id);
+                }
+            }
+        }
         let bot = match chat.bot_id.as_deref() {
             Some(bot_id) => self.workspace.bot(bot_id).map_err(failed)?,
             None => None,
@@ -1081,6 +1105,13 @@ pub(super) fn calling_chat() -> Option<String> {
             None
         }
     }
+}
+
+/// The room actor bot an agent caller's run token names, when it names one
+/// (issue #917). Calls without an actor identity fall back to the room's
+/// single-speaker resolution where one exists.
+pub(super) fn calling_bot() -> Option<String> {
+    zeron_rpc::actor_bot()
 }
 
 fn failed(error: crate::EngineError) -> RpcError {

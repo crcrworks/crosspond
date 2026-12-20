@@ -46,11 +46,20 @@ pub const AGENT_TOKEN_FILE_NAME: &str = "ipc-token-agent";
 /// ([`RunTokens`]).
 pub const CHAT_HEADER: &str = "x-zeron-chat";
 
-/// The run tokens one engine has minted: each names exactly one chat, and
-/// stops working when its [`RunToken`] drops.
+/// What one live run token speaks for (issue #917): its chat and, in a room,
+/// the bot whose actor turn it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunIdentity {
+    pub(crate) chat: String,
+    pub(crate) actor: Option<String>,
+}
+
+/// The run tokens one engine has minted: each names exactly one chat (and an
+/// actor bot when it belongs to a room's actor run), and stops working when its
+/// [`RunToken`] drops.
 #[derive(Default)]
 pub struct RunTokens {
-    inner: Mutex<HashMap<String, String>>,
+    inner: Mutex<HashMap<String, RunIdentity>>,
 }
 
 impl RunTokens {
@@ -61,35 +70,54 @@ impl RunTokens {
     /// A fresh token naming `chat`, valid until the returned [`RunToken`]
     /// drops.
     pub fn mint(self: &Arc<Self>, chat: &str) -> io::Result<RunToken> {
+        self.mint_actor(chat, None)
+    }
+
+    /// A fresh token naming `chat` and, when the run is a room actor, the bot
+    /// whose turn it is.
+    pub fn mint_actor(self: &Arc<Self>, chat: &str, actor: Option<&str>) -> io::Result<RunToken> {
+        let actor = actor.map(str::trim).filter(|bot| !bot.is_empty()).map(str::to_owned);
         let token = generate_token()?;
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(token.clone(), chat.to_owned());
+            .insert(
+                token.clone(),
+                RunIdentity {
+                    chat: chat.to_owned(),
+                    actor: actor.clone(),
+                },
+            );
         Ok(RunToken {
             token,
             chat: chat.to_owned(),
+            actor,
             runs: self.clone(),
         })
     }
 
-    /// The chat `presented` names, when it is one of the live run tokens.
-    /// Every token is compared, in constant time, so a match's position leaks
-    /// nothing either.
-    pub(crate) fn chat_of(&self, presented: Option<&[u8]>) -> Option<String> {
+    /// The chat and actor `presented` names, when it is one of the live run
+    /// tokens. Every token is compared, in constant time, so a match's
+    /// position leaks nothing either.
+    pub(crate) fn identity_of(&self, presented: Option<&[u8]>) -> Option<RunIdentity> {
         let presented = presented.and_then(strip_bearer)?;
         let runs = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut found = None;
-        for (token, chat) in runs.iter() {
+        for (token, identity) in runs.iter() {
             let matched = constant_time_eq(presented, token.as_bytes());
             if matched && found.is_none() {
-                found = Some(chat.clone());
+                found = Some(identity.clone());
             }
         }
         found
+    }
+
+    /// The chat `presented` names, when it is one of the live run tokens.
+    pub(crate) fn chat_of(&self, presented: Option<&[u8]>) -> Option<String> {
+        self.identity_of(presented).map(|identity| identity.chat)
     }
 
     fn revoke(&self, token: &str) {
@@ -113,6 +141,7 @@ impl RunTokens {
 pub struct RunToken {
     token: String,
     chat: String,
+    actor: Option<String>,
     runs: Arc<RunTokens>,
 }
 
@@ -126,6 +155,11 @@ impl RunToken {
     /// caller's claim.
     pub fn chat(&self) -> &str {
         &self.chat
+    }
+
+    /// The room actor bot this token speaks for, when it is one.
+    pub fn actor(&self) -> Option<&str> {
+        self.actor.as_deref()
     }
 }
 
@@ -354,8 +388,9 @@ pub(crate) enum Bearer {
     Full,
     /// The shared agent-scoped token: allowed methods only, and no chat.
     Agent,
-    /// One run's token: allowed methods only, pinned to the chat it names.
-    Run(String),
+    /// One run's token: allowed methods only, pinned to the chat (and actor
+    /// bot, in a room) it names.
+    Run { chat: String, actor: Option<String> },
 }
 
 /// Which of `tokens` an `Authorization` header carries, if any. The full one
@@ -368,7 +403,13 @@ pub(crate) fn bearer(tokens: &IpcTokens, header: Option<&[u8]>) -> Option<Bearer
     if bearer_matches(&tokens.agent, header) {
         return Some(Bearer::Agent);
     }
-    tokens.runs.chat_of(header).map(Bearer::Run)
+    tokens
+        .runs
+        .identity_of(header)
+        .map(|identity| Bearer::Run {
+            chat: identity.chat,
+            actor: identity.actor,
+        })
 }
 
 /// Does an `Authorization` header value carry exactly `expected` as its bearer?
@@ -489,7 +530,7 @@ mod tests {
         );
         assert!(matches!(
             bearer(&tokens, Some(presented.as_bytes())),
-            Some(Bearer::Run(chat)) if chat == "chat-a"
+            Some(Bearer::Run { chat, actor: None }) if chat == "chat-a"
         ));
         // The shared agent token reaches the same server, and names no chat.
         let agent = format!("Bearer {}", tokens.agent);

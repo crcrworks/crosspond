@@ -479,6 +479,7 @@ impl DemoHost {
                 background_tasks: Vec::new(),
                 chat_id: chat_id.to_owned(),
                 device_id: host,
+                actor_bot_id: None,
                 status,
                 started_at: match status {
                     SessionStatus::Working => Some(now),

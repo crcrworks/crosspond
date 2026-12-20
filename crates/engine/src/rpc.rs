@@ -5515,6 +5515,7 @@ impl RpcService for EngineRpc {
             methods::WAKE_BOT => self.wake_bot(params),
             methods::LIST_BOT_TURNS => self.list_bot_turns(params),
             methods::SPAWN_BOT_THREAD => Box::pin(self.spawn_bot_thread(params)).await,
+            methods::START_WORK => Box::pin(self.spawn_bot_thread(params)).await,
             methods::LIST_BOT_THREADS => self.list_bot_threads(params),
             methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),

@@ -1022,6 +1022,16 @@ pub struct DocWriter {
     doc: Arc<SessionDoc>,
     writers: Arc<AtomicUsize>,
     sync_kick: Arc<tokio::sync::Notify>,
+    /// The bot whose utterance this run writes (issue #917). Fixed at dispatch
+    /// so concurrent actors in one room each stamp their own `speakerBotId`.
+    speaker_bot_id: Option<String>,
+}
+impl DocWriter {
+    /// The speaker stamped on this run's assistant entries, captured when the
+    /// run was dispatched.
+    pub(crate) fn speaker_bot_id(&self) -> Option<String> {
+        self.speaker_bot_id.clone()
+    }
 }
 impl std::ops::Deref for DocWriter {
     type Target = SessionDoc;
@@ -1186,11 +1196,19 @@ impl ChatDocHandle {
     }
 
     pub fn writer(&self) -> DocWriter {
+        self.writer_with_speaker(None)
+    }
+
+    /// A run's writer carrying the bot whose utterances it writes (issue #917):
+    /// concurrent room actors may finish in any order, and each entry names
+    /// its own speaker.
+    pub fn writer_with_speaker(&self, speaker_bot_id: Option<&str>) -> DocWriter {
         self.writers.fetch_add(1, Ordering::AcqRel);
         DocWriter {
             doc: self.doc.clone(),
             writers: self.writers.clone(),
             sync_kick: self.sync_kick.clone(),
+            speaker_bot_id: speaker_bot_id.map(str::to_owned),
         }
     }
 
@@ -1622,6 +1640,7 @@ impl ChatDocHandle {
     ///
     /// Idempotent by `key` (the queued turn's id): a crashed send that is
     /// retried writes one row, not two.
+    #[allow(dead_code)] // kept for reading old mirrors; new writes stopped (issue #917 Unit 2)
     #[allow(clippy::too_many_arguments)] // the attribution is the row: each is named
     pub(crate) fn push_bot_mail(
         &self,
@@ -2770,8 +2789,66 @@ impl DocHost {
     /// The bot a run of `chat_id` speaks as when it is not a collaboration
     /// member: a room's active speaker, else the chat's legacy `bot_id`.
     pub(crate) fn run_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
-        self.collaboration_speaker(chat_id)
-            .or_else(|| self.room_speaker(chat_id))
+        if let Some(bot) = self.collaboration_speaker(chat_id) {
+            return Some(bot);
+        }
+        // With several room actors live, the last-delivered speaker is not a
+        // safe fallback for a caller that carries no actor identity: choose the
+        // oldest live participant deterministically. A run token's actor (the
+        // normal path) is resolved before this by `run_speaker_for` / RPC
+        // callers reading `zeron_rpc::actor_bot`.
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        if chat.is_explicit_room()
+            && let Some(sessions) = self.sessions()
+        {
+            for bot_id in sessions.active_actor_bots(chat_id) {
+                if chat.is_active_participant(&bot_id)
+                    && let Ok(Some(bot)) = workspace.bot(&bot_id)
+                {
+                    return Some(bot);
+                }
+            }
+        }
+        self.room_speaker(chat_id)
+    }
+
+    /// The bot an actor run of `chat_id` speaks as (issue #917): the explicit
+    /// actor when the turn queue names one, else [`Self::run_speaker`]. An
+    /// explicit actor must still be an active participant of an explicit room
+    /// (or the chat's legacy owner), so a stale queued turn cannot speak for a
+    /// bot that left.
+    pub(crate) fn run_speaker_for(&self, chat_id: &str, actor: Option<&str>) -> Option<zeron_proto::Bot> {
+        let Some(actor) = actor.map(str::trim).filter(|bot| !bot.is_empty()) else {
+            return self.run_speaker(chat_id);
+        };
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        if chat.is_explicit_room() && !chat.is_active_participant(actor) {
+            return None;
+        }
+        if chat.is_explicit_room() {
+            return workspace.bot(actor).ok().flatten();
+        }
+        self.run_speaker(chat_id).filter(|bot| bot.id == actor)
+    }
+
+    /// The speaker id an actor run writes as.
+    pub(crate) fn speaker_bot_id_for(&self, chat_id: &str, actor: Option<&str>) -> Option<String> {
+        match actor.map(str::trim).filter(|bot| !bot.is_empty()) {
+            Some(actor) => {
+                let workspace = self.workspace()?;
+                let chat = workspace.chat(chat_id).ok().flatten()?;
+                if chat.is_explicit_room() {
+                    chat.is_active_participant(actor).then(|| actor.to_owned())
+                } else if chat.bot_id.as_deref() == Some(actor) {
+                    Some(actor.to_owned())
+                } else {
+                    self.speaker_bot_id(chat_id)
+                }
+            }
+            None => self.speaker_bot_id(chat_id),
+        }
     }
 
     /// The id stamped on a bot utterance written in `chat_id`: the turn's
@@ -3008,6 +3085,46 @@ impl DocHost {
         let Some(turns) = self.bot_turns() else {
             return false;
         };
+        // A collaboration held in an explicit room already has one shared
+        // transcript (issue #917, Unit 2): copying its outcome or closing
+        // words into the host's separate chat would duplicate them. The
+        // passthrough ending is already the room's last words; an `input`
+        // room wakes its host once inside the room itself with a pointer, not
+        // a copy.
+        let in_room = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(&row.chat_id).ok().flatten())
+            .is_some_and(|chat| chat.is_explicit_room());
+        if in_room {
+            // The room already holds every member's words and the closer's
+            // synthesis. Closing archives it, so no further wake can be
+            // delivered there and nothing is copied to the host's separate
+            // chat (issue #917, Unit 2). An unarchived room (an ending read
+            // before the archive lands) still wakes its host in place once.
+            let archived = self
+                .workspace()
+                .and_then(|workspace| workspace.chat(&row.chat_id).ok().flatten())
+                .is_some_and(|chat| chat.archived);
+            if !archived && row.outcome_mode == zeron_proto::collaboration::OutcomeMode::Input {
+                let body = format!(
+                    "The collaboration in this room closed. Its record is the room's \
+                     transcript above, not a copy in another chat. Write in the room if the \
+                     person needs a short report."
+                );
+                let _ = turns.enqueue(crate::bot_turns::NewTurn::plain(
+                    row.host_bot_id.clone(),
+                    row.chat_id.clone(),
+                    zeron_proto::TurnLabel::CollaborationClosed {
+                        thread: row.title.clone(),
+                    },
+                    body,
+                ));
+            }
+            store.mark_host_told(&row.id);
+            tracing::info!(collaboration = %row.id, chat = %row.chat_id,
+                "a room collaboration closed in its own transcript; no outcome was copied");
+            return true;
+        }
         let reachable = self.workspace().is_some_and(|workspace| {
             workspace
                 .chat(&row.host_chat_id)
@@ -3154,7 +3271,15 @@ impl DocHost {
     /// Applied to the RUN, never to the transcript: the doc keeps what the
     /// person (or the bot) actually said, exactly as a provider's own prompt
     /// assembly stays out of it.
+    #[allow(dead_code)]
     pub(crate) fn bot_prompt(&self, chat_id: &str) -> Option<String> {
+        self.bot_prompt_for(chat_id, None)
+    }
+
+    /// [`Self::bot_prompt`] for one actor run (issue #917): a concurrent room
+    /// actor's identity is the bot its turn names, independent of any other
+    /// actor's speaker stamp.
+    pub(crate) fn bot_prompt_for(&self, chat_id: &str, actor: Option<&str>) -> Option<String> {
         let bots = self.inner.bots.get()?;
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
@@ -3168,7 +3293,15 @@ impl DocHost {
             .get()
             .and_then(|store| store.by_chat(chat_id))
             .filter(zeron_proto::Collaboration::is_open);
-        let room_speaker = self.room_speaker(chat_id);
+        let explicit_actor = actor
+            .map(str::trim)
+            .filter(|bot| !bot.is_empty())
+            .and_then(|bot| {
+                (chat.is_explicit_room() && chat.is_active_participant(bot))
+                    .then(|| workspace.bot(bot).ok().flatten())
+                    .flatten()
+            });
+        let room_speaker = explicit_actor.or_else(|| self.room_speaker(chat_id));
         let in_room = collaboration.is_none() && room_speaker.is_some();
         let (bot_id, collaboration) = match (collaboration, room_speaker) {
             (Some(row), _) => (row.speaker_bot_id.clone()?, Some(row)),
@@ -7233,7 +7366,7 @@ impl DocHost {
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
         handle.publish_queue();
         if let Err(err) = self
-            .dispatch_queued(&handle, &item, QueueSend::Interrupt)
+            .dispatch_queued(&handle, &item, QueueSend::Interrupt, None)
             .await
         {
             if was_paused {
@@ -7311,7 +7444,7 @@ impl DocHost {
         // Always attempt the non-interrupting path first. If no turn exists,
         // `dispatch_queued` falls through to NextTurn; if a new turn appeared
         // after our capability check, the prompt steers that turn instead.
-        if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer).await {
+        if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer, None).await {
             if was_paused {
                 handle.queue_paused.store(true, Ordering::Release);
             }
@@ -7414,7 +7547,7 @@ impl DocHost {
             };
             lock(&handle.steered_rows).retain(|row| row != &item.id);
             handle.publish_queue();
-            if let Err(err) = self.dispatch_queued(handle, &item, send).await {
+            if let Err(err) = self.dispatch_queued(handle, &item, send, None).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
                 handle.queue_paused.store(true, Ordering::Release);
                 let _ = handle.doc.insert_queued(0, &item);
@@ -7434,6 +7567,19 @@ impl DocHost {
         message_id: &str,
         text: &str,
     ) -> Result<bool, EngineError> {
+        self.deliver_wake_actor(chat_id, None, message_id, text).await
+    }
+
+    /// [`Self::deliver_wake`] for one actor `(chat, bot)` (issue #917): a room
+    /// actor wakes on its own run key, not because another actor's turn is
+    /// running.
+    pub(crate) async fn deliver_wake_actor(
+        &self,
+        chat_id: &str,
+        bot_id: Option<&str>,
+        message_id: &str,
+        text: &str,
+    ) -> Result<bool, EngineError> {
         let Some(_dispatch) = self.dispatch_guard() else {
             return Ok(false);
         };
@@ -7446,12 +7592,24 @@ impl DocHost {
             )));
         }
         let handle = self.open(chat_id)?;
+        // Only an explicit room keys runs by actor (issue #917): a legacy
+        // one-bot chat keeps the chat as its single run key, so a wake still
+        // waits behind the person's live turn there.
+        let explicit_room = self
+            .workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| chat.is_explicit_room());
+        let actor_bot = bot_id.filter(|_| explicit_room);
         let _drain = handle.drain_lock.lock().await;
-        if sessions.turn_in_flight(chat_id) {
+        let busy = match actor_bot {
+            Some(bot) => sessions.turn_in_flight_actor(chat_id, bot),
+            None => sessions.turn_in_flight(chat_id),
+        };
+        if busy {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
-        self.dispatch_queued(&handle, &item, QueueSend::NextTurn)
+        self.dispatch_queued(&handle, &item, QueueSend::NextTurn, actor_bot)
             .await?;
         Ok(true)
     }
@@ -7596,6 +7754,7 @@ impl DocHost {
         handle: &Arc<ChatDocHandle>,
         item: &QueuedMessage,
         send: QueueSend,
+        actor_bot: Option<&str>,
     ) -> Result<(), EngineError> {
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
@@ -7659,7 +7818,7 @@ impl DocHost {
         if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
             sessions.stop_turn(chat_id).await?;
         }
-        let mut previous = sessions.last_request(chat_id);
+        let mut previous = sessions.last_request_actor(chat_id, actor_bot);
         // That prior request is a config donor only. Its reply target belongs
         // to the message that already went out, and this queued prompt may
         // answer nothing at all — so it must never inherit one (issue #129).
@@ -7693,15 +7852,22 @@ impl DocHost {
         request.prompt = prompt;
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
-        let harness = self.harness_for_turn(chat_id, &mut request);
+        let harness = self.harness_for_turn_for(chat_id, actor_bot, &mut request);
         // A queued row that becomes a fresh turn is a new turn in a bot
         // thread's chat too — a person typing into a finished thread is as
         // much a continuation as the bot's own `send_message` (issue #409).
         if !Self::prompt_is_notice(&request.prompt) {
             self.reopen_thread(chat_id, &message_id);
         }
-        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
-            .await?;
+        self.dispatch_with_source_context_for(
+            &sessions,
+            chat_id,
+            actor_bot,
+            harness,
+            request,
+            Some(message_id),
+        )
+        .await?;
         if let Some(cfg) = &item.config
             && let Some(ws) = self.workspace()
         {
@@ -8491,7 +8657,18 @@ impl DocHost {
         chat_id: &str,
         request: &mut zeron_proto::RunRequest,
     ) -> HarnessId {
-        self.apply_bot_model_default(chat_id, request);
+        self.harness_for_turn_for(chat_id, None, request)
+    }
+
+    /// [`Self::harness_for_turn`] for one actor run (issue #917): the actor's
+    /// binding decides even while another actor is in the same room.
+    pub(crate) fn harness_for_turn_for(
+        &self,
+        chat_id: &str,
+        actor: Option<&str>,
+        request: &mut zeron_proto::RunRequest,
+    ) -> HarnessId {
+        self.apply_bot_model_default_for(chat_id, actor, request);
         self.apply_subbot_capability(chat_id, request);
         self.harness_for_request(chat_id, request)
     }
@@ -8548,8 +8725,18 @@ impl DocHost {
     /// options, sandbox and access, resolved exactly as that bot's own
     /// conversation resolves them — never the host's, which is what the shared
     /// chat row holds.
+    #[allow(dead_code)]
     fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
-        if let Some(bot) = self.run_speaker(chat_id) {
+        self.apply_bot_model_default_for(chat_id, None, request);
+    }
+
+    fn apply_bot_model_default_for(
+        &self,
+        chat_id: &str,
+        actor: Option<&str>,
+        request: &mut zeron_proto::RunRequest,
+    ) {
+        if let Some(bot) = self.run_speaker_for(chat_id, actor) {
             let binding = crate::bots::effective_binding(&bot.backend, None);
             let config = crate::bots::conversation_config(&binding);
             request.harness = Some(config.harness);
@@ -9660,6 +9847,27 @@ impl DocHost {
         request: zeron_proto::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.dispatch_with_source_context_for(
+            sessions,
+            chat_id,
+            None,
+            harness,
+            request,
+            message_id,
+        )
+        .await
+    }
+
+    /// [`Self::dispatch_with_source_context`] for one actor `(chat, bot)`.
+    pub(crate) async fn dispatch_with_source_context_for(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        actor_bot: Option<&str>,
+        harness: HarnessId,
+        request: zeron_proto::RunRequest,
+        message_id: Option<String>,
+    ) -> Result<String, EngineError> {
         // Stamped on a task of its own: the drain resolves the command as
         // soon as the run is dispatched, never behind the `git` processes.
         if self.workspace().is_some() {
@@ -9672,7 +9880,7 @@ impl DocHost {
             });
         }
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_actor(chat_id, actor_bot, harness, request, message_id)
             .await
     }
 

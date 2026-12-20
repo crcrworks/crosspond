@@ -363,6 +363,7 @@ impl SessionsEngine {
             // otherwise by the time it comes must not take it.
             let origin = self.inner.mcp_origin(
                 chat_id,
+                None,
                 side_chats_only,
                 harness.wakes_on_background(),
                 harness_id,

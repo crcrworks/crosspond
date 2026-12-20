@@ -373,6 +373,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              your `worker`, which is you): a subbot carries its own model configuration, so \
              name the subbot rather than a model."
         }
+        super::START_WORK => {
+            "Start work from this room in a thread of its own: code or file changes, investigation \
+             and diagnosis, commands and tests, an artifact, or long-running research. Put the \
+             whole task in `brief` (link state instead of copying it), name a `project` when it \
+             belongs to a repository, and leave the approach to the thread. Start it first, then \
+             end your turn; its result wakes you back here and the room shows one short work card \
+             linking the thread, never the thread's full words."
+        }
         super::START_TASK => {
             "Start one unit of work: a task — the container the person sees, which holds the thread \
              that does the work. Use it when the work is one thing they asked for and will want to \

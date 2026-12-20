@@ -266,6 +266,7 @@ pub async fn serve_ws_listener_scoped(listener: TcpListener, service: Arc<dyn Rp
 pub(crate) struct AgentGuard {
     pub(crate) inner: Arc<dyn RpcService>,
     pub(crate) chat: Option<String>,
+    pub(crate) actor: Option<String>,
 }
 
 /// Methods that act on the calling chat, named by `chatId`: a run's token
@@ -289,9 +290,20 @@ const CALLING_CHAT_METHODS: [&str; 7] = [
 /// "the calling chat". What acts on "the calling chat"
 /// ([`CALLING_CHAT_METHODS`]) is refused for any other chat.
 pub fn agent_service(inner: Arc<dyn RpcService>, chat: String) -> Arc<dyn RpcService> {
+    agent_service_actor(inner, chat, None)
+}
+
+/// [`agent_service`] for one room actor's run: the token names both the chat
+/// and the bot whose turn it is (issue #917).
+pub fn agent_service_actor(
+    inner: Arc<dyn RpcService>,
+    chat: String,
+    actor: Option<String>,
+) -> Arc<dyn RpcService> {
     Arc::new(AgentGuard {
         inner,
         chat: Some(chat),
+        actor,
     })
 }
 
@@ -320,7 +332,8 @@ impl RpcService for AgentGuard {
             }
         }
         let caller = crate::Caller::Agent { chat: self.chat.clone() };
-        crate::with_caller(caller, self.inner.handle(method, params)).await
+        crate::with_caller_actor(caller, self.actor.clone(), self.inner.handle(method, params))
+            .await
     }
 }
 
@@ -343,7 +356,8 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
     // token (the person's own), `Some(Some(chat))` for a run token, and
     // `Some(None)` for the shared agent token (which names no chat at all —
     // `x-zeron-chat` is a claim, never an authority).
-    let scope: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+    let scope: std::sync::Mutex<Option<Option<(String, Option<String>)>>> =
+        std::sync::Mutex::new(None);
     #[allow(clippy::result_large_err)]
     let authorize = |req: &HandshakeRequest, resp: HandshakeResponse| {
         if let Some(origin) = req.headers().get("origin") {
@@ -372,8 +386,9 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
         };
         match bearer {
             crate::ipc_auth::Bearer::Full => {}
-            crate::ipc_auth::Bearer::Run(chat) => {
-                *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Some(chat));
+            crate::ipc_auth::Bearer::Run { chat, actor } => {
+                *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Some((chat, actor)));
             }
             crate::ipc_auth::Bearer::Agent => {
                 // The chat a shared agent token names is only a record. Log it
@@ -420,9 +435,16 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
 
     let caller = crate::Caller::Local;
     let service: Arc<dyn RpcService> = match scope.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
-        // A run token pins the connection to the chat the engine minted it
-        // for — the same authority `agent_service` gives an in-process run.
-        Some(chat) => Arc::new(AgentGuard { inner: service, chat }),
+        // A run token pins the connection to the chat (and actor bot) the
+        // engine minted it for — the same authority `agent_service` gives an
+        // in-process run.
+        Some(named) => {
+            let (chat, actor) = match named {
+                Some((chat, actor)) => (Some(chat), actor),
+                None => (None, None),
+            };
+            Arc::new(AgentGuard { inner: service, chat, actor })
+        }
         None => service,
     };
     serve_connection_as(caller, service, out_tx, in_rx).await;

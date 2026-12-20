@@ -1946,11 +1946,17 @@ impl WorkspaceHost {
     /// Session-status row upsert (sessions engine transitions land here too, in
     /// addition to the local watch channel).
     pub fn record_session(&self, session: &Session) {
+        self.record_session_at(&session.row_key(), session);
+    }
+
+    /// [`Self::record_session`] under an explicit row key, so a room's bot
+    /// actors keep separate durable session rows (issue #917).
+    pub fn record_session_at(&self, key: &str, session: &Session) {
         // (A deleted chat's run settling: its status row went with the chat.)
         if self.chat_deleted(&session.chat_id) {
             return;
         }
-        if let Err(err) = self.mutate(|doc| doc.upsert_session(session)) {
+        if let Err(err) = self.mutate(|doc| doc.upsert_session_at(key, session)) {
             tracing::warn!(chat = %session.chat_id, error = %err, "registry session write failed");
         }
     }
@@ -3181,17 +3187,30 @@ pub(crate) fn linked_worktree_root(path: &std::path::Path) -> Option<String> {
 
 /// Local live statuses win for this device's chats; every other device's rows come
 /// from the registry. Sorted by chat id (stable stream output).
+#[cfg(test)]
+pub(crate) fn merge_sessions_for_test(
+    device_id: &str,
+    rows: &[Session],
+    local: &[Session],
+) -> Vec<Session> {
+    merge_sessions(device_id, rows, local)
+}
+
 fn merge_sessions(device_id: &str, rows: &[Session], local: &[Session]) -> Vec<Session> {
     let mut merged: std::collections::HashMap<String, Session> = rows
         .iter()
         .filter(|s| s.device_id != device_id)
-        .map(|s| (s.chat_id.clone(), s.clone()))
+        .map(|s| (s.row_key(), s.clone()))
         .collect();
     for session in local {
-        merged.insert(session.chat_id.clone(), session.clone());
+        merged.insert(session.row_key(), session.clone());
     }
     let mut list: Vec<Session> = merged.into_values().collect();
-    list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+    list.sort_by(|a, b| {
+        a.chat_id
+            .cmp(&b.chat_id)
+            .then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id))
+    });
     list
 }
 
@@ -3847,6 +3866,7 @@ mod tests {
             background_tasks: Vec::new(),
             chat_id: chat.into(),
             device_id: "test-device".into(),
+            actor_bot_id: None,
             status,
             started_at: None,
             updated_at: Utc::now(),
@@ -4376,6 +4396,7 @@ mod tests {
         zeron_proto::Session {
             chat_id: "chat-1".into(),
             device_id: "test-device".into(),
+            actor_bot_id: None,
             status: zeron_proto::SessionStatus::Working,
             last_completed_turn: None,
             started_at: None,

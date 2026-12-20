@@ -830,6 +830,11 @@ impl Supervisor {
     }
 
     /// Queue the bot's result turn for a settled thread, once.
+    ///
+    /// A thread started from a room (issue #917, Unit 2) leaves one short
+    /// work card in the room and wakes its owner internally with a pointer to
+    /// the thread — never a copy of the thread's final words. A legacy parent
+    /// chat keeps the `[result for …]` body that quotes the reply.
     fn report(&self, thread: &BotThread, reply: Option<&str>) {
         if !thread.owes_result() {
             return;
@@ -837,14 +842,42 @@ impl Supervisor {
         let Some(turns) = self.doc_host.bot_turns() else {
             return;
         };
-        let reply = match reply {
-            Some(reply) => Some(reply.to_owned()),
-            None => read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id),
+        let room_parent = self
+            .workspace
+            .chat(&thread.parent_chat_id)
+            .ok()
+            .flatten()
+            .is_some_and(|chat| chat.is_explicit_room());
+        let body = if room_parent {
+            let card = zeron_proto::bot_thread::room_work_card(thread);
+            if let Ok(handle) = self.doc_host.open(&thread.parent_chat_id) {
+                let key = format!("thread-card-{}", thread.thread_id);
+                match handle.push_engine_message(&key, &card, Some(&thread.bot_id)) {
+                    Ok(_) => {
+                        self.workspace.note_message(&thread.parent_chat_id, &card);
+                        crate::unread::note_unread(
+                            &self.doc_host,
+                            &self.workspace,
+                            &thread.parent_chat_id,
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(thread = %thread.thread_id, %error,
+                            "a room's thread work card could not be written");
+                    }
+                }
+            }
+            zeron_proto::bot_thread::room_result_body(thread)
+        } else {
+            let reply = match reply {
+                Some(reply) => Some(reply.to_owned()),
+                None => read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id),
+            };
+            zeron_proto::bot_thread::result_body(
+                thread,
+                reply.as_deref().filter(|r| !r.trim().is_empty()),
+            )
         };
-        let body = zeron_proto::bot_thread::result_body(
-            thread,
-            reply.as_deref().filter(|r| !r.trim().is_empty()),
-        );
         let turn = turns.enqueue(crate::bot_turns::NewTurn {
             bot_id: thread.bot_id.clone(),
             chat_id: thread.parent_chat_id.clone(),
@@ -1085,6 +1118,7 @@ mod tests {
         Session {
             chat_id: "child".into(),
             device_id: "dev".into(),
+            actor_bot_id: None,
             status,
             started_at: None,
             updated_at: Utc::now(),
