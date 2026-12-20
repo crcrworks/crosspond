@@ -2624,14 +2624,14 @@ fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequestError> {
 }
 
 fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {
-    let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if stderr.contains("rate limit") || stderr.contains("secondary rate") {
+    let raw = String::from_utf8_lossy(stderr);
+    if crate::workflow_publish::looks_rate_limited(&raw) {
         ChangeRequestError::RateLimited
-    } else if stderr.contains("not logged")
-        || stderr.contains("authentication")
-        || stderr.contains("authenticate")
-        || stderr.contains("gh auth login")
-        || stderr.contains("bad credentials")
+    } else if raw.to_ascii_lowercase().contains("not logged")
+        || raw.to_ascii_lowercase().contains("authentication")
+        || raw.to_ascii_lowercase().contains("authenticate")
+        || raw.to_ascii_lowercase().contains("gh auth login")
+        || raw.to_ascii_lowercase().contains("bad credentials")
     {
         ChangeRequestError::Authentication
     } else {

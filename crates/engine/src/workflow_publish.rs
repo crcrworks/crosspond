@@ -197,7 +197,7 @@ pub(crate) fn rate_limit_retry_after(
     }
 }
 
-fn looks_rate_limited(reason: &str) -> bool {
+pub(crate) fn looks_rate_limited(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
     let probe = lower.replace("rate limiter", "rate-limit-service");
     [

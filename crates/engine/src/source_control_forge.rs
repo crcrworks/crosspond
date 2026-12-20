@@ -465,17 +465,25 @@ impl GitHubForge {
 /// its structured kind and whatever window its stderr named (`Retry-After` /
 /// `x-ratelimit-reset`) so the gate can wait for it (issue #911).
 fn refusal_failure(context: String, stderr: &[u8]) -> PublishFailure {
-    let reason = format!("{context}: {}", classify_github_failure(stderr));
-    let failed = PublishFailure::Failed(reason.clone());
-    if let Some(retry_after) =
-        crate::workflow_publish::rate_limit_retry_after(&failed, chrono::Utc::now())
-    {
+    let raw = String::from_utf8_lossy(stderr).to_string();
+    let classified = classify_github_failure(stderr);
+    let snippet = raw.trim();
+    let reason = if snippet.is_empty() {
+        format!("{context}: {classified}")
+    } else {
+        let bounded: String = snippet.chars().take(500).collect();
+        format!("{context}: {classified}: {bounded}")
+    };
+    if let Some(retry_after) = crate::workflow_publish::rate_limit_retry_after(
+        &PublishFailure::Failed(raw),
+        chrono::Utc::now(),
+    ) {
         return PublishFailure::RateLimited {
             reason,
             retry_after,
         };
     }
-    failed
+    PublishFailure::Failed(reason)
 }
 
 /// The GitHub repository a checkout publishes to, or why there is none.
@@ -684,6 +692,9 @@ mod tests {
         /// The `state` `gh pr view` answers for a pull request (issue #354):
         /// `MERGED` is the person's decision the settlement reads.
         pull_request_state: String,
+        /// When set, the POST that opens a pull request fails with this stderr
+        /// (issue #911's real-forge rate-limit path).
+        publish_stderr: Option<Vec<u8>>,
     }
 
     impl Default for ScriptedForge {
@@ -695,6 +706,7 @@ mod tests {
                 remote_url: Some(GITHUB_REMOTE.into()),
                 issue_state: "open".into(),
                 pull_request_state: "OPEN".into(),
+                publish_stderr: None,
             }
         }
             }
@@ -806,7 +818,15 @@ mod tests {
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/pulls" =>
                 {
-                    success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#))
+                    match &self.publish_stderr {
+                        Some(stderr) => Ok(ProcessOutput {
+                            success: false,
+                            stdout: Vec::new(),
+                            stderr: stderr.clone(),
+                            stdout_truncated: false,
+                        }),
+                        None => success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#)),
+                    }
                 }
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/issues" =>
@@ -1375,5 +1395,101 @@ mod tests {
         assert!(error.is_unavailable(), "{error}");
     }
 
+
+
+    /// Issue #911: the real `GitHubForge` publish path turns a POST 429 into
+    /// `PublishFailure::RateLimited` carrying the Retry-After window from raw
+    /// stderr, instead of collapsing it to a permanent `Failed`.
+    #[tokio::test]
+    async fn a_real_forge_publish_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                publish_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the forge refused the pull request");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected));
+                    assert!(
+                        reason.contains("rate limit") || reason.contains("HTTP 429"),
+                        "{reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
+    }
+
+    /// Issue #911: a real `gh` rate-limit refusal keeps its raw stderr long
+    /// enough to classify 429 / abuse detection and read the Retry-After window
+    /// into the structured failure — the enum's Display alone would lose both.
+    #[test]
+    fn a_real_forge_rate_limit_refusal_keeps_the_window() {
+        use std::time::Duration;
+        let context = "`repos/acme/zeron/pulls` refused the pull request".to_string();
+        for (stderr, expected) in [
+            (
+                "gh: HTTP 429 Too Many Requests (Retry-After: 120)",
+                Some(Duration::from_secs(120)),
+            ),
+            (
+                "You have triggered an abuse detection mechanism. Retry-After: 60",
+                Some(Duration::from_secs(60)),
+            ),
+            (
+                "API rate limit exceeded; Retry-After: 7200",
+                Some(Duration::from_secs(7200)),
+            ),
+            ("HTTP 429 Too Many Requests", None),
+        ] {
+            let failure = refusal_failure(context.clone(), stderr.as_bytes());
+            assert!(
+                matches!(failure, PublishFailure::RateLimited { .. }),
+                "{stderr}: {failure:?}"
+            );
+            assert!(
+                failure.reason().contains(stderr).then_some(()).is_some()
+                    || failure.reason().contains("rate limit"),
+                "the raw refusal is kept for diagnosis: {}",
+                failure.reason()
+            );
+            assert_eq!(
+                crate::workflow_publish::rate_limit_retry_after(&failure, chrono::Utc::now()),
+                Some(expected),
+                "{stderr}"
+            );
+        }
+        let permanent = refusal_failure(
+            context,
+            b"not logged into any GitHub hosts; run gh auth login",
+        );
+        assert!(
+            matches!(permanent, PublishFailure::Failed(_)),
+            "an auth refusal stays permanent: {permanent:?}"
+        );
+        assert!(
+            permanent.reason().contains("not logged into any GitHub hosts"),
+            "the raw refusal is kept: {}",
+            permanent.reason()
+        );
+    }
 
 }
