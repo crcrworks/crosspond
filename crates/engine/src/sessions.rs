@@ -5831,10 +5831,16 @@ impl Inner {
         current: Option<&str>,
         provider: ProviderSession<'_>,
     ) -> Option<String> {
-        let side_chat = self
-            .workspace()
-            .and_then(|ws| ws.chat(chat_id).ok().flatten())
-            .is_some_and(|chat| chat.parent_chat_id.is_some());
+        let ledger_collaboration = self
+            .doc_host()
+            .and_then(|host| host.collaborations())
+            .and_then(|store| store.by_chat(chat_id))
+            .is_some();
+        let side_chat = ledger_collaboration
+            || self
+                .workspace()
+                .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                .is_some_and(|chat| chat.parent_chat_id.is_some());
         let switched = doc.provider_switched();
         if native_command(prompt, harness_id) || !(side_chat || switched) {
             return None;

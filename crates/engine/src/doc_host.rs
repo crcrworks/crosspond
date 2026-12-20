@@ -3450,7 +3450,6 @@ impl DocHost {
         // one (issue #180): the person talks to it there, so those runs get
         // the same instructions.
         let main_conversation = collaboration.is_none()
-            && !in_room
             && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose

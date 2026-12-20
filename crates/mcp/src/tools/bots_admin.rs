@@ -374,7 +374,7 @@ impl Tools {
             })?;
         Ok(json!({
             "bot": created,
-            "note": "Made. It is already in the sidebar and its conversation is open to one greeting turn, which it writes itself. Tell the person its name and what it runs on — do not make a second one to say the same thing.",
+            "note": "Made. It is already in the sidebar; no chat was made for it at birth — it joins a room when invited. Tell the person its name and what it runs on — do not make a second one to say the same thing.",
         }))
     }
 

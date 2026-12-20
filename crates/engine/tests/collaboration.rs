@@ -356,13 +356,15 @@ async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there
     assert_eq!(row["members"][1]["botId"], "bo");
     assert_eq!(row["members"][1]["status"], "invited");
     assert_eq!(row["turnBudget"], 12);
-    // The shared thread is a chat of Ada's conversation, on its device, marked
-    // as a collaboration so the person's thread list says what it is.
+    // The shared thread is an ordinary top-level room on Ada's device, with
+    // Ada's conversation kept as provenance (issue #917, Unit 6).
     let chat = rig.core.workspace.chat(&collab_chat).unwrap().unwrap();
-    assert_eq!(chat.parent_chat_id.as_deref(), Some(ada_chat.as_str()));
+    assert!(chat.parent_chat_id.is_none(), "collaboration is a top-level room");
+    assert!(chat.child_kind.is_none());
+    assert_eq!(chat.created_by_chat_id.as_deref(), Some(ada_chat.as_str()));
     assert_eq!(chat.bot_id.as_deref(), Some("ada"));
-    assert_eq!(chat.child_kind, Some(zeron_proto::ChildKind::Collaboration));
     assert_eq!(chat.device_id, rig.core.device_id);
+    assert!(chat.is_active_participant("ada") && chat.is_active_participant("bo"));
 
     // Bo is woken in the shared chat, not in its own: the invitation names Ada
     // and the prompt is the collaboration's, with Bo's own identity.

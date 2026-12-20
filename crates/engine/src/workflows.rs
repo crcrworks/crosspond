@@ -2906,6 +2906,36 @@ impl WorkflowStore {
         rows
     }
 
+    /// Re-point runs whose `chat_id` names a child chat to the top-level room
+    /// above it (issue #917, Unit 6). Every other run field — stages, loops,
+    /// artifacts, frozen criteria, threads — is untouched. Idempotent.
+    pub fn migrate_chat_refs(&self, resolve: &dyn Fn(&str) -> Option<String>) -> usize {
+        let changes: Vec<(String, String)> = self
+            .all()
+            .into_iter()
+            .filter_map(|run| {
+                let chat = run.chat_id.as_deref()?;
+                let room = resolve(chat)?;
+                (room != chat).then_some((run.id, room))
+            })
+            .collect();
+        if changes.is_empty() {
+            return 0;
+        }
+        let count = changes.len();
+        let now = Utc::now();
+        let _ = self.update(|state| {
+            for (run_id, room) in &changes {
+                if let Some(run) = state.runs.iter_mut().find(|run| run.id == *run_id) {
+                    run.chat_id = Some(room.clone());
+                    run.updated_at = now;
+                }
+            }
+            Ok::<_, String>(())
+        });
+        count
+    }
+
     pub fn open_all(&self) -> Vec<WorkflowRun> {
         self.list(None, true)
     }

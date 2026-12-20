@@ -2750,8 +2750,8 @@ async fn an_answer_returns_to_the_chat_it_was_asked_in() {
     );
     let expectation = asked["expectationId"].as_str().expect("a wait").to_string();
 
-    // Answered: the answer goes back to Ada's second chat, not to her main
-    // conversation.
+    // Answered: in the room model the answer stays in the shared chat the
+    // question was asked in, not a turn in Ada's separate chat.
     let answered = rig
         .as_agent(
             &pond_chat,
@@ -2767,11 +2767,12 @@ async fn an_answer_returns_to_the_chat_it_was_asked_in() {
         .expect("an answer");
     assert_eq!(
         answered["chatId"].as_str(),
-        Some(ada_second.as_str()),
-        "the answer returns to the chat the question came from"
+        Some(pond_chat.as_str()),
+        "the answer stays in the shared chat"
     );
     assert_eq!(answered["expectationClosed"].as_str(), Some(expectation.as_str()));
     assert_ne!(answered["chatId"].as_str(), Some(ada_main.as_str()));
+    let _ = ada_second;
 
     rig.core.shutdown().await;
 }
