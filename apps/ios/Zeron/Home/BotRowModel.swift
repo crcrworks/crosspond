@@ -34,6 +34,10 @@ struct BotRowVM: Hashable {
     /// Its conversation's last move, seconds since the epoch (0 without one).
     let lastActivity: TimeInterval
     let state: State
+    /// A draft waits in the newest empty chat the row's `+` would reopen
+    /// (issue #800, as desktop `bot_new_chat_draft`): shown as a dot over
+    /// the `+`'s top-right corner, out of the flow.
+    let newChatDraft: Bool
     /// Its user-facing chats — newest first by last activity, then id: the
     /// rows the home tree hangs under the bot's row (ADR 0045, issue #227, and
     /// the desktop sidebar's chat rows). A thread it started is never one of
@@ -219,14 +223,16 @@ enum BotRows {
     /// (`apps/zgx/src/sessions.rs` `bots_values()`) — the home Bots list is
     /// the live list only. Its conversation stays reachable as a chat, and
     /// the dashboard still resolves it by id; it just isn't listed.
-    static func rows(_ inputs: [BotRowInput], chats: [BotChatRow] = []) -> [BotRowVM] {
-        inputs.filter { !$0.archived }.map { row($0, chats: chats) }
+    static func rows(_ inputs: [BotRowInput], chats: [BotChatRow] = [], drafted: Set<String> = []) -> [BotRowVM] {
+        inputs.filter { !$0.archived }.map { row($0, chats: chats, drafted: drafted) }
     }
 
-    static func row(_ input: BotRowInput, chats: [BotChatRow] = []) -> BotRowVM {
+    static func row(_ input: BotRowInput, chats: [BotChatRow] = [], drafted: Set<String> = []) -> BotRowVM {
         let threads = input.threads
         let conversation = input.conversation
         let children = children(of: input, chats: chats)
+        let newChatDraft = newestEmptyChat(botId: input.botId, deviceId: input.deviceId, chats: chats)
+            .map { drafted.contains($0.id) } ?? false
         // What the section's summary needs: whether anything the bot owns is
         // asking or has failed, and whether anything runs now. The counts
         // themselves belong to the chats under it (issue #585), which work out
@@ -269,6 +275,7 @@ enum BotRows {
             conversationChatId: input.conversationChatId,
             lastActivity: conversation?.lastActivity ?? 0,
             state: state,
+            newChatDraft: newChatDraft,
             children: children
         )
     }

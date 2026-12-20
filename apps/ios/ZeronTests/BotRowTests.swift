@@ -399,6 +399,111 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotRows.row(input(), chats: chats).children.map(\.id), ["chat_now_used"])
     }
 
+    // MARK: Draft dot on row `+` (issue #800)
+
+    /// The dot follows the chat `+` would reopen: only the newest empty chat
+    /// on the bot's own device, and only when that chat holds a draft. A
+    /// draft in another empty chat, a used chat, another bot's chat or another
+    /// device's chat never lights this row.
+    func testNewChatDraftFollowsTheNewestEmptyChatItOpens() {
+        let chats = [
+            chat("chat_old_empty", userChat: true, created: 10, empty: true),
+            chat("chat_new_empty", userChat: true, created: 30, empty: true),
+            chat("chat_used", userChat: true, created: 20),
+            chat("chat_other_device", userChat: true, device: "dev_2", created: 40, empty: true),
+            chat("chat_other_bot", bot: "bot_2", userChat: true, created: 50, empty: true),
+        ]
+        XCTAssertFalse(BotRows.row(input(), chats: chats).newChatDraft)
+        XCTAssertTrue(BotRows.row(input(), chats: chats, drafted: ["chat_new_empty"]).newChatDraft)
+        XCTAssertFalse(BotRows.row(input(), chats: chats, drafted: ["chat_old_empty"]).newChatDraft)
+        XCTAssertFalse(BotRows.row(input(), chats: chats, drafted: ["chat_used"]).newChatDraft)
+        XCTAssertFalse(BotRows.row(input(), chats: chats, drafted: ["chat_other_device"]).newChatDraft)
+        XCTAssertFalse(BotRows.row(input(), chats: chats, drafted: ["chat_other_bot"]).newChatDraft)
+        XCTAssertFalse(BotRows.row(input(), chats: chats, drafted: ["not_a_chat"]).newChatDraft)
+        // No empty chat to reopen: a draft elsewhere gives the `+` no dot.
+        let used = [chat("chat_used", userChat: true, created: 20)]
+        XCTAssertFalse(BotRows.row(input(), chats: used, drafted: ["chat_used"]).newChatDraft)
+    }
+
+    /// An archived empty chat is not reused (issue #863), so its draft does
+    /// not light the `+`: a live empty chat's draft does.
+    func testArchivedEmptyChatDraftDoesNotLightThePlus() {
+        let archived = chat("chat_archived_empty", userChat: true, archived: true, created: 20, empty: true)
+        XCTAssertFalse(
+            BotRows.row(input(), chats: [archived], drafted: ["chat_archived_empty"]).newChatDraft
+        )
+        let chats = [archived, chat("chat_live_empty", userChat: true, created: 10, empty: true)]
+        XCTAssertFalse(
+            BotRows.row(input(), chats: chats, drafted: ["chat_archived_empty"]).newChatDraft
+        )
+        XCTAssertTrue(
+            BotRows.row(input(), chats: chats, drafted: ["chat_live_empty"]).newChatDraft
+        )
+    }
+
+    /// The cell hides the dot by default, shows it over the `+`'s top-right
+    /// corner when the row's empty chat has a draft, and never moves the `+`
+    /// for it.
+    func testBotCellShowsDraftDotOverPlusWithoutMovingIt() {
+        let chats = [chat("chat_empty", userChat: true, created: 10, empty: true)]
+        let cell = BotCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotCell.height))
+        cell.configure(BotRows.row(input(), chats: chats))
+        cell.layoutIfNeeded()
+        XCTAssertTrue(cell.newConversationDraftDot.isHidden)
+        let plusFrame = cell.newConversationButton.frame
+
+        cell.configure(BotRows.row(input(), chats: chats, drafted: ["chat_empty"]))
+        cell.layoutIfNeeded()
+        let dot = cell.newConversationDraftDot
+        let button = cell.newConversationButton
+        XCTAssertFalse(dot.isHidden)
+        XCTAssertEqual(dot.accessibilityIdentifier, "bot-new-chat-draft-bot_1")
+        XCTAssertEqual(cell.newConversationButton.frame, plusFrame, "the + never moves for the dot")
+        XCTAssertTrue(button.bounds.contains(dot.frame), "the dot stays inside the +")
+        let dotSide = (6 * TypeScale.factor).rounded()
+        XCTAssertEqual(dot.frame.width, dotSide)
+        XCTAssertEqual(dot.frame.height, dotSide)
+        XCTAssertGreaterThan(dot.frame.midX, button.bounds.midX)
+        XCTAssertLessThan(dot.frame.midY, button.bounds.midY)
+
+        cell.configure(BotRows.row(input(), chats: chats))
+        cell.layoutIfNeeded()
+        XCTAssertTrue(dot.isHidden, "an empty draft clears the dot")
+        XCTAssertEqual(cell.newConversationButton.frame, plusFrame)
+    }
+
+    /// Drafts keep presence, post only when a chat gains or loses one, and
+    /// list the chats holding one.
+    func testDraftsPresencePostsChangesAndListsDraftedChats() {
+        let id = "chat_draft_test_\(UUID().uuidString)"
+        defer { Drafts.save(id, "") }
+        var posts = 0
+        let token = NotificationCenter.default.addObserver(forName: Drafts.didChange, object: id, queue: nil) { _ in
+            posts += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        Drafts.save(id, "")
+        XCTAssertEqual(posts, 0)
+        XCTAssertFalse(Drafts.draftedChatIds().contains(id))
+
+        Drafts.save(id, "hello")
+        XCTAssertEqual(posts, 1)
+        XCTAssertTrue(Drafts.draftedChatIds().contains(id))
+
+        Drafts.save(id, "hello again")
+        XCTAssertEqual(posts, 1, "editing an existing draft keeps its presence")
+        XCTAssertEqual(Drafts.load(id), "hello again")
+
+        Drafts.save(id, "   ")
+        XCTAssertEqual(posts, 2)
+        XCTAssertFalse(Drafts.draftedChatIds().contains(id))
+        XCTAssertTrue(Drafts.load(id).isEmpty)
+
+        Drafts.save(id, "")
+        XCTAssertEqual(posts, 2)
+    }
+
     // MARK: Archived bot (issue #698)
 
     /// An archived bot gets no home row, as on the desktop sidebar: the Bots
