@@ -133,23 +133,15 @@ fn the_pill_keeps_its_foot_with_threads_open() {
 }
 
 #[test]
-fn the_sidebar_lists_the_bots_without_a_heading() {
+fn the_sidebar_keeps_bots_behind_a_directory_entry() {
     let mut app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join("sidebar_fixture.luau")));
     app.ui.scene.borrow_mut().resize(900., 700.);
     app.frames(30);
-    app.click("#wide >> #sidebar-tabs >> role:radio \"Bots\"");
-    app.frames(20);
-    // The Bots tab lists its rows with no section heading over them (#890).
-    assert!(app.find("#wide >> #sidebar-bots >> role:button \"Ada Lovelace\"").is_some(), "{}", app.tree());
-    assert!(app.find("#wide >> #sidebar-bots >> role:button \"Pond\"").is_some(), "{}", app.tree());
-    assert!(app.find("#wide >> #sidebar-bots >> \"Bots\"").is_none(), "the Bots heading is gone:\n{}", app.tree());
-    // Each bot's row: its name, and the state of its conversation.
-    let tree = app.tree();
-    assert!(tree.contains("Working"), "{tree}");
-    assert!(tree.contains("Input"), "{tree}");
-    // The Chats tab still lists the sessions.
-    app.click("#wide >> #sidebar-tabs >> role:radio \"Chats\"");
-    app.frames(20);
+    // (Issue #917: no Bots tree or tabs. The Bots entry opens the directory;
+    // the one list is the rooms.)
+    assert!(app.find("#wide >> #sidebar-bots-entry").is_some(), "{}", app.tree());
+    assert!(app.find("#wide >> #sidebar-tabs").is_none(), "{}", app.tree());
+    assert!(app.find("#wide >> #sidebar-bots").is_none(), "{}", app.tree());
     assert!(app.find("#wide >> #sidebar >> role:button \"Fix the build\"").is_some(), "{}", app.tree());
     assert!(app.error().is_none(), "{:?}", app.error());
 }

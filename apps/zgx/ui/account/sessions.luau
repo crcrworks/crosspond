@@ -124,6 +124,11 @@ export type Chat = {
 	-- bot's own conversation, a side chat, and every thread that runs the
 	-- `worker`, which *is* the bot.
 	subbot: string?,
+	-- The room's bot participants (issue #917): active, invited and former
+	-- rows alike, as `{ bot, name, status, invitedBy?, leftReason? }`. Empty
+	-- on a plain chat and on a legacy bot chat, which reads its `bot` field as
+	-- its one member (`account/rooms`).
+	participants: { any }?,
 }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
@@ -191,6 +196,9 @@ export type Bot = {
 	id: string,
 	name: string,
 	handle: string,
+	-- An optional one-line self-description for the bot directory and room
+	-- invitations (issue #917).
+	description: string?,
 	device: string,
 	here: boolean,
 	conversation: string?,

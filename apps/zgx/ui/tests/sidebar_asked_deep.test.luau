@@ -24,11 +24,12 @@ local function open(): any
 	return app
 end
 
--- The state a bot chat's corner names, as a reader that cannot see the glyph
--- hears it (ds/session_row's corner, on the chat row): nil when the corner
+-- The state a room row's corner names, as a reader that cannot see the glyph
+-- hears it (ds/session_row's corner, on the room row): nil when the corner
 -- holds no state.
+local TITLES = { sora = "Sora's conversation", umi = "Umi's conversation" }
 local function state(app: any, bot: string): string?
-	local row = "#bot-chat-bot-" .. bot
+	local row = `{SIDE} >> role:button "{TITLES[bot] or bot}"`
 	for _, name in { "Working", "Waiting", "Awaiting Input", "Pending Approval", "Failed", "Completed" } do
 		if app:has(row .. ' >> role:group "' .. name .. '"') then
 			return name

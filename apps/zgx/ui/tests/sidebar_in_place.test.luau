@@ -110,10 +110,17 @@ test("every folded section's count ends on the same line", function()
 	-- The pointer away: under it, a section of yours shows its "…" instead.
 	app:hover("#rail")
 	settle(app)
+	local pinned_y = 0
+	for line in app:tree(scope):gmatch("[^\n]+") do
+		local y = line:match('text "Pinned" %-?[%d%.]+,(%-?[%d%.]+)')
+		if y then
+			pinned_y = tonumber(y) :: number
+		end
+	end
 	local ends: { number } = {}
 	for line in app:tree(scope):gmatch("[^\n]+") do
-		local x, w = line:match('text "%d+" (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x')
-		if x and w then
+		local x, y, w = line:match('text "%d+" (%-?[%d%.]+),(%-?[%d%.]+) ([%d%.]+)x')
+		if x and y and w and tonumber(y) :: number >= pinned_y then
 			table.insert(ends, tonumber(x) + tonumber(w))
 		end
 	end

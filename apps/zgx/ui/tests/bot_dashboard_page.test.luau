@@ -19,7 +19,9 @@ local function open(): any
 	app:command("fixture.bot_chats")
 	app:command("fixture.bot_work")
 	app:frames(30)
-	app:click(`{SIDE} >> role:button "Umi"`)
+	app:click("#sidebar-bots-entry")
+	app:frames(20)
+	app:click("#bot-directory-row-umi")
 	app:frames(30)
 	return app
 end
@@ -84,7 +86,7 @@ test("a page is read-only: it lists the bot's data and changes nothing", functio
 	app:frames(30)
 	-- (Its chats and its task are its data: the words on the page are the
 	-- stores', and the task's status is the one it had.)
-	expect(app:has('#bot-dashboard-custom >> ~"2 chats"')).to_be(true)
+	expect(app:has('#bot-dashboard-custom >> ~"2 rooms"')).to_be(true)
 	expect(app:has('#bot-dashboard-custom >> ~"Read the wiki"')).to_be(true)
 	expect(app:has('#bot-dashboard-custom >> ~"open"')).to_be(true)
 	expect(app:state("calls")).to_be("")

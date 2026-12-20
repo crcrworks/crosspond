@@ -325,12 +325,12 @@ export type Props = {
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
 	-- A project group's menu, on its header (Rename…, Remove…), by its id.
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
-	-- The bots, as a section of its own at the top (ADR 0009): each a row
-	-- (ds/bot_row) of the bot's identity and its `+`; its chats hang under it
-	-- and each chat row carries its own state and unread count (issues #545,
-	-- #575). None, the section isn't there at all (an installation with no
-	-- bots has an ordinary sidebar).
+	-- The bots (issue #917): the sidebar keeps a single directory entry for
+	-- them and shows rooms in its list, not a bot tree. `bots` is still the
+	-- live list, for the entry's count; a click goes to `on_bots`.
 	bots: Live<{ any }>?,
+	on_bots: (() -> ())?,
+	bots_open: (() -> boolean)?,
 	-- A bot's row clicked (opening its conversation), and whether it is the
 	-- one open now (its row reads chosen).
 	on_bot: ((bot: any) -> ())?,
@@ -1523,6 +1523,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- harness hidden). `wide`: full width whatever the sidebar's (a flyout's
 	-- rows).
 	type Row = {
+		id: string?,
 		lead: Node?,
 		words: Node,
 		-- (A function for a name that changes: a section's, renamed.)
@@ -1713,6 +1714,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		local name = r.name
 		return ui.div {
+			id = r.id,
 			class = r.class,
 			provide = r.provide,
 			relative = true,
@@ -1782,6 +1784,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 
 	local pr_badge = SessionRow.pr_badge
 	local bot_badge = SessionRow.bot_badge
+	local participant_row = SessionRow.participants
 	local subagents_pill = SessionRow.subagents
 	local unread_pill = SessionRow.unread
 
@@ -2105,6 +2108,14 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				gap = "$zeron.space.hair",
 				line(
 					title,
+					-- (A room's active bot participants, issue #917: their
+					-- avatars say who is here without opening the panel.)
+					ui.show(function(): boolean
+						local list = (cur() :: any).participants
+						return type(list) == "table" and #list > 0
+					end, participant_row(function(): { { bot: string, name: string? } }
+						return ((cur() :: any).participants or {}) :: any
+					end)),
 					-- (The bot whose thread it is: its own conversation, or a
 					-- child it started, ADR 0009.)
 					bot_badge(function(): string?
@@ -2814,9 +2825,24 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		}, tall
 	end
 
-	-- The tabs (Bots / Chats, issue #748), their badges, and the rule that a
-	-- chat opened elsewhere brings its side forward.
-	local tabs = SidebarTabs(props, index, selected, is_island)
+	-- Issue #917: rooms are the sidebar's one list; bots have a directory
+	-- entry of their own (not a tree with their chats hanging under them).
+	local tabs = {
+		bar = ui.div {},
+		bar_shown = function(): boolean
+			return false
+		end,
+		bots_shown = function(): boolean
+			return false
+		end,
+		chats_shown = function(): boolean
+			return true
+		end,
+		choose_bots = function() end,
+		bot_list = ui.computed(function(): { any }
+			return {}
+		end),
+	}
 	-- The top: the tabs with search at their right; New chat under them on the
 	-- Chats side (issue #890). On the rail, new chat and search stand as rows.
 	local new_chat_row = row {
@@ -2830,6 +2856,30 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		on_click = function()
 			if props.on_new then
 				props.on_new(nil)
+			end
+		end,
+	}
+	local bots_entry = row {
+		id = "sidebar-bots-entry",
+		name = function(): string
+			return locale.s("ds.sidebar.tab_bots")
+		end,
+		class = "sidebar-bots-entry",
+		lead = Icon { name = "bot", size = 16 },
+		words = line(label(function(): string
+			return locale.s("ds.sidebar.tab_bots")
+		end, nil, "$font.weight.medium"), hint(function(): string
+			local n = #listed_bots(props.bots)
+			return if n > 0 then tostring(n) else ""
+		end)),
+		selected = if props.bots_open
+			then function(): boolean
+				return (props.bots_open :: () -> boolean)()
+			end
+			else nil,
+		on_click = function()
+			if props.on_bots then
+				props.on_bots()
 			end
 		end,
 	}
@@ -2885,6 +2935,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			gap = "$zeron.list.gap",
 			shrink = 0,
 			new_chat_row,
+			bots_entry,
 			row {
 				name = function(): string
 					return locale.s("ds.sidebar.search")
@@ -2917,6 +2968,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			shrink = 0,
 			header,
 			ui.show(tabs.chats_shown, new_chat_row),
+			bots_entry,
 			pages,
 		}
 	end
@@ -4496,21 +4548,6 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local ids: { string } = {}
 			local shown: { string } = {}
 			local picks: { string } = {}
-			-- (The bots' chats come before the list, as the bots stand above
-			-- it; a bot's folded chats past its first few are not picked
-			-- either (issue #797).)
-			if props.bots then
-				local all_bots = control.value(props.bots)
-				if type(all_bots) == "table" then
-					local open = expanded:get()
-					for _, b in all_bots do
-						local whole = open[BotRow.more_key(b.id)] == true
-						for _, c in BotRow.shown_chats(BotRow.chats_in_order(b.chats or {}), whole) do
-							table.insert(picks, c.id)
-						end
-					end
-				end
-			end
 			for _, it in s.items do
 				-- (One leaving is gone already, for the keys.)
 				if it.kind == "session" and not it.leaving then
@@ -5902,33 +5939,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 		gap = "$space.2",
 		top,
 	}
-	-- The bots' tab: one row a bot, its own section, a click opening the
-	-- bot's conversation (a bot is where its work is talked about, not a
-	-- second surface). The rail shows none of it: a bot's row is its name,
-	-- its state and its running threads, none of which an icon says.
-	if props.bots and not is_island then
-		table.insert(body, BotsSection(props, tabs.bot_list, selected, compact, tabs.choose_bots, function(): boolean
-			return not tabs.bots_shown()
-		end, expanded, {
-			marked = marked,
-			mark_through = mark_through,
-			unmark_all = unmark_all,
-			picked_ids = function(): { string }
-				local out: { string } = {}
-				local all = if marked then marked:peek() else {}
-				for _, id in pickable do
-					if all[id] then
-						table.insert(out, id)
-					end
-				end
-				return out
-			end,
-			renaming_session = session_renaming,
-			card_rest = card_rest,
-			card_leave = card_leave,
-			card_hide = card_hide,
-		}))
-	end
 	if props.notice then
 		table.insert(body, ui.show(tabs.chats_shown, props.notice))
 	end

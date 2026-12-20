@@ -25,6 +25,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
+local rooms = require("@account/rooms")
 local sections = require("@app/screens/panel/bot_sections")
 local dashboard = require("@app/screens/panel/bot_dashboard_state")
 local Widgets = require("@app/screens/bot/widgets")
@@ -90,6 +91,9 @@ local function open_chat(id: string)
 	route.open_session(id)
 end
 
+-- One more room with this bot, then open it (defined with new_chat below).
+local new_chat: (string) -> ()
+
 -- The gear, and the words beside it: the Dashboard's own settings, entered
 -- and left by the same control the pane's gear is. What it says of the bot
 -- (its name, its handle, the device) is read as the row now has it, so a
@@ -144,12 +148,48 @@ local function header(id: string): Node
 							table.insert(parts, d.name)
 						end
 					end
+					local backend: any = b.backend
+					if type(backend) == "table" then
+						local harness = if type(backend.harness) == "string" then backend.harness else ""
+						local model = if type(backend.model) == "string" then backend.model else ""
+						local where = if harness ~= "" and model ~= "" then `{harness}/{model}` else if model ~= "" then model else harness
+						if where ~= "" then
+							table.insert(parts, where)
+						end
+					end
 					return table.concat(parts, " · ")
 				end,
 				w_full = true,
 				truncate = true,
 				text_size = SUB,
 				color = "$text.tertiary",
+			},
+		},
+		-- (Start a room with this bot: the new-model CTA replacing the old
+		-- implicit conversation link — it opens a room the bot is a member of.)
+		ui.button {
+			id = "bot-dashboard-start-room",
+			class = "bot-dashboard-start-room",
+			h = 28,
+			px = "$space.2",
+			items = "center",
+			gap = "$space.1",
+			rounded = "$radius.md",
+			bg = "$zeron.settings.tint",
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = control.ring,
+			cursor = "pointer",
+			label = locale.s("bot_dashboard.start_room"),
+			on_click = function()
+				new_chat(id)
+			end,
+			ui.div { color = "$text.secondary", Icon { name = "chat-add", size = 12 } },
+			ui.text {
+				locale.t("bot_dashboard.start_room"),
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
 			},
 		},
 		-- (The default Dashboard's layout is editable in place; a bot's own
@@ -178,7 +218,7 @@ end
 -- said in it yet is opened rather than making a second (issue #212), so
 -- pressing either `+` twice in a row makes one chat, not two.
 local new_chat_making: { [string]: boolean } = {}
-local function new_chat(bot: string)
+new_chat = function(bot: string)
 	if new_chat_making[bot] then
 		return
 	end
@@ -200,14 +240,76 @@ local function new_chat(bot: string)
 	end, done)
 end
 
--- The home: the bot's dashboard as a responsive widget grid (issue #678):
--- overview KPIs, the task Kanban and the automation summary. The layout is
--- the person's, editable in place and saved per bot on this device.
+-- The bot's profile card (issue #917): the new home's identity — about,
+-- model binding, where it runs, and where its instructions and memory live.
+local function profile_card(id: string): Node
+	local function field(label_key: string, value: () -> string, sub_key: string?): Node
+		return ui.column {
+			w_full = true,
+			gap = "$zeron.space.hair",
+			py = ui.raw(6, "a field stands a little taller than the rows around it"),
+			ui.text { locale.s(label_key), w_full = true, text_size = SUB, color = "$text.tertiary" },
+			ui.text { value, w_full = true, wrap = true, text_size = "$font.size.sm", color = "$text.primary" },
+			if sub_key
+				then ui.text { locale.s(sub_key), w_full = true, wrap = true, text_size = SUB, color = "$text.tertiary" }
+				else nil,
+		}
+	end
+	return sections.card("bot-home-profile-card", {
+		sections.heading("bot-home-profile", locale.s("bot_dashboard.profile")),
+		sections.rule(),
+		ui.column {
+			w_full = true,
+			px = "$space.2",
+			field("bot_dashboard.about", function(): string
+				local b = sections.live_bot(id)
+				local d = if b then (b :: any).description else nil
+				if type(d) == "string" and d ~= "" then
+					return d
+				end
+				return locale.s("bot_dashboard.about_empty")
+			end),
+			field("panel.bot_info.field.model", function(): string
+				local b = sections.live_bot(id)
+				local backend: any = if b then b.backend else nil
+				if type(backend) ~= "table" then
+					return locale.s("panel.bot_info.model.none")
+				end
+				local harness = if type(backend.harness) == "string" then backend.harness else ""
+				local model = if type(backend.model) == "string" then backend.model else ""
+				if harness ~= "" and model ~= "" then
+					return `{harness}/{model}`
+				end
+				return if model ~= "" then model else harness
+			end),
+			field("panel.bot_info.field.instructions", function(): string
+				return locale.s("bot_dashboard.instructions_note")
+			end),
+			field("bot_dashboard.memory", function(): string
+				return locale.s("bot_dashboard.memory_note")
+			end),
+		},
+	})
+end
+
+-- The home: the bot's refreshed home (issue #917) — its profile, the rooms
+-- it takes part in, and the responsive widget grid (issue #678: overview
+-- KPIs, the task Kanban and the automation summary). The layout is the
+-- person's, editable in place and saved per bot on this device.
 local function default_home(id: string): Node
 	return ui.column {
 		id = "bot-dashboard-home",
 		w_full = true,
 		gap = GAP,
+		profile_card(id),
+		sections.Rooms {
+			bot = function(): sessions.Bot?
+				return sections.live_bot(id)
+			end,
+			opening = function(chat: string, _title: string)
+				open_chat(chat)
+			end,
+		},
 		Widgets.Grid {
 			bot = id,
 			opening_chat = function(chat: string, _title: string)
@@ -240,6 +342,18 @@ local function page_data(id: string): any
 			title = c.title or "",
 			unread = c.unread or 0,
 			updated = c.updated or 0,
+		})
+	end
+	local room_rows: { any } = {}
+	for _, room in rooms.of_bot(b.id) do
+		local c = room.chat
+		table.insert(room_rows, {
+			id = c.id,
+			title = c.title or "",
+			unread = c.unread or 0,
+			updated = c.updated or 0,
+			archived = room.archived,
+			participants = #room.active,
 		})
 	end
 	local threads: { any } = {}
@@ -293,12 +407,15 @@ local function page_data(id: string): any
 			id = b.id,
 			name = b.name,
 			handle = b.handle,
+			description = (b :: any).description,
 			device = b.device,
 			here = b.here,
 			conversation = b.conversation,
+			backend = b.backend,
 			projects = projects,
 		},
 		chats = chats,
+		rooms = room_rows,
 		threads = threads,
 		tasks = tasks,
 		automations = automations,

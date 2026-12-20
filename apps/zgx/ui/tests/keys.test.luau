@@ -61,14 +61,12 @@ test("Reload Crosspond and Reload interface are the app's, with no key of their 
 	expect((keys.get("shell.reload") :: any).title).to_be("Reload Crosspond")
 end)
 
--- ⌃Tab and ⌃⇧Tab step every chat the sidebar draws, in the order it draws
--- them: a bot's chats stand above the Chat section's, so the step starts
--- with them (issue #479). Since issue #425's Phase 3 that is *every* chat the
--- person talks to a bot in — Sora's and both of Umi's — because none of them
--- is the bot's row itself any more. Folded, the bots' rows show nowhere and
--- the step leaves them be, as it leaves a folded group's own. On the shell in
--- ui/shell_fixture.luau, whose `fixture.bot_chats` gives Umi two chats under
--- its row and Sora one under its own.
+-- ⌃Tab and ⌃⇧Tab step every room the sidebar draws, in the order it draws
+-- them (issue #479). Issue #917 makes every top-level chat a room — bot-owned
+-- ones included — so the step follows the room list's own order, and a group
+-- folded past its first five leaves the rest out too. On the shell in
+-- ui/shell_fixture.luau, whose `fixture.bot_chats` gives Atlas three rooms
+-- beside its own chats (`Tidy the tests` folded under Show 1 more).
 local function open(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 1000)
@@ -82,58 +80,51 @@ local function route(app: any): string
 	return tostring(app:state("shell_route_path"))
 end
 
-test("⌃Tab steps a bot's chat too, and ⌃⇧Tab back, in the sidebar's own order", function()
+test("⌃Tab steps a bot's room too, and ⌃⇧Tab back, in the sidebar's own order", function()
 	local app = open()
-	-- (Umi's chat is the sidebar's first chat row: its branch stands under
-	-- the Bots section, above the list's.)
-	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,a3,b1,b2")
+	-- (The bot rooms stand in Atlas beside the person's chats, newest first;
+	-- `Tidy the tests` is folded under the group's Show 1 more, so the step
+	-- leaves it out.)
+	local order = { "bot-sora", "bot-umi", "bot-umi-2", "a1", "a2", "b1", "b2" }
+	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be(table.concat(order, ","))
 	app:command("shell.session_1")
-	expect(route(app)).to_be("/session/a1")
-	-- Forward, past the list's last, to the bots' chats.
-	for _, id in { "a2", "a3", "b1", "b2", "bot-sora", "bot-umi", "bot-umi-2" } do
+	expect(route(app)).to_be("/session/bot-sora")
+	for i = 2, #order do
 		app:command("shell.next_session")
 		app:frames(20)
-		expect(route(app)).to_be(`/session/{id}`)
+		expect(route(app)).to_be(`/session/{order[i]}`)
 	end
 	-- Round to the list's first again.
 	app:command("shell.next_session")
 	app:frames(20)
-	expect(route(app)).to_be("/session/a1")
+	expect(route(app)).to_be("/session/bot-sora")
 	-- Back the way it came.
 	app:command("shell.previous_session")
 	app:frames(20)
-	expect(route(app)).to_be("/session/bot-umi-2")
-	app:command("shell.previous_session")
-	app:frames(20)
-	expect(route(app)).to_be("/session/bot-umi")
-	app:command("shell.previous_session")
-	app:frames(20)
-	expect(route(app)).to_be("/session/bot-sora")
-	app:command("shell.previous_session")
-	app:frames(20)
 	expect(route(app)).to_be("/session/b2")
-	-- From a new chat, the bots' chat is the first ⌃⇧Tab's.
+	app:command("shell.previous_session")
+	app:frames(20)
+	expect(route(app)).to_be("/session/b1")
+	-- From a new chat, ⌃⇧Tab reaches the list's last.
 	app:command("shell.new_chat")
 	app:frames(30)
 	expect(route(app)).to_be("/")
 	app:command("shell.previous_session")
 	app:frames(20)
 	expect(route(app)).to_be("/session/b2")
-	expect(app:error()).to_be_nil()
+	expect(app:error()).to_be(nil)
 end)
 
-test("⌃Tab always steps a bot's chats: the Bots list has no foldable heading", function()
+test("⌃Tab steps every room: bots have a directory entry, not a tree", function()
 	local app = open()
-	-- (No Bots heading to fold the rows away.)
-	expect(app:has('#sidebar-bots >> role:button "Bots"')).to_be(false)
+	-- (No bots tree or tabs: rooms are the one list, and bots are behind the
+	-- Bots entry.)
+	expect(app:has("#sidebar-bots")).to_be(false)
+	expect(app:has("#sidebar-bots-entry")).to_be(true)
 	expect(app:has('#shell-sidebar >> role:button "Wiki articles"')).to_be(true)
-	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,a3,b1,b2")
-	-- (Stepping to an ordinary chat moved the sidebar to Chats, as opening one
-	-- does; Bots is a click back, and its chats are still at the head.)
+	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,b1,b2")
 	app:command("shell.session_5")
-	expect(route(app)).to_be("/session/b2")
-	app:click('#sidebar-tabs >> role:radio "Bots"')
-	app:frames(20)
-	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,a3,b1,b2")
+	expect(route(app)).to_be("/session/a2")
+	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,b1,b2")
 	expect(app:error()).to_be(nil)
 end)

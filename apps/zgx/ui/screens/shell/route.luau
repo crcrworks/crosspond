@@ -68,9 +68,11 @@ export type Choice = { value: string, label: string, hue: string?, src: string?,
 local ROUTES = {
 	home = "/",
 	session = "/session/:id",
-	-- A bot's Dashboard (issue #425): its chats, threads, tasks, automations
-	-- and settings, where its sidebar row lands instead of a chat.
+	-- A bot's Dashboard (issue #425): its profile, rooms, threads, tasks,
+	-- automations and settings (`/bot/:id`); the bot directory (`/bots`,
+	-- issue #917) lists them from the sidebar's Bots entry.
 	bot = "/bot/:id",
+	bots = "/bots",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
 }
@@ -89,6 +91,9 @@ local function parse(path: string): Route
 	local id = string.match(path, "^/session/([^/]+)$")
 	if id then
 		return { name = "session", params = { id = id }, path = path }
+	end
+	if path == "/bots" or path == "/bots/" then
+		return { name = "bots", params = {}, path = "/bots" }
 	end
 	local bot = string.match(path, "^/bot/([^/]+)$")
 	if bot then
@@ -320,6 +325,8 @@ local where = steady(function(): Current
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
 	elseif r.name == "bot" then
 		return { name = "bot", bot = r.params.id }
+	elseif r.name == "bots" then
+		return { name = "bots" }
 	end
 	local p = chosen:get()
 	-- A chosen project since deleted: none chosen.
@@ -746,6 +753,15 @@ function M.open_bot(id: string)
 		return
 	end
 	go("bot", { id = id })
+end
+
+-- To the bot directory (issue #917): the sidebar's Bots entry opens the list
+-- of bots, each opening its own home.
+function M.open_bots()
+	if at().name == "bots" then
+		return
+	end
+	go("bots")
 end
 
 -- To a plugin's page ("pages.add", listed in the sidebar). One replaces
