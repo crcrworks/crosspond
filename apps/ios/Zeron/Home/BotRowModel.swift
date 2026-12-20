@@ -34,10 +34,10 @@ struct BotRowVM: Hashable {
     /// Its conversation's last move, seconds since the epoch (0 without one).
     let lastActivity: TimeInterval
     let state: State
-    /// Its user-facing chats — the main conversation first, then the
-    /// additional ones newest first: the rows the home tree hangs under the
-    /// bot's row (ADR 0045, issue #227, and the desktop sidebar's chat rows).
-    /// A thread it started is never one of them (ADR 0043).
+    /// Its user-facing chats — newest first by last activity, then id: the
+    /// rows the home tree hangs under the bot's row (ADR 0045, issue #227, and
+    /// the desktop sidebar's chat rows). A thread it started is never one of
+    /// them (ADR 0043).
     let children: [BotChildRowVM]
 
     /// Something it started waits on the person.
@@ -64,7 +64,8 @@ extension BotRowVM.State {
 }
 
 /// One of a bot's user-facing chats — its main conversation or an additional
-/// one — drawn as an indented row under the bot's own (issue #227, ADR 0045).
+/// one — drawn as an indented row under the bot's own (issue #227, ADR 0045),
+/// ordered by last activity like the desktop sidebar's bot branch.
 ///
 /// It carries the same row state an ordinary chat does — its title, what it is
 /// doing, its unread count and how many subagents it runs — but it is the
@@ -113,6 +114,19 @@ struct BotChildRowVM: Hashable {
 
     /// How many children are drawn before the rest fold under "N more".
     static let shownWhenCollapsed = 5
+
+    /// The foot row of a bot's branch (issue #835): "N more" folded, "Show
+    /// less" opened whole (Desktop's pager), or none when all fit.
+    enum Pager: Equatable {
+        case more(count: Int)
+        case less
+        case none
+    }
+
+    static func pager(childCount: Int, expanded: Bool) -> Pager {
+        guard childCount > shownWhenCollapsed else { return .none }
+        return expanded ? .less : .more(count: childCount - shownWhenCollapsed)
+    }
 }
 
 /// One synced chat as the bot tree classifies it, from the fields
@@ -259,18 +273,18 @@ enum BotRows {
         )
     }
 
-    /// The bot's user-facing chats — its main conversation first, then the
-    /// additional ones newest first: the rows the home tree draws under its
-    /// row (issue #227, ADR 0045; issue #651 puts the main conversation here
-    /// too, as the desktop sidebar does).
+    /// The bot's user-facing chats — newest first by last activity, then id:
+    /// the rows the home tree draws under its row (issue #227, ADR 0045;
+    /// issue #651 puts the main conversation here too, as the desktop sidebar
+    /// does).
     ///
-    /// A thread the bot started is never a row at all (ADR 0043). The order
-    /// after the main conversation is the chats' own: last activity, newest
-    /// first, then id — the same rule the Chats list uses, so no second
-    /// grouping rule exists. An archived chat is not one of these: like the
-    /// desktop tree, the branch reads only chats still in play (it stays
-    /// reachable from Archived). An empty chat is not a row until its first
-    /// message (issue #672), though `+` still finds it to reopen.
+    /// A thread the bot started is never a row at all (ADR 0043). The order is
+    /// the chats' own, including the main conversation: last activity, newest
+    /// first, then id — the same rule the desktop bot branch and the Chats list
+    /// use, so no second grouping rule exists. An archived chat is not one of
+    /// these: like the desktop tree, the branch reads only chats still in play
+    /// (it stays reachable from Archived). An empty chat is not a row until its
+    /// first message (issue #672), though `+` still finds it to reopen.
     static func children(of input: BotRowInput, chats: [BotChatRow]) -> [BotChildRowVM] {
         let candidates = chats.filter { chat in
             chat.botId == input.botId
@@ -278,15 +292,9 @@ enum BotRows {
                 && !chat.archived
                 && !chat.empty
         }
-        let isMain: (BotChatRow) -> Bool = { chat in
-            chat.isBotConversation || chat.id == input.conversationChatId
-        }
         return candidates
             .sorted { a, b in
-                let am = isMain(a)
-                let bm = isMain(b)
-                if am != bm { return am }
-                return a.activity.lastActivity == b.activity.lastActivity
+                a.activity.lastActivity == b.activity.lastActivity
                     ? a.id < b.id
                     : a.activity.lastActivity > b.activity.lastActivity
             }
@@ -295,8 +303,9 @@ enum BotRows {
 
     /// The newest empty user-facing chat of a bot on its own device, if one
     /// exists: the chat `+` opens rather than making another (ADR 0044, issue
-    /// #212). Archived chats are included, as desktop `chats_of` includes
-    /// them: archiving an empty chat does not retire it from reuse.
+    /// #212). An archived chat is not reused (issue #863): like the desktop
+    /// `empty_chat`, archiving an empty chat retires it, so `+` makes a new
+    /// chat rather than pulling it back up.
     static func newestEmptyChat(botId: String, deviceId: String, chats: [BotChatRow]) -> BotChatRow? {
         chats
             .filter {
@@ -304,6 +313,7 @@ enum BotRows {
                     && $0.isBotUserChat
                     && $0.deviceId == deviceId
                     && $0.empty
+                    && !$0.archived
             }
             .sorted { a, b in
                 a.createdAt == b.createdAt ? a.id < b.id : a.createdAt > b.createdAt

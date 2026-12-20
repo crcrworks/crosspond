@@ -123,7 +123,7 @@ async fn ask_on_the_runtime(
     let base = format!("https://{}:{}", host, port);
     let http = zeron_sync::direct::pinned_http_client(fingerprint)
         .map_err(ClientError::InvalidArgument)?;
-    let mut body = json!({ "name": name });
+    let mut body = json!({ "name": name, "role": "viewer" });
     if let Some(platform) = platform {
         body["platform"] = Value::from(platform);
     }
@@ -140,6 +140,7 @@ async fn ask_on_the_runtime(
         let poll = json!({
             "name": name,
             "platform": platform,
+            "role": "viewer",
             "requestId": request_id,
             "requestSecret": secret,
         });

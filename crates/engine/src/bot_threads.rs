@@ -758,6 +758,7 @@ impl Supervisor {
                 crate::rpc::workflows::workflow_thread_settled(
                     &self.doc_host,
                     &settled.child_chat_id,
+                    &settled.message_id,
                 );
             }
         }

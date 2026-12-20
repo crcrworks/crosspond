@@ -31,6 +31,10 @@ stages:
   - review
   - fix
   - merge-proposal
+  # The agent performs the merge after the approval gate and records the
+  # engine-verified receipt (issue #844); the old engine `merge-pr` step is
+  # gone and a YAML still declaring it is refused at load.
+  - merge
   - done
   # `bug-fix`: reproduce it, name the cause, or say there is none.
   - reproduce
@@ -85,25 +89,25 @@ paths:
   # implementation or publication, so the boundary is topological (issue #810).
   - name: feature
     entry: triage
-    stages: [triage, implement, review, fix, merge-proposal, done]
+    stages: [triage, implement, review, fix, merge-proposal, merge, done]
   - name: bug-fix
     entry: triage
-    stages: [triage, reproduce, root-cause, fix, review, merge-proposal, done]
+    stages: [triage, reproduce, root-cause, fix, review, merge-proposal, merge, done]
   - name: perf
     entry: triage
     # `review` and `fix` are in the route for the proposal's own rounds: the
     # measurement decides whether a change is proposed at all, and a proposal
     # sent back walks the same fix/review loop every other route does.
-    stages: [triage, baseline, change, measure, review, fix, merge-proposal, done]
+    stages: [triage, baseline, change, measure, review, fix, merge-proposal, merge, done]
   - name: why
     entry: triage
     stages: [triage, observe, interrogate, cause, decide, done]
   - name: refactoring
     entry: triage
-    stages: [triage, characterize, restructure, review, fix, merge-proposal, done]
+    stages: [triage, characterize, restructure, review, fix, merge-proposal, merge, done]
   - name: swarm-race
     entry: triage
-    stages: [triage, attempt, synthesize, review, fix, merge-proposal, done]
+    stages: [triage, attempt, synthesize, review, fix, merge-proposal, merge, done]
   - name: prototype
     entry: triage
     # Time-boxed spike: the report records hypotheses, experiment and findings;
@@ -113,19 +117,19 @@ paths:
     entry: triage
     # Design/specification first: the judged review and its revision loop certify
     # the plan before implementation begins.
-    stages: [triage, spec, spec-review, implement, review, fix, merge-proposal, done]
+    stages: [triage, spec, spec-review, implement, review, fix, merge-proposal, merge, done]
   - name: eval
     entry: triage
     # Evaluation/benchmark: measurements and decision criteria are captured
     # before the review decides whether to implement, refine, or conclude.
-    stages: [triage, eval, eval-review, implement, review, fix, merge-proposal, done]
+    stages: [triage, eval, eval-review, implement, review, fix, merge-proposal, merge, done]
   - name: visual-parity
     entry: triage
     # Visual work: parity evidence and a visual/design review sit between
     # implementation and the ordinary review/proposal gates. The person decides
     # the merge because visual parity is their judgment.
     mergeMode: confirm
-    stages: [triage, implement, parity, visual-review, review, fix, merge-proposal, done]
+    stages: [triage, implement, parity, visual-review, review, fix, merge-proposal, merge, done]
 
 loops:
   # The entry gate's routes into the separated subgraphs (issue #810).
@@ -142,12 +146,11 @@ loops:
   - edge: implement-review
   - edge: review-fix
     limit: 3
-    on_exhaust: review-merge
+    on_exhaust: merge-proposal
   - edge: fix-review
   - edge: review-merge
+  - edge: merge-proposal-merge
   - edge: merge-done
-  # `review -> done` is the genuinely trivial change route (issue #810).
-  - edge: review-done
   # `bug-fix`
   - edge: reproduce-root-cause
   - edge: root-cause-fix
@@ -214,6 +217,13 @@ loops:
 # stage, never a subbot (ADR 0046) — the same template runs under whatever
 # binding each bot has.
 #
+# A bot setting's `decisionModel` is the dedicated model every judged stage
+# runs on; unset keeps the existing reviewer role resolution. A judged stage may
+# also name `decisionRole: <role>` to use that role's per-bot binding (its model
+# and identity) as a stage-specific override; omitted means `reviewer`, and a
+# declared decision role with no binding for the bot also falls back to
+# `reviewer`.
+#
 # A stage that lists `outcomes` is judged with one of those names instead of the
 # bare `advance`/`loopBack`: each name is routed by an `on: outcome` transition,
 # and a name the stage does not declare is refused with nothing moved.
@@ -249,14 +259,14 @@ contracts:
     judged: true
     # Independent reviewers: none of them wrote what they read.
     fanout: true
-    # `trivial`: the actual diff is genuinely small, so the run ends in `done`
-    # and `merge-pr` merges it without a merge proposal. `standard`: a normal
-    # change goes through `merge-proposal`. `loopBack` sends findings to `fix`.
+    # `trivial`: the actual diff is genuinely small, so the run goes straight
+    # to `merge` without a merge proposal. `standard`: a normal change goes
+    # through `merge-proposal`. `loopBack` sends findings to `fix`.
     # `escalate` waits for the person.
     outcomes: [trivial, standard, escalate]
     # The judgment the move consumes is posted as a review of the pull request
-    # (issue #292), and a genuinely trivial change merges on that same move.
-    publishes: [post-review, merge-pr]
+    # (issue #292). Merging happens in the `merge` stage the move enters.
+    publishes: [post-review]
 
   - stage: fix
     role: implementer
@@ -276,13 +286,20 @@ contracts:
     # fan-out. Who decides is the template's `mergeMode`: `auto` (this file)
     # finishes on the reviewer's verdict, and `confirm` waits for the person's.
     fanout: false
-    # The proposal's certification is posted too, and the merge the last move
-    # allows is what merges the pull request (issue #377): leaving this stage
-    # for `done` is the move that carries out the decision, so the engine takes
-    # the merge there rather than a bot running `gh pr merge` outside the
-    # ledger. `on_unavailable: skip`, so a run that never published a pull
-    # request still finishes (ADR 0061).
-    publishes: [post-review, merge-pr]
+    # The proposal's certification is posted too. The approved move enters the
+    # `merge` stage, where the agent merges and records the verified receipt
+    # (issue #844).
+    publishes: [post-review]
+
+  - stage: merge
+    role: implementer
+    # The agent merges with the checkout remote's forge CLI (after waiting for
+    # green checks with `workflow_wait` when needed) and `workflow_merge`
+    # writes the engine-verified receipt that lets this stage hand over to
+    # `done` (issue #844).
+    produces: [merge-receipt]
+    judged: false
+    fanout: false
 
   - stage: done
     produces: []
@@ -498,14 +515,15 @@ transitions:
     on: deliverables
     to: review
     edge: implement-review
-  # A genuinely trivial diff ends on the reviewer's `trivial` outcome and takes
-  # `merge-pr`; a normal diff continues through `merge-proposal`. A bare
-  # `advance` is the default non-trivial route; `loopBack` is the fix round.
+  # A genuinely trivial diff ends on the reviewer's `trivial` outcome and goes
+  # straight to `merge`; a normal diff continues through `merge-proposal`. A
+  # bare `advance` is the default non-trivial route; `loopBack` is the fix
+  # round.
   - from: review
     on: outcome
     outcome: trivial
-    to: done
-    edge: review-done
+    to: merge
+    edge: review-merge
   - from: review
     on: outcome
     outcome: standard
@@ -525,12 +543,18 @@ transitions:
     edge: fix-review
   - from: merge-proposal
     on: advance
-    to: done
-    edge: merge-done
+    to: merge
+    edge: merge-proposal-merge
   - from: merge-proposal
     on: loopBack
     to: fix
     edge: review-fix
+  # The agent hands over `merge-receipt` (through `workflow_merge`) and the run
+  # finishes.
+  - from: merge
+    on: deliverables
+    to: done
+    edge: merge-done
 
 
   # `bug-fix`

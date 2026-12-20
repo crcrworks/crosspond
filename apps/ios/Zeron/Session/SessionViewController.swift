@@ -89,15 +89,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         self.voiceBar = voiceBar
         // A custom view reads as horizontal-only; on iPhone Duo it joins ⋯ in
         // the vertical bar.
-        #if compiler(>=6.4)
         if #available(iOS 27.1, *) {
-            voiceBar.item.axisBehavior = .verticalPreferred
+            VerticalBarCompatibility.preferVerticalBar(voiceBar.item)
             // Folding or turning the Duo moves the bar between the edge and the top.
-            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: SessionViewController, _) in
-                self.syncBarItems()
+            // An SDK/OS without the API has no traits to observe, and UIKit
+            // asserts if asked to register none (#851).
+            if let traits = VerticalBarCompatibility.systemTraitsAffectingVerticalBarEdge, !traits.isEmpty {
+                registerForTraitChanges(traits) { (self: SessionViewController, _) in
+                    self.syncBarItems()
+                }
             }
         }
-        #endif
         voiceToken = app.voice.observe { [weak self] in self?.syncBarItems() }
         hostsToken = app.observe { [weak self] in self?.syncBarItems() }
         syncBarItems()
@@ -1112,10 +1114,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// Whether the bar is the vertical strip at the screen's edge (iPhone Duo).
     private var onVerticalBar: Bool {
-        #if compiler(>=6.4)
-        if #available(iOS 27.1, *) { return traitCollection.verticalBarEdge != .unspecified }
-        #endif
-        return false
+        VerticalBarCompatibility.isOnVerticalBar(traitCollection)
     }
 
     /// ⋯, companions and voice (once a host can run it). On the vertical

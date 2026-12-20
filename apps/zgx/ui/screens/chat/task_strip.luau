@@ -221,6 +221,8 @@ function M.bind(props: Props): Bound
 				title = t.title,
 				where = if stage ~= nil and stage ~= "" then stage else task_word(t),
 				kind = task_kind(t),
+				issue = t.issue,
+				proposal = if t.run ~= nil and t.run.proposal ~= nil then t.run.proposal.url else nil,
 				threads = threads_of(t),
 			})
 		end

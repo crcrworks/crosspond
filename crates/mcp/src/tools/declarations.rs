@@ -126,9 +126,11 @@ pub(super) const PI_DIRECT_TOOLS: &[&str] = &[
     "workflow_skill",
     "workflow_templates",
     "workflow_artifact",
+    "workflow_merge",
     "workflow_review",
     "workflow_verdict",
     "workflow_fanout",
+    "workflow_wait",
     "workflow_child_report",
 ];
 
@@ -377,7 +379,7 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              see settled. Name it in `title`, put the whole task in `brief` (link state instead of \
              copying it), and name a `project` when it belongs to a repository. With \
              `workflow: \"development\"` the engine freezes your `criteria` and walks implement → \
-             review → fix loop (three rounds at most) → merge-proposal → done; omit it for a plain \
+             review → fix loop (three rounds at most) → merge-proposal → merge → done; omit it for a plain \
              one-off. The thread runs in the background and its result comes back as a \
              `[result for …]` turn: end your turn rather than polling, and close the task with \
              `update_task`."
@@ -413,10 +415,12 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         super::browser::BROWSER => {
             "Crosspond's own browser tabs, for work a shell cannot do: a page that needs a click, a form, \
              or reading. `list` shows this chat's tabs; `open` makes one at a `url`; `snapshot` reads a tab \
-             as a bounded tree of nodes with refs (`e12@3`); `click`, `fill`, `press`, `scroll` act on a ref; \
-             `navigate`, `back`, `forward`, `reload` move it; `wait` waits for text, a ref, or the page to \
-             settle. Take a new snapshot after the page moves: an old ref is refused as stale. A password, \
-             a payment or a confirmation is the person's. No JavaScript."
+             as a bounded tree of nodes with refs (`e12@3`) plus body `text` on a separate channel; narrow \
+             with `scope` (a ref or landmark like `main`), `role`, `nameContains`; `click`, `fill`, `press`, \
+             `scroll` act on a ref; `navigate`, `back`, `forward`, `reload` move it; `wait` waits for text, \
+             a ref, or the page to settle. `screenshot` is refused by the production host. Take a new \
+             snapshot after the page moves: an old ref is refused as stale. A password, a payment or a \
+             confirmation is the person's. No JavaScript."
         }
         // Shorter than the text it replaces, and naming `recipe`/`mounts`,
         // because those fields (issue #572) left the compact declaration at
@@ -483,6 +487,21 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              (default `development`), the person's `criteria`, a `task` (default this chat) and a \
              `note`. A chat that holds no task is told where one is walked, and `start` there is \
              refused."
+        }
+        super::WORKFLOW_WAIT => {
+            "A durable wait on an external fact: `start` declares (`kind`, `reason`, `expect`, \
+             and `branch`/`headOid` for CI, `at`, or `source`+`filters` for an event; optional \
+             `expiresInSecs`, default 2h), `status` reads the open waits and the watcher's last \
+             observation without a fresh forge call, `cancel` records a `reason` and disarms. \
+             The engine watches it and wakes this run's chat once when it resolves, fails, is \
+             superseded or times out — end your turn after start, do not poll."
+        }
+        super::WORKFLOW_MERGE => {
+            "Record the engine-verified merge receipt in the `merge` stage after merging with \
+             the checkout remote's forge CLI: `url` (https, in this run's repository), optional \
+             `headOid` (must match checkout HEAD) and `method` (the CLI used). Refused by name \
+             with nothing written unless the approval, stage, URL/repository and head checks \
+             hold; recording it hands over `merge-receipt` and moves the run to `done`."
         }
         super::WORKFLOW_FANOUT => {
             "Fan this stage out into independent children, then join them. `action` is `start`, \
@@ -610,6 +629,8 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::browser::BROWSER, _) => None,
         (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
         (super::WORKFLOW_FANOUT, _) => None,
+        (super::WORKFLOW_WAIT, _) => None,
+        (super::WORKFLOW_MERGE, _) => None,
         (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
         (super::mcp_servers::REQUEST_MCP_CHANGE, "wait_secs") => {
             Some("Seconds to wait (default 0).")
@@ -629,6 +650,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "label" => Some("A unique label."),
             "brief" => Some("The whole task."),
             "criteria" => Some("The person's acceptance criteria."),
+            "issue" => Some("A GitHub issue: URL or owner/repo#N."),
             "workflow" => Some("`development`, or omit for a plain task."),
             "project" => Some("A linked project."),
             "device" => Some("Run it on that device."),
@@ -1194,9 +1216,11 @@ mod tests {
             "workflow_skill",
             "workflow_templates",
             "workflow_artifact",
+            "workflow_merge",
             "workflow_review",
             "workflow_verdict",
             "workflow_fanout",
+            "workflow_wait",
             "workflow_child_report",
         ] {
             assert!(
