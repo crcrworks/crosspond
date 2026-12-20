@@ -449,6 +449,11 @@ final class SessionFlowTests: XCTestCase {
 
         cell.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars.staticTexts["多言語テキストのレイアウト 🌏"].waitForExistence(timeout: 5), "title in the centre of the bar")
+        // The bar keeps only ⋯, and the menu no longer carries Fork or Terminal.
+        XCTAssertFalse(app.buttons["session-companions"].exists)
+        XCTAssertFalse(app.buttons["session-bot-info"].exists)
+        XCTAssertFalse(app.buttons["voice-bar"].exists)
         // On iPhone Duo's vertical bar the session menu is the system ⋯.
         let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-menu', 'BottomOverflowBarButtonItem'}")).firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
@@ -456,6 +461,8 @@ final class SessionFlowTests: XCTestCase {
         menu.tap()
         let header = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '多言語'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 5), "title heads the menu")
+        XCTAssertFalse(app.buttons["Fork Into Side Chat"].exists)
+        XCTAssertFalse(app.buttons["Terminal"].exists)
         snapshot(app, "session-menu")
         app.buttons["Delete"].tap()
         XCTAssertTrue(app.alerts["Delete session?"].waitForExistence(timeout: 5))

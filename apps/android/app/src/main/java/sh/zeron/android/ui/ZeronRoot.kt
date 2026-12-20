@@ -210,8 +210,6 @@ private fun MainNav(model: AppModel) {
             model,
             id,
             onBack = onBack,
-            onOpenVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
-            onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
             onOpenSideChat = { side -> if (beside) shell.push(id, InspectorPage.SideChat(side)) else nav.navigate(Routes.chat(side)) },
             // On the phone the sender's chat goes over this one, so Back returns
             // here; beside the sidebar it takes the main column (as on iPad).
