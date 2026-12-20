@@ -741,24 +741,40 @@ impl Supervisor {
         // carried (the result body says where to look otherwise).
         let reply = read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id)
             .filter(|text| !text.trim().is_empty());
-        self.threads.update_thread(&thread.thread_id, |row| {
-            if row.status.is_settled() {
-                return;
-            }
-            row.status = status;
-            row.settled_at = Some(Utc::now());
-        });
-        if let Some(settled) = self.threads.get(&thread.thread_id) {
+        let now = Utc::now();
+        // The snapshot names the turn that actually settled. A row reopened
+        // for a new brief carries a different message id, and an old turn's
+        // settle must not mark that new row settled or report it as the new
+        // brief's outcome.
+        let applied = self
+            .threads
+            .update_thread(&thread.thread_id, |row| {
+                if row.status.is_settled() || row.message_id != thread.message_id {
+                    return false;
+                }
+                row.status = status;
+                row.settled_at = Some(now);
+                true
+            })
+            .unwrap_or(false);
+        if !applied {
+            return;
+        }
+        if let Some(settled) = self.threads.get(&thread.thread_id)
+            && settled.message_id == thread.message_id
+        {
             self.report(&settled, reply.as_deref());
             // A workflow thread that finishes its turn while its stage still
             // owes a deliverable (or carries an unspent exception) is woken
             // again with the exception brief, so a run cannot be stranded by
-            // an implementer that ended in prose (issue #823).
+            // an implementer that ended in prose (issue #823). The watchdog
+            // judges the turn this snapshot names, not whatever brief the row
+            // points at now.
             if settled.status == BotThreadStatus::Completed {
                 crate::rpc::workflows::workflow_thread_settled(
                     &self.doc_host,
                     &settled.child_chat_id,
-                    &settled.message_id,
+                    &thread.message_id,
                 );
             }
         }
