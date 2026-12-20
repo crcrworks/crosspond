@@ -243,6 +243,10 @@ pub(crate) fn slot_bot(slot: &str) -> Option<&str> {
 }
 
 struct RunHandle {
+    /// The bot identity this run was dispatched as, stamped once so a later
+    /// kick can tell which plain-slot run belongs to which bot even after the
+    /// room's mutable speaker has moved on.
+    speaker_bot_id: Option<String>,
     voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -2218,9 +2222,14 @@ impl SessionsEngine {
             self.inner.journal.clear_user_stop(chat_id);
         }
         let mcp = self.inner.mcp_runtime_config(chat_id);
+        let writer_speaker = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.speaker_bot_id_for(chat_id, actor));
         runs.insert(
             slot.clone(),
             RunHandle {
+                speaker_bot_id: writer_speaker.clone(),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -2296,10 +2305,6 @@ impl SessionsEngine {
                 )
             });
 
-        let writer_speaker = self
-            .inner
-            .doc_host()
-            .and_then(|host| host.speaker_bot_id_for(chat_id, actor));
         let run_bot_prompt = self
             .inner
             .doc_host()
@@ -2789,6 +2794,64 @@ impl SessionsEngine {
             self.note_collaboration_stop(chat_id);
         }
         self.terminate(chat_id).await
+    }
+
+    /// Stop one bot actor's turn in a room (issue #917, Unit 3): a kick ends
+    /// the removed bot's runtime without touching another participant's
+    /// concurrent turn. `legacy_owner` also stops the chat's plain slot, which
+    /// is where a legacy one-bot chat's run lives.
+    pub async fn interrupt_actor(
+        &self,
+        chat_id: &str,
+        bot_id: &str,
+        legacy_owner: bool,
+    ) -> Result<bool, EngineError> {
+        // A person-started turn in a room runs in the plain chat slot (no bot
+        // suffix) under whatever identity it had at dispatch (the room's
+        // collaboration speaker or owning bot). Match it by that run's own
+        // stamped speaker, never by the room's mutable current speaker: a
+        // concurrent actor turn of another bot must not make this kick kill
+        // the person's plain-slot turn as collateral.
+        let chat = self.inner.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
+        let explicit_room = chat.as_ref().is_some_and(|chat| chat.is_explicit_room());
+        let keys: Vec<String> = {
+            let runs = lock(&self.inner.runs);
+            let mut keys: Vec<String> = runs
+                .iter()
+                .filter(|(key, handle)| {
+                    if slot_chat(key) != chat_id {
+                        return false;
+                    }
+                    match slot_bot(key) {
+                        Some(bot) => bot == bot_id,
+                        None => match handle.speaker_bot_id.as_deref() {
+                            Some(speaker) => speaker == bot_id,
+                            None => {
+                                legacy_owner
+                                    || chat.as_ref().is_some_and(|chat| {
+                                        chat.bot_id.as_deref() == Some(bot_id)
+                                    })
+                            }
+                        },
+                    }
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.sort();
+            keys
+        };
+        if keys.is_empty() {
+            if legacy_owner && !explicit_room {
+                return Ok(self.settle_stopped_turn(chat_id));
+            }
+            return Ok(false);
+        }
+        self.note_user_stop(chat_id);
+        let mut any = false;
+        for key in keys {
+            any |= self.terminate_key(&key).await?;
+        }
+        Ok(any)
     }
 
     /// A Stop from the user, noted before it looks for the run to stop: it
@@ -4142,10 +4205,23 @@ impl Inner {
         if status != SessionStatus::Working
             && let Some(host) = self.doc_host()
             && let Some(store) = host.collaborations()
+            && !store.is_migrated_chat(chat_id)
             && let Some(row) = store.by_chat(chat_id)
             && !row.is_open()
         {
             host.tell_host_of_closed_collaboration(&row.id);
+        }
+        // A room invitation is accepted by speaking: once an invited bot's
+        // turn settles with words in the room (and it did not leave or decline
+        // meanwhile), its participant row becomes a member (issue #917,
+        // Unit 3).
+        if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
+            && let Some(actor) = actor.as_deref()
+            && let Some(host) = self.doc_host()
+            && let Err(error) = host.settle_room_join_from_speech(chat_id, actor)
+        {
+            tracing::warn!(chat = %chat_id, bot = %actor, %error,
+                "room participant join from speech could not be settled");
         }
         // A room speaker lives only for the turn it was stamped for: once the
         // turn settles, a later run in the same room must not be attributed to
@@ -4564,8 +4640,14 @@ impl Inner {
     fn collaboration_of(&self, chat_id: &str) -> Option<zeron_proto::Collaboration> {
         self.doc_host()
             .and_then(|host| host.collaborations())
-            .and_then(|store| store.by_chat(chat_id))
-            .filter(zeron_proto::Collaboration::is_open)
+            .and_then(|store| {
+                if store.is_migrated_chat(chat_id) {
+                    return None;
+                }
+                store
+                    .by_chat(chat_id)
+                    .filter(zeron_proto::Collaboration::is_open)
+            })
     }
 
     fn mcp_origin(
@@ -7217,7 +7299,12 @@ async fn drive_run(
                 let in_collaboration = inner
                     .doc_host()
                     .and_then(|host| host.collaborations())
-                    .and_then(|store| store.by_chat(&chat_id))
+                    .and_then(|store| {
+                        if store.is_migrated_chat(&chat_id) {
+                            return None;
+                        }
+                        store.by_chat(&chat_id)
+                    })
                     .is_some_and(|row| row.is_open());
                 let prompt_key = (
                     if in_collaboration { chat_id.clone() } else { slot.clone() },

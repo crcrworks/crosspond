@@ -12,15 +12,19 @@ use futures::stream::BoxStream;
 use serde_json::json;
 
 use zeron_doc::{MessagePart, MessageRole};
-use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_engine::bot_threads::Timing as ThreadTiming;
+use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
-    UserInputKind, UserInputQuestion,
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SessionStatus,
+    SteeringMode, UserInputKind, UserInputQuestion,
 };
 use zeron_rpc::methods;
+
+fn is_invitation_prompt(prompt: &str) -> bool {
+    prompt.starts_with("[invitation from") || prompt.contains("\n[invitation from")
+}
 
 struct Recorder {
     prompts: Arc<Mutex<Vec<String>>>,
@@ -66,6 +70,15 @@ impl Harness for Recorder {
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        if is_invitation_prompt(&request.prompt) {
+            let events = vec![Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: None,
+            })];
+            return Ok(futures::stream::iter(events).boxed());
+        }
         if request.prompt.contains("ASK") {
             let who = if request.prompt.contains("You are Ada") {
                 "Ada"
@@ -87,7 +100,9 @@ impl Harness for Recorder {
                     kind: UserInputKind::Question,
                     metadata: None,
                 };
-                let answers = (controls.request_input)(vec![question]).await.unwrap_or_default();
+                let answers = (controls.request_input)(vec![question])
+                    .await
+                    .unwrap_or_default();
                 if !answers.is_empty() {
                     answered.fetch_add(1, Ordering::SeqCst);
                 }
@@ -101,7 +116,7 @@ impl Harness for Recorder {
                         status: DoneStatus::Completed,
                         result: None,
                         error: None,
-                        session_id: Some("rooms-2".into()),
+                        session_id: None,
                     }))
                     .await;
             });
@@ -120,11 +135,9 @@ impl Harness for Recorder {
                         "the second room actor never started (serialized?)".into(),
                     ));
                 }
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(20),
-                    self.both_started.notified(),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(20), self.both_started.notified())
+                        .await;
             }
         }
         let who = if request.prompt.contains("You are Ada") {
@@ -136,7 +149,8 @@ impl Harness for Recorder {
         } else {
             "Someone"
         };
-        let said = if request.prompt.contains("CHILD_SECRET") && !request.prompt.contains("## Room") {
+        let said = if request.prompt.contains("CHILD_SECRET") && !request.prompt.contains("## Room")
+        {
             "CHILD_SECRET_REPLY_UNIQUE".to_string()
         } else {
             format!("noted from {who}")
@@ -147,7 +161,7 @@ impl Harness for Recorder {
                 status: DoneStatus::Completed,
                 result: None,
                 error: None,
-                session_id: Some("rooms-2".into()),
+                session_id: None,
             }),
         ];
         Ok(futures::stream::iter(events).boxed())
@@ -259,12 +273,32 @@ impl Rig {
     }
 
     async fn invite(&self, chat_id: &str, bot_id: &str) {
-        self.rpc(
-            methods::INVITE_PARTICIPANT,
-            json!({ "chatId": chat_id, "botId": bot_id }),
-        )
-        .await
-        .expect("inviteParticipant");
+        let ran_before = self.ran().len();
+        let sent = self
+            .rpc(
+                methods::INVITE_PARTICIPANT,
+                json!({ "chatId": chat_id, "botId": bot_id }),
+            )
+            .await
+            .expect("inviteParticipant");
+        if sent["invitationTurnId"].is_string() {
+            self.wait_for("invitation wake settled", |rig| {
+                rig.ran()[ran_before..]
+                    .iter()
+                    .any(|p| is_invitation_prompt(p))
+                    && rig
+                        .core
+                        .doc_host
+                        .bot_turns()
+                        .is_none_or(|turns| turns.pending().is_empty())
+                    && rig
+                        .core
+                        .sessions
+                        .session_status(chat_id)
+                        .is_none_or(|s| s.status == SessionStatus::Idle)
+            })
+            .await;
+        }
     }
 
     fn entries(&self, chat_id: &str) -> Vec<zeron_doc::SessionMessageEntry> {
@@ -298,6 +332,13 @@ impl Rig {
 
     fn ran(&self) -> Vec<String> {
         self.prompts.lock().unwrap().clone()
+    }
+
+    fn non_invitation_ran(&self) -> Vec<String> {
+        self.ran()
+            .into_iter()
+            .filter(|p| !is_invitation_prompt(p))
+            .collect()
     }
 
     async fn wait_for(&self, what: &str, mut ready: impl FnMut(&Rig) -> bool) {
@@ -345,8 +386,7 @@ async fn two_room_actors_run_concurrently_and_append_once_to_one_transcript() {
     .expect("Cy mentions both");
 
     rig.wait_for("both actors answered", |rig| {
-        rig.occurrences(room, "noted from Ada") == 1
-            && rig.occurrences(room, "noted from Bo") == 1
+        rig.occurrences(room, "noted from Ada") == 1 && rig.occurrences(room, "noted from Bo") == 1
     })
     .await;
     let entries = rig.entries(room);
@@ -365,12 +405,16 @@ async fn two_room_actors_run_concurrently_and_append_once_to_one_transcript() {
     assert_eq!(rig.occurrences(room, "noted from Ada"), 1);
     assert_eq!(rig.occurrences(room, "noted from Bo"), 1);
     assert!(
-        rig.ran().iter().any(|p| p.contains("You are Ada") && p.contains("BARRIER")),
+        rig.ran()
+            .iter()
+            .any(|p| p.contains("You are Ada") && p.contains("BARRIER")),
         "{:?}",
         rig.ran()
     );
     assert!(
-        rig.ran().iter().any(|p| p.contains("You are Bo") && p.contains("BARRIER")),
+        rig.ran()
+            .iter()
+            .any(|p| p.contains("You are Bo") && p.contains("BARRIER")),
         "{:?}",
         rig.ran()
     );
@@ -448,10 +492,11 @@ async fn message_bot_in_a_shared_room_writes_once_and_never_mirrors_mail() {
     assert_eq!(rig.occurrences(room, "please inspect the parser"), 1);
     assert_eq!(rig.occurrences(&ada_chat, "please inspect the parser"), 0);
     assert_eq!(rig.occurrences(&bo_chat, "please inspect the parser"), 0);
-    assert!(rig
-        .entries(&ada_chat)
-        .iter()
-        .all(|e| !e.parts.iter().any(|p| matches!(p, MessagePart::BotMail { .. }))));
+    assert!(rig.entries(&ada_chat).iter().all(|e| {
+        !e.parts
+            .iter()
+            .any(|p| matches!(p, MessagePart::BotMail { .. }))
+    }));
 
     let replied = rig
         .as_agent(
@@ -496,7 +541,10 @@ async fn a_thread_started_from_a_room_wakes_its_owner_without_copying_the_reply(
         )
         .await
         .expect("startWork from the room");
-    let child_chat = started["childChatId"].as_str().expect("child chat").to_string();
+    let child_chat = started["childChatId"]
+        .as_str()
+        .expect("child chat")
+        .to_string();
     assert_eq!(started["parentChatId"], room);
 
     rig.wait_for("the owner was woken by the result", |rig| {
@@ -535,7 +583,9 @@ async fn a_thread_started_from_a_room_wakes_its_owner_without_copying_the_reply(
         .count();
     assert_eq!(result_wakes, 1, "the owner is woken once: {:?}", rig.ran());
     assert!(
-        !rig.ran().iter().any(|p| p.contains("CHILD_SECRET_REPLY_UNIQUE")),
+        !rig.ran()
+            .iter()
+            .any(|p| p.contains("CHILD_SECRET_REPLY_UNIQUE")),
         "the child's full reply is not quoted into the room wake: {:?}",
         rig.ran()
     );
@@ -623,7 +673,7 @@ async fn a_room_actors_input_answer_reaches_its_actor_run() {
     })
     .await;
     assert_eq!(
-        rig.ran().len(),
+        rig.non_invitation_ran().len(),
         1,
         "no second non-actor run was dispatched: {:?}",
         rig.ran()

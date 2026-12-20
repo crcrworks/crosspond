@@ -255,6 +255,9 @@ impl SessionsEngine {
         let Some(store) = host.collaborations() else {
             return;
         };
+        if store.is_migrated_chat(chat_id) {
+            return;
+        }
         if store
             .note_chat_turn_failure(chat_id, kind, reason)
             .is_some()

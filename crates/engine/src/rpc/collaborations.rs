@@ -28,6 +28,10 @@ fn refused(message: impl Into<String>) -> RpcError {
     RpcError::Failed(message.into())
 }
 
+fn failed(error: crate::EngineError) -> RpcError {
+    RpcError::Failed(error.to_string())
+}
+
 impl EngineRpc {
     fn collaboration_store(&self) -> Result<CollaborationStore, RpcError> {
         self.doc_host
@@ -240,6 +244,9 @@ impl EngineRpc {
         self.workspace
             .rename_chat(&chat_id, &title)
             .map_err(|error| RpcError::Failed(error.to_string()))?;
+        if !p.brief.trim().is_empty() {
+            let _ = self.workspace.set_chat_summary(&chat_id, Some(p.brief.trim()));
+        }
         let row = store.open_thread(
             &id,
             NewCollaboration {
@@ -260,7 +267,8 @@ impl EngineRpc {
             format!("{host_name} opened this thread to work on \"{title}\".\n\n{}", p.brief.trim())
         };
         let mut invited_turns = Vec::new();
-        for (bot_id, _) in &invited {
+        for (bot_id, name) in &invited {
+            self.room_audit(&chat_id, &format!("{host_name} invited {name}"));
             let turn = turns.enqueue(crate::bot_turns::NewTurn {
                 bot_id: bot_id.clone(),
                 chat_id: chat_id.clone(),
@@ -335,6 +343,9 @@ impl EngineRpc {
             expectation_id: Option<String>,
             #[serde(default)]
             from_chat_id: Option<String>,
+            /// Local app alias for the bot speaking in a migrated room.
+            #[serde(default)]
+            from_bot_id: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         if p.expects_reply && p.reply {
@@ -368,6 +379,18 @@ impl EngineRpc {
                     row.id
                 )));
             }
+        }
+        if store.is_migrated_chat(&row.chat_id) {
+            return self.collaboration_say_in_room(
+                &row,
+                &p.to,
+                &body,
+                p.expects_reply,
+                p.reply,
+                p.expectation_id.as_deref(),
+                &caller_chat,
+                p.from_bot_id.as_deref(),
+            );
         }
         let Some(sender_id) = row.speaker_bot_id.clone() else {
             return Err(refused(
@@ -412,6 +435,38 @@ impl EngineRpc {
         // Speaking is what joins a guest to the thread: an invitation the bot
         // never answered leaves it invited (and readable as such).
         store.accept(&row.id, &sender_id);
+        // Keep an explicit room's participant rows agreeing with the legacy
+        // ledger (issue #917, Unit 3): a guest joins by speaking, and a left or
+        // kicked target is no longer addressable.
+        if let Some(chat) = self
+            .workspace
+            .chat(&row.chat_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            && !chat.participants.is_empty()
+        {
+            let mut participants = chat.participants;
+            let mut joined_name = None;
+            if let Some(participant) = participants.iter_mut().find(|p| p.bot_id == sender_id)
+                && participant.join(chrono::Utc::now())
+            {
+                joined_name =
+                    Some(zeron_proto::room::participant_name(participant).to_string());
+            }
+            if let Some(name) = joined_name {
+                self.workspace
+                    .set_chat_participants(&row.chat_id, &participants)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                self.room_audit(&row.chat_id, &format!("{name} joined the room"));
+            }
+            if !participants
+                .iter()
+                .any(|p| p.bot_id == target_id && p.is_active())
+            {
+                return Err(refused(format!(
+                    "{target_name} is no longer a participant of this room"
+                )));
+            }
+        }
         let Some(turns) = self.doc_host.bot_turns() else {
             return Err(refused("the turn queue is not wired here"));
         };
@@ -518,6 +573,8 @@ impl EngineRpc {
             reason: String,
             #[serde(default)]
             from_chat_id: Option<String>,
+            #[serde(default)]
+            from_bot_id: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         let caller_chat = self.collaboration_caller(p.from_chat_id.as_deref())?;
@@ -534,6 +591,14 @@ impl EngineRpc {
                     row.id
                 )));
             }
+        }
+        if store.is_migrated_chat(&row.chat_id) {
+            return self.collaboration_decline_in_room(
+                &row,
+                &p.reason,
+                &caller_chat,
+                p.from_bot_id.as_deref(),
+            );
         }
         let speaker = match row.speaker_bot_id.clone() {
             Some(speaker) => speaker,
@@ -563,6 +628,25 @@ impl EngineRpc {
             .member(&speaker)
             .map(|member| member.name.clone())
             .unwrap_or_else(|| speaker.clone());
+        if let Some(chat) = self
+            .workspace
+            .chat(&row.chat_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            && !chat.participants.is_empty()
+        {
+            let mut participants = chat.participants;
+            if let Some(participant) = participants.iter_mut().find(|p| p.bot_id == speaker) {
+                participant.leave(chrono::Utc::now(), Some(p.reason.trim()).filter(|r| !r.is_empty()));
+            }
+            self.workspace
+                .set_chat_participants(&row.chat_id, &participants)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            let mut note = format!("{name} declined the invitation");
+            if !p.reason.trim().is_empty() {
+                note.push_str(&format!(" — {}", p.reason.trim()));
+            }
+            self.room_audit(&row.chat_id, &note);
+        }
         let turn = turns.enqueue(crate::bot_turns::NewTurn {
             bot_id: declined.host_bot_id.clone(),
             chat_id: declined.chat_id.clone(),
@@ -577,6 +661,330 @@ impl EngineRpc {
             "collaboration": declined,
             "hostTold": turn.id,
         }))
+    }
+
+    /// `CollaborationSay` on a migrated collaboration is an alias of room
+    /// speech (issue #917, Unit 3): one shared transcript, the `to` member is
+    /// woken in that same room, and the ledger is not touched.
+    #[allow(clippy::too_many_arguments)]
+    fn collaboration_say_in_room(
+        &self,
+        row: &zeron_proto::Collaboration,
+        to: &str,
+        body: &str,
+        expects_reply: bool,
+        reply: bool,
+        expectation_id: Option<&str>,
+        caller_chat: &str,
+        from_bot_id: Option<&str>,
+    ) -> Result<RpcReply, RpcError> {
+        let chat = self
+            .workspace
+            .chat(&row.chat_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| refused(format!("no such room: {}", row.chat_id)))?;
+        if chat.archived {
+            return Err(refused(format!(
+                "collaboration \"{}\" is closed",
+                row.title
+            )));
+        }
+        let sender = self.bot_for_room_call(&chat, Some(caller_chat), from_bot_id)?;
+        let mut participants = chat.effective_participants();
+        if !participants
+            .iter()
+            .any(|p| p.bot_id == sender.id && p.is_active())
+        {
+            return Err(refused(format!(
+                "{} is not in this collaboration",
+                display_name(&sender)
+            )));
+        }
+        let mut joined_name = None;
+        if let Some(participant) = participants.iter_mut().find(|p| p.bot_id == sender.id)
+            && participant.join(chrono::Utc::now())
+        {
+            joined_name = Some(zeron_proto::room::participant_name(participant).to_string());
+        }
+        if let Some(name) = joined_name {
+            self.workspace
+                .set_chat_participants(&row.chat_id, &participants)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            self.room_audit(&row.chat_id, &format!("{name} joined the room"));
+        }
+        let to = to.trim();
+        if to.is_empty() {
+            return Err(RpcError::BadParams(
+                "name the member this turn is for".into(),
+            ));
+        }
+        let key = to.trim_start_matches('@');
+        let active: Vec<&RoomParticipant> = participants.iter().filter(|p| p.is_active()).collect();
+        let resolved = if let Some(p) = active.iter().find(|p| p.bot_id == key) {
+            Ok((
+                p.bot_id.clone(),
+                zeron_proto::room::participant_name(p).to_string(),
+            ))
+        } else {
+            let matches: Vec<&&RoomParticipant> = active
+                .iter()
+                .filter(|p| p.bot_id.starts_with(key))
+                .collect();
+            match matches.as_slice() {
+                [one] => Ok((
+                    one.bot_id.clone(),
+                    zeron_proto::room::participant_name(one).to_string(),
+                )),
+                [_first, ..] => Err(RpcError::BadParams(format!(
+                    "{key} fits {} members: {} — name one by its full id",
+                    matches.len(),
+                    matches
+                        .iter()
+                        .map(|p| p.bot_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))),
+                [] => {
+                    let names: Vec<&str> = active
+                        .iter()
+                        .filter(|p| {
+                            zeron_proto::room::participant_name(p).eq_ignore_ascii_case(key)
+                        })
+                        .map(|p| p.bot_id.as_str())
+                        .collect();
+                    match names.as_slice() {
+                        [one] => {
+                            let p = active
+                                .iter()
+                                .find(|p| p.bot_id == *one)
+                                .expect("found member");
+                            Ok((
+                                p.bot_id.clone(),
+                                zeron_proto::room::participant_name(p).to_string(),
+                            ))
+                        }
+                        [] => Err(refused(format!(
+                            "no member of this collaboration is called {key}: it has {}",
+                            active
+                                .iter()
+                                .map(|p| p.bot_id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))),
+                        _ => Err(RpcError::BadParams(format!(
+                            "{key} fits {} members: {} — name one by its id",
+                            names.len(),
+                            names.join(", ")
+                        ))),
+                    }
+                }
+            }
+        }?;
+        let (target_id, target_name) = resolved;
+        if target_id == sender.id {
+            return Err(RpcError::Failed(
+                "a collaboration turn is for another member, not yourself".into(),
+            ));
+        }
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(refused("the turn queue is not wired here"));
+        };
+        let expectations = self.doc_host.reply_expectations();
+        if expects_reply && expectations.is_none() {
+            return Err(refused(
+                "the reply-expectation ledger is not wired here: this turn cannot ask for an answer",
+            ));
+        }
+        let waiting = if reply {
+            self.collaboration_reply_wait(expectation_id, &sender.id, &target_id, &row.chat_id)?
+        } else {
+            None
+        };
+        let expectation_id = if expects_reply {
+            expectations.as_ref().map(|store| store.next_id())
+        } else {
+            None
+        };
+        // What the sender said is written once in the room, unless its run
+        // already wrote exactly that as its last utterance (the hand-off form).
+        let trimmed = body.trim();
+        let message_id = format!("room-msg-{}", crate::new_id());
+        if !trimmed.is_empty() {
+            let handle = self.doc_host.open(&row.chat_id).map_err(failed)?;
+            let already = handle.doc().read_entries_shared().is_ok_and(|entries| {
+                entries
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.role == zeron_doc::MessageRole::Assistant)
+                    .is_some_and(|entry| {
+                        entry.speaker_bot_id.as_deref() == Some(sender.id.as_str())
+                            && entry.parts.iter().any(|part| {
+                                matches!(part, zeron_doc::MessagePart::Text { text, .. } if text.trim() == trimmed)
+                            })
+                    })
+            });
+            if !already {
+                let entry = zeron_doc::SessionMessageEntry {
+                    answers: None,
+                    speaker_bot_id: Some(sender.id.clone()),
+                    reply_to: None,
+                    id: message_id.clone(),
+                    role: zeron_doc::MessageRole::Assistant,
+                    parts: vec![zeron_doc::MessagePart::Text {
+                        id: format!("{message_id}-text"),
+                        text: trimmed.to_string(),
+                    }],
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                    device_id: self.doc_host.device_id().to_owned(),
+                    status: Some(zeron_doc::MessageStatus::Complete),
+                    continuation_of: None,
+                    duration_ms: None,
+                };
+                handle.doc().push_message(&entry).map_err(|error| {
+                    RpcError::Failed(format!("room message could not be written: {error}"))
+                })?;
+                handle.publish_messages();
+                self.workspace.note_message(&row.chat_id, trimmed);
+                crate::unread::note_unread(&self.doc_host, &self.workspace, &row.chat_id);
+            }
+        }
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: target_id.clone(),
+            chat_id: row.chat_id.clone(),
+            label: zeron_proto::TurnLabel::Collaboration {
+                from: display_name(&sender),
+            },
+            body: trimmed.to_string(),
+            reply_to: None,
+            expectation_id: expectation_id.clone(),
+        });
+        if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.as_ref())
+            && let Err(error) = store.create_with_id(
+                id.clone(),
+                crate::reply_expectations::NewExpectation {
+                    sender_bot_id: sender.id.clone(),
+                    sender_chat_id: row.chat_id.clone(),
+                    recipient_bot_id: target_id.clone(),
+                    recipient_chat_id: row.chat_id.clone(),
+                    message_turn_id: turn.id.clone(),
+                    subject: turn.body.clone(),
+                },
+                chrono::Utc::now(),
+            )
+        {
+            return Err(RpcError::Failed(error));
+        }
+        let mut answered = None;
+        let mut already_closed = false;
+        if let (Some(store), Some(wait)) = (expectations.as_ref(), waiting.as_ref()) {
+            match store.close(
+                &wait.id,
+                zeron_proto::reply_expectation::ReplyResolution::Answered,
+                None,
+                Some(turn.id.clone()),
+                chrono::Utc::now(),
+            ) {
+                Ok(outcome) => {
+                    already_closed = !outcome.changed();
+                    answered = Some(wait.id.clone());
+                }
+                Err(error) => return Err(RpcError::Failed(error)),
+            }
+        }
+        RpcReply::value(&json!({
+            "turnId": turn.id,
+            "chatId": row.chat_id,
+            "botId": target_id,
+            "botName": target_name,
+            "messageId": message_id,
+            "botTurns": row.bot_turns,
+            "turnBudget": row.turn_budget,
+            "expectationId": expectation_id,
+            "expectationClosed": answered,
+            "alreadyClosed": already_closed,
+        }))
+    }
+
+    /// `DeclineCollaboration` on a migrated collaboration is an alias of
+    /// declining the room invitation: `left`, one audit line, no host wake.
+    fn collaboration_decline_in_room(
+        &self,
+        row: &zeron_proto::Collaboration,
+        reason: &str,
+        caller_chat: &str,
+        from_bot_id: Option<&str>,
+    ) -> Result<RpcReply, RpcError> {
+        let chat = self
+            .workspace
+            .chat(&row.chat_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| refused(format!("no such room: {}", row.chat_id)))?;
+        if chat.archived {
+            return Err(refused(format!(
+                "collaboration \"{}\" is closed",
+                row.title
+            )));
+        }
+        let bot = self.bot_for_room_call(&chat, Some(caller_chat), from_bot_id)?;
+        let mut participants = chat.effective_participants();
+        let Some(index) = participants.iter().position(|p| p.bot_id == bot.id) else {
+            return Err(refused(format!(
+                "{} is not in this collaboration",
+                display_name(&bot)
+            )));
+        };
+        if participants[index].status != ParticipantStatus::Invited {
+            return Err(RpcError::Failed(format!(
+                "{} is already {} this thread",
+                zeron_proto::room::participant_name(&participants[index]),
+                participants[index].status.as_str()
+            )));
+        }
+        participants[index].leave(chrono::Utc::now(), Some(reason));
+        let name = zeron_proto::room::participant_name(&participants[index]).to_string();
+        self.workspace
+            .set_chat_participants(&row.chat_id, &participants)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        if let Some(turns) = self.doc_host.bot_turns() {
+            turns.drop_for_chat_bot(&row.chat_id, &bot.id);
+        }
+        self.doc_host.clear_room_speaker_if(&row.chat_id, &bot.id);
+        let mut note = format!("{name} declined the invitation");
+        if !reason.trim().is_empty() {
+            note.push_str(&format!(" — {}", reason.trim()));
+        }
+        self.room_audit(&row.chat_id, &note);
+        let mut updated = row.clone();
+        if let Some(member) = updated.members.iter_mut().find(|m| m.bot_id == bot.id) {
+            member.status = MemberStatus::Declined;
+        }
+        RpcReply::value(&json!({
+            "collaboration": updated,
+            "hostTold": null,
+            "participant": participants[index],
+        }))
+    }
+
+    /// `CloseCollaboration` on a migrated collaboration is an alias of
+    /// archiving the room: no outcome transfer, no host wake.
+    fn collaboration_close_in_room(
+        &self,
+        row: &zeron_proto::Collaboration,
+        closer: &str,
+        reason: &str,
+    ) -> Result<RpcReply, RpcError> {
+        if let Err(error) = self.workspace.set_chat_archived(&row.chat_id, true) {
+            tracing::warn!(%error, collaboration = %row.id,
+                "a migrated collaboration's room could not be archived");
+        }
+        let now = chrono::Utc::now();
+        let mut closed = row.clone();
+        closed.status = zeron_proto::CollaborationStatus::Closed;
+        closed.closed_at = Some(now);
+        closed.closed_by = Some(closer.to_string());
+        closed.close_reason = reason.trim().to_string();
+        closed.host_told = true;
+        RpcReply::value(&json!({"collaboration": closed, "hostTold": false}))
     }
 
     /// `CloseCollaboration {collaborationId?, reason?}` → `{collaboration,
@@ -604,8 +1012,23 @@ impl EngineRpc {
         let caller_chat = self.collaboration_caller(p.from_chat_id.as_deref())?;
         let store = self.collaboration_store()?;
         let row = self.collaboration_here(&store, &caller_chat)?;
-        let closer = row.speaker_bot_id.clone().unwrap_or_else(|| row.host_bot_id.clone());
-        if closer != row.host_bot_id {
+        let migrated = store.is_migrated_chat(&row.chat_id);
+        let closer = if migrated {
+            match self
+                .workspace
+                .chat(&row.chat_id)
+                .map_err(|error| RpcError::Failed(error.to_string()))?
+                .map(|chat| self.bot_for_room_call(&chat, Some(&caller_chat), None))
+            {
+                Some(Ok(bot)) => bot.id,
+                _ => row.host_bot_id.clone(),
+            }
+        } else {
+            row.speaker_bot_id.clone().unwrap_or_else(|| row.host_bot_id.clone())
+        };
+        if closer != row.host_bot_id
+            && (!migrated || matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }))
+        {
             return Err(refused(format!(
                 "Only the host ({}) closes a collaboration thread",
                 row.host_bot_id
@@ -622,6 +1045,9 @@ impl EngineRpc {
                     row.id
                 )));
             }
+        }
+        if migrated {
+            return self.collaboration_close_in_room(&row, &closer, &p.reason);
         }
         let closed = store
             .close(&row.id, chrono::Utc::now(), Some(&closer), &p.reason)
@@ -648,6 +1074,9 @@ impl EngineRpc {
         let Some(store) = self.doc_host.collaborations() else {
             return;
         };
+        if store.is_migrated_chat(chat_id) {
+            return;
+        }
         let Some(row) = store
             .by_chat(chat_id)
             .filter(zeron_proto::Collaboration::is_open)
@@ -792,6 +1221,9 @@ impl EngineRpc {
         let Some(store) = self.doc_host.collaborations() else {
             return;
         };
+        if store.is_migrated_chat(chat_id) {
+            return;
+        }
         let Some(row) = store.by_chat(chat_id).filter(zeron_proto::Collaboration::is_open) else {
             return;
         };

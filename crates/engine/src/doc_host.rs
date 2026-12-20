@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use base64::Engine as _;
+use chrono::Utc;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
@@ -2742,10 +2743,11 @@ impl DocHost {
     /// the person's thread list shows.
     pub(crate) fn collaboration_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
         let workspace = self.workspace()?;
-        let row = self
-            .inner
-            .collaborations
-            .get()?
+        let store = self.inner.collaborations.get()?;
+        if store.is_migrated_chat(chat_id) {
+            return None;
+        }
+        let row = store
             .by_chat(chat_id)
             .filter(zeron_proto::Collaboration::is_open)?;
         let bot_id = row.speaker_bot_id?;
@@ -2854,12 +2856,11 @@ impl DocHost {
     /// The id stamped on a bot utterance written in `chat_id`: the turn's
     /// speaker in a collaboration or room, else the chat's owning `bot_id`.
     pub(crate) fn speaker_bot_id(&self, chat_id: &str) -> Option<String> {
-        if let Some(row) = self
-            .inner
-            .collaborations
-            .get()
-            .and_then(|store| store.by_chat(chat_id))
-            .filter(zeron_proto::Collaboration::is_open)
+        if let Some(store) = self.inner.collaborations.get()
+            && !store.is_migrated_chat(chat_id)
+            && let Some(row) = store
+                .by_chat(chat_id)
+                .filter(zeron_proto::Collaboration::is_open)
             && let Some(speaker) = row.speaker_bot_id
         {
             return Some(speaker);
@@ -3024,6 +3025,98 @@ impl DocHost {
         Some(crate::subbots::home_cwd(&subbot, &bot))
     }
 
+    /// Write one room audit event (issue #917, Unit 3): a `system` row with a
+    /// single text part for invitation/join/leave/kick, idempotent by `key`
+    /// when one is given. Room membership changes are part of the shared
+    /// transcript, so the person and every participant can read who did what.
+    pub(crate) fn push_room_audit_event(
+        &self,
+        chat_id: &str,
+        key: Option<&str>,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        let id = key
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("room-event-{}", crate::new_id()));
+        if handle
+            .doc()
+            .read_entries_shared()
+            .is_ok_and(|entries| entries.iter().any(|entry| entry.id == id))
+        {
+            return Ok(());
+        }
+        let at = now_ms();
+        handle
+            .doc()
+            .push_message(&SessionMessageEntry {
+                answers: None,
+                speaker_bot_id: None,
+                reply_to: None,
+                id: id.clone(),
+                role: MessageRole::System,
+                parts: vec![MessagePart::Text {
+                    id: format!("{id}-text"),
+                    text: text.to_string(),
+                }],
+                created_at: at,
+                device_id: self.device_id().to_owned(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .map_err(|error| EngineError::Other(format!("room event could not be written: {error}")))?;
+        handle.publish_messages();
+        Ok(())
+    }
+
+    /// An invited room participant becomes a member when its turn settles with
+    /// speech in the room (issue #917, Unit 3), unless it left or declined
+    /// meanwhile. Reads the transcript for an assistant entry by `bot_id` at or
+    /// after the invitation; a silent turn leaves the row `invited`.
+    pub(crate) fn settle_room_join_from_speech(
+        &self,
+        chat_id: &str,
+        bot_id: &str,
+    ) -> Result<(), EngineError> {
+        let Some(workspace) = self.workspace() else {
+            return Ok(());
+        };
+        let Some(mut chat) = workspace.chat(chat_id)? else {
+            return Ok(());
+        };
+        let Some(index) = chat
+            .participants
+            .iter()
+            .position(|p| p.bot_id == bot_id && p.status == zeron_proto::ParticipantStatus::Invited)
+        else {
+            return Ok(());
+        };
+        let invited_at = chat.participants[index].invited_at.timestamp_millis();
+        let spoke = self
+            .open(chat_id)?
+            .doc()
+            .read_entries()?
+            .iter()
+            .any(|entry| {
+                entry.role == MessageRole::Assistant
+                    && entry.speaker_bot_id.as_deref() == Some(bot_id)
+                    && entry.created_at >= invited_at
+                    && entry.parts.iter().any(|part| {
+                        matches!(part, MessagePart::Text { text, .. } if !text.trim().is_empty())
+                    })
+            });
+        if !spoke {
+            return Ok(());
+        }
+        chat.participants[index].join(Utc::now());
+        let name = zeron_proto::room::participant_name(&chat.participants[index]).to_string();
+        workspace.set_chat_participants(chat_id, &chat.participants)?;
+        let text = format!("{name} joined the room");
+        let _ = self.push_room_audit_event(chat_id, None, &text);
+        Ok(())
+    }
+
     /// The note a turn cut off without leaving a reply of its own leaves in
     /// `chat_id`'s transcript, attributed to the member whose turn it was when
     /// the chat is a collaboration thread (issue #159): an assistant row that
@@ -3077,6 +3170,12 @@ impl DocHost {
             return false;
         };
         if row.is_open() || row.host_told {
+            return false;
+        }
+        // A migrated collaboration is an ordinary room (issue #917, Unit 3):
+        // the ledger row is read-only history and nothing is copied to a host
+        // chat.
+        if store.is_migrated_chat(&row.chat_id) {
             return false;
         }
         if self.turn_in_flight(&row.chat_id) {
@@ -3287,12 +3386,14 @@ impl DocHost {
         // the member whose turn it is (issue #159, ADR 0036): identity follows
         // the bot, not the chat. Until a turn is addressed here there is no
         // bot run to prompt (a title run, for one).
-        let collaboration = self
-            .inner
-            .collaborations
-            .get()
-            .and_then(|store| store.by_chat(chat_id))
-            .filter(zeron_proto::Collaboration::is_open);
+        let collaboration = self.inner.collaborations.get().and_then(|store| {
+            if store.is_migrated_chat(chat_id) {
+                return None;
+            }
+            store
+                .by_chat(chat_id)
+                .filter(zeron_proto::Collaboration::is_open)
+        });
         let explicit_actor = actor
             .map(str::trim)
             .filter(|bot| !bot.is_empty())
