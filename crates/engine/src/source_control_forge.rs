@@ -131,6 +131,15 @@ impl GitHubForge {
                     reason: format!("the pull request could not be looked up: {error}"),
                     retry_after: None,
                 },
+                ChangeRequestError::RateLimitedWindow(retry_after) => {
+                    PublishFailure::RateLimited {
+                        reason: format!(
+                            "the pull request could not be looked up: {error} (Retry-After: {}s)",
+                            retry_after.as_secs()
+                        ),
+                        retry_after: Some(retry_after),
+                    }
+                }
                 error => PublishFailure::Failed(format!(
                     "the pull request could not be looked up: {error}"
                 )),
@@ -695,6 +704,8 @@ mod tests {
         /// When set, the POST that opens a pull request fails with this stderr
         /// (issue #911's real-forge rate-limit path).
         publish_stderr: Option<Vec<u8>>,
+        /// When set, the `gh pr list` lookup returns this failure stderr.
+        list_stderr: Option<Vec<u8>>,
     }
 
     impl Default for ScriptedForge {
@@ -707,6 +718,7 @@ mod tests {
                 issue_state: "open".into(),
                 pull_request_state: "OPEN".into(),
                 publish_stderr: None,
+                list_stderr: None,
             }
         }
             }
@@ -802,7 +814,15 @@ mod tests {
                 ("git", ["push", "--set-upstream", "origin", "feature/x"]) => success(Vec::new()),
                 // The forge: this branch has no pull request, the repository's
                 // default branch is `main`, and the write opens one.
-                ("gh", ["pr", "list", ..]) => success(self.listed.clone()),
+                ("gh", ["pr", "list", ..]) => match &self.list_stderr {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.clone(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(self.listed.clone()),
+                },
                 ("gh", ["repo", "view", ..]) => {
                     success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec())
                 }
@@ -1396,6 +1416,51 @@ mod tests {
     }
 
 
+
+    /// Issue #911: a rate limit on the first lookup (`gh pr list`) carries its
+    /// Retry-After window through to `PublishFailure::RateLimited`; losing it
+    /// would turn a multi-minute window into the short default backoff.
+    #[tokio::test]
+    async fn a_lookup_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: API rate limit exceeded; Retry-After: 3000".to_vec(),
+                Duration::from_secs(3000),
+            ),
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                list_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the lookup was refused");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected), "{stderr:?}");
+                    assert!(
+                        reason.contains(&expected.as_secs().to_string()),
+                        "the window stays readable in the reason: {reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
+    }
 
     /// Issue #911: the real `GitHubForge` publish path turns a POST 429 into
     /// `PublishFailure::RateLimited` carrying the Retry-After window from raw
