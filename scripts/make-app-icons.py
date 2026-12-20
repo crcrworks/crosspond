@@ -1,58 +1,77 @@
 #!/usr/bin/env python3
 """Make every platform's app icon from the art in dist/icon.
 
-    scripts/make-app-icons.py     (needs rsvg-convert, Pillow and Xcode 26+)
+    scripts/make-app-icons.py     (needs rsvg-convert and Pillow)
 
-dist/icon holds the two finished macOS icons (Default and Dark) and the mark
-alone in ink and ivory. Where a platform can follow the system it gets both
-looks; where it can't (Windows, Linux, macOS before 26) it gets Dark, which
-reads on any taskbar. It also writes the logo the apps draw themselves, the
-mark alone, as each one's zeron-logo.svg.
+Master art (issue #880): ``dist/icon/crosspond-mark.svg`` is the foreground
+glyph alone on a transparent 1024 canvas — the user's clean vector SVG
+(214x213, ``#571DFF`` background + two white-to-``#D1D1D1`` gradient paths),
+normalized: optically centred on its combined bounding box and enlarged from
+~60% to ~70% of the canvas width so it reads at small sizes. The flat
+``crosspond-mark-mono.svg`` beside it is the same glyph in solid white, for
+Liquid Glass Clear/Tinted derivation. The violet background is *not* baked
+into the mark: it lives in ``dist/macos/Crosspond.icon/icon.json`` as a fill
+specialization (``#571DFF`` light, a slightly desaturated darker violet
+``#4C2BC4`` for dark), and this script repeats those same fills when it
+flattens the icon for platforms without Liquid Glass.
+
+``dist/macos/Crosspond.icon`` is the Liquid Glass document (macOS + iOS
+``AppIcon.icon``); ``dist/icon/crosspond-solid-macos-{Default,Dark}.png`` are
+its finished, flattened looks. Where a platform can follow the system it gets
+both looks; where it can't (Windows, Linux, macOS before 26) it gets Dark,
+which reads on any taskbar. It also writes the logo the apps draw themselves,
+the mark alone, as each one's zeron-logo.svg.
 
 The results are committed, so packaging needs none of this. Run it when the art
-changes. dist/macos/Zeron.icon/icon.json and the Android colours are written by
-hand; icon.json is tuned to render like the two finished icons. Android is flat
-on purpose: ink and ivory, with the mark and tile as separate layers.
+changes. The Android colours (values/ and values-night/) are written by hand
+to match BG/DARK below; Android is flat on purpose: the mark and tile as
+separate layers.
 """
 
 import io
 import re
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 ART = ROOT / "dist/icon"
-DOCUMENT = ROOT / "dist/macos/Zeron.icon"
-ICTOOL = "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"
+DOCUMENT = ROOT / "dist/macos/Crosspond.icon"
 
-INK = "#141418"
-IVORY = "#F4F1EA"
-MARK = re.search(r' d="([^"]+)"', (ART / "zeron-mark-solid-ink.svg").read_text()).group(1)
-
-# The mark on its 1024 canvas is 700 wide. For a small space, a browser tab or a
-# logo in an app, it's framed square with the canvas's margin taken off: every
-# caller draws it in a square box, and some stretch what doesn't fit.
-TIGHT_AT, TIGHT = 122, 780
-LOGO = re.sub(
-    r"(-?\d+\.\d+),(-?\d+\.\d+)",
-    lambda m: f"{float(m[1]) - TIGHT_AT:.2f},{float(m[2]) - TIGHT_AT:.2f}",
-    MARK,
-)
-
+BG = "#571DFF"  # light background (icon.json fill specialization)
+BG_DARK = "#4C2BC4"  # dark background: same hue, darker + desaturated
 CORNER_OVER_TILE = 185.4 / 824
 
-# The mark's squares, by row, and where the finished icon has a square in each.
-GRID = ("11101", "11011", "10111")
-ROW_CENTRES = (370, 512, 655)
-FIRST_SQUARE_X, MARK_LEFT, MARK_TOP, MARK_BOTTOM = 225, 162, 306, 718
+MASTER = (ART / "crosspond-mark.svg").read_text()
+MONO = (ART / "crosspond-mark-mono.svg").read_text()
+PATHS = re.findall(r'<path[^>]*\bd="([^"]+)"', MASTER)
+assert len(PATHS) == 2, PATHS
+DEFS = re.search(r"<defs>.*</defs>", MASTER, re.S).group(0)
+MARK = " ".join(PATHS)  # both subpaths, for single-path consumers
 
-# icon.json's gradients, for what's behind iOS's corners.
-LIGHT_TILE = ((252, 252, 249), (233, 229, 222))
-DARK_TILE = ((37, 37, 43), (9, 9, 12))
+# Tight framing for small spaces (tabs, in-app logos): the glyph is centred
+# on the 1024 canvas, so an 800 square centred on it crops with 70% width.
+TIGHT_AT, TIGHT = 112, 800
+
+
+def _shift_pair(m):
+    return f"{float(m[1]) - TIGHT_AT:.2f},{float(m[2]) - TIGHT_AT:.2f}"
+
+
+LOGO_PATHS = [re.sub(r"(-?\d+\.\d+),(-?\d+\.\d+)", _shift_pair, p) for p in PATHS]
+LOGO_DEFS = re.sub(
+    r'\b(x1|x2)="(-?[\d.]+)"',
+    lambda m: f'{m[1]}="{float(m[2]) - TIGHT_AT:.2f}"',
+    re.sub(
+        r'\b(y1|y2)="(-?[\d.]+)"',
+        lambda m: f'{m[1]}="{float(m[2]) - TIGHT_AT:.2f}"',
+        DEFS.replace('id="paint0_linear_1_99"', 'id="lg0"').replace(
+            'id="paint1_linear_1_99"', 'id="lg1"'
+        ),
+    ),
+)
 
 
 def rsvg(svg, size):
@@ -65,10 +84,66 @@ def rsvg(svg, size):
     return Image.open(io.BytesIO(png)).convert("RGBA")
 
 
-def logo_svg(fill):
+def mark_paths(fill):
+    return "\n".join(f'<path fill="{fill}" d="{p}"/>' for p in PATHS)
+
+
+def gradient_fill(i):
+    return f"url(#paint{i}_linear_1_99)" if i == 0 else "url(#paint1_linear_1_99)"
+
+
+def gradient_paths():
+    return "\n".join(
+        f'<path fill="{gradient_fill(i)}" d="{p}"/>' for i, p in enumerate(PATHS)
+    )
+
+
+def fullbleed(bg, mono=False):
+    """The finished icon as a full-bleed opaque square (system masks it)."""
+    body = mark_paths("#FFFFFF") if mono else gradient_paths()
+    defs = "" if mono else DEFS
+    return rsvg(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        f'<rect width="1024" height="1024" fill="{bg}"/>'
+        f"{body}{defs}</svg>",
+        1024,
+    )
+
+
+def finished(bg):
+    """The finished icon, squircle-cropped with transparent corners."""
+    return rsvg(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        f'<rect width="1024" height="1024" rx="{1024 * CORNER_OVER_TILE:.1f}" fill="{bg}"/>'
+        f"{gradient_paths()}{DEFS}</svg>",
+        1024,
+    )
+
+
+def tile_svg(bg):
+    """Standalone SVG icon: violet tile + gradient mark (Apple's 824 grid)."""
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {TIGHT} {TIGHT}">'
-        f'<path fill="{fill}" d="{LOGO}"/></svg>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" '
+        'viewBox="0 0 1024 1024" fill="none">\n'
+        f'<rect x="100" y="100" width="824" height="824" rx="{824 * CORNER_OVER_TILE}" fill="{bg}"/>\n'
+        f'<path fill="url(#paint0)" transform="translate(512 512) scale(.8047) translate(-512 -512)" d="{PATHS[0]}"/>\n'
+        f'<path fill="url(#paint1)" transform="translate(512 512) scale(.8047) translate(-512 -512)" d="{PATHS[1]}"/>\n'
+        "<defs>"
+        '<linearGradient id="paint0" x1="311.22" y1="206.11" x2="860.41" y2="748.78" '
+        'gradientUnits="userSpaceOnUse" gradientTransform="translate(512 512) scale(.8047) translate(-512 -512)">'
+        '<stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#D1D1D1"/></linearGradient>'
+        '<linearGradient id="paint1" x1="778.23" y1="413.50" x2="719.90" y2="713.75" '
+        'gradientUnits="userSpaceOnUse" gradientTransform="translate(512 512) scale(.8047) translate(-512 -512)">'
+        '<stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#D1D1D1"/></linearGradient>'
+        "</defs>\n</svg>\n"
+    )
+
+
+def logo_svg(fill):
+    paths = "\n".join(f'<path fill="{fill}" d="{p}"/>' for p in LOGO_PATHS)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {TIGHT} {TIGHT}">\n'
+        f"{paths}\n</svg>\n"
     )
 
 
@@ -94,82 +169,17 @@ def macos_before_26(dark):
     return shadow
 
 
-def snapped(dark, size, tile, cell):
-    """A frame too small for the art: the same tile, with its squares redrawn
-    on whole pixels. Scaled down, the 1 pixel gaps between them go grey."""
-    frame = inset(dark, size, tile)
-    at = (size - tile) // 2
-    scale = tile / dark.width
-    # Clear the mark from the tile, keeping the tile's gradient behind it.
-    left = max(at + int(MARK_LEFT * scale) - 2, 1)
-    for y in range(at + int(MARK_TOP * scale) - 1, at + int(MARK_BOTTOM * scale) + 2):
-        colour = frame.getpixel((left, y))
-        for x in range(left, size - left):
-            frame.putpixel((x, y), colour)
-    pitch = cell + 1
-    x0 = (size - (len(GRID[0]) * pitch - 1)) // 2
-    y0 = (size - (len(GRID) * pitch - 1)) // 2
-    squares = "".join(
-        f'<rect x="{x0 + col * pitch}" y="{y0 + r * pitch}" width="{cell}" height="{cell}" rx="{cell * 0.25}" '
-        f'fill="#{"%02x%02x%02x" % dark.getpixel((FIRST_SQUARE_X, ROW_CENTRES[r]))[:3]}"/>'
-        for r, row in enumerate(GRID)
-        for col, on in enumerate(row)
-        if on == "1"
-    )
-    frame.alpha_composite(
-        rsvg(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">{squares}</svg>', size)
-    )
-    return frame
-
-
 def windows_ico(dark, path):
-    # Size → the square's side in whole pixels; larger frames scale the art.
-    small = {16: 2, 24: 3, 32: 4, 48: 6}
     frames = []
     for size in (16, 24, 32, 48, 64, 128, 256):
         tile = size - 2 * round(size / 32)
-        frames.append(snapped(dark, size, tile, small[size]) if size in small else inset(dark, size, tile))
+        frames.append(inset(dark, size, tile))
     frames[-1].save(
         path,
         format="ICO",
         sizes=[f.size for f in frames],
         append_images=frames[:-1],
         bitmap_format="png",
-    )
-
-
-def ios_render(rendition, tile, work):
-    """iOS draws its own corners, so its icons are square and opaque: Apple's
-    render, with the tile's gradient carried out behind its rounded corners."""
-    out = Path(work) / f"{rendition}.png"
-    subprocess.run(
-        [ICTOOL, str(DOCUMENT), "--export-image", "--output-file", str(out), "--platform", "iOS",
-         "--rendition", rendition, "--width", "1024", "--height", "1024", "--scale", "1"],
-        capture_output=True,
-        check=True,
-    )
-    top, bottom = tile
-    ramp = Image.new("RGBA", (1, 1024))
-    for y in range(1024):
-        ramp.putpixel((0, y), tuple(round(a + (b - a) * y / 1023) for a, b in zip(top, bottom)) + (255,))
-    square = ramp.resize((1024, 1024))
-    square.alpha_composite(Image.open(out).convert("RGBA"))
-    # The render's edge has a light rim baked in, and iOS draws its own. A little
-    # larger puts this one outside the system's mask.
-    larger = square.resize((1075, 1075), Image.LANCZOS)
-    return larger.crop((25, 25, 1049, 1049)).convert("RGB")
-
-
-def adaptive_favicon():
-    """A tab icon that follows the system: ink on a light tab, ivory on a dark one."""
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {TIGHT} {TIGHT}">\n'
-        "<style>\n"
-        f".mark{{fill:{INK}}}\n"
-        f"@media (prefers-color-scheme:dark){{.mark{{fill:{IVORY}}}}}\n"
-        "</style>\n"
-        f'<path class="mark" d="{LOGO}"/>\n'
-        "</svg>\n"
     )
 
 
@@ -197,49 +207,61 @@ def android_foreground():
 
 
 def main():
-    dark = Image.open(ART / "zeron-solid-macos-Dark.png").convert("RGBA")
+    light = fullbleed(BG)
+    dark = fullbleed(BG_DARK)
 
-    # macOS.
-    (DOCUMENT / "Assets").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ART / "zeron-mark-solid-ink.svg", DOCUMENT / "Assets/mark.svg")
-    macos_before_26(dark).save(ROOT / "dist/macos/icon-1024.png")
+    # Master art + the Liquid Glass documents (macOS and iOS share the art;
+    # the iOS copy below so both stay in sync when this runs).
+    finished(BG).save(ART / "crosspond-solid-macos-Default.png")
+    finished(BG_DARK).save(ART / "crosspond-solid-macos-Dark.png")
+    for doc in (
+        DOCUMENT,
+        ROOT / "apps/ios/Zeron/AppIcon.icon",
+    ):
+        (doc / "Assets").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ART / "crosspond-mark.svg", doc / "Assets/mark.svg")
+        shutil.copyfile(ART / "crosspond-mark-mono.svg", doc / "Assets/mark-mono.svg")
+        if doc != DOCUMENT:
+            shutil.copyfile(DOCUMENT / "icon.json", doc / "icon.json")
+    macos_before_26(finished(BG_DARK)).save(ROOT / "dist/macos/icon-1024.png")
 
     # Linux and Windows.
     inset(dark, 1024, 896).save(ROOT / "dist/zeron.png")
     windows_ico(dark, ROOT / "dist/windows/zeron.ico")
-    (ROOT / "dist/zeron.svg").write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">\n'
-        f'<rect x="100" y="100" width="824" height="824" rx="{824 * CORNER_OVER_TILE}" fill="{INK}"/>\n'
-        f'<path fill="{IVORY}" transform="translate(512 512) scale(.8047) translate(-512 -512)" d="{MARK}"/>\n'
-        "</svg>\n"
-    )
+    (ROOT / "dist/zeron.svg").write_text(tile_svg(BG))
 
-    # iOS. Tinted is grayscale on black, which the system colours itself.
-    ios = ROOT / "apps/ios/Zeron/Assets.xcassets/AppIcon.appiconset"
-    with tempfile.TemporaryDirectory() as work:
-        light_icon = ios_render("Default", LIGHT_TILE, work)
-        dark_icon = ios_render("Dark", DARK_TILE, work)
-    light_icon.save(ios / "AppIcon1024.png")
-    dark_icon.save(ios / "AppIcon1024-dark.png")
-    tinted = rsvg(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
-        f'<rect width="1024" height="1024" fill="#000"/><path fill="#fff" d="{MARK}"/></svg>',
-        1024,
+    # iOS: AppIcon.icon (written above, a sibling of Assets.xcassets in the
+    # Zeron folder — actool only recognises .icon as a standalone input,
+    # never nested inside a catalog) is the sole icon source. A flattened
+    # AppIcon.appiconset under the same name conflicts with it (Xcode picks
+    # the appiconset renditions and drops the Liquid Glass layering), so
+    # remove one if it reappears; Xcode/actool derive every iOS rendition
+    # (Default/Dark/Clear/Tinted) from the .icon document.
+    shutil.rmtree(
+        ROOT / "apps/ios/Zeron/Assets.xcassets/AppIcon.appiconset",
+        ignore_errors=True,
     )
-    tinted.convert("RGB").save(ios / "AppIcon1024-tinted.png")
 
     # Android.
     (ROOT / "apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml").write_text(android_foreground())
 
-    # The website. Tabs take favicon.svg, and the PNGs are for browsers that
-    # can't. Its pages are dark whatever the system's look, so their logos stay
-    # ivory: ink would vanish. The home-screen icon can't follow the system.
+    # The website: the finished tile as favicon (it reads on any tab colour),
+    # PNG fallbacks, and the 180px home-screen icon from the light icon.
     site = ROOT / "apps/landing/public"
-    (site / "favicon.svg").write_text(adaptive_favicon())
-    (site / "assets/icons/zeron-mark-solid-ivory.svg").write_text(logo_svg(IVORY))
-    rsvg(logo_svg(INK), 128).save(site / "assets/zeron-favicon-light.png")
-    rsvg(logo_svg(IVORY), 128).save(site / "assets/zeron-favicon-dark.png")
-    dark_icon.resize((180, 180), Image.LANCZOS).save(site / "assets/zeron-app-icon.png")
+    (site / "favicon.svg").write_text(tile_svg(BG))
+    tight_gradient = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {TIGHT} {TIGHT}">\n'
+        + "\n".join(
+            f'<path fill="url(#lg{i})" d="{p}"/>' for i, p in enumerate(LOGO_PATHS)
+        )
+        + f"\n{LOGO_DEFS}\n</svg>\n"
+    )
+    (site / "assets/icons").mkdir(parents=True, exist_ok=True)
+    (site / "assets/icons/crosspond-mark.svg").write_text(tight_gradient)
+    tile = rsvg(tile_svg(BG), 128)
+    tile.save(site / "assets/zeron-favicon-light.png")
+    tile.save(site / "assets/zeron-favicon-dark.png")
+    light.resize((180, 180), Image.LANCZOS).convert("RGB").save(site / "assets/zeron-app-icon.png")
 
     # The logo the apps draw themselves. Desktop and zgx tint it, iOS and Android
     # take its shape only. After changing it, run apps/zgx/tools/icon_svgs.py.
@@ -248,10 +270,10 @@ def main():
     (ROOT / "apps/ios/Zeron/Assets.xcassets/zeron-logo.imageset/zeron-logo.svg").write_text(logo_svg("#000000"))
     (ROOT / "apps/android/icons/zeron.svg").write_text(logo_svg("#000000"))
 
-    # zgx's sample project pictures: Zeron's, and the iOS app's.
+    # zgx's sample project pictures: Crosspond's, and the iOS app's.
     favicons = ROOT / "apps/zgx/ui/assets/favicons"
     inset(dark, 64, 60).save(favicons / "zeron.png")
-    light_icon.resize((64, 64), Image.LANCZOS).save(favicons / "ios.png")
+    light.resize((64, 64), Image.LANCZOS).convert("RGB").save(favicons / "ios.png")
 
 
 if __name__ == "__main__":

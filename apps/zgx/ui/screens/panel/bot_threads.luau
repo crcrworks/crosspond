@@ -18,6 +18,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local status = require("@ds/status")
 local BotThreadsStore = require("@account/bot_threads")
+local TasksStore = require("@account/tasks")
 local subbots = require("@account/subbots")
 local sessions = require("@account/sessions")
 
@@ -173,7 +174,9 @@ function M.BotThreads(props: Props): Node
 					},
 				},
 			},
-			ui.slot("zeron.thread.pr", { shrink = 0 }),
+			ui.show(function(): boolean
+				return not TasksStore.holds_thread(t.chat)
+			end, ui.slot("zeron.thread.pr", { shrink = 0 })),
 			badge.Badge {
 				function(): string
 					return state_word(t)

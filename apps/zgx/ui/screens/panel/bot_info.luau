@@ -901,6 +901,119 @@ local SendMode = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
+-- The dedicated model a bot's workflow judged stages decide with (ADR 0091):
+-- `decisionModel`, separate from the conversation and threads models. Cleared,
+-- a stage resolves exactly as before — its decision role, else the reviewer
+-- role, else the bot itself with its threads model.
+local DecisionModelCard = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	local function binding(): sessions.BotBinding?
+		local b = live:get()
+		return if b ~= nil and type(b.decisionModel) == "table" then b.decisionModel else nil
+	end
+	local function failed(err: any)
+		toast.show {
+			title = locale.s("panel.bot_info.decision_model.failed"),
+			body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+			tone = "danger",
+		}
+	end
+	-- A pick writes the binding through `SetBotDecisionModel`; a clear puts the
+	-- stage back on its reviewer-role resolution. `revert` restores the picker
+	-- to what is stored when the engine refuses the write.
+	local function write(value: string, reasoning: string?, revert: (() -> ())?)
+		if value == "" then
+			sessions.set_bot_decision_model({ bot = props.bot, clear = true }):after(function() end, function(err: any)
+				failed(err)
+				if revert then
+					revert()
+				end
+			end)
+			return
+		end
+		local now = binding()
+		local harness = if now and type(now.harness) == "string" then now.harness else ""
+		local m = catalog_model(value)
+		if m then
+			harness = m.harness or harness
+		else
+			harness = string.match(value, "^([^/]+)/") or harness
+		end
+		local kept: string? = nil
+		for _, level in (if m then m.efforts else nil) or {} do
+			if level.value == reasoning then
+				kept = reasoning
+			end
+		end
+		sessions.set_bot_decision_model({
+			bot = props.bot,
+			harness = harness,
+			model = declared_id(harness, value),
+			reasoning = kept,
+		}):after(function() end, function(err: any)
+			failed(err)
+			if revert then
+				revert()
+			end
+		end)
+	end
+	return ui.column {
+		id = "panel-bot-info-decision-model",
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.decision_model.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.div {
+			w_full = true,
+			py = "$space.1",
+			ds.ModelSetting {
+				id = "panel-bot-info-decision-model-picker",
+				model = function(): string
+					return wired(binding())
+				end,
+				effort = function(): string?
+					local level = effort_of(binding())
+					return if level == "" then nil else level
+				end,
+				none = locale.s("panel.bot_info.decision_model.none"),
+				label = locale.s("panel.bot_info.decision_model.label"),
+				harnesses = function(): { ds.Harness }
+					return (chat_store.catalog:get() :: any).harnesses or {}
+				end,
+				models = function(): { ds.Model }
+					return (chat_store.catalog:get() :: any).models or {}
+				end,
+				loading = function(): boolean
+					return chat_store.catalog:get().state ~= "ready"
+				end,
+				panel_width = 280,
+				on_write = function(value: string, effort: string?, revert: (() -> ()))
+					write(value, effort, revert)
+				end,
+				on_clear = function(revert: (() -> ())?)
+					write("", nil, revert)
+				end,
+			},
+		},
+		ui.show(function(): boolean
+			return binding() == nil
+		end, ui.text {
+			locale.t("panel.bot_info.decision_model.fallback"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		}),
+	}
+end)
+
 -- What **threads** run (issues #307, #316, #365, #387 and #639). This is the
 -- bot's own `threads` setting — the model its threads run when they run as the
 -- bot itself, and whether they are read-only — not a subbot entity. It stands
@@ -1580,7 +1693,11 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 				},
 			},
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
+		-- (A thread a task holds has its PRs on the task row; only a loose
+		-- single thread keeps its own chip as the fallback — issue #861.)
+		ui.show(function(): boolean
+			return not TasksStore.holds_thread(t.chat)
+		end, ui.slot("zeron.thread.pr", { shrink = 0 })),
 		badge.Badge {
 			function(): string
 				return state_word(t)
@@ -2244,6 +2361,24 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 		return group(id, key, title, summary, body, embedded)
 	end
 	return {
+		-- The dedicated decision model sits at the very top of the card, apart
+		-- from the conversation and threads models below (ADR 0091): its
+		-- summary says at a glance whether it is set or on the reviewer
+		-- fallback, which is what opening the card answers first.
+		grouped("decision-model", locale.s("panel.bot_info.group.decision_model"), function(): string
+			local b = if bot ~= nil then live_bot(bot.id) else nil
+			local model = if b ~= nil and type(b.decisionModel) == "table" then wired(b.decisionModel) else ""
+			if model ~= "" then
+				local m = catalog_model(model)
+				return if m then m.label else model
+			end
+			return locale.s("panel.bot_info.decision_model.fallback_short")
+		end, function(): Node
+			if bot == nil then
+				return nil
+			end
+			return DecisionModelCard { bot = bot.id }
+		end),
 		grouped("profile", locale.s("panel.bot_info.group.profile"), function(): string
 				return if bot then bot.name else ""
 			end, function(): Node
@@ -2811,9 +2946,14 @@ function M.Pane(props: Props): Node
 		-- One task in the card: its state, its title, where it stands and when
 		-- it last moved. A click opens its detail in this pane.
 		local function task_row(t: TasksStore.Task): Node
+			local task_links = ui.computed(function(): any
+				local current = TasksStore.get(chat:get(), t.id) or t
+				return TasksStore.links(current)
+			end)
 			return ui.button {
 				id = `bot-info-task-{t.id}`,
 				class = "bot-info-task-row",
+				provide = { task = task_links },
 				w_full = true,
 				h = ROW,
 				px = PAD,
@@ -2855,6 +2995,7 @@ function M.Pane(props: Props): Node
 							text_size = SUB,
 							color = "$text.tertiary",
 						},
+						ui.slot("zeron.task.links", { direction = "row", shrink = 0, items = "center", gap = "$zeron.space.hair" }),
 						ui.show(function(): boolean
 							return at_word(t.updated) ~= nil
 						end, ui.text {
@@ -3149,6 +3290,22 @@ function M.Pane(props: Props): Node
 							color = "$text.tertiary",
 						}),
 					},
+				},
+				-- (The task's GitHub issue and its threads' aggregated pull
+				-- requests, with CI state — issue #861.)
+				ui.row {
+					id = "panel-bot-info-task-links",
+					provide = { task = ui.computed(function(): any
+						local n = found:get()
+						return if n then TasksStore.links(n) else nil
+					end) },
+					w_full = true,
+					px = CARD_PAD,
+					pb = "$space.2",
+					gap = "$zeron.space.tight",
+					wrap = true,
+					items = "center",
+					ui.slot("zeron.task.links", { direction = "row", wrap = true, gap = "$zeron.space.tight" }),
 				},
 				rule(),
 				-- (Where it stands, in from the card's edge as its title and its

@@ -360,6 +360,7 @@ impl EngineRpc {
             "settings": settings_bot::is_settings(&bot.id),
             "backend": bot.backend,
             "threads": bot.threads,
+            "decisionModel": bot.decision_model,
             "toolProfile": bot.tool_profile,
             "conversationChatId": bot.conversation_chat_id,
             "projects": projects,

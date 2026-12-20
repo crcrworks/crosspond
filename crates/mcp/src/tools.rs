@@ -61,10 +61,11 @@ use tasks::{
 };
 use workflows::{
     WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CHILD_REPORT, WORKFLOW_CRITERIA, WORKFLOW_FANOUT,
-    WORKFLOW_REVIEW, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES, WORKFLOW_VERDICT,
-    WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs, WorkflowCriteriaArgs,
-    WorkflowFanoutArgs, WorkflowReviewArgs, WorkflowSkillArgs, WorkflowStateArgs,
-    WorkflowVerdictArgs,
+    WORKFLOW_MERGE, WORKFLOW_REVIEW, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES,
+    WORKFLOW_VERDICT, WORKFLOW_WAIT, WorkflowAdvanceArgs, WorkflowArtifactArgs,
+    WorkflowChildReportArgs, WorkflowCriteriaArgs, WorkflowFanoutArgs, WorkflowMergeArgs,
+    WorkflowReviewArgs, WorkflowSkillArgs, WorkflowStateArgs, WorkflowVerdictArgs,
+    WorkflowWaitArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
 
@@ -171,22 +172,26 @@ const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the e
 /// The thin machine layer under a skill-driven procedure (issue #46, ADR 0021):
 /// behaviour is the skill's, position is the engine's. The description says the
 /// division so a bot never treats the stage as something it remembers.
-const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, each loop edge's count, and the criteria frozen at start — so a restart reads it back. `action: get` answers with the stage, the history, `loopsView` (each loop edge against its limit), the criteria, `issue` (the task's issue, once filed) and `publications` (the forge writes — issue, pull request, reviews and the merge the template's last move allows — with their URLs, and steps skipped for want of a forge). `action: start` opens a run at the entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (3 rounds) → merge-proposal → done) and files the issue: do not run `gh issue create`; name one (`#292`, `owner/repo#292`, its URL) in the criteria or `note` to have it adopted. A refused start writes no run; no forge, no issue, and the run starts. Start once per task: a task already running is refused by name. Read the procedure with `workflow_skill`: the engine takes the declared transitions itself. A chat that holds no task (a plain chat, a collaboration thread) gets this too: a run belongs to a bot's task, which its conversation opens with `start_task` and its thread walks — so ask before doing work a workflow would record; `action: start` there is refused.";
+const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, each loop edge's count, and the criteria frozen at start — so a restart reads it back. `action: get` answers with the stage, the history, `loopsView` (each loop edge against its limit), the criteria, `issue` (the task's issue, once filed) and `publications` (the forge writes — issue, pull request, reviews and the verified merge receipt — with their URLs, pinned heads, and steps skipped for want of a forge). `action: start` opens a run at the entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (3 rounds) → merge-proposal → merge → done) and files the issue: do not run `gh issue create`; name one (`#292`, `owner/repo#292`, its URL) in the criteria or `note` to have it adopted. A refused start writes no run; no forge, no issue, and the run starts. Start once per task: a task already running is refused by name. Read the procedure with `workflow_skill`: the engine takes the declared transitions itself. A chat that holds no task (a plain chat, a collaboration thread) gets this too: a run belongs to a bot's task, which its conversation opens with `start_task` and its thread walks — so ask before doing work a workflow would record; `action: start` there is refused.";
 
 const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. The machine counts loop traversals (name the edge) and validates the move: a declared stage, an unfinished run, not the stage it is in. The template's transitions judge it and the engine takes them — a step it took answers `alreadyMoved`, so `advance` is for one it did not. The stage may publish at its gate (`publish-pr`, `post-review`): a refused step refuses the move; a run with no forge skips unless `on_unavailable: fail`. `note` is history.";
 
 const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen when this task's run started. They are the standard of done for every stage, so read them before judging. `action: set` freezes them, for a run that started without any: the engine accepts that write once and refuses it afterwards, because a changed goal is a new task, not a rewrite of this one.";
 
-const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure: the stages, what each requires, the fix-round limit and what to do at it. `development` is seeded into your home as `workflows/development.yaml` (implement → review → fix loop → merge-proposal → done); every workflow lives there with its procedure beside it; `workflow_templates` lists them. Read it before the first move of a task, then hand over each stage's deliverable with `workflow_artifact` and stop — the engine takes the declared step.";
+const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure: the stages, what each requires, the fix-round limit and what to do at it. `development` is seeded into your home as `workflows/development.yaml` (implement → review → fix loop → merge-proposal → merge → done); every workflow lives there with its procedure beside it; `workflow_templates` lists them. Read it before the first move of a task, then hand over each stage's deliverable with `workflow_artifact` (or `workflow_merge` for `merge-receipt`) and stop — the engine takes the declared step.";
 const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach to a task: `development` (seeded into your home as `workflows/development.yaml`; `bundled` when the engine's copy answered), plus every `workflows/<id>.yaml` in its home — workflows are data here, so a pstack-style method is a file rather than engine code. Each template answers with its stages, its counted loop edges (with their limit) and its per-stage contracts (`produces`, `judged`, `fanout`). A file that does not load appears under `rejected` with its reason, never offered.";
 
 const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the reviewer to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
 
-const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete. The thread is the reviewer subbot's: a child of this task, read-only and supervised, given the frozen criteria and deliverables as evidence (never your transcript); its one write is the verdict. It persists across rounds. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role's subbot, else the bot itself. Cannot review your own stage, and has no write tools. A missing deliverable is refused by name; an open review for the stage is returned rather than started twice. The template's `mergeMode` decides whether the reviewer's verdict (`auto`) or the person (`confirm`) closes the merge.";
+const WORKFLOW_MERGE_DESCRIPTION: &str = "Record the engine-verified merge receipt in the `merge` stage (issue #844): after merging with the forge CLI that matches the checkout's remote (`gh`, `glab`, `tea`, plain `git`), pass `url` (the merged change request, https in this run's repository), optional `head_oid` (the commit merged; must match the checkout HEAD) and optional `method` (which CLI/method). The engine verifies that the run is in `merge`, the verdict that entered it is the approval its `mergeMode` requires, there is no receipt for this visit yet, the URL names the same repository as the checkout remote, and it does not contradict a covering `publish-pr` row; it then records the `merge` publication and `merge-receipt` deliverable and moves the run to `done`. A refusal writes nothing and names the failed check. Already merged is success.";
 
-const WORKFLOW_VERDICT_DESCRIPTION: &str = "The verdict on the stage this review thread was opened for. `verdict` is `advance` (complete against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable here, or the person decides); a stage that lists `outcomes` also takes `outcome`, one of its declared names, which routes the next step. When a move out of this stage ends the run, the template's `mergeMode` says who says that word: on `auto` the reviewer's verdict or outcome finishes the run and lets the engine merge the pull request; on `confirm` it certifies the stage and the run waits for the person's verdict. Read the deliverables in full first: they are files, not their summaries. `reason` says what you checked and found; `inputs` names the deliverables it rests on; `scores` is one row per criterion (`criterion`, `pass` or a 0-100 `score`, `note`). Leave `scores` out only when the criteria cannot be scored one by one, and say why. A verdict counts only from the run's recorded review thread; one from the chat that did the work is refused by name.";
+const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete. The thread is the reviewer subbot's: a child of this task, read-only and supervised, given the frozen criteria and deliverables as evidence (never your transcript); its one write is the verdict. It persists across rounds. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role's subbot, else the bot itself. Cannot review your own stage, and has no write tools. A missing deliverable is refused by name; an open review for the stage is returned rather than started twice. The template's `mergeMode` decides whether the reviewer's verdict (`auto`) or the person (`confirm`) is the approval that enters the merge stage.";
+
+const WORKFLOW_VERDICT_DESCRIPTION: &str = "The verdict on the stage this review thread was opened for. `verdict` is `advance` (complete against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable here, or the person decides); a stage that lists `outcomes` also takes `outcome`, one of its declared names, which routes the next step. When a move out of this stage ends the run or enters the `merge` stage, the template's `mergeMode` says who says that word: on `auto` the reviewer's verdict or outcome approves and moves the run into `merge` (where the agent merges and records `workflow_merge`); on `confirm` it certifies the stage and the run waits for the person's own verdict before entering `merge`. Read the deliverables in full first: they are files, not their summaries. `reason` says what you checked and found; `inputs` names the deliverables it rests on; `scores` is one row per criterion (`criterion`, `pass` or a 0-100 `score`, `note`). Leave `scores` out only when the criteria cannot be scored one by one, and say why. A verdict counts only from the run's recorded review thread; one from the chat that did the work is refused by name.";
 
 const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` names the checkout it runs in (make the worktree yourself); omitted, it runs in this chat's cwd. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again. Asking again for the same stage and visit returns the children already built.";
+
+const WORKFLOW_WAIT_DESCRIPTION: &str = "A durable wait on an external fact that outlives your turn (issue #845): the engine watches the condition, records the outcome with evidence, and wakes this run's chat exactly once when it resolves, fails, is superseded or times out. `action`: `start` declares one in the current stage (give `kind`, `reason`, and `expect`), `status` reads the open wait(s) and the watcher's last observation from its cache without asking the forge, `cancel` records why it is disarmed. `kind`: `changeRequestCi` pins `branch` + `headOid` (defaults to the run checkout's HEAD, stated in the reply) and `expect` is `ci-passed`, `ci-terminal` or `ci-failed` — a green check on another head never satisfies it (a head change supersedes the wait and wakes you), and `NoChecks`/`Unknown` never satisfy `ci-passed`; `changeRequestState` watches `branch` for `merged`/`closed`; `at` fires at `at`/`time` (RFC 3339, `expect: due`); `event` matches `source` + `filters` on an intake event; `manual` clears only on cancel. `expiresInSecs` sets the timeout (default 2h, max 24h) and a timeout wakes you with the last observed state. Multiple waits may be open on different subjects (small cap); a second on the same kind + subject is refused by name. After `start`, end your turn — do not poll the forge.";
 
 const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the parent whose fan-out you are one child of. Call it once, when the work is done or stopped: `outcome` is `succeeded` (you produced the work), `failed` (you could not) or `cancelled`; `status` is `pass` (nothing outstanding), `issues` (you found things the parent has to read) or `blocked` (you could not finish); `findings` lists what you found, one item each, so the parent joins them without re-reading your prose; `reason` says what you did or what stopped you; `content` is the work itself — the change, the findings, the evidence — not a promise to write it. The engine writes it to the parent run's own directory and records it against your child row, and the parent's join reads it with the other children's reports. This is your one write: you cannot move the run, record deliverables, judge it or fan it out — the parent joins and moves, and independence is what makes your report worth reading.";
 
@@ -202,9 +207,9 @@ const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rat
 const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own, as you. Not a thread.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
-const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository; a repository URL is not a project yet, so do the intake first (`workflow_skill` for `development`, §0: clone into your home's `repos/`, `add_project`, then name it) — the thread gets the worktree and the clone stays a source. A small follow-up on work a thread already did is not a new task: `send_message` it to that same thread. When a fresh task must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
+const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research); wrap code changes and PR work in a task even with one thread (a plain task is fine), while read-only checks stay plain threads. Name `issue` (its URL or `owner/repo#N`) to link the GitHub issue on the task, and PRs from the task's threads are aggregated on the task row; a workflow's `publish-issue` fills the task's issue when omitted and none was named. The task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → merge (the agent merges and records `workflow_merge`) → done, and its thread records each move; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository; a repository URL is not a project yet, so do the intake first (`workflow_skill` for `development`, §0: clone into your home's `repos/`, `add_project`, then name it) — the thread gets the worktree and the clone stays a source. A small follow-up on work a thread already did is not a new task: `send_message` it to that same thread. When a fresh task must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
 const TASKS_DESCRIPTION: &str = "The tasks you hold: one unit of work each, newest first — its id, title, status (open, inProgress, waitingUser, done, cancelled), the threads doing it, and for a workflow task its stage and run. `open` shows only the ones still owed. This is what the person's sidepane lists under you; read it to answer \"what is still running\" without guessing from memory.";
-const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). Name the task by its id, a unique id prefix, or its exact title.";
+const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status and/or its GitHub issue link: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). `issue` links the task to a GitHub issue (its URL or `owner/repo#N`; an empty string clears it) — keep PR/issue work in a Task even with one thread; read-only single threads stay Threads. Name the task by its id, a unique id prefix, or its exact title.";
 
 /// The tools a run speaking for `origin` is offered: the catalog, the
 /// delegation adaptation, and the filter that hands each tool only to the
@@ -326,7 +331,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
                 bot_workspace || workflow_review || workflow_child
             }
             WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
-            | WORKFLOW_FANOUT => bot_workspace,
+            | WORKFLOW_FANOUT | WORKFLOW_WAIT | WORKFLOW_MERGE => bot_workspace,
             WORKFLOW_VERDICT => workflow_review,
             WORKFLOW_CHILD_REPORT => workflow_child,
             // Plugin, template and theme authoring tools are optional
@@ -411,7 +416,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         SHOW_VISUAL | SHOW_IMAGE => IN_LAUNCHED_CHAT,
         WAIT_ON_BACKGROUND => IN_WAITING_CHAT,
         WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
-        | WORKFLOW_FANOUT => IN_BOT_WORKSPACE,
+        | WORKFLOW_FANOUT | WORKFLOW_WAIT | WORKFLOW_MERGE => IN_BOT_WORKSPACE,
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         desktop::DESKTOP => IN_A_THREAD,
@@ -1074,7 +1079,7 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["get", "start"], "description": "`get` (default): the stage this task is in, its loop counts and its frozen criteria. `start`: open a run — the engine writes it at the workflow's entry stage and freezes the criteria you pass." },
-                    "workflow": { "type": "string", "description": "For start: the workflow id — `development` (implement → review → fix loop → merge-proposal → done) when omitted, or one this bot offers (see `workflow_templates`). It is copied into the run, so a later edit to its YAML does not move this run." },
+                    "workflow": { "type": "string", "description": "For start: the workflow id — `development` (implement → review → fix loop → merge-proposal → merge → done) when omitted, or one this bot offers (see `workflow_templates`). It is copied into the run, so a later edit to its YAML does not move this run." },
                     "path": { "type": "string", "description": "For start: the named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: see `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; undeclared is refused by name." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "For start: the task's acceptance criteria as the person stated them, one item each. They are frozen with the run and never rewritten." },
                     "task": { "type": "string", "description": "For start: a task name of your own. Omit it and the task is this chat." },
@@ -1140,6 +1145,19 @@ fn catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: WORKFLOW_MERGE,
+            description: WORKFLOW_MERGE_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "The merged change request URL (https, in this run's repository)." },
+                    "headOid": { "type": "string", "description": "The commit you merged; when given it must match the checkout HEAD." },
+                    "method": { "type": "string", "description": "A short line naming the forge CLI/method used." }
+                },
+                "required": ["url"]
+            }),
+        },
+        ToolDef {
             name: WORKFLOW_REVIEW,
             description: WORKFLOW_REVIEW_DESCRIPTION,
             input_schema: json!({
@@ -1177,6 +1195,27 @@ fn catalog() -> Vec<ToolDef> {
                     "child": { "type": "string", "description": "For record: the child whose outcome this is — its label (as `workflow_state` → `fanout` lists it), its id or its chat." },
                     "outcome": { "type": "string", "enum": ["failed", "cancelled"], "description": "For record: `failed` (it could not do the work) or `cancelled` (it stopped). `succeeded` is the child's own report, never the parent's." },
                     "reason": { "type": "string", "description": "For record and abandon: why. For record it is required — what stopped the child, in your words." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_WAIT,
+            description: WORKFLOW_WAIT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "status", "cancel"], "description": "`status` (default): read the open wait(s) and watcher cache. `start`: declare a wait. `cancel`: disarm it with a reason." },
+                    "kind": { "type": "string", "enum": ["changeRequestCi", "changeRequestState", "at", "event", "manual"], "description": "For start: what condition the engine watches. `ci` is an alias for `changeRequestCi`." },
+                    "reason": { "type": "string", "description": "For start/cancel: why the run is parking, or why the wait is disarmed." },
+                    "expect": { "type": "string", "description": "For start: the named outcome (`ci-passed`, `ci-terminal`, `ci-failed`, `merged`, `closed`, `due`, `event`, `manual`)." },
+                    "branch": { "type": "string", "description": "For change-request kinds: the branch whose change request to watch." },
+                    "url": { "type": "string", "description": "For change-request kinds: the request URL, when known." },
+                    "headOid": { "type": "string", "description": "For CI kinds: the head commit to pin; defaults to the run checkout's HEAD." },
+                    "source": { "type": "string", "description": "For event: the intake source to match (`ci`, `deploy`, …)." },
+                    "filters": { "type": "array", "description": "For event: declarative filters, all of which must match.", "items": { "type": "object", "properties": { "field": { "type": "string" }, "is": { "type": "string" }, "contains": { "type": "string" } }, "required": ["field"] } },
+                    "at": { "type": "string", "description": "For at: the RFC 3339 instant that is due." },
+                    "expiresInSecs": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "How long before the wait times out (default 7200, max 86400)." },
+                    "wait": { "type": "string", "description": "For status/cancel: a specific wait id or prefix; omitted reads the open wait and cancel clears all open waits." }
                 }
             }),
         },
@@ -1219,9 +1258,10 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "title": { "type": "string", "description": "What this unit of work is, in one line: the header the person sees in their list." },
                     "brief": { "type": "string", "description": "The whole task for the thread, one paragraph: what to achieve and how it will know it is done. Link state instead of copying it." },
-                    "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
+                    "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → merge → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
                     "path": { "type": "string", "description": "The named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; an undeclared name is refused." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
+                    "issue": { "type": "string", "description": "The GitHub issue this task works on: its URL (`https://github.com/owner/repo/issues/N`) or `owner/repo#N`. A workflow's `publish-issue` fills it when omitted." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
                     "worktree": { "type": "string", "description": "An existing worktree of that project to work in, instead of cutting a fresh `zeron/<name>` one: the `cwd` the earlier thread on this work reported (`get_chat`), so the task continues on the branch that exists. Verified against the repository's own worktree list and refused by name otherwise." },
                 },
@@ -1246,9 +1286,10 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "task": { "type": "string", "description": "The task: its id, a unique id prefix, or its exact title." },
-                    "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." }
+                    "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." },
+                    "issue": { "type": "string", "description": "Link the task to a GitHub issue (its URL or `owner/repo#N`), or an empty string to clear the link. Omit to leave it unchanged." }
                 },
-                "required": ["task", "status"]
+                "required": ["task"]
             }),
         },
         ToolDef {
@@ -2555,6 +2596,9 @@ impl Tools {
             WORKFLOW_ARTIFACT => {
                 Box::pin(self.workflow_artifact(parse::<WorkflowArtifactArgs>(args)?)).await
             }
+            WORKFLOW_MERGE => {
+                Box::pin(self.workflow_merge(parse::<WorkflowMergeArgs>(args)?)).await
+            }
             WORKFLOW_REVIEW => {
                 Box::pin(self.workflow_review(parse::<WorkflowReviewArgs>(args)?)).await
             }
@@ -2563,6 +2607,9 @@ impl Tools {
             }
             WORKFLOW_FANOUT => {
                 Box::pin(self.workflow_fanout(parse::<WorkflowFanoutArgs>(args)?)).await
+            }
+            WORKFLOW_WAIT => {
+                Box::pin(self.workflow_wait(parse::<WorkflowWaitArgs>(args)?)).await
             }
             WORKFLOW_CHILD_REPORT => {
                 Box::pin(self.workflow_child_report(parse::<WorkflowChildReportArgs>(args)?)).await
@@ -3332,6 +3379,7 @@ impl Tools {
                 id: chat_id.clone(),
                 device_id: device_id.clone(),
                 title: args.title.clone(),
+                summary: None,
                 archived: false,
                 cwd: cwd.clone(),
                 branch: args.branch.clone(),
@@ -5213,7 +5261,7 @@ mod tests {
                     if method == methods::GET_WORKFLOW_SKILL {
                         RpcReply::Value(json!({
                             "id": "development",
-                            "stages": ["implement", "review", "fix", "merge-proposal", "done"],
+                            "stages": ["implement", "review", "fix", "merge-proposal", "merge", "done"],
                             "skill": "# Development workflow",
                         }))
                     } else if method == methods::LIST_WORKFLOW_TEMPLATES {
@@ -5223,7 +5271,7 @@ mod tests {
                                 "title": "Development",
                                 "entry": "implement",
                                 "terminal": "done",
-                                "stages": ["implement", "review", "fix", "merge-proposal", "done"],
+                                "stages": ["implement", "review", "fix", "merge-proposal", "merge", "done"],
                                 "loops": [{ "edge": "review-fix", "limit": 3 }],
                                 "contracts": [{
                                     "stage": "implement",
@@ -5255,6 +5303,7 @@ mod tests {
                 | methods::ADVANCE_WORKFLOW
                 | methods::SET_WORKFLOW_CRITERIA
                 | methods::RECORD_WORKFLOW_ARTIFACT
+                | methods::WORKFLOW_MERGE
                 | methods::START_WORKFLOW_REVIEW
                 | methods::RECORD_WORKFLOW_VERDICT
                 | methods::START_WORKFLOW_FAN_OUT
@@ -5391,6 +5440,22 @@ mod tests {
                             Some("done" | "cancelled") => json!("2026-12-01T08:00:00Z"),
                             _ => serde_json::Value::Null,
                         },
+                        "createdAt": "2026-12-01T07:00:00Z",
+                        "updatedAt": "2026-12-01T08:00:00Z",
+                    } }))
+                }
+                methods::SET_TASK_ISSUE => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    let issue = params["issue"].as_str().filter(|v| !v.trim().is_empty());
+                    RpcReply::Value(json!({ "task": {
+                        "taskId": "task-1",
+                        "botId": "ada",
+                        "parentChatId": "chat-alpha-1",
+                        "title": "fix the invoice import",
+                        "status": "inProgress",
+                        "issue": issue.map(|url| json!({ "url": url, "number": 861 })),
+                        "threads": [],
+                        "open": true,
                         "createdAt": "2026-12-01T07:00:00Z",
                         "updatedAt": "2026-12-01T08:00:00Z",
                     } }))
@@ -9124,6 +9189,27 @@ mod tests {
         assert_eq!(one["tasks"][0]["taskId"], "task-1");
         let none = ada.call(TASKS, json!({ "task": "task-9" })).await.unwrap_err();
         assert!(none.contains("no task"), "{none}");
+
+        // Linking and clearing an issue rides on `update_task` too (issue #861).
+        let linked = ada
+            .call(
+                UPDATE_TASK,
+                json!({ "task": "task-1", "issue": "acme/crosspond#861" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(linked["task"]["issue"]["number"], 861, "{linked}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::SET_TASK_ISSUE);
+            assert_eq!(params["issue"], "acme/crosspond#861");
+        }
+        let cleared = ada
+            .call(UPDATE_TASK, json!({ "task": "task-1", "issue": "" }))
+            .await
+            .unwrap();
+        assert!(cleared["task"]["issue"].is_null(), "{cleared}");
 
         // A status move, and the record of it.
         let moved = ada
