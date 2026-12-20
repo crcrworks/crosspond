@@ -586,6 +586,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         updateMentionQuery()
     }
 
+    #if DEBUG
     /// Screenshot helper: fill the composer with `query` and bring up the `@`
     /// suggestions for it without a keyboard tap (DEBUG launch hook).
     func showMentions(_ query: String) {
@@ -593,6 +594,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textView.selectedRange = NSRange(location: (query as NSString).length, length: 0)
         textViewDidChange(textView)
     }
+    #endif
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         if mentionQuery != nil { updateMentionQuery() }

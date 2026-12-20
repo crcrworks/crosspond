@@ -85,7 +85,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     init(app: AppModel, prompt: String?, embedded: Bool = false, onCreated: @escaping (String, DraftHandoff?) -> Void) {
         self.app = app
         self.embedded = embedded
+        #if DEBUG
         let debugPicker = ProcessInfo.processInfo.arguments.contains("-invite-picker")
+        #else
+        let debugPicker = false
+        #endif
         self.focusOnAppear = !embedded && !debugPicker
         self.onCreated = onCreated
         self.draft = app.lastDraft

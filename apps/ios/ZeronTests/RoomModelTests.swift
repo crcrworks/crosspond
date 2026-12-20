@@ -119,7 +119,7 @@ final class RoomModelTests: XCTestCase {
             id: "r1", title: "Design review", projectName: "Crosspond", hasProject: true,
             colorIndex: 0, harness: "claude-code", branch: nil, pr: nil, prNumber: nil,
             status: .idle, timeLabel: "now", unseen: false, pinned: false, sendFailed: false,
-            participants: RoomRules.participants(of: row("r1", participants: [participant("ada"), participant("bo")]))
+            participants: RoomRules.participants(of: row("r1", participants: [participant("ada", name: "Ada"), participant("bo", name: "Bo")]))
         )
         let cell = SessionCell(frame: CGRect(x: 0, y: 0, width: 390, height: SessionCell.height))
         cell.configure(vm)

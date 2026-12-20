@@ -720,7 +720,11 @@ class SessionsViewController: SessionListController {
 
     func activateSearch() {
         navigationItem.searchController?.isActive = true
+        #if DEBUG
         let debugQuery = ProcessInfo.processInfo.arguments.contains("-search-query")
+        #else
+        let debugQuery = false
+        #endif
         if !debugQuery {
             DispatchQueue.main.async { [weak self] in
                 self?.navigationItem.searchController?.searchBar.becomeFirstResponder()
