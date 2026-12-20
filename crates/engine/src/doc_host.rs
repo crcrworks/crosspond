@@ -455,6 +455,9 @@ struct DocHostInner {
     /// Bot turns waiting for their chats (engine assembly): the wake RPC puts
     /// one here, and the queue's supervisor delivers it.
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
+    /// Room decision wakes (issue #917, Unit 4): routing without a mention,
+    /// batching, loop limit, duplicate guard and metrics.
+    room_decider: OnceLock<crate::room_decision::RoomDecider>,
     /// Collaboration threads (engine assembly): the shared transcripts bots
     /// were invited into, read by the run's identity and by addressing
     /// (issue #159).
@@ -1873,6 +1876,7 @@ impl DocHost {
                 uploads: OnceLock::new(),
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
+                room_decider: OnceLock::new(),
                 collaborations: OnceLock::new(),
                 room_speakers: Mutex::new(HashMap::new()),
                 bot_threads: OnceLock::new(),
@@ -2354,6 +2358,16 @@ impl DocHost {
     /// The mention store, when this assembly has one.
     pub fn bot_mentions(&self) -> Option<crate::bot_mentions::BotMentions> {
         self.inner.bot_mentions.get().cloned()
+    }
+
+    /// Wire the room decision service (issue #917, Unit 4).
+    pub fn set_room_decider(&self, decider: crate::room_decision::RoomDecider) {
+        let _ = self.inner.room_decider.set(decider);
+    }
+
+    /// The room decision service, when this assembly has one.
+    pub fn room_decider(&self) -> Option<crate::room_decision::RoomDecider> {
+        self.inner.room_decider.get().cloned()
     }
 
     /// Wire the automations ledger (engine assembly): the automation calls
@@ -7619,7 +7633,14 @@ impl DocHost {
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
             // and abandon the question.
-            if sessions.turn_in_flight(&handle.chat_id) {
+            // An explicit room's person message (issue #917, Unit 4) is a
+            // room event, not a plain-slot turn: it must be appended and routed
+            // even while some bot actor is busy in the room.
+            let room_event = self
+                .workspace()
+                .and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
+                .is_some_and(|chat| chat.is_explicit_room() && chat.bot_id.is_none());
+            if !room_event && sessions.turn_in_flight(&handle.chat_id) {
                 return; // All queued messages wait, including rows from older clients.
             }
             // A row from another device names its images by `pending://` ref
@@ -7884,6 +7905,32 @@ impl DocHost {
             queued_message_prompt(&item.text, &attachments)
         };
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
+        // An explicit room (issue #917, Unit 4) does not run a person's
+        // message as an anonymous plain-slot bot: the person's words are
+        // appended once to the room transcript and routed to participants by
+        // strong cue or the room decision. Actor wakes (actor_bot is Some)
+        // still take the ordinary per-actor path below.
+        if actor_bot.is_none()
+            && let Some(decider) = self.room_decider()
+            && let Some(chat) = self
+                .workspace()
+                .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                .filter(|chat| chat.is_explicit_room() && chat.bot_id.is_none())
+        {
+            let created_at = item.issued_at.min(now_ms());
+            handle.write_user_message_with_reply(
+                &message_id,
+                &prompt,
+                created_at,
+                held.as_ref().and_then(|request| request.reply_to.clone()).as_ref(),
+            )?;
+            let reply_to_id = held
+                .as_ref()
+                .and_then(|request| request.reply_to.as_ref())
+                .map(|reply| reply.id.clone());
+            decider.on_human_message(&chat.id, &message_id, &prompt, reply_to_id.as_deref());
+            return Ok(());
+        }
         if send == QueueSend::Steer
             && item
                 .config
@@ -9333,6 +9380,32 @@ impl DocHost {
                 // dispatches — the drain already gated on the bytes being
                 // present, so every ref resolves here.
                 self.resolve_request_attachments(&mut request);
+                // A person's message in an explicit room (issue #917, Unit 4)
+                // is a room event, not a plain-slot bot run: append it once and
+                // let the room's strong cue or decision choose who wakes.
+                if let Some(decider) = self.room_decider()
+                    && let Some(chat) = self
+                        .workspace()
+                        .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                        .filter(|chat| chat.is_explicit_room() && chat.bot_id.is_none())
+                {
+                    let text = request.prompt.clone();
+                    let created_at = entry.issued_at.min(now_ms());
+                    handle.write_user_message_with_reply(
+                        message_id,
+                        &text,
+                        created_at,
+                        request.reply_to.as_ref(),
+                    )?;
+                    let reply_to_id = request.reply_to.as_ref().map(|reply| reply.id.clone());
+                    decider.on_human_message(
+                        &chat.id,
+                        message_id,
+                        &text,
+                        reply_to_id.as_deref(),
+                    );
+                    return Ok((SessionCommandStatus::Applied, None));
+                }
                 // Worktree directive (WorktreeSpec): materialize on THIS host at
                 // drain time — the durable command plane replaces the sender's
                 // old blocking CreateWorktree relay RPC, whose lost reply wedged

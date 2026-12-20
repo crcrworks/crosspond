@@ -114,6 +114,7 @@ mod remote_transport;
 pub mod remote_terminals;
 pub mod reply_expectations;
 pub mod repos;
+pub mod room_decision;
 pub mod rpc;
 pub mod run_journal;
 pub mod runner;
@@ -404,6 +405,9 @@ pub struct EngineCore {
     /// Managed external MCP servers (Vault + local store + OAuth + loopback gateway).
     pub mcp_servers: Arc<mcp_servers::McpServers>,
     workspace_scope: WorkspaceScope,
+    /// Room decision wake routing (issue #917, Unit 4): participant profiles,
+    /// decision model, batching, loop limit, duplicate guard and metrics.
+    pub room_decider: room_decision::RoomDecider,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
     /// Peer link cache for `targetDeviceId` routing (attached when edge+auth are ready).
@@ -844,6 +848,17 @@ impl EngineCore {
             }
         }
         doc_host.set_reply_expectations(reply_expectations.clone());
+        // Room decision wakes (issue #917, Unit 4): one service opens before
+        // the turn queue supervisor so the first room message can route to it.
+        let room_decider = room_decision::RoomDecider::open(
+            profile.store_root(),
+            doc_host.clone(),
+            workspace.clone(),
+            sessions.clone(),
+            bot_turns.clone(),
+        );
+        doc_host.set_room_decider(room_decider.clone());
+        room_decider.clone().spawn(&doc_host);
         bot_turns::Supervisor {
             turns: bot_turns.clone(),
             doc_host: doc_host.clone(),
@@ -1155,6 +1170,7 @@ impl EngineCore {
             forge,
             publish_retry_policy,
             workflow_waits,
+            room_decider,
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
             viewer: std::sync::Mutex::new(false),
@@ -1165,6 +1181,16 @@ impl EngineCore {
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
         self.workspace_scope
+    }
+
+    /// Replace (or clear) the room decision model for this engine (issue #917,
+    /// Unit 4). Tests plug a fixed-response model here; production can plug a
+    /// cheap text model. Unset means the deterministic fallback applies.
+    pub fn set_room_decision_model(
+        &self,
+        model: Option<Arc<dyn room_decision::RoomDecisionModel>>,
+    ) {
+        self.room_decider.set_model(model);
     }
 
     /// Direct sync as Settings → Devices shows it: off, or the listener's

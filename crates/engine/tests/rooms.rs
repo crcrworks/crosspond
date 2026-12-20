@@ -593,8 +593,9 @@ async fn a_retried_room_say_writes_once_and_does_not_wake_the_mention_twice() {
 }
 
 /// A room's speaker belongs to the turn it was stamped for: after Bo's turn
-/// settles, a person's no-mention message in the same room is not attributed
-/// to Bo.
+/// settles, a person's no-mention message is routed to the room's last active
+/// speaker as that bot's own run (issue #917, Unit 4), not run as an anonymous
+/// plain-slot agent and never attributed to Bo's earlier stamped turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_settled_room_turn_does_not_leak_its_speaker_to_a_later_person_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -624,28 +625,37 @@ async fn a_settled_room_turn_does_not_leak_its_speaker_to_a_later_person_run() {
     })
     .await;
 
+    rig.core
+        .room_decider
+        .set_timing(zeron_engine::room_decision::DecisionTiming {
+            debounce: Duration::from_millis(20),
+            max_wait: Duration::from_millis(60),
+            duplicate_window: Duration::from_secs(600),
+            decision_timeout: Duration::from_secs(5),
+        });
     rig.rpc(
         methods::QUEUE_MESSAGE,
         json!({ "chatId": room, "text": "person says hi" }),
     )
     .await
     .expect("person writes in the room");
-    rig.wait_for("the person's run answered", |rig| {
-        rig.entries(room)
-            .iter()
-            .any(|entry| Rig::text_of(entry) == "noted from Someone")
+    rig.wait_for("the fallback routed the person's message to Bo", |rig| {
+        rig.occurrences(room, "noted from Bo") == 2
     })
     .await;
-    let reply = rig
-        .entries(room)
-        .into_iter()
-        .find(|entry| Rig::text_of(entry) == "noted from Someone")
-        .expect("the person's run wrote its answer");
-    assert_eq!(
-        reply.speaker_bot_id, None,
-        "a later non-bot run in the room is not attributed to the previous speaker"
+    assert!(
+        rig.entries(room)
+            .iter()
+            .all(|entry| Rig::text_of(entry) != "noted from Someone"),
+        "an explicit room no longer runs an anonymous plain-slot bot"
     );
-    assert_eq!(rig.occurrences(room, "noted from Bo"), 1);
+    assert!(
+        rig.entries(room)
+            .iter()
+            .filter(|entry| Rig::text_of(entry) == "noted from Bo")
+            .all(|entry| entry.speaker_bot_id.as_deref() == Some("bo")),
+        "every room utterance is stamped with the bot that spoke it"
+    );
 }
 
 /// An old bot-owned chat (only `botId`, no participant rows) reads its owner

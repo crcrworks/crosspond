@@ -282,6 +282,10 @@ impl EngineRpc {
             text: String,
             #[serde(default)]
             message_id: Option<String>,
+            /// What this utterance answers, when it is a reply to another
+            /// entry in the room (strong cue: a reply to a bot wakes it).
+            #[serde(default)]
+            reply_to: Option<zeron_proto::ReplyTarget>,
         }
         let p: Params = super::parse_params(params)?;
         let text = p.text.trim().to_string();
@@ -319,12 +323,34 @@ impl EngineRpc {
             .doc()
             .read_entries_shared()
             .is_ok_and(|entries| entries.iter().any(|entry| entry.id == message_id));
+        if !already
+            && room.is_explicit_room()
+            && let Some(decider) = self.doc_host.room_decider()
+            && !decider.allow_bot_speech(&room.id, &sender.id, &message_id, &text)
+        {
+            // Verbatim duplicate of a recent bot utterance: suppressed as a
+            // silent turn, never written twice (issue #917, Unit 4).
+            let participants = room.effective_participants();
+            let participant = participants.iter().find(|p| p.bot_id == sender.id).cloned();
+            return RpcReply::value(&json!({
+                "messageId": message_id,
+                "chatId": room.id,
+                "botId": sender.id,
+                "botName": display_name(&sender),
+                "participant": participant,
+                "participants": participants,
+                "mentions": [],
+                "unresolved": [],
+                "suppressed": "duplicate",
+            }));
+        }
+        let reply_to_id = p.reply_to.as_ref().map(|reply| reply.id.clone());
         if !already {
             let now = Utc::now();
             let entry = zeron_doc::SessionMessageEntry {
                 answers: None,
                 speaker_bot_id: Some(sender.id.clone()),
-                reply_to: None,
+                reply_to: p.reply_to.clone(),
                 id: message_id.clone(),
                 role: zeron_doc::MessageRole::Assistant,
                 parts: vec![zeron_doc::MessagePart::Text {
@@ -431,6 +457,21 @@ impl EngineRpc {
 
         if let Some(name) = joined_name {
             self.room_audit(&room.id, &format!("{name} joined the room"));
+        }
+        if !already
+            && room.is_explicit_room()
+            && let Some(decider) = self.doc_host.room_decider()
+        {
+            let had_mention = !bot_mention::mentions_in(&text).is_empty();
+            decider.on_bot_message(
+                &room.id,
+                &sender.id,
+                &display_name(&sender),
+                &message_id,
+                &text,
+                reply_to_id.as_deref(),
+                had_mention,
+            );
         }
         let participants = room.effective_participants();
         let participant = participants.iter().find(|p| p.bot_id == sender.id).cloned();
@@ -644,6 +685,9 @@ impl EngineRpc {
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &bot.id);
         }
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.clear_actor(&room.id, &bot.id);
+        }
         self.doc_host.clear_room_speaker_if(&room.id, &bot.id);
         let mut note = format!("{name} left the room");
         if let Some(reason) = non_empty(p.reason.as_deref()) {
@@ -714,6 +758,9 @@ impl EngineRpc {
         }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &bot.id);
+        }
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.clear_actor(&room.id, &bot.id);
         }
         self.doc_host.clear_room_speaker_if(&room.id, &bot.id);
         let mut note = format!("{name} declined the invitation");
@@ -854,6 +901,9 @@ impl EngineRpc {
         }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &target.id);
+        }
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.clear_actor(&room.id, &target.id);
         }
         let legacy_owner =
             !room.is_explicit_room() && room.bot_id.as_deref() == Some(target.id.as_str());
