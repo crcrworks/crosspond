@@ -18,7 +18,7 @@ use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ParticipantStatus, ReasoningLevel, RunRequest,
-    SteeringMode,
+    SessionStatus, SteeringMode,
 };
 use zeron_rpc::methods;
 
@@ -95,9 +95,12 @@ impl Harness for Recorder {
             })
             .boxed());
         }
-        if is_invitation_prompt(&request.prompt) && request.prompt.contains("SILENT_INVITE") {
-            // A bot that reads the invitation and stays silent: no speech
-            // entry, so its participant row stays `invited`.
+        if request.prompt.contains("STAY_QUIET")
+            || (is_invitation_prompt(&request.prompt)
+                && request.prompt.contains("SILENT_INVITE"))
+        {
+            // A bot that reads the invitation or mention and stays silent: no
+            // speech entry, so its participant row stays `invited`.
             let events = vec![Ok(AgentEvent::Done {
                 status: DoneStatus::Completed,
                 result: None,
@@ -406,7 +409,7 @@ async fn invitation_wake_has_context_fires_once_and_never_owes_a_reply() {
 async fn a_silent_invitation_leaves_the_participant_invited_with_no_owed_turn() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
-    let _ada_chat = rig.bot("ada", "Ada").await;
+    let ada_chat = rig.bot("ada", "Ada").await;
     let _bo_chat = rig.bot("bo", "Bo").await;
     let room = "silent-room";
     rig.room(room, "SILENT_INVITE Room").await;
@@ -447,6 +450,48 @@ async fn a_silent_invitation_leaves_the_participant_invited_with_no_owed_turn() 
         .filter(|p| p.contains("You are Bo") && p.contains("SILENT_INVITE"))
         .count();
     assert_eq!(count_before, count_after);
+
+    // Being mentioned and staying silent is still not speech: Bo stays invited
+    // until it actually says something (or calls join_room).
+    rig.as_agent(
+        &ada_chat,
+        methods::JOIN_ROOM,
+        json!({ "chatId": room }),
+    )
+    .await
+    .expect("Ada joins explicitly");
+    rig.as_agent(
+        &ada_chat,
+        methods::ROOM_SAY,
+        json!({ "chatId": room, "text": "@bo STAY_QUIET please" }),
+    )
+    .await
+    .expect("Ada mentions Bo");
+    rig.wait_prompt("Bo takes a silent mention turn", "STAY_QUIET")
+        .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        rig.participant(room, "bo").status,
+        ParticipantStatus::Invited,
+        "a silent mention does not join"
+    );
+    assert!(
+        rig.entries(room).iter().all(|entry| {
+            entry.speaker_bot_id.as_deref() != Some("bo")
+                || Rig::text_of(entry).trim().is_empty()
+        }),
+        "Bo wrote no speech"
+    );
+
+    // Its first actual speech joins it.
+    rig.as_agent(
+        &ada_chat,
+        methods::ROOM_SAY,
+        json!({ "chatId": room, "text": "@bo please answer" }),
+    )
+    .await
+    .expect("Ada mentions Bo again");
+    rig.wait_member(room, "bo").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -709,6 +754,56 @@ async fn kick_interrupts_the_running_turn_and_stops_future_wakes() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kick_interrupts_a_person_started_turn_in_the_plain_chat_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+    let room = "plain-slot-room";
+    rig.room(room, "Plain Slot Room").await;
+    rig.core
+        .workspace
+        .set_chat_bot(room, "ada")
+        .expect("room owned by ada");
+    rig.invite(room, "ada").await;
+    rig.invite(room, "bo").await;
+    rig.wait_member(room, "ada").await;
+    rig.wait_member(room, "bo").await;
+
+    // A person's message in the room starts a turn in the plain chat slot (no
+    // bot suffix) running as the room's owning bot.
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": room, "text": "HOLD_TURN from the person" }),
+    )
+    .await
+    .expect("person writes");
+    rig.wait_for("the plain-slot turn started", |rig| {
+        rig.core.sessions.turn_in_flight(room)
+            && !rig.core.sessions.turn_in_flight_actor(room, "ada")
+            && rig
+                .ran()
+                .iter()
+                .any(|p| p.contains("HOLD_TURN") && p.contains("You are Ada"))
+    })
+    .await;
+
+    let kicked = rig
+        .rpc(
+            methods::KICK_PARTICIPANT,
+            json!({ "chatId": room, "botId": "ada" }),
+        )
+        .await
+        .expect("kick Ada");
+    assert_eq!(kicked["participant"]["status"], "kicked");
+    assert_eq!(kicked["interrupted"], true, "{kicked}");
+    rig.wait_for("the kicked plain-slot turn settled", |rig| {
+        !rig.core.sessions.turn_in_flight(room)
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_work() {
     let dir = tempfile::tempdir().unwrap();
@@ -742,6 +837,51 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
         .expect("clear participants");
     // Keep a transcript entry to prove migration preserves it.
     let handle = rig.core.doc_host.open(&chat_id).expect("open collab");
+    // A second collaboration closed before the migration: its chat is not yet
+    // archived here, so the migrator must archive it while keeping its record.
+    let closed_started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Closed Legacy Collab",
+                "brief": "finished purpose",
+                "members": [{ "bot": "bo" }],
+            }),
+        )
+        .await
+        .expect("closed legacy startCollaboration");
+    let closed_id = closed_started["id"].as_str().unwrap().to_string();
+    let closed_chat = closed_started["chatId"].as_str().unwrap().to_string();
+    // Let the invitation turn settle before closing so the old (pre-migration)
+    // close path does not itself deliver an outcome into the host conversation.
+    rig.wait_for("closed collaboration invitation settled", |rig| {
+        rig.ran().iter().any(|p| p.contains("Closed Legacy Collab"))
+            && rig
+                .core
+                .sessions
+                .session_status(&closed_chat)
+                .is_none_or(|s| s.status == SessionStatus::Idle)
+            && rig
+                .core
+                .doc_host
+                .bot_turns()
+                .is_none_or(|turns| turns.pending().is_empty())
+    })
+    .await;
+    store
+        .close(
+            &closed_id,
+            chrono::Utc::now(),
+            Some("ada"),
+            "settled before migration",
+        )
+        .expect("close legacy row");
+    rig.core
+        .workspace
+        .set_chat_participants(&closed_chat, &[])
+        .expect("clear closed participants");
+
     handle
         .doc()
         .push_message(&SessionMessageEntry {
@@ -813,6 +953,22 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
             .status,
         zeron_proto::collaboration::MemberStatus::Invited
     );
+    let closed = migrated
+        .core
+        .workspace
+        .chat(&closed_chat)
+        .unwrap()
+        .expect("closed migrated chat");
+    assert!(closed.archived, "a closed collaboration's room is archived");
+    assert!(closed.parent_chat_id.is_none());
+    assert_eq!(
+        closed.participant("ada").map(|p| p.status),
+        Some(ParticipantStatus::Member)
+    );
+    assert_eq!(
+        closed.participant("bo").map(|p| p.status),
+        Some(ParticipantStatus::Invited)
+    );
 
     migrated.core.shutdown().await;
     let first_snapshot = chat.clone();
@@ -867,13 +1023,15 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
             .unwrap()
             .archived
     );
+    let leaked: Vec<String> = again
+        .entries(&ada_chat)
+        .iter()
+        .map(Rig::text_of)
+        .filter(|text| text.contains("alias hello") || text.contains("Legacy Collab"))
+        .collect();
     assert!(
-        !again
-            .entries(&ada_chat)
-            .iter()
-            .any(|entry| Rig::text_of(entry).contains("alias hello")
-                || Rig::text_of(entry).contains("Legacy Collab")),
-        "nothing was copied into the host's separate conversation"
+        leaked.is_empty(),
+        "nothing was copied into the host's separate conversation: {leaked:?}"
     );
     again.core.shutdown().await;
 }

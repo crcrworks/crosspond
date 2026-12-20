@@ -2801,6 +2801,15 @@ impl SessionsEngine {
         bot_id: &str,
         legacy_owner: bool,
     ) -> Result<bool, EngineError> {
+        // A person-started turn in a room runs in the plain chat slot (no bot
+        // suffix) under the chat's owning bot when one is named; kicking that
+        // bot must stop it too, not only actor-keyed mention turns.
+        let chat = self.inner.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
+        let explicit_room = chat.as_ref().is_some_and(|chat| chat.is_explicit_room());
+        let owns_plain = legacy_owner
+            || chat
+                .as_ref()
+                .is_some_and(|chat| chat.bot_id.as_deref() == Some(bot_id));
         let keys: Vec<String> = {
             let runs = lock(&self.inner.runs);
             let mut keys: Vec<String> = runs
@@ -2808,7 +2817,7 @@ impl SessionsEngine {
                 .filter(|key| {
                     slot_chat(key) == chat_id
                         && (slot_bot(key) == Some(bot_id)
-                            || (legacy_owner && slot_bot(key).is_none()))
+                            || (owns_plain && slot_bot(key).is_none()))
                 })
                 .cloned()
                 .collect();
@@ -2816,7 +2825,7 @@ impl SessionsEngine {
             keys
         };
         if keys.is_empty() {
-            if legacy_owner {
+            if legacy_owner && !explicit_room {
                 return Ok(self.settle_stopped_turn(chat_id));
             }
             return Ok(false);

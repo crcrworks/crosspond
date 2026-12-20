@@ -590,9 +590,9 @@ impl Supervisor {
             }
         }
         // A room's participant rows are its membership (issue #917, Unit 1): a
-        // left or kicked bot is not woken, an invited one joins by taking the
-        // turn, and the turn's bot is stamped as the room's speaker so its run
-        // and its assistant entries are attributed to it.
+        // left or kicked bot is not woken, and the turn's bot is stamped as the
+        // room's speaker so its run and its assistant entries are attributed
+        // to it.
         if !chat.participants.is_empty() {
             let Some(participant) = chat.participant(&turn.bot_id) else {
                 tracing::info!(turn = %turn.id, bot = %turn.bot_id, chat = %turn.chat_id,
@@ -607,21 +607,11 @@ impl Supervisor {
                 self.turns.settle(&turn.id);
                 return Handed::Gone;
             }
-            // An invitation wake is how a guest decides, so it does not join
-            // by reading it: the first speech (or an explicit join) does
-            // (issue #917, Unit 3).
-            if participant.status == zeron_proto::ParticipantStatus::Invited
-                && !matches!(turn.label, zeron_proto::TurnLabel::Invitation { .. })
-            {
-                let mut participants = chat.participants.clone();
-                if let Some(p) = participants.iter_mut().find(|p| p.bot_id == turn.bot_id) {
-                    p.join(Utc::now());
-                }
-                if let Err(error) = self.workspace.set_chat_participants(&turn.chat_id, &participants) {
-                    tracing::warn!(turn = %turn.id, chat = %turn.chat_id, %error,
-                        "room participant join could not be written");
-                }
-            }
+            // An invited bot becomes a member only on its first speech or an
+            // explicit `join_room` (issue #917, Unit 3): taking a silent turn
+            // — an invitation wake or a mention it does not answer — leaves
+            // the row `invited`. Speech joins it when the turn settles with
+            // words in the room (`DocHost::settle_room_join_from_speech`).
         }
         if !in_collaboration && (!chat.participants.is_empty() || chat.bot_id.is_none()) {
             self.doc_host.set_room_speaker(&turn.chat_id, &turn.bot_id);
