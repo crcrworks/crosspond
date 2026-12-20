@@ -15,7 +15,6 @@
 //! shared transcript and the queue wakes exactly the one bot the turn names.
 
 use serde_json::{Value, json};
-use zeron_proto::ChildKind;
 use zeron_proto::collaboration::{Member, MemberStatus, OutcomeMode};
 use zeron_proto::{ParticipantStatus, RoomParticipant};
 use zeron_rpc::RpcError;
@@ -197,10 +196,12 @@ impl EngineRpc {
         }
         let id = store.next_id();
         let chat_id = crate::new_id();
-        // The shared thread inherits the host conversation's device, project
-        // and folder: it is where that bot already works, one transcript
-        // further out. Its config is the host bot's binding, the same default
-        // a thread of it would run.
+        // Compatibility map for the old `StartCollaboration` call (issue #917,
+        // Unit 6): it creates an ordinary top-level room with the host's
+        // device, project and folder, keeping the host conversation as
+        // provenance, and adds the host/invited bots as room participants.
+        // The legacy collaboration ledger row stays beside it for the old
+        // outcome/turn-budget options until Unit 9 retires that path.
         self.workspace
             .create_chat_hosted(
                 &chat_id,
@@ -209,12 +210,19 @@ impl EngineRpc {
                 Some(&host_chat.device_id),
                 Some(crate::bots::conversation_config(&host.backend)),
                 host_chat.cwd.clone(),
-                Some(host_chat_id.clone()),
-                Some(ChildKind::Collaboration),
+                None,
+                None,
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         self.workspace
-            .set_chat_bot(&chat_id, &host.id)
+            .set_chat_created_by(&chat_id, Some(&host_chat_id))
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        self.workspace
+            .set_chat_bot_as(
+                &chat_id,
+                &host.id,
+                zeron_proto::BotChatKind::Chat,
+            )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         // A new collaboration is an ordinary explicit room (issue #917,
         // Unit 2): its host and invited bots are participants, so its single

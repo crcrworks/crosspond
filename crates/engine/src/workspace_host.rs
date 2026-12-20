@@ -2552,6 +2552,12 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.join_chat_participant(chat_id, bot_id, at))??)
     }
 
+    /// Migrate legacy chats, bot chats, collaboration children and thread
+    /// parent links into the room model (issue #917, Unit 6). Idempotent.
+    pub fn migrate_chats_to_rooms(&self) -> Result<usize, EngineError> {
+        Ok(self.mutate(|doc| Ok::<_, zeron_doc::DocError>(doc.migrate_chats_to_rooms()))??)
+    }
+
     /// Promote a legacy collaboration chat to a top-level room, keeping its
     /// origin chat as provenance (issue #917, Unit 3).
     pub fn promote_chat_to_room(

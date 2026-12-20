@@ -2141,6 +2141,12 @@ impl EngineRpc {
                         .run_speaker(&room.id)
                         .filter(|bot| room.is_active_participant(&bot.id))
                 })
+                .or_else(|| {
+                    room.bot_id
+                        .as_deref()
+                        .and_then(|id| self.workspace.bot(id).map_err(failed).ok().flatten())
+                        .filter(|bot| room.is_active_participant(&bot.id))
+                })
                 .ok_or_else(|| {
                     RpcError::Failed(format!(
                         "no bot's turn is active in room {sender_chat}: mention a participant or call from the bot's own conversation"
@@ -2159,251 +2165,95 @@ impl EngineRpc {
                 target.id
             )));
         }
-        // A room holding both bots is where a message between them belongs
-        // (issue #917, Unit 2): one attempt writes the sender's words into the
-        // room's transcript and wakes the recipient there — no BotMail mirror,
-        // no turn in another chat, and a reply is just the next utterance in
-        // the same room.
-        let room_id = {
-            let mut found = sender_chat_row
-                .as_ref()
-                .filter(|chat| {
-                    !chat.archived
-                        && chat.is_explicit_room()
-                        && chat.is_active_participant(&sender.id)
-                        && chat.is_active_participant(&target.id)
-                })
-                .map(|chat| chat.id.clone());
-            if found.is_none() {
-                found = self
-                    .workspace
-                    .read_chats()
-                    .map_err(failed)?
-                    .into_iter()
-                    .find(|chat| {
-                        !chat.archived
-                            && chat.is_explicit_room()
-                            && chat.is_active_participant(&sender.id)
-                            && chat.is_active_participant(&target.id)
-                    })
-                    .map(|chat| chat.id);
-            }
-            found
-        };
-        if let Some(room_id) = room_id {
-            let room = self
-                .workspace
-                .chat(&room_id)
-                .map_err(failed)?
-                .ok_or_else(|| RpcError::Failed(format!("no such room: {room_id}")))?;
-            if room.device_id != self.doc_host.device_id() {
-                return Err(RpcError::Failed(format!(
-                    "room {room_id} is hosted on {}, not this device",
-                    room.device_id
-                )));
-            }
-            let message_id = format!("room-msg-{}", crate::new_id());
-            let expectations = self.doc_host.reply_expectations();
-            if p.expects_reply && expectations.is_none() {
-                return Err(RpcError::Failed(
-                    "the reply-expectation ledger is not wired here".into(),
-                ));
-            }
-            let wait = if p.reply {
-                self.reply_wait(p.expectation_id.as_deref(), &room_id, &target.id)?
-            } else {
-                None
-            };
-            let expectation_id = if p.expects_reply {
-                expectations.as_ref().map(|store| store.next_id())
-            } else {
-                None
-            };
-            let handle = self.doc_host.open(&room_id).map_err(failed)?;
-            let now = chrono::Utc::now();
-            let already = handle
-                .doc()
-                .read_entries_shared()
-                .is_ok_and(|entries| entries.iter().any(|entry| entry.id == message_id));
-            if !already {
-                let entry = zeron_doc::SessionMessageEntry {
-                    answers: None,
-                    speaker_bot_id: Some(sender.id.clone()),
-                    reply_to: None,
-                    id: message_id.clone(),
-                    role: zeron_doc::MessageRole::Assistant,
-                    parts: vec![zeron_doc::MessagePart::Text {
-                        id: format!("{message_id}-text"),
-                        text: p.text.clone(),
-                    }],
-                    created_at: now.timestamp_millis(),
-                    device_id: self.doc_host.device_id().to_owned(),
-                    status: Some(zeron_doc::MessageStatus::Complete),
-                    continuation_of: None,
-                    duration_ms: None,
-                };
-                handle.doc().push_message(&entry).map_err(|error| {
-                    RpcError::Failed(format!("room message could not be written: {error}"))
-                })?;
-                handle.publish_messages();
-                self.workspace.note_message(&room.id, &p.text);
-                crate::unread::note_unread(&self.doc_host, &self.workspace, &room.id);
-            }
-            let mut turn_id = message_id.clone();
-            let paused = self
-                .doc_host
-                .room_decider()
-                .is_some_and(|decider| decider.is_paused(&room.id));
-            if !p.reply && !paused {
-                let label = if p.reply {
-                    zeron_proto::TurnLabel::Reply {
-                        from: sender_name.clone(),
-                    }
-                } else {
-                    zeron_proto::TurnLabel::Message {
-                        from: sender_name.clone(),
-                    }
-                };
-                let turn = turns.enqueue(crate::bot_turns::NewTurn::plain(
-                    target.id.clone(),
-                    room.id.clone(),
-                    label,
-                    p.text.clone(),
-                ));
-                turn_id = turn.id.clone();
-            }
-            let mut opened = None;
-            let mut answered = None;
-            let mut already_closed = false;
-            if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
-                let subject = p.text.clone();
-                match store.create_with_id(
-                    id,
-                    crate::reply_expectations::NewExpectation {
-                        sender_bot_id: sender.id.clone(),
-                        sender_chat_id: room.id.clone(),
-                        recipient_bot_id: target.id.clone(),
-                        recipient_chat_id: room.id.clone(),
-                        message_turn_id: turn_id.clone(),
-                        subject,
-                    },
-                    chrono::Utc::now(),
-                ) {
-                    Ok((row, _)) => opened = Some(row.id),
-                    Err(error) => tracing::error!(%error, turn = %turn_id,
-                        "a reply expectation couldn't be written; the message still goes"),
-                }
-            }
-            if let (Some(store), Some(row)) = (expectations.as_ref(), wait.as_ref()) {
-                match store.close(
-                    &row.id,
-                    zeron_proto::reply_expectation::ReplyResolution::Answered,
-                    None,
-                    Some(turn_id.clone()),
-                    chrono::Utc::now(),
-                ) {
-                    Ok(closed) => {
-                        already_closed = !closed.changed();
-                        answered = Some(closed.row().id.clone());
-                    }
-                    Err(error) => tracing::warn!(%error, expectation = %row.id,
-                        "an answer could not close its reply expectation"),
-                }
-            }
-            return RpcReply::value(&serde_json::json!({
-                "turnId": turn_id,
-                "botId": target.id,
-                "chatId": room.id,
-                "expectationId": opened.or_else(|| answered.clone()),
-                "expectationClosed": answered,
-                "alreadyClosed": already_closed,
-            }));
-        }
-        // A question that expects an answer reserves its wait's id first: the
-        // turn carries it, and the ledger row is written under it with the turn
-        // as the correlation (issue #79).
+        // Compatibility map (issue #917, Unit 6): the old `message_bot` API
+        // now lands in a room holding both bots — an existing shared room is
+        // reused, a named target chat becomes one with both participants, and
+        // with none named a direct 1:1 room is found or made. The sender's
+        // words are written once in that room with its `speakerBotId`, and the
+        // recipient is woken there once; no BotMail mirror and no turn in a
+        // separate sender chat.
         let expectations = self.doc_host.reply_expectations();
         if p.expects_reply && expectations.is_none() {
             return Err(RpcError::Failed(
                 "the reply-expectation ledger is not wired here".into(),
             ));
         }
-        let expectation_id = if p.expects_reply {
-            expectations.as_ref().map(|store| store.next_id())
-        } else {
-            None
-        };
-        // Which wait this answer closes is settled *before* the answer is
-        // queued: naming one that isn't there fails the call with nothing
-        // delivered, rather than an answer the recipient got and the tool
-        // reports failed (a model retries, and the answer arrives twice).
-        let wait = if p.reply {
-            self.reply_wait(p.expectation_id.as_deref(), &sender_chat, &target.id)?
-        } else {
-            None
-        };
-        // Where the message lands (issues #470, #699). In order: the chat the
-        // question was asked in when this is the answer (issue #180, so each
-        // exchange is read where it started); the chat the caller named; for a
-        // reply without a wait, the durable pair record ([`Self::pair_chat`])
-        // so the answer still reaches the conversation it came from; and for a
-        // non-reply with no chat named, a new user-facing chat of the target
-        // (issue #699). Never a hidden background chat, never the target's
-        // legacy `conversation_chat_id`.
-        let answered_in = wait
-            .as_ref()
-            .and_then(|row| {
-                self.workspace
-                    .chat(&row.sender_chat_id)
-                    .map_err(failed)
-                    .ok()
-                    .flatten()
-            })
-            .filter(|chat| chat.is_bot_user_chat_of(&target) && !chat.archived)
-            .map(|chat| chat.id);
-        let chat_id = match answered_in {
-            Some(chat_id) => chat_id,
-            None => match named_chat.as_deref() {
-                Some(named) => self.recipient_chat(&target, named, p.create_chat, &sender_chat)?,
-                None if p.reply => self.pair_chat(&target, &sender_chat)?.ok_or_else(|| {
-                    RpcError::Failed(format!(
-                        "which chat of {} does this reply answer in? name one of its chats with \
-                         chat, or read list_chats for the one the two of you already use",
-                        target.id
-                    ))
-                })?,
-                None => self.make_bot_chat(&target, None, None, Some(&sender_chat))?,
-            },
-        };
-        let chat = self
-            .workspace
-            .chat(&chat_id)
-            .map_err(failed)?
-            .ok_or_else(|| {
-                RpcError::Failed(format!("bot {}'s conversation is missing", target.id))
-            })?;
-        if chat.archived {
+        let room = self.message_bot_room(
+            &sender,
+            &target,
+            &sender_chat,
+            sender_chat_row.as_ref(),
+            named_chat.as_deref(),
+            p.create_chat,
+        )?;
+        let room_id = room.id.clone();
+        if room.archived {
             return Err(RpcError::Failed(format!(
                 "bot {}'s conversation is archived: it takes no turns",
                 target.id
             )));
         }
-        if chat.device_id != self.doc_host.device_id() {
+        if room.device_id != self.doc_host.device_id() {
             // The queue is this device's file: a message queued here for a
             // chat another device hosts would never be delivered.
             return Err(RpcError::Failed(format!(
                 "bot {} runs on {} — message it there",
-                target.id, chat.device_id
+                target.id, room.device_id
             )));
         }
-        let subject = p.text.clone();
-        let turn = turns.enqueue(crate::bot_turns::NewTurn {
-            bot_id: target.id.clone(),
-            chat_id: chat_id.clone(),
-            // Both directions name the bot that is writing: the recipient
-            // reads `[message from Ada]`, or `[reply from Ada]` when these words
-            // answer its own.
-            label: if p.reply {
+        let message_id = format!("room-msg-{}", crate::new_id());
+        let wait = if p.reply {
+            self.reply_wait(
+                p.expectation_id.as_deref(),
+                &room_id,
+                &sender.id,
+                &target.id,
+            )?
+        } else {
+            None
+        };
+        let expectation_id = if p.expects_reply {
+            expectations.as_ref().map(|store| store.next_id())
+        } else {
+            None
+        };
+        let handle = self.doc_host.open(&room_id).map_err(failed)?;
+        let now = chrono::Utc::now();
+        let already = handle
+            .doc()
+            .read_entries_shared()
+            .is_ok_and(|entries| entries.iter().any(|entry| entry.id == message_id));
+        if !already {
+            let entry = zeron_doc::SessionMessageEntry {
+                answers: None,
+                speaker_bot_id: Some(sender.id.clone()),
+                reply_to: None,
+                id: message_id.clone(),
+                role: zeron_doc::MessageRole::Assistant,
+                parts: vec![zeron_doc::MessagePart::Text {
+                    id: format!("{message_id}-text"),
+                    text: p.text.clone(),
+                }],
+                created_at: now.timestamp_millis(),
+                device_id: self.doc_host.device_id().to_owned(),
+                status: Some(zeron_doc::MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            };
+            handle.doc().push_message(&entry).map_err(|error| {
+                RpcError::Failed(format!("room message could not be written: {error}"))
+            })?;
+            handle.publish_messages();
+            self.workspace.note_message(&room.id, &p.text);
+            crate::unread::note_unread(&self.doc_host, &self.workspace, &room.id);
+        }
+        let mut turn_id = message_id.clone();
+        let paused = self
+            .doc_host
+            .room_decider()
+            .is_some_and(|decider| decider.is_paused(&room.id));
+        if !paused {
+            let label = if p.reply {
                 zeron_proto::TurnLabel::Reply {
                     from: sender_name.clone(),
                 }
@@ -2411,21 +2261,24 @@ impl EngineRpc {
                 zeron_proto::TurnLabel::Message {
                     from: sender_name.clone(),
                 }
-            },
-            body: p.text,
-            reply_to: Some(crate::bot_turns::ReplyTo {
-                bot_id: sender.id.clone(),
-                chat_id: sender_chat.clone(),
-            }),
-            expectation_id: expectation_id.clone(),
-        });
-        // The pair's chat, recorded durably both ways (issue #470): a reply that
-        // carries no durable expectation has no queued turn left once the ask
-        // settles, so the record — not the queue — is what routes its answer
-        // back. The recipient's later answer comes from `chat_id` to
-        // `sender_chat`, so that direction is recorded too.
-        turns.record_pair(&sender_chat, &target.id, &chat_id);
-        turns.record_pair(&chat_id, &sender.id, &sender_chat);
+            };
+            let turn = turns.enqueue(crate::bot_turns::NewTurn {
+                bot_id: target.id.clone(),
+                chat_id: room_id.clone(),
+                label,
+                body: p.text.clone(),
+                reply_to: Some(crate::bot_turns::ReplyTo {
+                    bot_id: sender.id.clone(),
+                    chat_id: sender_chat.clone(),
+                }),
+                expectation_id: expectation_id.clone(),
+            });
+            turn_id = turn.id.clone();
+        }
+        // Keep the durable pair record for any old caller still routing a
+        // reply through it, both ways.
+        turns.record_pair(&sender_chat, &target.id, &room_id);
+        turns.record_pair(&room_id, &sender.id, &sender_chat);
         let mut opened = None;
         if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
             match store.create_with_id(
@@ -2434,26 +2287,22 @@ impl EngineRpc {
                     sender_bot_id: sender.id.clone(),
                     sender_chat_id: sender_chat.clone(),
                     recipient_bot_id: target.id.clone(),
-                    recipient_chat_id: chat_id.clone(),
-                    message_turn_id: turn.id.clone(),
-                    subject,
+                    recipient_chat_id: room_id.clone(),
+                    message_turn_id: turn_id.clone(),
+                    subject: p.text.clone(),
                 },
                 chrono::Utc::now(),
             ) {
                 Ok((row, _)) => {
                     tracing::info!(expectation = %row.id, from = %row.sender_bot_id,
-                        to = %row.recipient_bot_id, turn = %turn.id,
+                        to = %row.recipient_bot_id, turn = %turn_id,
                         "a bot asked for a reply and the wait is on the ledger");
                     opened = Some(row.id);
                 }
-                Err(error) => tracing::error!(%error, turn = %turn.id,
+                Err(error) => tracing::error!(%error, turn = %turn_id,
                     "a reply expectation couldn't be written; the message still goes"),
             }
         }
-        // An answer closes the wait it answers, exactly once. A duplicate
-        // delivery of the same answer finds it closed and changes nothing; a
-        // close that fails here leaves the answer delivered and the wait open,
-        // which the sender's surface shows.
         let mut answered = None;
         let mut already_closed = false;
         if let (Some(store), Some(row)) = (expectations.as_ref(), wait.as_ref()) {
@@ -2461,7 +2310,7 @@ impl EngineRpc {
                 &row.id,
                 zeron_proto::reply_expectation::ReplyResolution::Answered,
                 None,
-                Some(turn.id.clone()),
+                Some(turn_id.clone()),
                 chrono::Utc::now(),
             ) {
                 Ok(closed) => {
@@ -2473,13 +2322,145 @@ impl EngineRpc {
             }
         }
         RpcReply::value(&serde_json::json!({
-            "turnId": turn.id,
+            "turnId": turn_id,
             "botId": target.id,
-            "chatId": chat_id,
+            "chatId": room_id,
             "expectationId": opened.or_else(|| answered.clone()),
             "expectationClosed": answered,
             "alreadyClosed": already_closed,
         }))
+    }
+
+    /// The room a compatibility `message_bot` call writes in: the sender's
+    /// current room when it already holds both bots, else a shared room that
+    /// holds both, else the named target chat (or a new one) with both bots
+    /// added as participants.
+    fn message_bot_room(
+        &self,
+        sender: &Bot,
+        target: &Bot,
+        sender_chat: &str,
+        sender_chat_row: Option<&Chat>,
+        named_chat: Option<&str>,
+        create_chat: bool,
+    ) -> Result<Chat, RpcError> {
+        let both = |chat: &Chat| {
+            !chat.archived
+                && chat.is_explicit_room()
+                && chat.is_active_participant(&sender.id)
+                && chat.is_active_participant(&target.id)
+        };
+        if let Some(named) = named_chat {
+            let chat_id = self.recipient_chat(target, named, create_chat, sender_chat)?;
+            let mut chat = self
+                .workspace
+                .chat(&chat_id)
+                .map_err(failed)?
+                .ok_or_else(|| RpcError::Failed(format!("no such chat: {chat_id}")))?;
+            self.ensure_direct_room_participants(&mut chat, sender, target)?;
+            return Ok(chat);
+        }
+        if let Some(room) = sender_chat_row.filter(|chat| both(chat)) {
+            return Ok(room.clone());
+        }
+        let chats = self.workspace.read_chats().map_err(failed)?;
+        let mut candidates: Vec<Chat> = chats.into_iter().filter(both).collect();
+        // Prefer a 1:1 room whose only active participants are these two, then
+        // the most recently active shared room.
+        candidates.sort_by_key(|chat| {
+            let exact = chat
+                .effective_participants()
+                .iter()
+                .filter(|p| p.is_active())
+                .count()
+                == 2;
+            (
+                std::cmp::Reverse(exact),
+                chat.last_message_at.unwrap_or(chat.created_at),
+                chat.id.clone(),
+            )
+        });
+        if let Some(room) = candidates.pop() {
+            return Ok(room);
+        }
+        // No shared room yet: make a direct 1:1 room (a new user-facing chat of
+        // the target for backward compatibility) and put both bots in it.
+        let chat_id = self.make_bot_chat(target, None, None, Some(sender_chat))?;
+        let mut chat = self
+            .workspace
+            .chat(&chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such chat: {chat_id}")))?;
+        self.ensure_direct_room_participants(&mut chat, sender, target)?;
+        Ok(chat)
+    }
+
+    /// Make sure a room that carries a `message_bot` exchange lists both bots
+    /// as active members. A legacy single-bot chat starts from its owner row;
+    /// an explicit room keeps its existing participants and only adds a bot
+    /// that is not listed yet.
+    fn ensure_direct_room_participants(
+        &self,
+        chat: &mut Chat,
+        sender: &Bot,
+        target: &Bot,
+    ) -> Result<(), RpcError> {
+        let now = chrono::Utc::now();
+        let mut participants = if chat.participants.is_empty() {
+            let mut rows = Vec::new();
+            if let Some(owner) = chat.bot_id.as_deref() {
+                let name = self
+                    .workspace
+                    .bot(owner)
+                    .map_err(failed)?
+                    .map(|bot| display_name(&bot))
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| owner.to_string());
+                rows.push(zeron_proto::RoomParticipant {
+                    bot_id: owner.to_string(),
+                    name,
+                    status: zeron_proto::ParticipantStatus::Member,
+                    invited_by: None,
+                    invited_at: chat.created_at,
+                    joined_at: Some(chat.created_at),
+                    left_at: None,
+                    left_reason: None,
+                });
+            }
+            rows
+        } else {
+            chat.participants.clone()
+        };
+        let mut changed = false;
+        for bot in [target, sender] {
+            if let Some(existing) = participants.iter().find(|p| p.bot_id == bot.id) {
+                if !existing.is_active() {
+                    return Err(RpcError::Failed(format!(
+                        "bot {} is no longer an active participant of room {}",
+                        bot.id, chat.id
+                    )));
+                }
+                continue;
+            }
+            participants.push(zeron_proto::RoomParticipant {
+                bot_id: bot.id.clone(),
+                name: display_name(bot),
+                status: zeron_proto::ParticipantStatus::Member,
+                invited_by: None,
+                invited_at: now,
+                joined_at: Some(now),
+                left_at: None,
+                left_reason: None,
+            });
+            changed = true;
+        }
+        if changed {
+            self.workspace
+                .set_chat_participants(&chat.id, &participants)
+                .map_err(failed)?;
+            chat.participants = participants;
+        }
+        Ok(())
     }
 
     /// The recipient's chat a `chat`/`chatId` name points at (issue #470): one
@@ -2568,85 +2549,6 @@ impl EngineRpc {
                 "no chat {key} of {}: name one of its chats, or pass createChat to make it",
                 target.id
             ))),
-        }
-    }
-
-    /// The chat a `reply: true` without a durable expectation answers in
-    /// (issue #470): the chat the sender already works with `target` in.
-    ///
-    /// The durable pair record decides it first: the chat the two last
-    /// exchanged in, written when the message is queued and kept after the turn
-    /// settles — so the answer still routes back to the chat its question came
-    /// from, however many chats the sender owns. Failing that, the still-open
-    /// ledger row of a question, then the single user-facing chat of the target
-    /// that exists, else `None`.
-    ///
-    /// Never a chat this creates (issue #699: only a non-reply with no `chat`
-    /// opens a new chat). A reply with no record and more than one candidate
-    /// asks the caller to name the chat.
-    fn pair_chat(&self, target: &Bot, sender_chat: &str) -> Result<Option<String>, RpcError> {
-        let turns = self.doc_host.bot_turns();
-        // The durable record of the pair's last exchange, either direction.
-        let recorded = turns
-            .as_ref()
-            .and_then(|turns| turns.pair_chat(sender_chat, &target.id));
-        if let Some(chat) = recorded
-            // The recorded chat must still be there and still take turns: one
-            // the person deleted or archived since is not the one to use, and
-            // handing it back would fail the send with "conversation is missing".
-            && self
-                .workspace
-                .chat(&chat)
-                .ok()
-                .flatten()
-                .is_some_and(|chat| !chat.archived && chat.is_bot_user_chat_of(target))
-        {
-            return Ok(Some(chat));
-        }
-        // No usable record: the still-open ledger row of a question, or a
-        // pending turn, names the chat next.
-        let mut used: Vec<(chrono::DateTime<chrono::Utc>, String)> = Vec::new();
-        if let Some(turns) = turns.as_ref() {
-            used.extend(
-                turns
-                    .pending()
-                    .into_iter()
-                    .filter(|turn| {
-                        turn.bot_id == target.id
-                            && turn
-                                .reply_to
-                                .as_ref()
-                                .is_some_and(|reply| reply.chat_id == sender_chat)
-                    })
-                    .map(|turn| (turn.created_at, turn.chat_id)),
-            );
-        }
-        if let Some(expectations) = self.doc_host.reply_expectations() {
-            used.extend(
-                expectations
-                    .all()
-                    .into_iter()
-                    .filter(|row| {
-                        row.sender_chat_id == sender_chat && row.recipient_bot_id == target.id
-                    })
-                    .map(|row| (row.created_at, row.recipient_chat_id)),
-            );
-        }
-        used.sort();
-        used.dedup_by(|a, b| a.1 == b.1);
-        if let Some((_, chat)) = used.last() {
-            return Ok(Some(chat.clone()));
-        }
-        let chats: Vec<Chat> = self
-            .workspace
-            .read_chats()
-            .map_err(failed)?
-            .into_iter()
-            .filter(|chat| !chat.archived && chat.is_bot_user_chat_of(target))
-            .collect();
-        match chats.as_slice() {
-            [one] => Ok(Some(one.id.clone())),
-            _ => Ok(None),
         }
     }
 

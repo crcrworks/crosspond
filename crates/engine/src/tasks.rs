@@ -215,6 +215,40 @@ impl TaskStore {
         rows.first().map(|task| (*task).clone())
     }
 
+    /// Re-point every task whose `parent_chat_id` names a child chat to the
+    /// top-level room above it (issue #917, Unit 6). `resolve` returns the room
+    /// a chat belongs to, or `None` when the chat is gone; a missing chat is
+    /// left alone (the task's own record is not lost). Idempotent: a task whose
+    /// parent is already the room writes nothing. Returns changed rows.
+    pub fn migrate_parent_chats(
+        &self,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> usize {
+        let changes: Vec<(String, String)> = self
+            .all()
+            .into_iter()
+            .filter_map(|task| {
+                let room = resolve(&task.parent_chat_id)?;
+                (room != task.parent_chat_id).then_some((task.task_id, room))
+            })
+            .collect();
+        if changes.is_empty() {
+            return 0;
+        }
+        let count = changes.len();
+        let now = Utc::now();
+        let _ = self.update(|state| {
+            for (task_id, room) in &changes {
+                if let Some(task) = state.tasks.iter_mut().find(|task| task.task_id == *task_id) {
+                    task.parent_chat_id = room.clone();
+                    task.updated_at = now;
+                }
+            }
+            Ok::<_, String>(())
+        });
+        count
+    }
+
     /// One task by id, a unique id prefix, or its exact title (a bot that knows
     /// what it called the work should not have to have kept the id).
     ///
