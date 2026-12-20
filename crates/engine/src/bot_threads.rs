@@ -531,6 +531,16 @@ impl Supervisor {
                 // another device has two channels to wait on (see
                 // `settle_when_replied`), and the look comes back sooner.
                 let hosted_here = chat.device_id == self.doc_host.device_id();
+                // A session row may still carry the previous turn's outcome
+                // while the current brief's turn has only been queued (a
+                // reviewer thread re-briefed for the next stage before the old
+                // turn settled). A settled status counts only once this brief's
+                // own message exists and its outcome finished no earlier than
+                // that message; remote transcripts may lag and use the catch-up
+                // path below.
+                if !self.outcome_belongs_to_brief(&thread, row, hosted_here) {
+                    continue;
+                }
                 if !self.settle_when_replied(&thread, status, hosted_here, settling) {
                     let wait = self.threads.timing().retry;
                     next = Some(next.map_or(wait, |n: Duration| n.min(wait)));
@@ -587,6 +597,45 @@ impl Supervisor {
     /// The `Run` command that carried `thread`'s message, as the child's
     /// ledger last left it — the brief, or the follow-up that reopened a
     /// settled row (issue #409). `None`: no command ever carried that message.
+    /// When the thread's brief message entered its chat transcript, if it has
+    /// entered it yet. An old turn's session outcome must not settle a newer
+    /// brief whose message has not even been written to the transcript.
+    fn brief_message_created_at(&self, thread: &BotThread) -> Option<i64> {
+        let entries = self
+            .doc_host
+            .open(&thread.child_chat_id)
+            .ok()?
+            .doc()
+            .read_entries_shared()
+            .ok()?;
+        entries
+            .iter()
+            .find(|entry| entry.id == thread.message_id)
+            .map(|entry| entry.created_at)
+    }
+
+    /// Whether the session outcome a settled status was read from can belong
+    /// to this brief rather than to a previous turn in the same chat.
+    fn outcome_belongs_to_brief(
+        &self,
+        thread: &BotThread,
+        row: Option<&zeron_proto::Session>,
+        hosted_here: bool,
+    ) -> bool {
+        let Some(created_at) = self.brief_message_created_at(thread) else {
+            return !hosted_here;
+        };
+        let Some(outcome) = row.and_then(|row| row.last_turn_outcome.as_ref()) else {
+            return true;
+        };
+        let Some(message_at) =
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(created_at)
+        else {
+            return true;
+        };
+        outcome.finished_at >= message_at
+    }
+
     fn brief_command(&self, thread: &BotThread) -> Option<zeron_doc::SessionCommandEntry> {
         use zeron_doc::SessionCommandPayload;
         self.doc_host
