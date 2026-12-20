@@ -175,6 +175,13 @@ final class MainTabController: UIViewController, AppRouter {
         nav.pushViewController(session, animated: true)
     }
 
+    /// The Archived shelf on the Sessions stack (screenshots / deep link).
+    func openArchived() {
+        if presentedViewController != nil { dismiss(animated: true) }
+        nav.popToRootViewController(animated: false)
+        nav.pushViewController(FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
+    }
+
     /// The Bots directory on the Sessions stack (issue #917, Unit 8).
     func openBots() {
         if presentedViewController != nil { dismiss(animated: true) }

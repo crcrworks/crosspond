@@ -180,7 +180,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         }
         // A directory/search bot section sits above the room sections; the
         // home list itself has no Bots section (issue #917, Unit 8).
-        if !filtering, let bots = botSection, !bots.rows.isEmpty {
+        if let bots = botSection, !bots.rows.isEmpty {
             sections.insert((id: "bots", header: bots.header, folders: [], sessions: []), at: 0)
         }
         var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
@@ -720,9 +720,25 @@ class SessionsViewController: SessionListController {
 
     func activateSearch() {
         navigationItem.searchController?.isActive = true
-        DispatchQueue.main.async { [weak self] in
-            self?.navigationItem.searchController?.searchBar.becomeFirstResponder()
+        let debugQuery = ProcessInfo.processInfo.arguments.contains("-search-query")
+        if !debugQuery {
+            DispatchQueue.main.async { [weak self] in
+                self?.navigationItem.searchController?.searchBar.becomeFirstResponder()
+            }
         }
+        #if DEBUG
+        // Screenshots: fill the front-page search with a query once.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-search-query"), i + 1 < args.count {
+            let q = args[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self, let search = self.navigationItem.searchController else { return }
+                search.searchBar.text = q
+                self.updateSearchResults(for: search)
+                search.searchBar.resignFirstResponder()
+            }
+        }
+        #endif
     }
 
     override func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
@@ -1011,7 +1027,11 @@ final class FolderViewController: SessionListController {
 
 extension SessionsViewController: UISearchResultsUpdating {
     func updateSearchResults(for searchController: UISearchController) {
-        query = searchController.searchBar.text ?? ""
+        let text = searchController.searchBar.text ?? ""
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let bots = trimmed.isEmpty ? [] : app.searchBots(trimmed)
+        botSection = bots.isEmpty ? nil : ("Bots", bots)
+        query = text
     }
 }
 
@@ -1029,6 +1049,18 @@ final class SearchViewController: SessionListController, UISearchResultsUpdating
         search.searchBar.placeholder = "Rooms, bots, projects, branches"
         navigationItem.searchController = search
         navigationItem.hidesSearchBarWhenScrolling = false
+        #if DEBUG
+        // Screenshots: fill the search tab with a query once.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-search-query"), i + 1 < args.count {
+            let q = args[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self else { return }
+                search.searchBar.text = q
+                self.updateSearchResults(for: search)
+            }
+        }
+        #endif
     }
 
     func updateSearchResults(for searchController: UISearchController) {

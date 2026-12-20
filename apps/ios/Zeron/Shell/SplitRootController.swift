@@ -9,6 +9,8 @@ protocol AppRouter: AnyObject {
     func openBot(_ botId: String)
     /// The Bots directory (issue #917, Unit 8).
     func openBots()
+    /// The Archived shelf (screenshots / deep link).
+    func openArchived()
     func presentNewSession(prompt: String?)
     func showSettings()
     func showSearch()
@@ -213,6 +215,16 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         sidebar.currentChatId = nil
         let directory = BotDirectoryViewController(app: app)
         detail.setViewControllers([directory], animated: false)
+        show(.secondary)
+    }
+
+    func openArchived() {
+        if presentedViewController != nil { dismiss(animated: true) }
+        guard !isCollapsed else { return tabs.openArchived() }
+        currentChatId = nil
+        sidebar.currentChatId = nil
+        let folder = FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox"))
+        detail.setViewControllers([folder], animated: false)
         show(.secondary)
     }
 

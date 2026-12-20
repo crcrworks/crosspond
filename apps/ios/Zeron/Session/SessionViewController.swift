@@ -681,6 +681,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     #if DEBUG
     private static var debugPickerShown = false
     private static var debugRoomSheetShown = false
+    private static var debugMentionShown = false
     private static var debugCompanionShown = false
     private static var debugSendDone = false
 
@@ -715,6 +716,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if ProcessInfo.processInfo.arguments.contains("-model-picker"), !Self.debugPickerShown, let picker = source.modelPicker() {
             Self.debugPickerShown = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.present(picker, animated: true) }
+        }
+        #endif
+        #if DEBUG
+        // Screenshots: fill the composer and open its `@` suggestions once.
+        let launchArgs = ProcessInfo.processInfo.arguments
+        if let i = launchArgs.firstIndex(of: "-mention-query"), i + 1 < launchArgs.count, !Self.debugMentionShown {
+            Self.debugMentionShown = true
+            let query = launchArgs[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.composer.showMentions(query)
+            }
         }
         #endif
         #if DEBUG

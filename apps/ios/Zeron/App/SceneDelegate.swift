@@ -76,6 +76,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 // A bot's Dashboard (screenshots, UI tests): `-route bot:<id>`.
                 if route.hasPrefix("bot:") { router.openBot(String(route.dropFirst(4))) }
                 if route == "bots" { router.openBots() }
+                if route == "archived" { router.openArchived() }
                 if route == "new" { router.presentNewSession(prompt: nil) }
                 if route == "more" { router.showSettings() }
                 if route == "search" { router.showSearch() }

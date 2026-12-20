@@ -17,6 +17,10 @@ rules (`crates/mobile`, `RoomRules` on both platforms).
 | iOS room header: plain title → title + participant avatars | `ios-room-header-before.png` | `ios-room-header-after.png` |
 | iOS participant sheet (new screen: participants, invite, work) | — | `ios-room-participants-after.png` |
 | iOS new room: invite picker entry | `ios-new-room-before.png` | `ios-new-room-after.png` |
+| iOS invite picker sheet (new surface) | — (no picker before) | `ios-invite-picker-after.png` |
+| iOS search with a bot match (`hermes`) | `ios-search-before.png` | `ios-search-after.png` |
+| iOS @-mention picker (all bots → room participants) | `ios-mentions-before.png` | `ios-mentions-after.png` |
+| iOS Archived shelf: harness mark → participant avatar | `ios-archived-before.png` | `ios-archived-after.png` |
 | Android room list: harness tiles → participant avatars | `android-room-list-before.png` | `android-room-list-after.png` |
 | Android home | `android-home-before.png` | `android-home-after.png` |
 | Android room header: plain title → title + participant avatars | `android-room-header-before.png` | `android-room-header-after.png` |
@@ -24,6 +28,20 @@ rules (`crates/mobile`, `RoomRules` on both platforms).
 | Android bot directory (new screen) | — | `android-bots-directory-after.png` |
 | Android bot profile (new screen: profile, rooms, start room, work) | — | `android-bot-profile-after.png` |
 | Android new room: invite picker entry | `android-new-room-before.png` | `android-new-room-after.png` |
+| Android invite picker sheet (new surface) | — (no picker before) | `android-invite-picker-after.png` |
+| Android search with a bot match (`hermes`) | `android-search-before.png` | `android-search-after.png` |
+| Android Archived shelf: harness tile → participant avatar | `android-archived-before.png` | `android-archived-after.png` |
+| Android sessions options menu: Bots entry | `android-options-menu-before.png` | `android-options-menu-after.png` |
+
+The iOS options-menu popover (the `Bots` entry added to the ellipsis menu)
+could not be captured in this environment: the installed Xcode has no
+Simulator GUI for input automation and the XCTest runner paired zero test
+sessions, so the popover cannot be opened from `simctl`. The entry itself is
+`UIAction(title: "Bots")` in `SessionsViewController.optionsMenu()`, opens the
+captured Bots directory, and the equivalent Android options menu is captured
+before/after above. Likewise, the invite picker sheets are new surfaces with no
+baseline counterpart, so their before column is the new-room screen without the
+invite entry.
 
 The before captures come from a throwaway worktree of `origin/main`
 (`b1a704acf`) with the same offline demo data and launch routes. iOS captures
@@ -52,7 +70,18 @@ What changed on each screen:
   bot invited, and its open tasks/automations/running threads. The old
   Conversations list and implicit `NewBotChat` creation are gone.
 - **New room**: an invite-a-bot entry (iOS top-right, Android top-right icon)
-  picks a bot from the directory and invites it after the room's first send.
+  picks a bot from the directory (captured open) and invites it after the
+  room's first send.
+- **Search**: a query matching a bot (`hermes`) now carries a Bots section
+  above room results on both platforms (before: room result only).
+- **@-mention picker (iOS)**: an explicit/legacy room's `@` suggestions show
+  only its active participants (Atlas + Veil on `chat-atlas-sweep`) plus files,
+  not every live bot (before: Atlas, Hermes, Kepler, Veil).
+- **Archived shelf**: archived rooms keep the participant avatar tile on both
+  platforms (demo `chat-oklch` has Veil as a member); before it showed the
+  harness mark.
+- **Options menu (Android)**: `Bots` sits between Group by project and
+  Archived; before the menu had no Bots entry.
 
 ## Capture routes
 
@@ -64,6 +93,16 @@ iOS simulator (`simctl launch ... -demo -fast`):
 - room header: `-route chat:chat-atlas-sweep`
 - participant sheet: `-route chat:chat-atlas-sweep -room-participants`
 - new room: `-route new`
+- invite picker: `-route new -invite-picker`
+- search with bot match: `-route search -search-query hermes`
+- @-mention picker: `-route chat:chat-atlas-sweep -mention-query "@"`
+- archived shelf: `-route archived`
+
+The `-search-query`, `-mention-query`, `-invite-picker` and `-room-participants`
+flags are DEBUG screenshot hooks (the same pattern as existing `-model-picker`
+/ `-bot-tray-large`); the baseline captures used a temporary local patch of the
+same hooks in the throwaway `origin/main` worktree so both sides show the same
+state.
 
 Android emulator (`am start ... --ez demo true --ez fast true`):
 
@@ -71,7 +110,10 @@ Android emulator (`am start ... --ez demo true --ez fast true`):
 - bots: `--es route bots`
 - bot profile: `--es route bot:bot-hermes`
 - room header: `--es route chat:chat-atlas-sweep` (tap the header for the sheet)
-- new room: `--es route new`
+- new room: `--es route new` (tap the top-right bot icon for the sheet)
+- search: `--es route search` then type `hermes`
+- archived: `--es route archived`
+- options menu: tap the search bar's leading menu button (captured open)
 
 ## Verification
 
@@ -86,6 +128,13 @@ Android emulator (`am start ... --ez demo true --ez fast true`):
   `ZeronTests` target, including `RoomModelTests`, compile); running the
   simulator test bundle on this machine's simulator paired zero test sessions,
   so the captures were driven through the built app on the simulator instead.
-- Android: `./gradlew :app:testDebugUnitTest` (including `RoomsTest`) and
-  `:app:assembleDebug` with the arm64 core, installed and exercised on the
-  emulator for the captures above.
+- Android: `ZERON_ANDROID_ABIS=arm64-v8a ./gradlew :app:testDebugUnitTest` —
+  `BUILD SUCCESSFUL` (including `RoomsTest`). The bare Gradle invocation needs
+  the `x86_64-linux-android` Rust target present (default `ZERON_ANDROID_ABIS`
+  builds arm64-v8a + x86_64); on a machine with only
+  `aarch64-linux-android`, set `ZERON_ANDROID_ABIS=arm64-v8a` or pass
+  `-PzeronSkipCore` with the core already built.
+- Android: `ZERON_ANDROID_ABIS=arm64-v8a ./gradlew :app:assembleDebug` —
+  `BUILD SUCCESSFUL` with the arm64 core; installed and exercised on the Pixel
+  6 Pro API 33 emulator for the captures above (participant sheet, options
+  menu, search and invite picker included).

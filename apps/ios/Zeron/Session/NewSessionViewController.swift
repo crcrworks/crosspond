@@ -66,6 +66,9 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     /// A bot chosen from the invite picker before this room's first message
     /// (issue #917, Unit 8): the room is created and it is invited at once.
     private var inviteBotId: String?
+    #if DEBUG
+    private static var debugInvitePickerShown = false
+    #endif
 
     /// Embedded in the iPad split's main column (no sheet chrome).
     private let embedded: Bool
@@ -82,7 +85,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     init(app: AppModel, prompt: String?, embedded: Bool = false, onCreated: @escaping (String, DraftHandoff?) -> Void) {
         self.app = app
         self.embedded = embedded
-        self.focusOnAppear = !embedded
+        let debugPicker = ProcessInfo.processInfo.arguments.contains("-invite-picker")
+        self.focusOnAppear = !embedded && !debugPicker
         self.onCreated = onCreated
         self.draft = app.lastDraft
         super.init(nibName: nil, bundle: nil)
@@ -284,6 +288,13 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if focusOnAppear { composer.becomeFirstResponder() }
+        #if DEBUG
+        // Screenshots: open the invite-a-bot picker once.
+        if ProcessInfo.processInfo.arguments.contains("-invite-picker"), !Self.debugInvitePickerShown {
+            Self.debugInvitePickerShown = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.pickInviteBot() }
+        }
+        #endif
     }
 
     override func viewWillLayoutSubviews() {

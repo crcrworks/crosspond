@@ -879,6 +879,20 @@ pub(crate) fn seed(
                         at - chrono::Duration::minutes(15),
                     ),
                 ]
+            } else if demo.id == "chat-oklch" {
+                let at = Utc::now();
+                // An archived room still shows its participant avatar (unit 8
+                // screenshots of the Archived shelf).
+                vec![RoomParticipant {
+                    bot_id: "bot-veil".into(),
+                    name: "Veil".into(),
+                    status: ParticipantStatus::Member,
+                    invited_by: Some("person".into()),
+                    invited_at: at - chrono::Duration::days(4),
+                    joined_at: Some(at - chrono::Duration::days(4)),
+                    left_at: None,
+                    left_reason: None,
+                }]
             } else {
                 Vec::new()
             },
