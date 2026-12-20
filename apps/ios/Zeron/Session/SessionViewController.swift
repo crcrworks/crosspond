@@ -427,6 +427,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             let tasks = store.openTasks
             state.tasks = tasks.count
             state.waitingTasks = tasks.filter { $0.status == "waitingUser" }.count
+            state.inProgress = tasks.filter { $0.status == "inProgress" }.count
             let threads = store.openThreads
             state.threads = threads.count
             state.runningThreads = threads.filter { $0.status == "running" }.count
