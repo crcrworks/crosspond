@@ -418,8 +418,16 @@ async fn an_edge_without_the_store_falls_back_to_the_peer_path() {
     let upload = upload_of(&session);
     wait_for("the message", || !room_prompts(&edge).is_empty()).await;
     assert_eq!(edge.stored(&upload), None);
-    // The bytes stay stashed for the escort to push once the host is up.
-    let meta = std::fs::read_to_string(dir.path().join(format!("uploads/{upload}.json"))).unwrap();
+    // The bytes stay stashed for the escort to push once the host is up. The
+    // message can reach the room a moment before the metadata write lands, so
+    // wait for the recorded mode rather than racing it.
+    let meta_path = dir.path().join(format!("uploads/{upload}.json"));
+    wait_for("the fallback metadata", || {
+        std::fs::read_to_string(&meta_path)
+            .is_ok_and(|meta| meta.contains("\"viaStore\":false"))
+    })
+    .await;
+    let meta = std::fs::read_to_string(&meta_path).unwrap();
     assert!(meta.contains("\"viaStore\":false"), "{meta}");
     client.shutdown();
 }
