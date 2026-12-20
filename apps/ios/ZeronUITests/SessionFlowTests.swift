@@ -417,6 +417,24 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue((input.value as? String ?? "").contains("@mod.rs"), "token inserted: \(input.value ?? "")")
     }
 
+    /// The `@` list's bot rows keep the bot's identity (its seeded wash avatar,
+    /// its handle and its name/device subtitle) and inserting one writes the
+    /// textual `@handle` the send resolves.
+    func testBotMentionSuggestions() {
+        let app = launch(["-route", "chat:chat-deploy"])
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("@her")
+        let first = app.buttons["mention-0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("@hermes"), "bot row names its handle: \(first.label)")
+        XCTAssertTrue(first.label.contains("Hermes"), "bot row keeps its name/subtitle: \(first.label)")
+        snapshot(app, "bot-mentions")
+        first.tap()
+        XCTAssertTrue((input.value as? String ?? "").contains("@hermes "), "bot handle inserted: \(input.value ?? "")")
+    }
+
     func testArchiveWithUndo() {
         let app = launch()
         let cell = app.cells["session-chat-deploy"]
