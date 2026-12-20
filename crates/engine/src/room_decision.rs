@@ -257,7 +257,7 @@ struct PendingBatch {
     last: tokio::time::Instant,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     path: PathBuf,
     state: Mutex<State>,
     pending: Mutex<HashMap<String, PendingBatch>>,
@@ -274,6 +274,11 @@ struct Inner {
     pending_wakes: Mutex<HashMap<(String, String), u32>>,
     spoke_since_wake: Mutex<HashSet<(String, String)>>,
 }
+
+/// A weak handle to the decider, held by `DocHost` so the service can be
+/// reached from the doc host without forming a strong `DocHost` ⇄
+/// `RoomDecider` cycle that would keep a shut-down engine alive.
+pub(crate) type WeakRoomDecider = std::sync::Weak<Inner>;
 
 /// The room decision service (one per engine, like the other supervisors).
 #[derive(Clone)]
@@ -409,6 +414,17 @@ impl RoomDecider {
                 spoke_since_wake: Mutex::new(HashSet::new()),
             }),
         }
+    }
+
+    /// A weak handle for `DocHost` (it must not own the decider strongly:
+    /// the decider already owns the doc host).
+    pub(crate) fn downgrade(&self) -> WeakRoomDecider {
+        Arc::downgrade(&self.inner)
+    }
+
+    /// The service from a weak handle, while the engine still holds it.
+    pub(crate) fn from_weak(weak: &WeakRoomDecider) -> Option<Self> {
+        weak.upgrade().map(|inner| Self { inner })
     }
 
     /// Replace (or clear) the decision model. Tests plug a fixed response here.

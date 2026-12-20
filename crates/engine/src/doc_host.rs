@@ -457,7 +457,7 @@ struct DocHostInner {
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
     /// Room decision wakes (issue #917, Unit 4): routing without a mention,
     /// batching, loop limit, duplicate guard and metrics.
-    room_decider: OnceLock<crate::room_decision::RoomDecider>,
+    room_decider: OnceLock<crate::room_decision::WeakRoomDecider>,
     /// Collaboration threads (engine assembly): the shared transcripts bots
     /// were invited into, read by the run's identity and by addressing
     /// (issue #159).
@@ -2360,14 +2360,19 @@ impl DocHost {
         self.inner.bot_mentions.get().cloned()
     }
 
-    /// Wire the room decision service (issue #917, Unit 4).
+    /// Wire the room decision service (issue #917, Unit 4). Kept weak: the
+    /// decider owns this doc host, and a strong back-edge would leak every
+    /// shut-down engine.
     pub fn set_room_decider(&self, decider: crate::room_decision::RoomDecider) {
-        let _ = self.inner.room_decider.set(decider);
+        let _ = self.inner.room_decider.set(decider.downgrade());
     }
 
-    /// The room decision service, when this assembly has one.
+    /// The room decision service, when this assembly has one and it is alive.
     pub fn room_decider(&self) -> Option<crate::room_decision::RoomDecider> {
-        self.inner.room_decider.get().cloned()
+        self.inner
+            .room_decider
+            .get()
+            .and_then(crate::room_decision::RoomDecider::from_weak)
     }
 
     /// Wire the automations ledger (engine assembly): the automation calls
