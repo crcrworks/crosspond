@@ -733,7 +733,10 @@ impl RoomDecider {
             targets.push(target);
         }
         let mut unresolved_mentions = false;
-        if targets.is_empty() && !bot_mention::mentions_in(&event.text).is_empty() {
+        // Both strong cues of one message are honoured (spec §3.1 steps 2–3):
+        // a reply target and any resolved `@handle` participants each wake
+        // once; a message that is both does not drop its mentions.
+        if !bot_mention::mentions_in(&event.text).is_empty() {
             let (found, unresolved) = self.resolve_room_mentions(&chat, &event.text);
             unresolved_mentions = !unresolved.is_empty();
             for mention in found {

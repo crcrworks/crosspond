@@ -118,6 +118,10 @@ impl Rig {
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
+        // These suites exercise Units 1–3 (transcripts, actors, invite/leave/kick)
+        // rather than the Unit 4 loop limit; keep many bot setup messages from
+        // tripping the new default pause.
+        core.room_decider.set_consecutive_limit(1_000);
         if let Some(turns) = core.doc_host.bot_turns() {
             turns.set_timing(Timing {
                 tick: Duration::from_millis(40),

@@ -139,6 +139,10 @@ impl Rig {
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
+        // These suites exercise Units 1–3 (transcripts, actors, invite/leave/kick)
+        // rather than the Unit 4 loop limit; keep many bot setup messages from
+        // tripping the new default pause.
+        core.room_decider.set_consecutive_limit(1_000);
         if let Some(turns) = core.doc_host.bot_turns() {
             turns.set_timing(Timing {
                 tick: Duration::from_millis(40),
@@ -376,6 +380,11 @@ async fn invitation_wake_has_context_fires_once_and_never_owes_a_reply() {
     );
 
     rig.wait_member(room, "bo").await;
+    rig.wait_for("Bo's join audit written", |rig| {
+        rig.audit_texts(room)
+            .contains(&"Bo joined the room".to_string())
+    })
+    .await;
     let audits = rig.audit_texts(room);
     assert!(
         audits.contains(&"The person invited Bo".to_string()),
@@ -998,6 +1007,19 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
         .expect("legacy startCollaboration");
     let collab_id = started["id"].as_str().unwrap().to_string();
     let chat_id = started["chatId"].as_str().unwrap().to_string();
+    // Let the invitation turn finish (including its join-from-speech settle)
+    // before rewriting the row into a pre-Unit-2 shape: otherwise that late
+    // settle can write the participant rows back after they are cleared.
+    rig.wait_for("first legacy invitation settled", |rig| {
+        rig.core
+            .workspace
+            .chat(&chat_id)
+            .ok()
+            .flatten()
+            .and_then(|chat| chat.participant("bo").cloned())
+            .is_some_and(|participant| participant.status == ParticipantStatus::Member)
+    })
+    .await;
     // Make it look like a pre-Unit-2 collaboration row: no participants, and
     // one member declined in the ledger.
     let store = rig.core.doc_host.collaborations().expect("ledger");
@@ -1038,6 +1060,14 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
                 .doc_host
                 .bot_turns()
                 .is_none_or(|turns| turns.pending().is_empty())
+            && rig
+                .core
+                .workspace
+                .chat(&closed_chat)
+                .ok()
+                .flatten()
+                .and_then(|chat| chat.participant("bo").cloned())
+                .is_some_and(|participant| participant.status == ParticipantStatus::Member)
     })
     .await;
     store
@@ -1048,6 +1078,10 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
             "settled before migration",
         )
         .expect("close legacy row");
+    // This fixture models a row that was already closed before migration, not
+    // one whose pre-migration outcome delivery is pending: mark it told so the
+    // first boot's supervisor cannot race the forced shutdown with a host turn.
+    store.mark_host_told(&closed_id);
     rig.core
         .workspace
         .set_chat_participants(&closed_chat, &[])

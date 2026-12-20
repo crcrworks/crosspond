@@ -2250,7 +2250,11 @@ impl EngineRpc {
                 crate::unread::note_unread(&self.doc_host, &self.workspace, &room.id);
             }
             let mut turn_id = message_id.clone();
-            if !p.reply {
+            let paused = self
+                .doc_host
+                .room_decider()
+                .is_some_and(|decider| decider.is_paused(&room.id));
+            if !p.reply && !paused {
                 let label = if p.reply {
                     zeron_proto::TurnLabel::Reply {
                         from: sender_name.clone(),

@@ -374,8 +374,15 @@ impl EngineRpc {
         // Strong cue: `@handle` naming an active participant wakes that bot
         // directly in this room — no decision model, no separate chat, no copy.
         // A retried call (same messageId) already wrote its one entry; it must
-        // not enqueue the same mention wake again.
-        let handles = if already {
+        // not enqueue the same mention wake again. A paused room wakes no bot
+        // for a bot's message, mentions included (issue #917, Unit 4).
+        let paused = !already
+            && room.is_explicit_room()
+            && self
+                .doc_host
+                .room_decider()
+                .is_some_and(|decider| decider.is_paused(&room.id));
+        let handles = if already || paused {
             Vec::new()
         } else {
             bot_mention::mentions_in(&text)

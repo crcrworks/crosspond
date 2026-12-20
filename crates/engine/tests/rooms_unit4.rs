@@ -178,6 +178,8 @@ impl RoomDecisionModel for FixedModel {
     }
 }
 
+static REPLY_SEQ: AtomicUsize = AtomicUsize::new(0);
+
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
@@ -320,6 +322,7 @@ impl Rig {
     }
 
     async fn human_replies(&self, room: &str, text: &str, reply_to: serde_json::Value) -> String {
+        let id = format!("human-reply-{}", REPLY_SEQ.fetch_add(1, Ordering::SeqCst));
         let command = serde_json::to_value(SessionCommandPayload::Run {
             request: RunRequest {
                 reply_to: Some(serde_json::from_value(reply_to).expect("reply target")),
@@ -342,7 +345,7 @@ impl Rig {
                 env: Default::default(),
                 extra_mcp: Vec::new(),
             },
-            message_id: "human-reply-1".into(),
+            message_id: id.clone(),
         })
         .expect("command json");
         self.rpc(
@@ -351,7 +354,7 @@ impl Rig {
         )
         .await
         .expect("queueCommand");
-        "human-reply-1".to_string()
+        id
     }
 
     fn entries(&self, chat_id: &str) -> Vec<SessionMessageEntry> {
@@ -531,10 +534,24 @@ async fn decision_wake_uses_bounded_profiles_and_wakes_the_selected_participant(
     );
 
     // Only Bo was selected and woken, in this room, with the room wake label.
-    rig.wait_for("Bo's decision wake ran", |rig| {
+    // Wait for the reply to be written and the turn to settle, not merely for
+    // the harness to receive the prompt: the assertion below reads the room
+    // transcript synchronously.
+    rig.wait_for("Bo's decision wake reply is written", |rig| {
         rig.ran_for("Bo")
             .iter()
             .any(|prompt| is_room_wake_prompt(prompt) || prompt.contains("[room"))
+            && rig.occurrences(room, "noted from Bo") == 1
+            && rig
+                .core
+                .doc_host
+                .bot_turns()
+                .is_none_or(|turns| turns.pending().is_empty())
+            && rig
+                .core
+                .sessions
+                .session_status(room)
+                .is_some_and(|session| session.status == SessionStatus::Idle)
     })
     .await;
     assert!(
@@ -676,10 +693,14 @@ async fn strong_cues_bypass_the_decision_and_wake_immediately() {
     // Person mentions Bo: Bo wakes, Ada does not, and the decision is skipped.
     rig.human_says(room, "@bo please check the dirty tree")
         .await;
-    rig.wait_for("Bo woke from the mention", |rig| {
-        rig.ran_for("Bo")
-            .iter()
-            .any(|prompt| prompt.contains("please check the dirty tree"))
+    rig.wait_for("Bo's mention reply is written", |rig| {
+        rig.ran_with("Bo", "please check the dirty tree")
+            && rig.occurrences(room, "noted from Bo") == 1
+            && rig
+                .core
+                .sessions
+                .session_status(room)
+                .is_some_and(|session| session.status == SessionStatus::Idle)
     })
     .await;
     assert!(rig.ran_for("Ada").is_empty(), "mention bypasses decision");
@@ -705,7 +726,7 @@ async fn strong_cues_bypass_the_decision_and_wake_immediately() {
         "createdAt": bo_entry.created_at,
     });
     let reply_msg = rig
-        .human_replies(room, "thanks Bo, one more thing", target)
+        .human_replies(room, "thanks Bo, one more thing", target.clone())
         .await;
     rig.wait_for("Bo woke from the reply", |rig| {
         rig.ran_for("Bo")
@@ -719,6 +740,31 @@ async fn strong_cues_bypass_the_decision_and_wake_immediately() {
     assert!(log[1].strong_cue, "{:?}", log[1]);
     assert_eq!(log[1].trigger_id, reply_msg);
     assert_eq!(log[1].woken, vec!["bo".to_string()]);
+
+    // A reply to one bot that also mentions another wakes both strong-cue
+    // targets once, without calling the decision model.
+    let combo = rig
+        .human_replies(
+            room,
+            "@ada both of you please weigh in on this",
+            target.clone(),
+        )
+        .await;
+    rig.wait_for("reply + mention woke Bo and Ada", |rig| {
+        rig.ran_with("Bo", "both of you please weigh in on this")
+            && rig.ran_with("Ada", "both of you please weigh in on this")
+    })
+    .await;
+    assert_eq!(model.calls(), 0, "combined strong cues skip the decision");
+    rig.wait_log("combined strong cue log", 3).await;
+    let log = rig.core.room_decider.log();
+    assert!(log[2].strong_cue, "{:?}", log[2]);
+    assert_eq!(log[2].trigger_id, combo);
+    assert_eq!(
+        log[2].woken,
+        vec!["bo".to_string(), "ada".to_string()],
+        "reply target and mentioned participant each wake once"
+    );
 
     // A bot mention also stays direct (already handled by RoomSay), no decision.
     let bo_chat = "bo-chat";
@@ -766,6 +812,10 @@ async fn rapid_messages_batch_into_one_decision_and_one_wake() {
         .await;
     rig.human_says(room, "third thought: please look").await;
     rig.wait_log("one batched decision", 1).await;
+    rig.wait_for("Bo's batched wake ran", |rig| {
+        rig.ran_with("Bo", "third thought: please look")
+    })
+    .await;
     // Give a slow second decision no chance to hide: one wake only.
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(model.calls(), 1, "three quick messages, one decision");
@@ -879,17 +929,27 @@ async fn consecutive_bot_messages_pause_the_room_and_a_person_resumes_it() {
     assert!(rig.audit_contains(room, "paused after 3 consecutive bot messages"));
     assert_eq!(rig.core.room_decider.metrics().pauses, 1);
 
-    // While paused, a bot's unaddressed message does not call the decision.
+    // While paused, a bot's message — even one mentioning another participant
+    // — does not call the decision and wakes nobody.
     let calls_before = model.calls();
-    rig.as_agent(
-        &ada_chat,
-        methods::ROOM_SAY,
-        json!({ "chatId": room, "text": "another bot message while paused" }),
-    )
-    .await
-    .expect("Ada posts while paused");
+    let paused_say = rig
+        .as_agent(
+            &ada_chat,
+            methods::ROOM_SAY,
+            json!({ "chatId": room, "text": "@bo mention while paused" }),
+        )
+        .await
+        .expect("Ada mentions Bo while paused");
+    assert!(
+        paused_say["mentions"].as_array().unwrap().is_empty(),
+        "{paused_say}"
+    );
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(model.calls(), calls_before, "paused room wakes nobody");
+    assert!(
+        !rig.ran_with("Bo", "mention while paused"),
+        "a bot mention does not bypass the paused room"
+    );
 
     // The person's message resumes the room, resets the count and decides.
     model.set_reply(|_| Ok(r#"{"wake":["bo"],"reason":"back to Bo"}"#.to_string()));

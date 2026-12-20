@@ -2540,6 +2540,18 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_participants(chat_id, participants))??)
     }
 
+    /// Join an invited room participant on first speech, atomically under the
+    /// registry lock (issue #917): returns the joined display name when the
+    /// row actually flipped from `invited`.
+    pub fn join_chat_participant(
+        &self,
+        chat_id: &str,
+        bot_id: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<String>, EngineError> {
+        Ok(self.mutate(|doc| doc.join_chat_participant(chat_id, bot_id, at))??)
+    }
+
     /// Promote a legacy collaboration chat to a top-level room, keeping its
     /// origin chat as provenance (issue #917, Unit 3).
     pub fn promote_chat_to_room(

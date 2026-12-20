@@ -3123,9 +3123,11 @@ impl DocHost {
         if !spoke {
             return Ok(());
         }
-        chat.participants[index].join(Utc::now());
-        let name = zeron_proto::room::participant_name(&chat.participants[index]).to_string();
-        workspace.set_chat_participants(chat_id, &chat.participants)?;
+        // Flip only this participant in the current row, atomically, so two
+        // bots settling together do not overwrite each other's join.
+        let Some(name) = workspace.join_chat_participant(chat_id, bot_id, Utc::now())? else {
+            return Ok(());
+        };
         let text = format!("{name} joined the room");
         let _ = self.push_room_audit_event(chat_id, None, &text);
         Ok(())
