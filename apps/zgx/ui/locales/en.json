@@ -4077,6 +4077,7 @@
       "automations_empty": "No automations yet.",
       "all_threads": "All threads",
       "group": {
+        "decision_model": "Decision Model",
         "profile": "Profile",
         "projects": "Projects",
         "model": "Model",
@@ -4125,6 +4126,14 @@
         "bot": "Conversation",
         "worker": "Threads",
         "roles": "Workflow roles"
+      },
+      "decision_model": {
+        "note": "The model every judged workflow stage decides with. Cleared, the stage uses its decision role or the reviewer fallback as before.",
+        "label": "Decision Model",
+        "none": "Reviewer fallback",
+        "fallback": "Not set — judged stages use the reviewer fallback.",
+        "fallback_short": "Reviewer fallback",
+        "failed": "The decision model wasn't changed"
       },
       "worker": {
         "summary": "What threads run",
