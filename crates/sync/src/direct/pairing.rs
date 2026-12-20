@@ -75,6 +75,12 @@ pub struct PairedDevice {
     /// `ios` / `macos` / … when the device said so.
     #[serde(default)]
     pub platform: Option<String>,
+    /// What this device is for (issue #817): a UI viewer gets the relay's
+    /// surface, while an engine peer keeps the narrower mesh seam. Chosen at
+    /// pairing time, never inferred from `platform`. Rows from before the
+    /// role existed have no field and default to `Viewer`.
+    #[serde(default)]
+    pub role: super::server::DeviceWsRole,
     /// Unix seconds the pairing was made (0 for a migrated legacy token).
     #[serde(default)]
     pub paired_at: u64,
@@ -151,6 +157,7 @@ impl DeviceTokens {
                 name: local_name.to_owned(),
                 token: new_token(),
                 platform: None,
+                role: super::server::DeviceWsRole::Viewer,
                 paired_at: now_secs(),
                 legacy: false,
             }),
@@ -190,17 +197,19 @@ impl DeviceTokens {
     /// working device behind. [`Self::adopt`] is the other half, called when
     /// the asking connection takes the token.
     pub fn mint(&self, name: &str, platform: Option<&str>) -> PairedDevice {
-        self.mint_with_id(name, platform, None)
+        self.mint_with_id(name, platform, None, super::server::DeviceWsRole::Viewer)
     }
 
     /// Mint a device whose id is the asking engine's own device id. A phone
     /// omits it and gets a random id; an engine supplies it so a peer call is
-    /// attributed to the device it actually is (ADR 0084 §1).
+    /// attributed to the device it actually is (ADR 0084 §1). `role` is the
+    /// pairing's intent (issue #817): a viewer may be a desktop too.
     pub fn mint_with_id(
         &self,
         name: &str,
         platform: Option<&str>,
         device_id: Option<&str>,
+        role: super::server::DeviceWsRole,
     ) -> PairedDevice {
         PairedDevice {
             id: device_id
@@ -211,6 +220,7 @@ impl DeviceTokens {
             name: name.trim().to_owned(),
             token: new_token(),
             platform: platform.map(str::to_owned),
+            role,
             paired_at: now_secs(),
             legacy: false,
         }
@@ -273,6 +283,7 @@ fn legacy_entry(token: String) -> PairedDevice {
         name: LEGACY_DEVICE_NAME.to_owned(),
         token,
         platform: None,
+        role: super::server::DeviceWsRole::Viewer,
         paired_at: 0,
         legacy: true,
     }

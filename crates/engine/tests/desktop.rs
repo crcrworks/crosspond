@@ -134,6 +134,7 @@ async fn a_thread_of_a_task_uses_the_tasks_owner_and_a_loose_thread_its_own() {
                 workflow: Some("development".into()),
                 path: None,
                 criteria: vec!["the console is signed in".into()],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-a".into(),
                     chat_id: "chat-thread-a".into(),
@@ -183,6 +184,7 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-listed".into(),
                     chat_id: "chat-thread-listed".into(),
@@ -209,6 +211,7 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-newer".into(),
                     chat_id: "chat-thread-newer".into(),
@@ -584,6 +587,7 @@ async fn a_chat_cannot_reach_another_tasks_machine_by_naming_it() {
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-victim".into(),
                     chat_id: "chat-victim".into(),
@@ -860,6 +864,7 @@ async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() 
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-victim".into(),
                     chat_id: "chat-victim".into(),
@@ -916,7 +921,7 @@ async fn the_release_packaging_carries_the_helper() {
         ("scripts/package-linux.sh", "$STAGE/zeron-atspi-helper"),
         (
             "scripts/package-zgx-macos.sh",
-            "$APP/Contents/MacOS/zeron-atspi-helper",
+            "$APP/Contents/Resources/zeron-atspi-helper",
         ),
     ] {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -549,6 +549,17 @@ only a row that names a machine, and the lane checks the same thing.
   as `host:desktop:<tab>`; a quiet guest sends nothing, so an idle desktop
   costs nothing. The fallback for a stream that cannot open is
   `DesktopFrames` (one PNG).
+- **A chat hosted on another device**: the viewer resolves the host from the
+  chat row's `deviceId` (this device's own id means local) and sends every
+  desktop call there with `targetDeviceId` — `DesktopStatus`, `DesktopMachines`,
+  `DesktopTicket`, `DesktopFrames`, `WatchDesktop`, `DesktopRuntime`,
+  `DesktopTakeover`, `DesktopInput`, `DesktopStop` and the agent-facing
+  `Desktop`. The host engine owns the supervisor, so the ticket is minted,
+  spent and watched there; the frames stream back through the same relay. A
+  desktop paired as a `viewer` (issue #817) reaches this surface through the
+  relay's viewer guard; an agent's token still cannot route these calls to
+  another device. The panel's no-chat `DesktopMachines` list remains this
+  device's machines.
 - **The states**: `none` (the task has started no machine — the viewer never
   starts one), `connecting`, `connected`, `expired` (the ticket aged out: the
   pane offers "get the screen again"), `error`, `stopped`, `idle` (the engine

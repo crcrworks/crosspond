@@ -2,13 +2,14 @@
 //! (issue #472).
 //!
 //! Two constants, never a caller's text: `SNAPSHOT` walks the page and answers
-//! `{nodes, truncated, url, title, generation}`; `ACT` takes an action name and
-//! its arguments, each interpolated as JSON, and answers `{ok, url, changed,
-//! title, generation}`. `changed` is the page saying "this act may have moved
-//! what is there": it is a hint to read again, not a retirement of the refs.
-//! A ref is its element's, and the page keeps it across snapshots; only a
-//! replaced document (the generation) or a node that left or changed makes a
-//! ref stale.
+//! `{nodes, text, truncated, scanned, matched, inView, outsideView, url, title,
+//! generation}`, taking its `scope`/`role`/`nameContains` filters interpolated as
+//! JSON; `ACT` takes an action name and its arguments, each interpolated as
+//! JSON, and answers `{ok, url, changed, title, generation}`. `changed` is the
+//! page saying "this act may have moved what is there": it is a hint to read
+//! again, not a retirement of the refs. A ref is its element's, and the page
+//! keeps it across snapshots; only a replaced document (the generation) or a
+//! node that left or changed makes a ref stale.
 //!
 //! Both are read-only in what they hand back: `SNAPSHOT` never returns a
 //! value, a `value` attribute or a text field's contents (an input's text is
@@ -87,12 +88,23 @@ pub const BASE: &str = r#"
 })();
 "#;
 
-/// Read the page: a bounded, semantic tree whose nodes carry refs.
+/// Read the page: a bounded, semantic tree whose nodes carry refs, plus a
+/// separate bounded body-text channel. `%SCOPE%`, `%ROLE%` and
+/// `%NAME_CONTAINS%` are replaced with JSON (the first is a page ref or a
+/// landmark name, the others are filter strings), never with raw text.
+///
+/// The walk has two budgets: it scans at most `SCAN` elements (10,000), while
+/// only `LIMIT` (400) matching nodes are enumerated. Bare generic wrappers
+/// (`div`, `span`, ... with no explicit role, no name and no operability) are
+/// walked through without being enumerated or counted, and viewport elements
+/// come before offscreen ones. Truncation reports the scan total, viewport
+/// counts and how to narrow the next snapshot.
 pub const SNAPSHOT: &str = r#"
 (() => {
-  const LIMIT = 400, DEPTH = 24;
+  const LIMIT = 400, SCAN = 10000, DEPTH = 24, TEXT_LIMIT = 8000;
+  const scopeArg = %SCOPE%, roleArg = %ROLE%, nameArg = %NAME_CONTAINS%;
   const state = window.__zeronBrowser;
-  if (!state) return JSON.stringify({ nodes: [], truncated: false, url: location.href, title: document.title || null });
+  if (!state) return JSON.stringify({ nodes: [], text: '', truncated: false, scanned: 0, matched: 0, inView: 0, outsideView: 0, url: location.href, title: document.title || null });
   state.sync();
   // (A node that left the page takes its ref with it. Every other node keeps
   // the ref it had: reading the page is not what retires a ref.)
@@ -100,8 +112,6 @@ pub const SNAPSHOT: &str = r#"
     if (!held.el || !held.el.isConnected) state.refs.delete(ref);
   }
   const generation = state.generation;
-  const out = [];
-  let truncated = false;
   const clip = state.clip;
   const roleOf = state.roleOf;
   const nameOf = state.nameOf;
@@ -124,38 +134,139 @@ pub const SNAPSHOT: &str = r#"
     if ((el.getAttribute('type') || '').toLowerCase() === 'password') out.push('password');
     return out;
   };
-  const walk = (el, depth) => {
-    if (out.length >= LIMIT) { truncated = true; return; }
+  // (The cheap tag/role test runs before any style walk or name read: a bare
+  // wrapper is not a node, only a way to its children.)
+  const WRAPPER = new Set(['BODY', 'HTML', 'DIV', 'SPAN', 'SECTION', 'ARTICLE', 'ASIDE', 'P', 'LABEL', 'SMALL',
+    'STRONG', 'EM', 'B', 'I', 'U', 'S', 'CODE', 'PRE', 'BLOCKQUOTE', 'FIGURE', 'FIGCAPTION',
+    'DL', 'DT', 'DD', 'MARK', 'TIME', 'ABBR', 'CITE', 'KBD', 'SAMP', 'VAR', 'SUB', 'SUP', 'BR', 'HR']);
+  const roleNeedle = roleArg ? String(roleArg).trim().toLowerCase() : '';
+  const nameNeedle = nameArg ? String(nameArg).trim().toLowerCase() : '';
+  const width = (window && window.innerWidth) || (document.documentElement && document.documentElement.clientWidth) || 0;
+  const height = (window && window.innerHeight) || (document.documentElement && document.documentElement.clientHeight) || 0;
+  const visible = (el) => {
+    const style = getComputedStyle(el);
+    return !(style.display === 'none' || style.visibility === 'hidden');
+  };
+  const inViewport = (el) => {
+    if (!width || !height) return false;
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    return rect.bottom > 0 && rect.right > 0 && rect.top < height && rect.left < width;
+  };
+  const findLandmark = (want, el, depth) => {
+    if (!el || depth > DEPTH) return null;
+    if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT' || el.tagName === 'TEMPLATE') return null;
+    if (!visible(el)) return null;
+    if ((roleOf(el) || '').toLowerCase() === want || el.tagName.toLowerCase() === want) return el;
+    for (const child of el.children) {
+      const found = findLandmark(want, child, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  let root = document.body || document.documentElement;
+  if (scopeArg && String(scopeArg).trim()) {
+    const wanted = String(scopeArg).trim();
+    const held = state.refs.get(wanted);
+    if (held && held.el && held.el.isConnected) {
+      root = held.el;
+    } else {
+      root = findLandmark(wanted.toLowerCase(), document.body || document.documentElement, 1);
+    }
+  }
+  if (!root) {
+    return JSON.stringify({ nodes: [], text: '', truncated: false, scanned: 0, matched: 0, inView: 0, outsideView: 0, url: location.href, title: document.title || null, generation });
+  }
+  const inViewNodes = [], outsideNodes = [];
+  const inViewText = [], outsideText = [];
+  let inViewChars = 0, outsideChars = 0;
+  let scanned = 0, matched = 0, truncated = false;
+  const pushText = (value, inv) => {
+    if (!value) return;
+    const parts = inv ? inViewText : outsideText;
+    let chars = inv ? inViewChars : outsideChars;
+    if (chars >= TEXT_LIMIT) { truncated = true; return; }
+    const room = TEXT_LIMIT - chars;
+    const part = value.length > room ? value.slice(0, room) : value;
+    if (part.length < value.length) truncated = true;
+    parts.push(part);
+    chars += part.length + 1;
+    if (inv) inViewChars = chars; else outsideChars = chars;
+  };
+  const walk = (el, depth, inSensitive) => {
+    // (The enumeration cap never stops the scan: totals, body text and filter
+    // matches keep counting up to the scan budget.)
+    if (scanned >= SCAN) { truncated = true; return; }
     if (depth > DEPTH) { truncated = true; return; }
     if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT' || el.tagName === 'TEMPLATE') return;
-    const style = getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return;
-    const role = roleOf(el) || el.tagName.toLowerCase();
-    const name = nameOf(el);
-    const hidden = el.getAttribute('aria-hidden') === 'true' || el.hidden;
+    const tag = el.tagName;
+    const explicitRole = (el.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const editable = el.getAttribute('contenteditable') === '' || el.getAttribute('contenteditable') === 'true' || el.isContentEditable === true;
+    const interactive = tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT'
+      || tag === 'TEXTAREA' || tag === 'SUMMARY' || tag === 'OPTION' || editable;
+    const wrapper = WRAPPER.has(tag) && !explicitRole && !interactive;
+    const cheapNamed = el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('title');
+    scanned++;
+    if (!visible(el)) return;
+    const hidden = el.getAttribute('aria-hidden') === 'true' || el.hidden === true;
     const isSensitive = sensitive(el);
-    if (!hidden && (role || name) && !(el.tagName === 'INPUT' && el.type === 'hidden')) {
-      let ref = state.byElement.get(el);
-      if (!ref || !state.refs.has(ref)) {
-        ref = 'e' + state.next++;
-        state.byElement.set(el, ref);
-      }
-      // (The fingerprint a later act checks: the same element, still saying
-      // what this snapshot read.)
-      state.refs.set(ref, { el, role, name });
-      out.push({
-        ref, role, name,
-        states: states(el),
-        kind: el.tagName === 'INPUT' ? ((el.getAttribute('type') || 'text').toLowerCase()) : null,
-        sensitive: isSensitive, depth,
-      });
+    const inv = inViewport(el);
+    // (Direct text nodes only: nested elements contribute their own text when
+    // walked, so nothing is repeated. Sensitive fields and hidden nodes never
+    // feed the text channel.)
+    if (!hidden && !inSensitive && !isSensitive && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent || '').join(' ');
+      const value = own.replace(/\s+/g, ' ').trim();
+      if (value) pushText(value, inv);
     }
-    for (const child of el.children) walk(child, depth + 1);
+    if (!wrapper || cheapNamed) {
+      const role = roleOf(el) || tag.toLowerCase();
+      if ((!roleNeedle || role.toLowerCase() === roleNeedle) && !hidden && !(tag === 'INPUT' && type === 'hidden')) {
+        if (role) {
+          const name = nameOf(el);
+          if (!nameNeedle || name.toLowerCase().includes(nameNeedle)) {
+            matched++;
+            let ref = state.byElement.get(el);
+            if (!ref || !state.refs.has(ref)) {
+              ref = 'e' + state.next++;
+              state.byElement.set(el, ref);
+            }
+            // (The fingerprint a later act checks: the same element, still
+            // saying what this snapshot read.)
+            state.refs.set(ref, { el, role, name });
+            const node = {
+              ref, role, name,
+              states: states(el),
+              kind: tag === 'INPUT' ? (type || 'text') : null,
+              sensitive: isSensitive, depth, inView: inv,
+            };
+            if (inv) {
+              if (inViewNodes.length < LIMIT) inViewNodes.push(node); else truncated = true;
+            } else {
+              if (outsideNodes.length < LIMIT) outsideNodes.push(node); else truncated = true;
+            }
+          }
+        }
+      }
+    }
+    for (const child of el.children) walk(child, depth + 1, inSensitive || isSensitive);
   };
-  walk(document.body || document.documentElement, 1);
+  walk(root, 1, false);
+  const inViewShown = inViewNodes.slice(0, LIMIT);
+  const outsideShown = outsideNodes.slice(0, Math.max(0, LIMIT - inViewShown.length));
+  const nodes = inViewShown.concat(outsideShown);
+  const text = inViewText.concat(outsideText).join(' ').replace(/\s+/g, ' ').trim().slice(0, TEXT_LIMIT);
+  if (nodes.length >= LIMIT || matched > LIMIT || scanned >= SCAN) truncated = true;
+  if (inViewChars + outsideChars > TEXT_LIMIT || text.length >= TEXT_LIMIT) truncated = true;
   return JSON.stringify({
-    nodes: out,
+    nodes,
+    text,
     truncated,
+    scanned,
+    matched,
+    inView: inViewShown.length,
+    outsideView: outsideShown.length,
     url: location.href,
     title: document.title || null,
     generation,

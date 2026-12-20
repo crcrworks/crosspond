@@ -1,4 +1,5 @@
 //! Native Pi JSONL RPC driver. See PROTOCOL.md for the legacy ACK barrier.
+mod bash_timeout;
 mod catalog;
 /// A provider's name as people say it (`openai-codex` → Codex), for every
 /// agent that reaches models through several providers.
@@ -180,6 +181,7 @@ impl PiHarness {
             None,
             &[],
             &crate::catalog_env::get(HarnessId::Pi),
+            false,
         )?;
         let (mut tx, rx) = tokio::sync::oneshot::channel();
         let grace = self.kill_grace;
@@ -204,6 +206,7 @@ impl PiHarness {
         mcp: Option<&zeron_proto::McpServer>,
         extra_mcp: &[zeron_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
+        bash_timeout_guard: bool,
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable()?;
         if self.executable.is_none() {
@@ -230,7 +233,13 @@ impl PiHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let scratch = self::mcp::configure_all(&mut cmd, mcp, extra_mcp)?;
+        let mut scratch = Vec::new();
+        if let Some(dir) = self::mcp::configure_all(&mut cmd, mcp, extra_mcp)? {
+            scratch.push(dir);
+        }
+        if bash_timeout_guard {
+            scratch.push(self::bash_timeout::configure(&mut cmd)?);
+        }
         let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, Some(cwd), || crate::executable::binary_hint(&exe))
         })?;
@@ -261,7 +270,7 @@ impl PiHarness {
 }
 struct Process {
     child: Child,
-    _scratch: Option<crate::scratch::ScratchDir>,
+    _scratch: Vec<crate::scratch::ScratchDir>,
     transport: rpc::Transport,
     tail: crate::StderrTail,
     stderr_task: tokio::task::JoinHandle<()>,
@@ -427,6 +436,7 @@ impl PiHarness {
             request.mcp.as_ref(),
             &request.extra_mcp,
             &request.env,
+            !title_only,
         )?;
         let (tx, rx) = mpsc::channel(256);
         let kill_grace = self.kill_grace;

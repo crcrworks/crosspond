@@ -30,6 +30,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeron_proto::bot_mention::{Mention, Unresolved};
+use zeron_proto::task::TaskIssue;
 
 use crate::client::Backend;
 use crate::error::Result;
@@ -135,6 +136,9 @@ pub struct TaskSummary {
     /// The stage its run is in, when a workflow is attached.
     #[serde(default)]
     pub stage: Option<String>,
+    /// The GitHub issue linked to the task (issue #861), when one is.
+    #[serde(default)]
+    pub issue: Option<TaskIssue>,
     #[serde(default)]
     pub threads: Vec<TaskThreadRow>,
     pub created_at: DateTime<Utc>,
@@ -757,6 +761,7 @@ mod tests {
                 "taskId": "task-1", "botId": "ada", "parentChatId": "chat-ada",
                 "title": "Fix the parser", "status": "inProgress",
                 "open": true, "stage": "implement",
+                "issue": { "url": "https://github.com/acme/crosspond/issues/861", "number": 861 },
                 "criteria": ["the suite is green"],
                 "threads": [{
                     "threadId": "thread-1", "chatId": "chat-work",
@@ -772,6 +777,7 @@ mod tests {
         assert!(row.open);
         assert_eq!(row.status, "inProgress");
         assert_eq!(row.stage.as_deref(), Some("implement"));
+        assert_eq!(row.issue.as_ref().map(|issue| issue.number), Some(861));
         assert_eq!(row.threads[0].chat_id, "chat-work");
     }
 
