@@ -1799,6 +1799,86 @@ fn a_bot_conversation_folds_mail_backstage() {
     assert!(d.text.contains("can you check the parser?"), "opened: {}", d.text);
 }
 
+/// A thread's finished result is one line with an `Open thread` action that
+/// opens its child chat, never an unfolded quote of Crosspond's prompt around
+/// the thread's words (desktop issue #434).
+#[test]
+fn a_thread_result_is_one_open_thread_line_never_unfolded() {
+    let result = |about: &str, chat: &str, status: &str| {
+        let body = format!(
+            "A thread you started {status}. This is Crosspond, not the person: nobody wrote this message.\n\
+             The thread's own final words are quoted below.\n\n\
+             <result thread=\"t1\" chat=\"{chat}\" status=\"{status}\" title=\"{about}\">\n\
+             No unsafe paths left.\n</result>\n\nAnswer your person from this."
+        );
+        Arc::new(zeron_doc::schema::SessionMessageEntry {
+            answers: None,
+            speaker_bot_id: None,
+            reply_to: None,
+            id: "r1".into(),
+            role: MessageRole::User,
+            parts: vec![text("t0", &zeron_proto::bot_turn::TurnLabel::Result { about: about.into() }.message(&body))],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+    };
+    for (status, chat) in [("completed", "child-chat"), ("failed", "child-chat")] {
+        let mut w = worker(390.0);
+        w.input = bot_input(vec![result("The parser audit", chat, status)]);
+        let frame = w.pass();
+        assert_eq!(frame.row_count(), 1, "{status}: one single-line row");
+        assert_eq!(frame.placement(0).unwrap().kind, RowKind::Backstage);
+        let d = frame.display(0).unwrap();
+        assert!(d.text.contains("A thread's result: The parser audit"), "{status}: {}", d.text);
+        assert!(d.text.contains("Open thread"), "{status}: {}", d.text);
+        assert!(!d.text.contains("<result") && !d.text.contains("No unsafe paths left"), "{status}: no prompt or thread body: {}", d.text);
+        assert!(!d.copy_text.contains("<result") && !d.copy_text.contains("No unsafe paths left"), "{status}: copy_text keeps nothing of the body: {}", d.copy_text);
+        assert!(
+            d.links.iter().any(|l| l.url == format!("zeron-chat://open?id={chat}")),
+            "{status}: the row opens its thread: {:?}",
+            d.links
+        );
+        assert!(
+            !d.widgets.iter().any(|w| matches!(w.kind, display::WidgetKind::Disclosure { .. } | display::WidgetKind::Chevron { .. })),
+            "{status}: no disclosure or chevron: {:?}",
+            d.widgets
+        );
+        // Even a toggle request cannot unfold it: there is nothing to unfold.
+        let key = frame.placement(0).unwrap().key;
+        w.builder.expanded.insert(key);
+        w.builder.invalidate(key);
+        let reopened = w.pass();
+        let d = reopened.display(0).unwrap();
+        assert!(!d.text.contains("No unsafe paths left") && !d.text.contains("<result"), "{status}: still folded: {}", d.text);
+        assert_eq!(d.height, frame.placement(0).unwrap().height, "{status}: still one line");
+    }
+    // A result body without a thread block has nowhere to go: it is still one
+    // unexpandable line, with no body and no link.
+    let bare = Arc::new(zeron_doc::schema::SessionMessageEntry {
+        answers: None,
+        speaker_bot_id: None,
+        reply_to: None,
+        id: "r2".into(),
+        role: MessageRole::User,
+        parts: vec![text("t0", &zeron_proto::bot_turn::TurnLabel::Result { about: "the parser".into() }.message("all green"))],
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    });
+    let mut w = worker(390.0);
+    w.input = bot_input(vec![bare]);
+    let frame = w.pass();
+    let d = frame.display(0).unwrap();
+    assert!(!d.text.contains("all green") && !d.text.contains("Open thread"), "{}", d.text);
+    assert!(d.links.is_empty(), "{:?}", d.links);
+    assert!(!d.widgets.iter().any(|w| matches!(w.kind, display::WidgetKind::Disclosure { .. } | display::WidgetKind::Chevron { .. })));
+}
+
 /// A bot turn in its own conversation is a desktop-style speaker card
 /// (issue #55): a header naming the bot, its body rows inside the same
 /// rounded wash and hairline, and each turn its own card.
