@@ -432,6 +432,22 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.cells["session-chat-deploy"].waitForExistence(timeout: 5), "unarchived session returns")
     }
 
+    /// A bot's chat under its home row opens the same long-press menu, and
+    /// Archive acts on the pressed chat alone; the other chats stay.
+    func testBotChatLongPressMenuArchivesOnlyThatChat() {
+        let app = launch()
+        let chat = app.cells["bot-chat-chat-atlas-sweep"]
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<6 where !(chat.exists && chat.isHittable) { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.waitForExistence(timeout: 10), "Atlas's chat row")
+        chat.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5), "Archive in a bot chat's menu")
+        snapshot(app, "bot-chat-menu")
+        app.buttons["Archive"].tap()
+        XCTAssertTrue(chat.waitForNonExistence(timeout: 5), "archived bot chat leaves the tree")
+        XCTAssertTrue(app.cells["bot-chat-chat-atlas"].exists, "another chat of the bot stays")
+    }
+
     /// The ⋯ menu is headed by the session's title and where it runs, and
     /// deletes after a confirmation; the list's long-press menu deletes too.
     func testSessionMenuHeaderAndDelete() {
