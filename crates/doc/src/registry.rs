@@ -2981,6 +2981,35 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Join an invited participant on its first speech, atomically against the
+    /// current row (issue #917): two actors finishing together must not write
+    /// stale whole-participant arrays over each other. Returns the joined
+    /// participant's display name when the row flipped from `invited`.
+    pub fn join_chat_participant(
+        &mut self,
+        chat_id: &str,
+        bot_id: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<String>, DocError> {
+        let Some(mut chat) = self.chat(chat_id)? else {
+            return Ok(None);
+        };
+        let Some(participant) = chat
+            .participants
+            .iter_mut()
+            .find(|participant| participant.bot_id == bot_id)
+        else {
+            return Ok(None);
+        };
+        if !participant.join(at) {
+            return Ok(None);
+        }
+        let name = zeron_proto::room::participant_name(participant).to_string();
+        let participants = chat.participants;
+        self.set_chat_participants(chat_id, &participants)?;
+        Ok(Some(name))
+    }
+
     /// Promote a legacy collaboration chat to a top-level room (issue #917,
     /// Unit 3): its `parentChatId` and `childKind` are cleared, and the host
     /// conversation it came from is kept as `createdByChatId` provenance when

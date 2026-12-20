@@ -4218,10 +4218,14 @@ impl Inner {
         if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
             && let Some(actor) = actor.as_deref()
             && let Some(host) = self.doc_host()
-            && let Err(error) = host.settle_room_join_from_speech(chat_id, actor)
         {
-            tracing::warn!(chat = %chat_id, bot = %actor, %error,
-                "room participant join from speech could not be settled");
+            if let Err(error) = host.settle_room_join_from_speech(chat_id, actor) {
+                tracing::warn!(chat = %chat_id, bot = %actor, %error,
+                    "room participant join from speech could not be settled");
+            }
+            if let Some(decider) = host.room_decider() {
+                decider.note_actor_turn_settled(chat_id, actor);
+            }
         }
         // A room speaker lives only for the turn it was stamped for: once the
         // turn settles, a later run in the same room must not be attributed to
@@ -6612,6 +6616,17 @@ fn finish_segment<'a>(
     inner: &Inner,
 ) -> Result<(), DocError> {
     let rendered = render_parts(folded);
+    // A bot turn that produced words in a room counts as speech once for the
+    // loop limit and §3.6 metrics (issue #917, Unit 4).
+    if status == MessageStatus::Complete
+        && let Some(speaker) = speaker
+        && let Some(decider) = inner.doc_host().and_then(|host| host.room_decider())
+    {
+        let said = folded_text(folded);
+        if !said.trim().is_empty() {
+            decider.note_bot_turn_speech(chat_id, speaker, answers.message_id(), &said);
+        }
+    }
     match writer {
         Some(w) => {
             w.finish(&rendered, status)?;

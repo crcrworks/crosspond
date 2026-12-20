@@ -6556,6 +6556,12 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &s
                 notice.push(("chat".into(), Value::from(chat.as_str())));
             }
         }
+        zeron_proto::TurnLabel::Room { chat } => {
+            notice = vec![("kind".into(), Value::from("room"))];
+            if let Some(chat) = chat {
+                notice.push(("chat".into(), Value::from(chat.as_str())));
+            }
+        }
         zeron_proto::TurnLabel::Owed => {
             notice = vec![("kind".into(), Value::from("owed"))];
         }
@@ -6600,6 +6606,7 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &s
         zeron_proto::TurnLabel::Result { about } => format!("result:{about}"),
         zeron_proto::TurnLabel::Automation { name } => format!("automation:{name}"),
         zeron_proto::TurnLabel::Mention { .. } => "mention".to_string(),
+        zeron_proto::TurnLabel::Room { .. } => "room".to_string(),
         zeron_proto::TurnLabel::Owed => "owed".to_string(),
         zeron_proto::TurnLabel::Undelivered { .. } => "undelivered".to_string(),
         // (One decline is one answer to one question: it stands alone.)
