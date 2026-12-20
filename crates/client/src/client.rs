@@ -1039,6 +1039,7 @@ impl Client {
             title_auto: None,
             bot_chat_number: None,
             created_by_chat_id: None,
+        participants: Vec::new(),
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;

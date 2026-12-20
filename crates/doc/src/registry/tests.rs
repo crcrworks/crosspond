@@ -290,6 +290,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         title_auto: None,
         bot_chat_number: None,
         created_by_chat_id: None,
+        participants: Vec::new(),
     }
 }
 
@@ -5033,6 +5034,7 @@ fn a_peer_replica_never_seeds_a_full_state_and_keeps_its_queue_empty() {
             title_auto: Some(false),
             bot_chat_number: None,
             created_by_chat_id: None,
+        participants: Vec::new(),
         })
         .unwrap();
     assert_eq!(replica.pending_len(), 0);
@@ -5129,6 +5131,7 @@ fn an_own_row_is_still_written_when_peers_are_known() {
             title_auto: Some(false),
             bot_chat_number: None,
             created_by_chat_id: None,
+        participants: Vec::new(),
         })
         .unwrap();
     assert!(local.take_refused_writes().is_empty());

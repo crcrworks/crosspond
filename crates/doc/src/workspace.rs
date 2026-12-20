@@ -310,8 +310,30 @@ impl WorkspaceDoc {
             "childKind",
             chat.child_kind.map(zeron_proto::ChildKind::as_str),
         )?;
+        row.insert(
+            "participants",
+            LoroValue::from(serde_json::to_value(&chat.participants)?),
+        )?;
         self.doc.commit();
         Ok(())
+    }
+
+    /// Replace a chat's room participants (issue #917): its own field, so a
+    /// participant write never clobbers another device's title or config.
+    pub fn set_chat_participants(
+        &self,
+        chat_id: &str,
+        participants: &[zeron_proto::RoomParticipant],
+    ) -> Result<bool, DocError> {
+        let Some(row) = self.existing_row("chats", chat_id) else {
+            return Ok(false);
+        };
+        row.insert(
+            "participants",
+            LoroValue::from(serde_json::to_value(participants)?),
+        )?;
+        self.doc.commit();
+        Ok(true)
     }
 
     /// Synced seen marker (LWW) with a monotonic guard: no oplog write when the
@@ -909,6 +931,10 @@ pub(crate) struct RawChat {
     /// provenance, absent on every chat no bot made for itself.
     #[serde(default)]
     created_by_chat_id: Option<String>,
+    /// Room participants (issue #917): omitted on legacy rows and on rooms
+    /// with no bots, which read as empty.
+    #[serde(default)]
+    participants: Vec<zeron_proto::RoomParticipant>,
 }
 
 /// A bot row as the registry stores it: the home directory is a path (the
@@ -1194,6 +1220,7 @@ impl From<RawChat> for Chat {
             title_auto: raw.title_auto,
             bot_chat_number: raw.bot_chat_number,
             created_by_chat_id: raw.created_by_chat_id,
+            participants: raw.participants,
         }
     }
 }
@@ -1345,6 +1372,7 @@ mod tests {
             title_auto: None,
             bot_chat_number: None,
             created_by_chat_id: None,
+            participants: Vec::new(),
         }
     }
 

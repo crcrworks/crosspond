@@ -1290,7 +1290,7 @@ pub fn card_entry(
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
         answers: None,
-        speaker_bot_id: None,
+        speaker_bot_id: Some(row.bot_id.clone()),
         reply_to: None,
         id: entry_id(row, card),
         role: zeron_doc::MessageRole::System,

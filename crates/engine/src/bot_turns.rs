@@ -303,6 +303,18 @@ impl BotTurns {
         self.update(|state| state.turns.retain(|turn| turn.id != id));
     }
 
+    /// Drop every waiting turn of one bot in one chat (it left or was kicked).
+    /// Returns how many rows were removed.
+    pub fn drop_for_chat_bot(&self, chat_id: &str, bot_id: &str) -> usize {
+        self.update(|state| {
+            let before = state.turns.len();
+            state
+                .turns
+                .retain(|turn| !(turn.chat_id == chat_id && turn.bot_id == bot_id));
+            before - state.turns.len()
+        })
+    }
+
     /// Remember which chat of `target_bot` this sender last exchanged in
     /// (issue #470): the reply that carries no durable expectation has no queued
     /// row left once the ask settles, so this outlives the turn.
@@ -530,9 +542,11 @@ impl Supervisor {
         // that is where `ZERON_BOT_ID` and the prompt read it from. The first
         // turn a guest takes is what joins it to the thread; one that declined
         // is not woken here again.
+        let mut in_collaboration = false;
         if let Some(store) = &self.collaborations
             && let Some(row) = store.by_chat(&turn.chat_id)
         {
+            in_collaboration = true;
             if row
                 .member(&turn.bot_id)
                 .is_some_and(|member| member.status == zeron_proto::collaboration::MemberStatus::Declined)
@@ -548,6 +562,38 @@ impl Supervisor {
             if !matches!(turn.label, zeron_proto::TurnLabel::Invitation { .. }) {
                 store.accept(&row.id, &turn.bot_id);
             }
+        }
+        // A room's participant rows are its membership (issue #917, Unit 1): a
+        // left or kicked bot is not woken, an invited one joins by taking the
+        // turn, and the turn's bot is stamped as the room's speaker so its run
+        // and its assistant entries are attributed to it.
+        if !in_collaboration && !chat.participants.is_empty() {
+            let Some(participant) = chat.participant(&turn.bot_id) else {
+                tracing::info!(turn = %turn.id, bot = %turn.bot_id, chat = %turn.chat_id,
+                    "room turn dropped: the bot is not a participant of this room");
+                self.turns.settle(&turn.id);
+                return Handed::Gone;
+            };
+            if !participant.is_active() {
+                tracing::info!(turn = %turn.id, bot = %turn.bot_id, chat = %turn.chat_id,
+                    status = participant.status.as_str(),
+                    "room turn dropped: the participant is no longer active");
+                self.turns.settle(&turn.id);
+                return Handed::Gone;
+            }
+            if participant.status == zeron_proto::ParticipantStatus::Invited {
+                let mut participants = chat.participants.clone();
+                if let Some(p) = participants.iter_mut().find(|p| p.bot_id == turn.bot_id) {
+                    p.join(Utc::now());
+                }
+                if let Err(error) = self.workspace.set_chat_participants(&turn.chat_id, &participants) {
+                    tracing::warn!(turn = %turn.id, chat = %turn.chat_id, %error,
+                        "room participant join could not be written");
+                }
+            }
+        }
+        if !in_collaboration && (!chat.participants.is_empty() || chat.bot_id.is_none()) {
+            self.doc_host.set_room_speaker(&turn.chat_id, &turn.bot_id);
         }
         // Broken across lines here so the label reads as its own block; the
         // body's own label-shaped text is quoted (`TurnLabel::message`).
@@ -771,6 +817,33 @@ mod tests {
             reopened.pair_chat("ada-second", "bo").as_deref(),
             Some("bo-other")
         );
+    }
+
+    #[test]
+    fn a_left_or_kicked_bots_waiting_turns_are_dropped() {
+        let (_dir, turns) = store();
+        let kept = turns.enqueue(turn("room"));
+        let dropped = NewTurn {
+            bot_id: "bo".into(),
+            chat_id: "room".into(),
+            label: TurnLabel::Mention { chat: None },
+            body: "@bo".into(),
+            reply_to: None,
+            expectation_id: None,
+        };
+        let dropped = turns.enqueue(dropped);
+        let other_chat = NewTurn {
+            bot_id: "bo".into(),
+            chat_id: "other".into(),
+            label: TurnLabel::Owed,
+            body: "keep".into(),
+            reply_to: None,
+            expectation_id: None,
+        };
+        let other = turns.enqueue(other_chat);
+        assert_eq!(turns.drop_for_chat_bot("room", "bo"), 1);
+        let left: Vec<String> = turns.pending().into_iter().map(|t| t.id).collect();
+        assert_eq!(left, vec![kept.id, other.id], "dropped {}", dropped.id);
     }
 
     #[test]

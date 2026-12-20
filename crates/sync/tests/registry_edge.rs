@@ -54,6 +54,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         title_auto: None,
         bot_chat_number: None,
         created_by_chat_id: None,
+        participants: Vec::new(),
     }
 }
 

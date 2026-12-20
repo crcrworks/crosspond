@@ -35,6 +35,7 @@ pub mod providers;
 pub mod redact;
 pub mod relay_gen;
 pub mod reply_expectation;
+pub mod room;
 pub mod run_errors;
 pub mod send_mode;
 pub mod sidebar_pins;
@@ -70,6 +71,9 @@ pub use entities::*;
 pub use mcp::*;
 pub use preset::*;
 pub use preview::*;
+pub use room::{
+    ParticipantStatus, RoomParticipant,
+};
 pub use program_status::*;
 pub use send_mode::{SendMode, SendModeStatus};
 pub use sidebar_pins::*;

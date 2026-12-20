@@ -2956,9 +2956,29 @@ impl RegistryDoc {
                 "createdByChatId",
                 opt_str(chat.created_by_chat_id.as_deref()),
             ),
+            ("participants", json!(chat.participants)),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
+    }
+
+    /// Replace a chat's room participants (issue #917, Unit 1): written as
+    /// its own field so it never clobbers another device's title or config.
+    pub fn set_chat_participants(
+        &mut self,
+        chat_id: &str,
+        participants: &[zeron_proto::RoomParticipant],
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("participants", json!(participants))]),
+        );
+        Ok(true)
     }
 
     /// Claim-on-first-command row: ONLY the fields the claim actually knows

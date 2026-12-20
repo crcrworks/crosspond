@@ -1007,6 +1007,27 @@ pub mod methods {
     /// `{collaborations}`: the shared threads this device knows, newest first
     /// (issue #159).
     pub const LIST_COLLABORATIONS: &str = "ListCollaborations";
+    /// `RoomSay {chatId?, fromChatId?, botId?, text, messageId?}` →
+    /// `{messageId, chatId, botId, mentions, unresolved, participants}`: post a
+    /// bot's utterance directly into a room's single transcript
+    /// (docs/design/chat-centric-rooms.md, issue #917 Unit 1). The entry
+    /// carries `speakerBotId`; `@handle` mentions of active participants wake
+    /// those bots in the same room without a decision model.
+    pub const ROOM_SAY: &str = "RoomSay";
+    /// `InviteParticipant {chatId?, fromChatId?, bot | botId | name}` →
+    /// `{chatId, participant, participants}`: invite a bot into a room. Any
+    /// active participant or the person may invite; the participant row is
+    /// written on the chat as `status: "invited"`.
+    pub const INVITE_PARTICIPANT: &str = "InviteParticipant";
+    /// `LeaveRoom {chatId?, fromChatId?, botId?, reason?}` →
+    /// `{chatId, participant, participants}`: a bot leaves a room it is in
+    /// (`status: "left"`); pending wakes for it in that room are dropped.
+    pub const LEAVE_ROOM: &str = "LeaveRoom";
+    /// `KickParticipant {chatId?, bot | botId | name, reason?}` →
+    /// `{chatId, participant, participants}`: the person removes a bot from a
+    /// room (`status: "kicked"`); pending wakes for it are dropped. Bots may
+    /// not kick each other.
+    pub const KICK_PARTICIPANT: &str = "KickParticipant";
     /// `ListReplyExpectations {chatId?, includeClosed?, limit?}` →
     /// `{expectations}`: the durable waits a conversation is holding — the
     /// questions it asked other bots and has no answer to yet (issue #79).
@@ -2118,6 +2139,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DECLINE_COLLABORATION
             | methods::CLOSE_COLLABORATION
             | methods::LIST_COLLABORATIONS
+            // Room participants and the single transcript (issue #917, Unit 1):
+            // a member speaks, invites or leaves from the room's own turn.
+            // `KickParticipant` is on the list so the engine can refuse it by
+            // name to a bot — kicking is the person's.
+            | methods::ROOM_SAY
+            | methods::INVITE_PARTICIPANT
+            | methods::LEAVE_ROOM
+            | methods::KICK_PARTICIPANT
             // The waits under that mail (issue #79): the asking conversation
             // reads and cancels its own, and the asked one declines. The engine
             // pins every call to the bot whose conversation is calling, so

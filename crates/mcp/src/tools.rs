@@ -3408,6 +3408,7 @@ impl Tools {
             title_auto: None,
             bot_chat_number: None,
             created_by_chat_id: None,
+            participants: Vec::new(),
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
             let message_id = uuid::Uuid::new_v4().to_string();

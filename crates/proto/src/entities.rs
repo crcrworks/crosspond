@@ -436,6 +436,12 @@ pub struct Chat {
     /// and every chat a person made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_chat_id: Option<String>,
+    /// Bots taking part in this room (docs/design/chat-centric-rooms.md). The
+    /// person is implicit and never listed; a legacy bot-owned chat with no
+    /// explicit participants reads its `bot_id` as one member
+    /// ([`Chat::effective_participants`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<crate::room::RoomParticipant>,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).

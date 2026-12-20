@@ -2118,6 +2118,7 @@ impl WorkspaceHost {
                 title_auto: None,
                 bot_chat_number: None,
                 created_by_chat_id: None,
+            participants: Vec::new(),
             })
         })??;
         Ok(())
@@ -2521,6 +2522,16 @@ impl WorkspaceHost {
 
     pub fn set_chat_archived(&self, chat_id: &str, archived: bool) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))??)
+    }
+
+    /// Replace a chat's room participants (issue #917): one field, so it
+    /// never clobbers a concurrent title or config write.
+    pub fn set_chat_participants(
+        &self,
+        chat_id: &str,
+        participants: &[zeron_proto::RoomParticipant],
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_participants(chat_id, participants))??)
     }
 
     /// LWW full-config replace on the chat row (zeron `SetChatConfig` — the
