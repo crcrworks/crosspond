@@ -21,7 +21,7 @@ use zeron_engine::bot_turns::Timing;
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ParticipantStatus, ReasoningLevel, RunRequest,
-    SteeringMode,
+    SessionStatus, SteeringMode,
 };
 use zeron_rpc::methods;
 
@@ -461,6 +461,131 @@ async fn invite_leave_and_kick_keep_the_participant_list_and_wakes() {
     assert!(statuses.contains(&("ada", ParticipantStatus::Member)));
     assert!(statuses.contains(&("bo", ParticipantStatus::Invited)));
     assert!(statuses.contains(&("cy", ParticipantStatus::Invited)));
+}
+
+/// Retrying a `RoomSay` with the same messageId neither writes the message
+/// twice nor wakes its `@mention` again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_room_say_writes_once_and_does_not_wake_the_mention_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+    let room = "retry-room";
+    rig.room(room, "Retry Room").await;
+    rig.invite(room, "ada").await;
+    rig.invite(room, "bo").await;
+
+    let first = rig
+        .as_agent(
+            &ada_chat,
+            methods::ROOM_SAY,
+            json!({
+                "chatId": room,
+                "text": "@bo hello once",
+                "messageId": "fixed-1"
+            }),
+        )
+        .await
+        .expect("first RoomSay");
+    assert_eq!(first["messageId"], "fixed-1");
+    assert_eq!(first["mentions"].as_array().unwrap().len(), 1);
+    rig.wait_for("Bo answered the mention once", |rig| {
+        rig.entries(room).iter().any(|entry| {
+            entry.speaker_bot_id.as_deref() == Some("bo") && Rig::text_of(entry) == "noted from Bo"
+        }) && rig
+            .core
+            .sessions
+            .session_status(room)
+            .is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+    let ran_before = rig.ran().len();
+    assert_eq!(ran_before, 1);
+
+    let retry = rig
+        .as_agent(
+            &ada_chat,
+            methods::ROOM_SAY,
+            json!({
+                "chatId": room,
+                "text": "@bo hello once",
+                "messageId": "fixed-1"
+            }),
+        )
+        .await
+        .expect("retried RoomSay");
+    assert_eq!(retry["messageId"], "fixed-1");
+    assert!(retry["mentions"].as_array().unwrap().is_empty());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(rig.ran().len(), ran_before, "a retry wakes nobody again");
+    assert_eq!(rig.occurrences(room, "@bo hello once"), 1);
+    assert_eq!(rig.occurrences(room, "noted from Bo"), 1);
+    assert_eq!(
+        rig.entries(room)
+            .iter()
+            .filter(|entry| Rig::text_of(entry).contains("mentioned you in the room"))
+            .count(),
+        1,
+        "one wake message for the one messageId"
+    );
+    assert!(rig.core.doc_host.bot_turns().unwrap().pending().is_empty());
+}
+
+/// A room's speaker belongs to the turn it was stamped for: after Bo's turn
+/// settles, a person's no-mention message in the same room is not attributed
+/// to Bo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_room_turn_does_not_leak_its_speaker_to_a_later_person_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+    let room = "speak-room";
+    rig.room(room, "Speak Room").await;
+    rig.invite(room, "ada").await;
+    rig.invite(room, "bo").await;
+
+    rig.as_agent(
+        &ada_chat,
+        methods::ROOM_SAY,
+        json!({ "chatId": room, "text": "@bo first ping" }),
+    )
+    .await
+    .expect("mention Bo");
+    rig.wait_for("Bo's turn settled", |rig| {
+        rig.entries(room).iter().any(|entry| {
+            entry.speaker_bot_id.as_deref() == Some("bo") && Rig::text_of(entry) == "noted from Bo"
+        }) && rig
+            .core
+            .sessions
+            .session_status(room)
+            .is_some_and(|s| s.status == SessionStatus::Idle)
+    })
+    .await;
+
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": room, "text": "person says hi" }),
+    )
+    .await
+    .expect("person writes in the room");
+    rig.wait_for("the person's run answered", |rig| {
+        rig.entries(room)
+            .iter()
+            .any(|entry| Rig::text_of(entry) == "noted from Someone")
+    })
+    .await;
+    let reply = rig
+        .entries(room)
+        .into_iter()
+        .find(|entry| Rig::text_of(entry) == "noted from Someone")
+        .expect("the person's run wrote its answer");
+    assert_eq!(
+        reply.speaker_bot_id, None,
+        "a later non-bot run in the room is not attributed to the previous speaker"
+    );
+    assert_eq!(rig.occurrences(room, "noted from Bo"), 1);
 }
 
 /// An old bot-owned chat (only `botId`, no participant rows) reads its owner

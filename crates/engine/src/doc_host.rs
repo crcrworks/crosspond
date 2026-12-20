@@ -2740,6 +2740,13 @@ impl DocHost {
         lock(&self.inner.room_speakers).insert(chat_id.to_owned(), bot_id.to_owned());
     }
 
+    /// Drop a room's active speaker when its turn ends, so a later run in the
+    /// same room (a person's message, or another bot's turn) never inherits a
+    /// stale speaker.
+    pub(crate) fn clear_room_speaker(&self, chat_id: &str) {
+        lock(&self.inner.room_speakers).remove(chat_id);
+    }
+
     /// Drop a room's active speaker when that bot leaves or is kicked.
     pub(crate) fn clear_room_speaker_if(&self, chat_id: &str, bot_id: &str) {
         let mut speakers = lock(&self.inner.room_speakers);

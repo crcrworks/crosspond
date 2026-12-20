@@ -3913,6 +3913,14 @@ impl Inner {
         {
             host.tell_host_of_closed_collaboration(&row.id);
         }
+        // A room speaker lives only for the turn it was stamped for: once the
+        // turn settles, a later run in the same room must not be attributed to
+        // the last mentioned bot (issue #917 review).
+        if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
+            && let Some(host) = self.doc_host()
+        {
+            host.clear_room_speaker(chat_id);
+        }
     }
 
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:

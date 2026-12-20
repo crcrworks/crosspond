@@ -224,7 +224,13 @@ impl EngineRpc {
 
         // Strong cue: `@handle` naming an active participant wakes that bot
         // directly in this room — no decision model, no separate chat, no copy.
-        let handles = bot_mention::mentions_in(&text);
+        // A retried call (same messageId) already wrote its one entry; it must
+        // not enqueue the same mention wake again.
+        let handles = if already {
+            Vec::new()
+        } else {
+            bot_mention::mentions_in(&text)
+        };
         let mut sent_mentions: Vec<Value> = Vec::new();
         let mut unresolved: Vec<Unresolved> = Vec::new();
         if !handles.is_empty() {
