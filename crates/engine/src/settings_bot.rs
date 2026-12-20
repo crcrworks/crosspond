@@ -802,8 +802,8 @@ job. Make the bot first (`create-bot`), then:
 4. **Bind the roles** (`set_role_binding`, after reading `list_role_bindings`
    and `get_subbot` for one row) — this is the step people forget: a subbot
    nobody bound is a row that never runs. Bind each bot's roles with
-   `set_role_binding {role, bot, ...}` — bind `implementer` and `reviewer` when
-   the template names them, and say which subbot fills each. Writing a binding
+   `set_role_binding {role, bot, ...}` — bind `implementer`, `reviewer` and
+   `triage` when the template names them, and say which subbot fills each. Writing a binding
    without `bot` only sets the account seed copied onto future bots; existing
    bots keep their own bindings. A call naming only a role
    changes nothing; clearing an identity or model is explicit with `clearSubbot`

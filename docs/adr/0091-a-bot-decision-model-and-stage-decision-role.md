@@ -39,8 +39,11 @@ an explicit stage `decisionRole` that this bot binds (its model and identity
 win, as a stage-specific override); otherwise the bot's `decisionModel` model
 with the decision role's/reviewer's identity; otherwise the existing reviewer
 resolution — the bot's binding for `reviewer`, then its thread model, then the
-bot itself (the legacy `worker` fallback). The template never names a model or
-a subbot directly; the model is chosen where it is used (ADR 0079).
+bot itself (the legacy `worker` fallback). The bundled `development` template
+declares `decisionRole: triage` on its entry gate, so binding the `triage` role
+gives that stage a dedicated subbot and model independently of `reviewer`. The
+template never names a model or a subbot directly; the model is chosen where it
+is used (ADR 0079).
 
 **An unbound decision role falls back to `reviewer`, and a broken binding does
 not.** If the bot has no binding for the stage's declared decision role, the
@@ -71,7 +74,8 @@ reported rather than swallowed.
   today's reviewer behavior. A stage's `decisionRole` binding overrides it for
   that stage.
 - `list_role_bindings` lists decision roles as well as stage roles, so the
-  binding surface can discover and clear them.
+  binding surface can discover and clear them. With bundled `development`, the
+  `triage` role is listed beside `implementer` and `reviewer`.
 - TypeSafe AI's Jev is not a harness in this repository or a model in the
   device's configured harnesses, so it cannot be selected as a model binding
   until a harness for its typed-decision API exists; the same mechanism accepts
