@@ -9,8 +9,10 @@
 //! - **A write happens once.** A step is found again in the ledger before it is
 //!   run (`WorkflowRun::publication`), and an existing pull request for the
 //!   branch is adopted rather than opened twice.
-//! - **A failure is a refusal, never a retry.** An ambiguous failure is
-//!   reported with what was known, as `GitHubCli::post_comment` does.
+//! - **A failure is a refusal here, never a retry.** An ambiguous failure is
+//!   reported with what was known, as `GitHubCli::post_comment` does; the
+//!   workflow gate decides whether a transient `publish-pr` failure is worth a
+//!   bounded retry.
 //! - **Nothing is inferred from a checkout's spelling.** The repository, the
 //!   branch and the default branch come from Git and `gh`, and a detached or
 //!   repository-less checkout is refused by name.

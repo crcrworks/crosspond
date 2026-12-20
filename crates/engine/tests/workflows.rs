@@ -1033,42 +1033,29 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
         "one key per edge, the workflow's spelling: {at_cap}"
     );
 
-    // A fourth round is a question for the person, not another iteration —
-    // and another case is the same edge, not a fresh one. The verdict comes
-    // first, so what refuses the round is the cap and not the missing judgment.
-    rig_verdict(&rig, &run_id, "loopBack", "a fourth round").await;
-    for spelling in ["review-fix", "Review-Fix", "REVIEW-FIX"] {
-        let refusal = refused(
-            &tools,
-            "advance",
-            json!({ "stage": "fix", "edge": spelling }),
-        )
-        .await;
-        assert!(refusal.contains("exhausted"), "{spelling}: {refusal}");
-        assert!(refusal.contains("at most 3 times"), "{spelling}: {refusal}");
-    }
-    let unchanged = call(&tools, "workflow_state", json!({})).await;
-    assert_eq!(unchanged["run"]["stage"], "review", "{unchanged}");
-    assert_eq!(
-        unchanged["run"]["loopsView"]["review-fix"]["count"], 3,
-        "{unchanged}"
-    );
-    // Triage → implement, implement → review, and three rounds of two moves.
-    assert_eq!(
-        unchanged["run"]["history"].as_array().map(Vec::len),
-        Some(9),
-        "{unchanged}"
-    );
-
-    // The cap ends the loop, not the task: the merge proposal is still a move,
-    // on the verdict the cap did not spend.
-    let moved = call(
-        &tools,
-        "advance",
-        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
-    )
-    .await;
+    // A fourth round is not counted: the declared `on_exhaust` fallback moves
+    // the run out of the exhausted loop to its proposal, and the history row
+    // records why.
+    let moved = rig_verdict(&rig, &run_id, "loopBack", "a fourth round").await;
     assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
+    assert_eq!(
+        moved["run"]["loopsView"]["review-fix"]["count"], 3,
+        "the exhausted edge is not counted again: {moved}"
+    );
+    assert_eq!(
+        moved["run"]["loopsView"]["review-fix"]["onExhaust"]["edge"], "merge-proposal",
+        "the structured exit is readable from workflow_state: {moved}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    let last = run.history.last().expect("a history row");
+    assert_eq!(last.to, "merge-proposal");
+    assert_eq!(last.edge.as_deref(), Some("review-merge"));
+    assert!(
+        last.note
+            .as_deref()
+            .is_some_and(|note| note.contains("exhausted") && note.contains("fallback")),
+        "the history row records the exhaustion fallback: {last:?}"
+    );
 }
 
 /// A run is walked by the chat that started it: another session reads nothing
@@ -9496,6 +9483,7 @@ transitions:
   - { from: draft, on: deliverables, to: review, edge: draft-review }
   - { from: review, on: advance, to: shipped, edge: review-shipped }
   - { from: review, on: advance, to: fix, edge: review-fix, path: tiny }
+  - { from: review, on: advance, to: fix, edge: review-fix, path: full }
   - { from: fix, on: deliverables, to: shipped, edge: fix-shipped }
 ";
     let rig = Rig::new();
@@ -10210,5 +10198,584 @@ async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
             && attention.reason.contains("cannot judge it"),
         "the refusal names the role and why: {}",
         attention.reason
+    );
+}
+
+/// Issue review: `start_task` runs the entry stage's declared forge steps too,
+/// so the task it starts files (or adopts) its issue before the run exists;
+/// a forge that refuses refuses the start and leaves no task or run behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_started_task_files_its_issue_at_start_and_a_refusal_leaves_nothing() {
+    let rig = Rig::new();
+    let _chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "File the issue",
+                "brief": "do the work",
+                "workflow": "development",
+                "criteria": ["the task has an issue before the work"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let issue = &started["run"]["issue"];
+    assert_eq!(issue["step"], "publish-issue", "{started}");
+    assert_eq!(issue["stage"], "triage", "{started}");
+    assert_eq!(issue["published"], true, "{started}");
+    assert_eq!(issue["number"], 9, "{started}");
+    let request = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::Issue)
+        .expect("the issue request");
+    assert!(request.title.contains("the task has an issue"), "{request:?}");
+
+    // A refused start releases the held thread row: no task, no run, and the
+    // thread never sent.
+    let rig = Rig::new();
+    let _chat = rig.chat("bob").await;
+    rig.forge.refuse_next("the token cannot file issues");
+    let refusal = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "bob",
+                "title": "Refused start",
+                "brief": "do not run",
+                "workflow": "development",
+                "criteria": ["this must not start"],
+            }),
+        )
+        .await
+        .expect_err("a refused issue refuses the start")
+        .to_string();
+    assert!(refusal.contains("publish-issue"), "{refusal}");
+    assert!(refusal.contains("cannot file issues"), "{refusal}");
+    assert!(rig.tasks().all().is_empty(), "no task was written");
+    assert!(rig.store().all().is_empty(), "no run was written");
+
+    // A task whose criteria already name an issue adopts it through the same
+    // start path, rather than filing a second issue beside it.
+    let rig = Rig::new();
+    let _chat = rig.chat("carol").await;
+    let adopted = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "carol",
+                "title": "Adopt the issue",
+                "brief": "work the existing issue",
+                "workflow": "development",
+                "criteria": ["implement #292", "the tests are green"],
+            }),
+        )
+        .await
+        .expect("startTask adopts the named issue");
+    assert_eq!(adopted["run"]["issue"]["number"], 292, "{adopted}");
+    assert_eq!(adopted["run"]["issue"]["published"], true, "{adopted}");
+}
+
+/// Issue review: a manual `advance` is bound to the verdict it consumes and
+/// cannot jump across triggers; the declared edge is derived and counted even
+/// when the caller omits it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_advance_follows_the_verdict_word_and_counts_its_edge() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the guard is fixed"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    let review_chat = started["run"]["threads"][1]["chatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    // The `post-review` publish is refused so the verdict stays unspent on the
+    // stage while the caller tries to move it by hand.
+    rig.forge.refuse_next("permanent refusal");
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "a finding" }),
+    )
+    .await;
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
+    )
+    .await;
+    assert!(
+        refusal.contains("routes that word to `fix`"),
+        "a loopBack cannot be advanced along the advance route: {refusal}"
+    );
+    let moved = call(&tools, "advance", json!({ "stage": "fix" })).await;
+    assert_eq!(moved["run"]["stage"], "fix", "{moved}");
+    assert_eq!(
+        moved["run"]["loopsView"]["review-fix"]["count"], 1,
+        "the declared edge is counted even without the caller naming it: {moved}"
+    );
+}
+
+/// Issue review: a hand `advance` along a judgement's conclusion outcome keeps
+/// the conclusion's publication semantics — no `publish-pr` for a conclusion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_advance_on_a_conclusion_runs_no_publish_pr() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "path": "perf", "criteria": ["the budget is met"] }),
+        )
+        .await,
+        "perf",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "baseline-report", "content": "baseline" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "change-report", "content": "change" }),
+    )
+    .await;
+    let at_measure = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "measurement-report", "content": "already in budget" }),
+    )
+    .await;
+    assert_eq!(at_measure["run"]["stage"], "measure", "{at_measure}");
+    let run = rig.store().get(&run_id).unwrap();
+    let reviewer = run.thread("reviewer").expect("the measure reviewer thread");
+    rig.store()
+        .record_verdict(
+            &run_id,
+            zeron_proto::workflow::Verdict::Advance,
+            Some("budget-met"),
+            "the baseline already met the budget",
+            &[],
+            &[],
+            &reviewer.chat_id,
+            Some(&reviewer.chat_id),
+            reviewer.subbot_id.as_deref(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    let done = call(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "measure-done" }),
+    )
+    .await;
+    assert_eq!(done["run"]["stage"], "done", "{done}");
+    assert!(
+        rig.forge
+            .requests()
+            .iter()
+            .all(|request| request.step != PublishStep::PullRequest),
+        "a conclusion opened no pull request: {:?}",
+        rig.forge.requests()
+    );
+}
+
+/// Issue review: a contradictory triage outcome is refused without recording
+/// anything, and the same review thread recovers by naming the frozen path's
+/// outcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frozen_path_triage_refusal_is_recoverable() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "feature",
+            "criteria": ["the parser change is behaviour-preserving"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    let review_chat = started["run"]["threads"][1]["chatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let refused = refused(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "visual-parity", "reason": "visual" }),
+    )
+    .await;
+    assert!(refused.contains("feature"), "{refused}");
+    assert!(refused.contains("visual-parity"), "{refused}");
+    assert!(rig.store().get(&run_id).unwrap().verdicts.is_empty());
+    let routed = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "feature", "reason": "the path is feature" }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+    assert_eq!(routed["run"]["path"], "feature", "{routed}");
+}
+
+/// Issue review: a capped loop with no eligible `on_exhaust` fallback leaves a
+/// person-only `workflow_force_advance` card, and approving it moves the run
+/// out of the exhausted loop without a fourth traversal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_loop_without_a_fallback_issues_a_force_advance_card() {
+    const CAPPED_YAML: &str = "\
+title: Capped
+entry: draft
+terminal: done
+stages: [draft, review, fix, done]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+  - stage: fix
+    produces: [fix-report]
+loops:
+  - edge: draft-review
+  - edge: review-fix
+    limit: 1
+  - edge: fix-review
+  - edge: review-done
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: loopBack, to: fix, edge: review-fix }
+  - { from: fix, on: deliverables, to: review, edge: fix-review }
+  - { from: review, on: advance, to: done, edge: review-done }
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "capped", CAPPED_YAML, "# Capped\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "capped",
+            "criteria": ["capped twice"]
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "draft" }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let review_chat = run.thread("reviewer").unwrap().chat_id.clone();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "one finding" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "fixed" }),
+    )
+    .await;
+    let exhausted = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "still a finding" }),
+    )
+    .await;
+    assert_eq!(exhausted["run"]["stage"], "review", "{exhausted}");
+    assert_eq!(
+        exhausted["run"]["attention"]["forPerson"], true,
+        "an exhausted loop is the person's: {exhausted}"
+    );
+    let card = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": chat }))
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["kind"] == "workflow_force_advance"
+                && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str()
+        })
+        .cloned()
+        .expect("a workflow_force_advance card");
+    let card_chat = card["chatId"].as_str().unwrap().to_string();
+    let request_id = card["id"].as_str().unwrap().to_string();
+    let question_id = card["questions"][0]["id"].as_str().unwrap().to_string();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person answers the force-advance card");
+    rig.wait_for("the force-advance card to finish the run", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "done")
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.stage, "done");
+    assert_eq!(run.loop_count("review-fix"), 1);
+}
+
+/// Issue review: a reviewer thread that settles without recording a verdict is
+/// re-woken once for that brief with a reminder of the one call it owes, and
+/// the run is not stranded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_settled_reviewer_thread_without_a_verdict_is_woken_again() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the task is routed"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    let review_chat = started["run"]["threads"][1]["chatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.wait_for("the reviewer watchdog reminder", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(review_chat.as_str())
+                && prompt.contains("without recording a verdict")
+                && prompt.contains("workflow_verdict")
+        })
+    })
+    .await;
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let routed = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "feature", "reason": "feature" }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+}
+
+/// Issue review: a transient `publish-pr` failure is retried automatically; a
+/// permanent refusal still fails fast.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transient_publish_pr_failure_is_retried() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the gate holds"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    rig.forge.refuse_next("HTTP 503 service unavailable");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(
+        handed["run"]["stage"], "review",
+        "the transient failure was retried and the gate moved: {handed}"
+    );
+    let pulls = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::PullRequest)
+        .count();
+    assert_eq!(pulls, 2, "one failed attempt and one retry");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "{run:?}"
+    );
+}
+
+/// Issue review: each writing fan-out child needs its own distinct `cwd`; a
+/// missing or shared checkout is refused before any child chat is built.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writing_fanout_children_need_distinct_checkouts() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["two attempts"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let missing = refused(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "do a", "readOnly": false },
+            { "label": "b", "brief": "do b", "readOnly": false },
+        ]}),
+    )
+    .await;
+    assert!(missing.contains("cwd"), "{missing}");
+    let shared = refused(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "do a", "readOnly": false, "cwd": "/tmp/same" },
+            { "label": "b", "brief": "do b", "readOnly": false, "cwd": "/tmp/same" },
+        ]}),
+    )
+    .await;
+    assert!(shared.contains("distinct"), "{shared}");
+    let started = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "do a", "readOnly": false, "cwd": "/tmp/one" },
+            { "label": "b", "brief": "do b", "readOnly": false, "cwd": "/tmp/two" },
+        ]}),
+    )
+    .await;
+    assert_eq!(started["fanout"]["children"].as_array().unwrap().len(), 2);
+}
+
+/// Issue review: a verdict recorded while a judged stage's fan-out is still
+/// open is held for the join, which then takes the verdict's route instead of
+/// dangling the stage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_judged_stage_fanout_consumes_the_verdict_at_join() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the change is reviewed"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "verify a" },
+            { "label": "b", "brief": "verify b" },
+        ]}),
+    )
+    .await;
+    let children = fanned["fanout"]["children"].as_array().unwrap().clone();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let judged = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "normal change" }),
+    )
+    .await;
+    assert_eq!(
+        judged["run"]["stage"], "review",
+        "the live fan-out holds the verdict: {judged}"
+    );
+    for child in &children {
+        let child_chat = child["chatId"].as_str().unwrap().to_string();
+        let child_tools = Tools::new(Arc::new(Crosspond::with_client(
+            zeron_rpc::memory_client(zeron_rpc::agent_service(
+                rig.core.rpc_service(),
+                child_chat.clone(),
+            )),
+            Origin {
+                chat_id: Some(child_chat),
+                device_id: Some(rig.core.device_id.clone()),
+                workflow_child: Some(child["id"].as_str().unwrap().to_string()),
+                ..Default::default()
+            },
+        )));
+        call(
+            &child_tools,
+            "workflow_child_report",
+            json!({ "outcome": "succeeded", "reason": "checked", "content": "ok" }),
+        )
+        .await;
+    }
+    let joined = call(&tools, "workflow_fanout", json!({ "action": "join" })).await;
+    assert_eq!(
+        joined["run"]["stage"], "merge-proposal",
+        "the join takes the held verdict's route: {joined}"
     );
 }
