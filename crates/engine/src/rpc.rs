@@ -1046,6 +1046,9 @@ pub struct EngineRpc {
     /// The forge a workflow's declared publish steps write to (issue #292):
     /// the real `gh` by default, and a scripted one in the tests.
     forge: std::sync::Arc<dyn crate::ForgePublisher>,
+    /// How a rate-limited `publish-pr` waits and retries (issue #911).
+    publish_retry_policy:
+        std::sync::Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
     /// The durable workflow wait service (issue #845): status reads its
     /// cache, and event intake hands posted events to open waits.
     workflow_waits: Option<crate::WorkflowWaits>,
@@ -1149,6 +1152,9 @@ impl EngineRpc {
             change_requests,
             github,
             forge,
+            publish_retry_policy: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::workflow_publish::PublishRetryPolicy::default(),
+            )),
             workflow_waits: None,
             diff_sync,
             uploads,
@@ -1266,6 +1272,15 @@ impl EngineRpc {
     /// the engine's real `gh` unless a caller substitutes one.
     pub fn with_forge(mut self, forge: std::sync::Arc<dyn crate::ForgePublisher>) -> Self {
         self.forge = forge;
+        self
+    }
+
+    /// Share the engine's rate-limited `publish-pr` retry policy (issue #911).
+    pub fn with_publish_retry_policy(
+        mut self,
+        policy: std::sync::Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
+    ) -> Self {
+        self.publish_retry_policy = policy;
         self
     }
 
@@ -2917,7 +2932,9 @@ fn change_request_rpc_error(error: ChangeRequestError) -> RpcError {
     let code = match error {
         ChangeRequestError::CliUnavailable => capability_errors::PULL_REQUESTS_CLI_UNAVAILABLE,
         ChangeRequestError::Authentication => capability_errors::PULL_REQUESTS_AUTHENTICATION,
-        ChangeRequestError::RateLimited => capability_errors::PULL_REQUESTS_RATE_LIMITED,
+        ChangeRequestError::RateLimited | ChangeRequestError::RateLimitedWindow(_) => {
+            capability_errors::PULL_REQUESTS_RATE_LIMITED
+        }
         ChangeRequestError::Timeout => capability_errors::PULL_REQUESTS_TIMEOUT,
         ChangeRequestError::Decode => capability_errors::PULL_REQUESTS_DECODE,
         ChangeRequestError::RepositoryUnavailable

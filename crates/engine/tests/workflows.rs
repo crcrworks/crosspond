@@ -22,10 +22,12 @@ use tempfile::TempDir;
 use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_engine::workflow_publish::{PublishFailure, PublishReceipt, PublishRequest};
-use zeron_engine::{EngineCore, ForgePublisher, HarnessRegistry};
+use zeron_engine::{EngineCore, ForgePublisher, HarnessRegistry, PublishRetryPolicy};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
-use zeron_proto::workflow::{ChildOutcome, PublicationStep, PublishStep};
+use zeron_proto::workflow::{
+    ChildOutcome, PublicationStep, PublishStep, WaitKind, WaitStatus,
+};
 use zeron_proto::{
     AgentEvent, BotBinding, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
     SteeringMode,
@@ -10786,6 +10788,392 @@ async fn a_transient_publish_pr_failure_is_retried() {
         .filter(|request| request.step == PublishStep::PullRequest)
         .count();
     assert_eq!(pulls, 2, "one failed attempt and one retry");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "{run:?}"
+    );
+}
+
+/// Issue #911: a rate-limited `publish-pr` (429 / API rate limit) is not a
+/// short 5xx: the gate parks a durable `publishRetry` wait, the run stays in
+/// its stage, and when the window passes the engine retries by itself and
+/// records the receipt and the move without a manual `advance`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rate_limited_publish_pr_parks_a_durable_wait_and_recovers_without_advance() {
+    let rig = Rig::new();
+    rig.core.set_publish_retry_policy(PublishRetryPolicy {
+        short_attempts: 2,
+        short_delay: Duration::from_millis(5),
+        min_wait: Duration::from_millis(20),
+        default_wait: Duration::from_millis(40),
+        max_wait: Duration::from_secs(2),
+        max_attempts: 3,
+    });
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the gate recovers"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    rig.forge
+        .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded (Retry-After: 0)");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(
+        handed["run"]["stage"], "implement",
+        "a rate limit parks the gate instead of moving or failing immediately: {handed}"
+    );
+    let wait_id = handed["transition"]["wait"]
+        .as_str()
+        .expect("the reply names the parked wait")
+        .to_string();
+    let state = call(&tools, "workflow_state", json!({})).await;
+    let wait = &state["run"]["wait"];
+    assert_eq!(wait["id"], wait_id.as_str(), "{state}");
+    assert_eq!(wait["kind"], "publishRetry", "{state}");
+    assert_eq!(wait["status"], "open", "{state}");
+    assert_eq!(wait["publishRetry"]["step"], "publish-pr", "{state}");
+    assert!(
+        wait["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("rate limit")),
+        "{state}"
+    );
+    assert!(
+        state["run"]["attention"].is_null(),
+        "a parked rate limit is not an exception wake: {state}"
+    );
+
+    rig.wait_for("the rate-limited publish to recover automatically", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.stage == "review"
+                && run
+                    .publications
+                    .iter()
+                    .any(|row| row.step == PublishStep::PullRequest && row.published)
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let closed = run
+        .waits
+        .iter()
+        .find(|wait| wait.id == wait_id)
+        .expect("the publish retry wait row");
+    assert_eq!(closed.status, WaitStatus::Satisfied, "{closed:?}");
+    assert!(
+        closed
+            .evidence
+            .as_deref()
+            .is_some_and(|evidence| evidence.contains("rate-limit window passed")),
+        "{closed:?}"
+    );
+    let pulls = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::PullRequest)
+        .count();
+    assert_eq!(pulls, 2, "the initial failure and one automatic retry");
+}
+
+/// Issue #911: a permanent refusal still fails fast on one attempt with no
+/// durable wait — the retry budget is for transient/rate-limit conditions only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permanent_publish_pr_refusal_does_not_wait_or_retry() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the gate fails fast"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    rig.forge
+        .refuse_next("the checkout is on a detached HEAD: publish a branch first");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+    assert!(
+        handed["transition"]["waiting"]
+            .as_str()
+            .is_some_and(|waiting| waiting.contains("detached HEAD")),
+        "{handed}"
+    );
+    assert!(handed["transition"]["wait"].is_null(), "{handed}");
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert!(state["run"]["wait"].is_null(), "{state}");
+    let pulls = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::PullRequest)
+        .count();
+    assert_eq!(pulls, 1, "a permanent refusal is not retried");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        !run.waits
+            .iter()
+            .any(|wait| wait.kind == WaitKind::PublishRetry),
+        "{run:?}"
+    );
+}
+
+/// Issue #911: the retry budget is bounded; when it is exhausted the wait
+/// closes as failed, the chat is woken with the refusal, and a manual
+/// `advance` still finishes the gate once the forge is healthy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_rate_limit_retry_falls_back_to_manual_advance() {
+    let rig = Rig::new();
+    rig.core.set_publish_retry_policy(PublishRetryPolicy {
+        short_attempts: 2,
+        short_delay: Duration::from_millis(5),
+        min_wait: Duration::from_millis(15),
+        default_wait: Duration::from_millis(25),
+        max_wait: Duration::from_secs(2),
+        max_attempts: 1,
+    });
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the fallback still works"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    // Two failures: the first schedule and the single automatic retry.
+    rig.forge
+        .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+    rig.forge
+        .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+    rig.wait_for("the exhausted retry wait to close", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.waits
+                .iter()
+                .any(|wait| wait.kind == WaitKind::PublishRetry && !wait.status.is_open())
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let closed = run
+        .waits
+        .iter()
+        .find(|wait| wait.kind == WaitKind::PublishRetry)
+        .unwrap();
+    assert_eq!(closed.status, WaitStatus::Failed, "{closed:?}");
+    assert_eq!(
+        run.stage, "implement",
+        "exhaustion leaves the run for a manual move"
+    );
+    rig.wait_for("the chat to be woken with the exhausted retry", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("rate-limit retry is exhausted"))
+    })
+    .await;
+
+    // The forge is healthy now; the fallback manual advance retries the gate
+    // and moves the run.
+    let moved = call(
+        &tools,
+        "advance",
+        json!({
+            "stage": "review",
+            "edge": "implement-review",
+            "note": "the forge is healthy again",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "{run:?}"
+    );
+}
+
+/// Issue #911: a `publishRetry` wait open across an engine restart re-arms from
+/// the ledger and still recovers automatically, with no manual advance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rate_limit_publish_wait_rearms_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (chat, run_id);
+    {
+        let rig = Rig::at(&path);
+        rig.core.set_publish_retry_policy(PublishRetryPolicy {
+            short_attempts: 2,
+            short_delay: Duration::from_millis(5),
+            min_wait: Duration::from_millis(400),
+            default_wait: Duration::from_millis(400),
+            max_wait: Duration::from_secs(5),
+            max_attempts: 3,
+        });
+        chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+        let started = route_started(
+            &rig,
+            call(
+                &tools,
+                "workflow_state",
+                json!({ "action": "start", "criteria": ["the wait survives a restart"] }),
+            )
+            .await,
+            "feature",
+        )
+        .await;
+        run_id = started["run"]["id"].as_str().unwrap().to_string();
+        rig.forge
+            .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+        let handed = call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "implementation-report", "content": "the change" }),
+        )
+        .await;
+        assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+        let state = call(&tools, "workflow_state", json!({})).await;
+        assert_eq!(state["run"]["wait"]["kind"], "publishRetry", "{state}");
+        rig.core.shutdown().await;
+    }
+    let rig = Rig::at(&path);
+    rig.wait_for("the restarted watcher to retry and move the run", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.stage == "review"
+                && run
+                    .publications
+                    .iter()
+                    .any(|row| row.step == PublishStep::PullRequest && row.published)
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let closed = run
+        .waits
+        .iter()
+        .find(|wait| wait.kind == WaitKind::PublishRetry)
+        .unwrap();
+    assert_eq!(closed.status, WaitStatus::Satisfied, "{closed:?}");
+}
+
+/// Issue #911: a publish retry wait that outlives its deadline expires across a
+/// restart, waking the chat and leaving the run in its stage where a manual
+/// `advance` still retries the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_publish_retry_wait_falls_back_to_manual_advance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (chat, run_id, wait_id);
+    {
+        let rig = Rig::at(&path);
+        rig.core.set_publish_retry_policy(PublishRetryPolicy {
+            short_attempts: 2,
+            short_delay: Duration::from_millis(5),
+            min_wait: Duration::from_millis(1000),
+            default_wait: Duration::from_millis(1000),
+            max_wait: Duration::from_millis(1200),
+            max_attempts: 5,
+        });
+        chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+        let started = route_started(
+            &rig,
+            call(
+                &tools,
+                "workflow_state",
+                json!({ "action": "start", "criteria": ["the expiry leaves a fallback"] }),
+            )
+            .await,
+            "feature",
+        )
+        .await;
+        run_id = started["run"]["id"].as_str().unwrap().to_string();
+        rig.forge
+            .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+        let handed = call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "implementation-report", "content": "the change" }),
+        )
+        .await;
+        assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+        wait_id = handed["transition"]["wait"]
+            .as_str()
+            .expect("the rate-limit wait is open")
+            .to_string();
+        rig.core.shutdown().await;
+    }
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    let rig = Rig::at(&path);
+    rig.wait_for("the expired publish wait to close", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.waits
+                .iter()
+                .any(|wait| wait.id == wait_id && wait.status == WaitStatus::TimedOut)
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.stage, "implement", "expiry does not move the run");
+    assert!(
+        !run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "no automatic retry succeeded past the deadline: {run:?}"
+    );
+    let tools = rig.tools(&chat);
+    let moved = call(
+        &tools,
+        "advance",
+        json!({
+            "stage": "review",
+            "edge": "implement-review",
+            "note": "the forge is healthy again",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
     let run = rig.store().get(&run_id).unwrap();
     assert!(
         run.publications

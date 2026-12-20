@@ -147,6 +147,12 @@ pub enum ChangeRequestError {
     Authentication,
     #[error("GitHub API rate limit reached")]
     RateLimited,
+    /// The same rate limit, with the window the forge named (`Retry-After` /
+    /// `x-ratelimit-reset`): carried out of a command failure so a publish gate
+    /// can wait for it instead of losing it in the unit classification (issue
+    /// #911).
+    #[error("GitHub API rate limit reached")]
+    RateLimitedWindow(Duration),
     #[error("GitHub request timed out")]
     Timeout,
     #[error("GitHub returned an invalid response")]
@@ -428,7 +434,9 @@ impl GitHubCli {
         if let Some(index) = cache.entries.iter().position(|entry| entry.0 == key) {
             let entry = cache.entries.remove(index);
             let ttl = match &entry.2 {
-                Err(ChangeRequestError::RateLimited) => Duration::from_secs(15 * 60),
+                Err(ChangeRequestError::RateLimited | ChangeRequestError::RateLimitedWindow(_)) => {
+                    Duration::from_secs(15 * 60)
+                }
                 // An explicit retry always reaches GitHub again.
                 Err(_) if refresh => Duration::ZERO,
                 Err(_) => Duration::from_secs(60),
@@ -461,7 +469,11 @@ impl GitHubCli {
                         .await
                         .unwrap_or(Err(ChangeRequestError::CommandFailed));
                     let mut cache = shared.lock().await;
-                    if matches!(result, Err(ChangeRequestError::RateLimited)) {
+                    if matches!(
+                        result,
+                        Err(ChangeRequestError::RateLimited
+                            | ChangeRequestError::RateLimitedWindow(_))
+                    ) {
                         cache.rate_limited_at = Some(Instant::now());
                     }
                     if cache
@@ -2624,14 +2636,23 @@ fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequestError> {
 }
 
 fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {
-    let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if stderr.contains("rate limit") || stderr.contains("secondary rate") {
-        ChangeRequestError::RateLimited
-    } else if stderr.contains("not logged")
-        || stderr.contains("authentication")
-        || stderr.contains("authenticate")
-        || stderr.contains("gh auth login")
-        || stderr.contains("bad credentials")
+    let raw = String::from_utf8_lossy(stderr);
+    if crate::workflow_publish::looks_rate_limited(&raw) {
+        return match crate::workflow_publish::rate_limit_retry_after(
+            &crate::workflow_publish::PublishFailure::Failed(raw.to_string()),
+            chrono::Utc::now(),
+        )
+        .flatten()
+        {
+            Some(retry_after) => ChangeRequestError::RateLimitedWindow(retry_after),
+            None => ChangeRequestError::RateLimited,
+        };
+    }
+    if raw.to_ascii_lowercase().contains("not logged")
+        || raw.to_ascii_lowercase().contains("authentication")
+        || raw.to_ascii_lowercase().contains("authenticate")
+        || raw.to_ascii_lowercase().contains("gh auth login")
+        || raw.to_ascii_lowercase().contains("bad credentials")
     {
         ChangeRequestError::Authentication
     } else {

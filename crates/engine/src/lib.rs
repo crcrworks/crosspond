@@ -177,7 +177,7 @@ pub use spaces::SpacesSync;
 pub use terminals::Terminals;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
-pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
+pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest, PublishRetryPolicy};
 pub use workflow_waits::WorkflowWaits;
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{
@@ -423,8 +423,13 @@ pub struct EngineCore {
     /// a killed engine leaves running is ended by the next one.
     /// The forge workflow publish steps write to (issue #292). Unset until a
     /// caller substitutes one (a test's scripted forge); the RPC service then
-    /// keeps the engine's own `gh`.
-    forge: std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>,
+    /// keeps the engine's own `gh`. Shared with the publish-retry RPC factory
+    /// so a test's forge also answers an automatic retry (issue #911).
+    forge: Arc<std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>>,
+    /// How a rate-limited `publish-pr` waits and retries (issue #911), shared
+    /// across every RPC service built for this engine.
+    publish_retry_policy:
+        Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
     /// The engine-side watcher for durable workflow waits (issue #845).
     workflow_waits: WorkflowWaits,
     /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
@@ -939,7 +944,6 @@ impl EngineCore {
             sessions.clone(),
             change_requests.clone(),
         );
-        workflow_waits.start();
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
@@ -1046,6 +1050,67 @@ impl EngineCore {
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         plugins.start();
+        let workspace_scope = profile.scope();
+        let forge: Arc<std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let publish_retry_policy = Arc::new(std::sync::Mutex::new(
+            crate::workflow_publish::PublishRetryPolicy::default(),
+        ));
+        {
+            let (sessions, doc_host, workspace, registry, repos) = (
+                sessions.clone(),
+                doc_host.clone(),
+                workspace.clone(),
+                registry.clone(),
+                repos.clone(),
+            );
+            let (
+                workspace_files,
+                terminals,
+                project_actions,
+                change_requests,
+                diff_sync,
+                uploads,
+                agent_accounts,
+            ) = (
+                workspace_files.clone(),
+                terminals.clone(),
+                project_actions.clone(),
+                change_requests.clone(),
+                diff_sync.clone(),
+                uploads.clone(),
+                agent_accounts.clone(),
+            );
+            let forge_for_rpc = forge.clone();
+            let policy_for_rpc = publish_retry_policy.clone();
+            workflow_waits.set_publish_retry_rpc(Arc::new(move || {
+                let forge: Arc<dyn ForgePublisher> = forge_for_rpc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(crate::source_control::GitHubForge::new()));
+                Arc::new(
+                    EngineRpc::new(
+                        sessions.clone(),
+                        doc_host.clone(),
+                        workspace.clone(),
+                        registry.clone(),
+                        repos.clone(),
+                        workspace_files.clone(),
+                        terminals.clone(),
+                        project_actions.clone(),
+                        change_requests.clone(),
+                        diff_sync.clone(),
+                        uploads.clone(),
+                        agent_accounts.clone(),
+                        workspace_scope,
+                    )
+                    .with_forge(forge)
+                    .with_publish_retry_policy(policy_for_rpc.clone()),
+                )
+            }));
+        }
+        workflow_waits.start();
         Ok(Self {
             sessions,
             doc_host,
@@ -1069,7 +1134,7 @@ impl EngineCore {
             local_import,
             plugins,
             mcp_servers,
-            workspace_scope: profile.scope(),
+            workspace_scope,
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
             peer_links: std::sync::Mutex::new(None),
@@ -1077,7 +1142,8 @@ impl EngineCore {
             updater_wake: std::sync::Mutex::new(None),
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
-            forge: std::sync::Mutex::new(None),
+            forge,
+            publish_retry_policy,
             workflow_waits,
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
@@ -1158,6 +1224,15 @@ impl EngineCore {
             .forge
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(forge);
+    }
+
+    /// Substitute the rate-limited `publish-pr` retry policy (issue #911):
+    /// tests set short waits so the durable retry path runs in milliseconds.
+    pub fn set_publish_retry_policy(&self, policy: crate::workflow_publish::PublishRetryPolicy) {
+        *self
+            .publish_retry_policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = policy;
     }
 
     /// Substitute the checkout change-request watch service (its scripted
@@ -1377,6 +1452,7 @@ impl EngineCore {
         if let Some(forge) = self.forge() {
             rpc = rpc.with_forge(forge);
         }
+        rpc = rpc.with_publish_retry_policy(self.publish_retry_policy.clone());
         rpc = rpc.with_workflow_waits(self.workflow_waits.clone());
         // Direct sync's read-only view (Settings → Devices, issue #394): the
         // live listener, or off. The core holds both, so no new state moves.

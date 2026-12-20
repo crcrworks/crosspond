@@ -1409,6 +1409,7 @@ stages:
                     expect: "ci-passed".into(),
                     created_by: None,
                     expires_at: None,
+                    publish_retry: None,
                 },
                 now,
             )

@@ -12,7 +12,7 @@
 //! - **A failure is a refusal here, never a retry.** An ambiguous failure is
 //!   reported with what was known, as `GitHubCli::post_comment` does; the
 //!   workflow gate decides whether a transient `publish-pr` failure is worth a
-//!   bounded retry.
+//!   bounded retry, and a rate limit is parked on a durable wait (issue #911).
 //! - **Nothing is inferred from a checkout's spelling.** The repository, the
 //!   branch and the default branch come from Git and `gh`, and a detached or
 //!   repository-less checkout is refused by name.
@@ -127,6 +127,19 @@ impl GitHubForge {
                      to publish to"
                         .into(),
                 ),
+                ChangeRequestError::RateLimited => PublishFailure::RateLimited {
+                    reason: format!("the pull request could not be looked up: {error}"),
+                    retry_after: None,
+                },
+                ChangeRequestError::RateLimitedWindow(retry_after) => {
+                    PublishFailure::RateLimited {
+                        reason: format!(
+                            "the pull request could not be looked up: {error} (Retry-After: {}s)",
+                            retry_after.as_secs()
+                        ),
+                        retry_after: Some(retry_after),
+                    }
+                }
                 error => PublishFailure::Failed(format!(
                     "the pull request could not be looked up: {error}"
                 )),
@@ -186,10 +199,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the pull request: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the pull request"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| {
             format!(
@@ -306,10 +319,12 @@ impl GitHubForge {
                 .await
                 .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
             if !output.success {
-                return Err(PublishFailure::Failed(format!(
-                    "`{endpoint}` could not read the issue this run names (`{adopted_from}`): {}",
-                    classify_github_failure(&output.stderr)
-                )));
+                return Err(refusal_failure(
+                    format!(
+                        "`{endpoint}` could not read the issue this run names (`{adopted_from}`)"
+                    ),
+                    &output.stderr,
+                ));
             }
             let value: serde_json::Value =
                 serde_json::from_slice(&output.stdout).map_err(|_| {
@@ -361,10 +376,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the issue: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the issue"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not an issue"))?;
@@ -428,10 +443,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the review: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the review"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not a review"))?;
@@ -453,6 +468,31 @@ impl GitHubForge {
     }
 
 
+}
+
+/// A `gh api` refusal as a classified publication failure: a rate limit keeps
+/// its structured kind and whatever window its stderr named (`Retry-After` /
+/// `x-ratelimit-reset`) so the gate can wait for it (issue #911).
+fn refusal_failure(context: String, stderr: &[u8]) -> PublishFailure {
+    let raw = String::from_utf8_lossy(stderr).to_string();
+    let classified = classify_github_failure(stderr);
+    let snippet = raw.trim();
+    let reason = if snippet.is_empty() {
+        format!("{context}: {classified}")
+    } else {
+        let bounded: String = snippet.chars().take(500).collect();
+        format!("{context}: {classified}: {bounded}")
+    };
+    if let Some(retry_after) = crate::workflow_publish::rate_limit_retry_after(
+        &PublishFailure::Failed(raw),
+        chrono::Utc::now(),
+    ) {
+        return PublishFailure::RateLimited {
+            reason,
+            retry_after,
+        };
+    }
+    PublishFailure::Failed(reason)
 }
 
 /// The GitHub repository a checkout publishes to, or why there is none.
@@ -661,6 +701,11 @@ mod tests {
         /// The `state` `gh pr view` answers for a pull request (issue #354):
         /// `MERGED` is the person's decision the settlement reads.
         pull_request_state: String,
+        /// When set, the POST that opens a pull request fails with this stderr
+        /// (issue #911's real-forge rate-limit path).
+        publish_stderr: Option<Vec<u8>>,
+        /// When set, the `gh pr list` lookup returns this failure stderr.
+        list_stderr: Option<Vec<u8>>,
     }
 
     impl Default for ScriptedForge {
@@ -672,6 +717,8 @@ mod tests {
                 remote_url: Some(GITHUB_REMOTE.into()),
                 issue_state: "open".into(),
                 pull_request_state: "OPEN".into(),
+                publish_stderr: None,
+                list_stderr: None,
             }
         }
             }
@@ -767,7 +814,15 @@ mod tests {
                 ("git", ["push", "--set-upstream", "origin", "feature/x"]) => success(Vec::new()),
                 // The forge: this branch has no pull request, the repository's
                 // default branch is `main`, and the write opens one.
-                ("gh", ["pr", "list", ..]) => success(self.listed.clone()),
+                ("gh", ["pr", "list", ..]) => match &self.list_stderr {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.clone(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(self.listed.clone()),
+                },
                 ("gh", ["repo", "view", ..]) => {
                     success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec())
                 }
@@ -783,7 +838,15 @@ mod tests {
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/pulls" =>
                 {
-                    success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#))
+                    match &self.publish_stderr {
+                        Some(stderr) => Ok(ProcessOutput {
+                            success: false,
+                            stdout: Vec::new(),
+                            stderr: stderr.clone(),
+                            stdout_truncated: false,
+                        }),
+                        None => success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#)),
+                    }
                 }
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/issues" =>
@@ -1352,5 +1415,146 @@ mod tests {
         assert!(error.is_unavailable(), "{error}");
     }
 
+
+
+    /// Issue #911: a rate limit on the first lookup (`gh pr list`) carries its
+    /// Retry-After window through to `PublishFailure::RateLimited`; losing it
+    /// would turn a multi-minute window into the short default backoff.
+    #[tokio::test]
+    async fn a_lookup_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: API rate limit exceeded; Retry-After: 3000".to_vec(),
+                Duration::from_secs(3000),
+            ),
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                list_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the lookup was refused");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected), "{stderr:?}");
+                    assert!(
+                        reason.contains(&expected.as_secs().to_string()),
+                        "the window stays readable in the reason: {reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
+    }
+
+    /// Issue #911: the real `GitHubForge` publish path turns a POST 429 into
+    /// `PublishFailure::RateLimited` carrying the Retry-After window from raw
+    /// stderr, instead of collapsing it to a permanent `Failed`.
+    #[tokio::test]
+    async fn a_real_forge_publish_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                publish_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the forge refused the pull request");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected));
+                    assert!(
+                        reason.contains("rate limit") || reason.contains("HTTP 429"),
+                        "{reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
+    }
+
+    /// Issue #911: a real `gh` rate-limit refusal keeps its raw stderr long
+    /// enough to classify 429 / abuse detection and read the Retry-After window
+    /// into the structured failure — the enum's Display alone would lose both.
+    #[test]
+    fn a_real_forge_rate_limit_refusal_keeps_the_window() {
+        use std::time::Duration;
+        let context = "`repos/acme/zeron/pulls` refused the pull request".to_string();
+        for (stderr, expected) in [
+            (
+                "gh: HTTP 429 Too Many Requests (Retry-After: 120)",
+                Some(Duration::from_secs(120)),
+            ),
+            (
+                "You have triggered an abuse detection mechanism. Retry-After: 60",
+                Some(Duration::from_secs(60)),
+            ),
+            (
+                "API rate limit exceeded; Retry-After: 7200",
+                Some(Duration::from_secs(7200)),
+            ),
+            ("HTTP 429 Too Many Requests", None),
+        ] {
+            let failure = refusal_failure(context.clone(), stderr.as_bytes());
+            assert!(
+                matches!(failure, PublishFailure::RateLimited { .. }),
+                "{stderr}: {failure:?}"
+            );
+            assert!(
+                failure.reason().contains(stderr).then_some(()).is_some()
+                    || failure.reason().contains("rate limit"),
+                "the raw refusal is kept for diagnosis: {}",
+                failure.reason()
+            );
+            assert_eq!(
+                crate::workflow_publish::rate_limit_retry_after(&failure, chrono::Utc::now()),
+                Some(expected),
+                "{stderr}"
+            );
+        }
+        let permanent = refusal_failure(
+            context,
+            b"not logged into any GitHub hosts; run gh auth login",
+        );
+        assert!(
+            matches!(permanent, PublishFailure::Failed(_)),
+            "an auth refusal stays permanent: {permanent:?}"
+        );
+        assert!(
+            permanent.reason().contains("not logged into any GitHub hosts"),
+            "the raw refusal is kept: {}",
+            permanent.reason()
+        );
+    }
 
 }

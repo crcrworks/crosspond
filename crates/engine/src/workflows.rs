@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, JoinRule, MERGE_RECEIPT, PublishAvailability, PublishDeclaration,
-    PublishStep, PublicationStep, Verdict, WorkflowArtifact, WorkflowChild,
+    PublishRetry, PublishStep, PublicationStep, Verdict, WorkflowArtifact, WorkflowChild,
     WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep,
     WorkflowThread, WorkflowVerdict,
 };
@@ -2709,6 +2709,8 @@ pub struct NewWait {
     pub expect: String,
     pub created_by: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
+    /// Set for an engine-managed `publishRetry` wait (issue #911).
+    pub publish_retry: Option<PublishRetry>,
 }
 
 /// One child a fan-out builds: the chat the engine made for it, what it was
@@ -5432,11 +5434,186 @@ impl WorkflowStore {
                 last_observed: None,
                 cancelled_reason: None,
                 superseded_by: None,
+                publish_retry: new.publish_retry,
             };
             run.waits.push(wait.clone());
             trim_waits(run);
             run.updated_at = now;
             Ok((run.clone(), wait))
+        })
+    }
+
+    /// Record one failed publication attempt and declare the engine-managed
+    /// `publishRetry` wait that will retry it (issue #911), under the ledger's
+    /// one lock so a crash cannot leave the attempt without its retry.
+    pub fn record_publication_and_start_wait(
+        &self,
+        run_id: &str,
+        mut row: WorkflowPublication,
+        new: NewWait,
+        now: DateTime<Utc>,
+    ) -> Result<(WorkflowRun, WorkflowWait), String> {
+        let run_id = run_id.to_string();
+        let reason: String = new.reason.trim().chars().take(2_000).collect();
+        if reason.is_empty() {
+            return Err("a wait needs a `reason`: why the run is parking".into());
+        }
+        let expect = new.expect.trim().to_string();
+        if expect.is_empty() {
+            return Err("a wait needs an `expect`: the named outcome that satisfies it".into());
+        }
+        row.detail = row.detail.trim().chars().take(500).collect();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            if template_of(run).is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {run_id} is finished in stage `{}`: it declares no wait",
+                    run.stage
+                ));
+            }
+            let open: Vec<&WorkflowWait> =
+                run.waits.iter().filter(|wait| wait.status.is_open()).collect();
+            if let Some(existing) = open
+                .iter()
+                .find(|wait| wait.same_subject(new.kind, &new.subject))
+            {
+                return Err(format!(
+                    "an open wait on the same subject is already on this run ({} on `{}`): \
+                     wait for it to resolve, or cancel it before declaring another",
+                    existing.id, existing.expect
+                ));
+            }
+            if open.len() >= MAX_OPEN_WAITS {
+                return Err(format!(
+                    "this run already has {MAX_OPEN_WAITS} open waits ({})",
+                    open.iter()
+                        .map(|wait| wait.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            run.publications.push(row);
+            if run.publications.len() > KEEP_PUBLICATIONS {
+                let excess = run.publications.len() - KEEP_PUBLICATIONS;
+                run.publications.drain(..excess);
+            }
+            let wait = WorkflowWait {
+                id: new.id,
+                stage: run.stage.clone(),
+                visit: run.visit_of(&run.stage),
+                kind: new.kind,
+                reason,
+                subject: new.subject,
+                expect,
+                created_by: new.created_by,
+                created_at: now,
+                expires_at: new.expires_at,
+                status: WaitStatus::Open,
+                satisfied_at: None,
+                evidence: None,
+                last_observed: None,
+                cancelled_reason: None,
+                superseded_by: None,
+                publish_retry: new.publish_retry,
+            };
+            run.waits.push(wait.clone());
+            trim_waits(run);
+            run.updated_at = now;
+            Ok((run.clone(), wait))
+        })
+    }
+
+    /// Move an open `publishRetry` wait's next attempt forward (issue #911):
+    /// the next window, attempt count, reason and last observation stay on the
+    /// same durable row so a restart resumes the same retry budget.
+    pub fn reschedule_publish_wait(
+        &self,
+        run_id: &str,
+        wait_id: &str,
+        retry_at: DateTime<Utc>,
+        attempt: u32,
+        reason: &str,
+        observed: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let run_id = run_id.to_string();
+        let wait_id = wait_id.to_string();
+        let reason: String = reason.trim().chars().take(2_000).collect();
+        let observed: String = observed.trim().chars().take(1_000).collect();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            let Some(wait) = run
+                .waits
+                .iter_mut()
+                .find(|wait| wait.id == wait_id && wait.status.is_open())
+            else {
+                return Err(format!(
+                    "wait {wait_id} on run {run_id} is not open: it cannot be rescheduled"
+                ));
+            };
+            wait.subject.time = Some(retry_at);
+            wait.reason = reason;
+            if !observed.is_empty() {
+                wait.last_observed = Some(observed);
+            }
+            if let Some(retry) = wait.publish_retry.as_mut() {
+                retry.attempt = attempt;
+            }
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Finish the move a `publishRetry` wait gated (issue #911): close the
+    /// wait as satisfied with the publication evidence and take the declared
+    /// transition in one ledger write, so a crash cannot close the wait without
+    /// landing the move or move past the wait without recording it.
+    pub fn advance_after_wait(
+        &self,
+        id: &str,
+        wait_id: &str,
+        evidence: &str,
+        to: &str,
+        edge: Option<&str>,
+        note: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<(WorkflowRun, WorkflowWait), String> {
+        let to = to.trim().to_string();
+        if to.is_empty() {
+            return Err("advance needs the stage to move to".into());
+        }
+        let edge = clean_edge(edge);
+        let note = clean_note(note.map(str::to_string));
+        let evidence: String = evidence.trim().chars().take(2_000).collect();
+        let wait_id = wait_id.to_string();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let plan = Self::check_move(run, &to, edge)?;
+            let Some(wait) = run
+                .waits
+                .iter_mut()
+                .find(|wait| wait.id == wait_id && wait.status.is_open())
+            else {
+                return Err(format!("wait {wait_id} is no longer open: the move was not taken"));
+            };
+            wait.status = WaitStatus::Satisfied;
+            wait.satisfied_at = Some(now);
+            wait.evidence = Some(evidence);
+            let closed = wait.clone();
+            apply_move(run, plan, note, now);
+            Ok((run.clone(), closed))
         })
     }
 

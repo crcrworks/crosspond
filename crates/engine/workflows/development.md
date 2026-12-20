@@ -438,14 +438,24 @@ pull request closes the task's issue — that link is the engine's, composed fro
 the ledger row, and not something you add by hand or maintain across fix rounds.
 You do not run `gh pr create` and you do not report the URL as if you had: the
 ledger row is the fact, and it reads back in `workflow_state` → `publications`.
-A transient forge failure on `publish-pr` (a timeout, a 5xx, a rate limit) is
-retried automatically a few times before it is recorded as a refusal, so a
-brief forge outage does not stall the merge; a permanent refusal — a detached
-HEAD, the default branch, an auth failure — fails on the first answer. Either
-way the refusal keeps the run in `implement` — the engine wakes this chat with
-the reason, so fix what it names (a branch, a remote, an `gh auth login`) and
-move the run yourself with `advance` to `review` on `implement-review`; the
-retry adopts what is already there rather than opening a second pull request.
+A transient forge failure on `publish-pr` (a timeout, a brief 5xx, a connection
+drop) is retried automatically a few times inside the gate's short budget, so a
+momentary outage does not stall the merge. A **forge rate limit** (429 /
+secondary rate limit, or `Retry-After` / `x-ratelimit-reset`) is not that short
+case: its window runs minutes to tens of minutes, so the gate records the failed
+attempt, parks an engine-managed durable `publishRetry` wait on the run (shown
+in `workflow_state` → `wait`/`waits` and the chat's waiting label), and wakes
+nothing yet. When the window passes the engine itself retries `publish-pr`,
+records the publication, and takes the gated move — no `advance` from you or the
+person is needed. The wait is bounded: an overall deadline (one hour by default)
+and a retry-attempt cap stop it, and a `Retry-After` beyond that deadline fails
+immediately rather than parking past it. If the retry budget or deadline is
+exhausted, or the refusal is permanent — a detached HEAD, the default branch, an
+auth failure — the run stays in `implement`, the wait closes failed, and this
+chat is woken with the reason. Fix what it names (a branch, a remote, an `gh
+auth login`) and move the run yourself with `advance` to `review` on
+`implement-review`; every attempt and retry adopts what is already there rather
+than opening a second pull request.
 A run that has nowhere to publish to (a task started with no folder, a folder
 that is not a repository, a remote that is not GitHub — a local mirror, GitLab,
 an SSH alias the engine cannot read) is not refused: the step is skipped, the
@@ -1095,7 +1105,11 @@ before the ordinary review and merge gates.
   `workflow_state` → `wait`/`waits` and as the chat's waiting label, the pinned
   head is enforced, a timeout is a first-class outcome rather than a hang, and a
   stage move or `cancel` disarms it. End your turn after declaring one instead
-  of polling the forge in-turn.
+  of polling the forge in-turn. A rate-limited `publish-pr` declares an
+  engine-managed `publishRetry` wait of the same shape: it is re-armed from the
+  ledger across a restart, retries automatically inside its deadline, and on
+  expiry or a permanent refusal leaves the run in its stage with the failed
+  publication row so a manual `advance` remains the fallback.
 - A stage does not move while a deliverable it declares is missing; the refusal
   names the artifact. A name the stage does not declare is refused by name, so a
   deliverable cannot be invented halfway through.
