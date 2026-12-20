@@ -4705,6 +4705,12 @@ impl Inner {
                  keeping the run's bot identity"
             );
         }
+        let room_conversation = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| {
+                chat.is_room_conversation(collaboration.is_some(), speaker.as_deref())
+            });
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
@@ -4723,6 +4729,7 @@ impl Inner {
             workflow_child: self.workflow_child_of(chat_id),
             harness: Some(harness),
             tool_profile: self.tool_profile_for_chat(chat_id, speaker.as_deref()),
+            room_conversation,
         }
     }
 
@@ -4844,6 +4851,12 @@ impl Inner {
         if origin.bot_workspace {
             env.insert(
                 zeron_proto::McpServer::BOT_WORKSPACE_ENV.to_owned(),
+                "1".to_owned(),
+            );
+        }
+        if origin.room_conversation {
+            env.insert(
+                zeron_proto::McpServer::ROOM_CONVERSATION_ENV.to_owned(),
                 "1".to_owned(),
             );
         }

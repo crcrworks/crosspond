@@ -95,9 +95,15 @@ impl Harness for Recorder {
             })
             .boxed());
         }
-        if request.prompt.contains("STAY_QUIET")
-            || (is_invitation_prompt(&request.prompt)
-                && request.prompt.contains("SILENT_INVITE"))
+        // STAY_QUIET applies to this turn's message, not to the same words
+        // appearing in the rolling room summary from an earlier turn.
+        let trigger_has_stay_quiet = request
+            .prompt
+            .rsplit_once("<message>")
+            .and_then(|(_, rest)| rest.split_once("</message>"))
+            .is_some_and(|(message, _)| message.contains("STAY_QUIET"));
+        if trigger_has_stay_quiet
+            || (is_invitation_prompt(&request.prompt) && request.prompt.contains("SILENT_INVITE"))
         {
             // A bot that reads the invitation or mention and stays silent: no
             // speech entry, so its participant row stays `invited`.

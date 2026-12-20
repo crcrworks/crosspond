@@ -5548,6 +5548,8 @@ impl RpcService for EngineRpc {
             methods::LEAVE_ROOM => self.leave_room(params),
             methods::KICK_PARTICIPANT => Box::pin(self.kick_participant(params)).await,
             methods::JOIN_ROOM => self.join_room(params),
+            methods::READ_ROOM => self.read_room(params),
+            methods::WAKE_PARTICIPANT => self.wake_participant(params),
             methods::DECLINE_INVITE => self.decline_invite(params),
             methods::LIST_REPLY_EXPECTATIONS => self.list_reply_expectations(params),
             methods::DECLINE_REPLY => self.decline_reply(params),

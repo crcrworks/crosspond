@@ -426,6 +426,10 @@ pub enum Situation {
     Thread,
     /// A collaboration thread: a shared transcript of members and the person.
     Collaboration,
+    /// A room conversation turn (chat-centric rooms §4.4): the light profile
+    /// with short identity, short memory index and room tools, not the work
+    /// turn's full prompt.
+    Room,
     /// A thread that runs as a bot's subbot (ADR 0046): the thread's rules, and
     /// its own instructions — a subbot has no conversation of its own to read
     /// them in, so `BOTS.md` is its identity wherever it acts.
@@ -855,6 +859,17 @@ impl BotStore {
         self.prompt_for(bot, Situation::Collaboration, projects, None, None, None)
     }
 
+    /// A room conversation turn's light prompt (chat-centric rooms §4.4):
+    /// short identity and memory index only, no full instructions, workflow
+    /// index, browser/command sections or work-turn boilerplate.
+    pub fn prompt_in_room(
+        &self,
+        bot: &Bot,
+        projects: &[LinkedProject],
+    ) -> (String, Vec<PathBuf>) {
+        self.prompt_for(bot, Situation::Room, projects, None, None, None)
+    }
+
     /// The same prompt, with the projects this bot may work in resolved for
     /// printing (the row holds ids; names and folders are the projects').
     ///
@@ -967,6 +982,65 @@ impl BotStore {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.home(&bot.id));
         let mut problems: Vec<PathBuf> = Vec::new();
+        if situation == Situation::Room {
+            let mut out = String::new();
+            out.push_str(&format!("You are {name}, a Crosspond bot.\n"));
+            out.push_str(
+                "This is a room conversation: one shared transcript that the person and the \
+                 other bots read. Your turn is conversation, not work.\n",
+            );
+            let instructions = self.section_in(&home, INSTRUCTIONS_FILE, &mut problems);
+            let excerpt = room_instructions_excerpt(&instructions);
+            if !excerpt.is_empty() {
+                out.push_str(&format!("\n## Your voice in this room\n\n{excerpt}\n"));
+            }
+            let mut specialty = Vec::new();
+            for project in projects {
+                let role = project
+                    .role
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|role| !role.is_empty())
+                    .map(|role| format!(" ({role})"))
+                    .unwrap_or_default();
+                specialty.push(format!("{}{role}", project.name));
+            }
+            if !bot.skills.is_empty() {
+                let mut skills = bot.skills.clone();
+                skills.sort();
+                skills.truncate(5);
+                specialty.push(format!("skills: {}", skills.join(", ")));
+            }
+            if !specialty.is_empty() {
+                out.push_str(&format!(
+                    "\n## Your specialty\n\n{}\n",
+                    truncate_chars(&specialty.join("; "), 300)
+                ));
+            }
+            let raw_memory = self.section_in(&home, MEMORY_FILE, &mut problems);
+            let (fitted, downgraded) = fit_memory_index(&raw_memory);
+            if downgraded {
+                problems.push(home.join(MEMORY_FILE));
+            }
+            let short_memory = truncate_chars(fitted.trim(), 1_200);
+            if !short_memory.is_empty() {
+                out.push_str(&format!(
+                    "\n## Your memory (short index)\n\n{short_memory}\n"
+                ));
+            }
+            out.push_str(
+                "\n## Room conversation turn\n\n\
+                 Keep this turn conversational and short. Read only the room's delta with \
+                 `read_room` (the wake already carries the summary and the new messages). Say \
+                 something useful with `room_say`, or decide to say nothing with `stay_silent` \
+                 and end the turn. You may `invite_participant`, `leave_room`, or \
+                 `wake_participant` another member. Heavy work — code or file changes, commands, \
+                 tests, repository investigation — goes to a thread with `start_work`; its result \
+                 comes back to you in this room. Do not run commands or edit files in this room \
+                 turn.\n",
+            );
+            return (out, problems);
+        }
         let mut memory_downgraded = false;
         let memory = match memory_source {
             Some(source) => {
@@ -1601,6 +1675,21 @@ fn first_heading(text: &str) -> Option<String> {
         .trim_matches(|c: char| ['`', '(', '（', '—', '-', ':', '：'].contains(&c))
         .trim();
     (!head.is_empty()).then(|| head.to_string())
+}
+
+/// A short identity excerpt from `BOTS.md` for a room conversation turn:
+/// never the full instructions, only a bounded first paragraph/lines.
+fn room_instructions_excerpt(text: &str) -> String {
+    let snippet = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with('#') && !line.starts_with("---")
+        })
+        .take(6)
+        .collect::<Vec<_>>()
+        .join(" ");
+    truncate_chars(&snippet, 600)
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

@@ -1038,6 +1038,14 @@ pub mod methods {
     /// participants}`: an invited bot joins without waiting to speak
     /// (issue #917, Unit 3).
     pub const JOIN_ROOM: &str = "JoinRoom";
+    /// `ReadRoom {chatId?, fromChatId?, botId?, limit?}` → `{chatId, title,
+    /// purpose, summary, participants, messages, cursor, truncated}`: the
+    /// bounded delta since the participant's cursor plus the room summary.
+    pub const READ_ROOM: &str = "ReadRoom";
+    /// `WakeParticipant {chatId?, fromChatId?, bot | botId | name}` →
+    /// `{chatId, botId, botName, turnId}`: directly wake one active participant
+    /// in the room without calling the decision model.
+    pub const WAKE_PARTICIPANT: &str = "WakeParticipant";
     /// `DeclineInvite {chatId?, fromChatId?, botId?, reason?}` → `{chatId,
     /// participant, participants}`: an invited bot declines; its row becomes
     /// `left` and nothing is owed back (issue #917, Unit 3).
@@ -2164,6 +2172,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::KICK_PARTICIPANT
             | methods::JOIN_ROOM
             | methods::DECLINE_INVITE
+            | methods::READ_ROOM
+            | methods::WAKE_PARTICIPANT
             // The waits under that mail (issue #79): the asking conversation
             // reads and cancels its own, and the asked one declines. The engine
             // pins every call to the bot whose conversation is calling, so
