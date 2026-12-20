@@ -2824,13 +2824,15 @@ impl SessionsEngine {
                     }
                     match slot_bot(key) {
                         Some(bot) => bot == bot_id,
-                        None => {
-                            legacy_owner
-                                || handle.speaker_bot_id.as_deref() == Some(bot_id)
-                                || chat.as_ref().is_some_and(|chat| {
-                                    chat.bot_id.as_deref() == Some(bot_id)
-                                })
-                        }
+                        None => match handle.speaker_bot_id.as_deref() {
+                            Some(speaker) => speaker == bot_id,
+                            None => {
+                                legacy_owner
+                                    || chat.as_ref().is_some_and(|chat| {
+                                        chat.bot_id.as_deref() == Some(bot_id)
+                                    })
+                            }
+                        },
                     }
                 })
                 .map(|(key, _)| key.clone())

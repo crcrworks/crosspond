@@ -944,6 +944,22 @@ async fn kick_interrupts_a_plain_slot_turn_running_as_the_collaboration_speaker(
     })
     .await;
 
+    // Kicking the host (chat.botId, but not the running plain-slot speaker) must
+    // not interrupt Bo's stamped turn.
+    let kicked_ada = rig
+        .rpc(
+            methods::KICK_PARTICIPANT,
+            json!({ "chatId": chat, "botId": "ada" }),
+        )
+        .await
+        .expect("kick Ada");
+    assert_eq!(kicked_ada["participant"]["status"], "kicked");
+    assert_eq!(kicked_ada["interrupted"], false, "{kicked_ada}");
+    assert!(
+        rig.core.sessions.turn_in_flight(&chat),
+        "kicking the host must not kill Bo's plain-slot turn"
+    );
+
     let kicked = rig
         .rpc(
             methods::KICK_PARTICIPANT,
