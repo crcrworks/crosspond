@@ -7,15 +7,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     enum Item: Hashable {
         case folder(String)
         case session(String)
-        /// A bot's home row: the bot's own section, above the chats.
+        /// A bot directory row (the Bots listing and search matches).
         case bot(String)
-        /// One of a bot's additional chats, hung under its row (issue #227).
-        case botChild(String)
-        /// "＋ N more" under a bot whose chats do not all fit (issue #227).
-        case botMore(String)
-        /// "Show less" at the foot of a bot branch opened whole: folds it
-        /// back to the first five (issue #835; Desktop's pager).
-        case botLess(String)
         case header(String)
         /// "Show N more" at a section's foot (Activity's Archived).
         case more(String)
@@ -27,23 +20,14 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     var collectionView: UICollectionView!
     var dataSource: UICollectionViewDiffableDataSource<String, Item>!
     private(set) var sessions: [String: SessionRowVM] = [:]
-    private(set) var botRows: [String: BotRowVM] = [:]
-    /// The bot chats drawn under their bot's row, by chat id.
-    private(set) var botChildren: [String: BotChildRowVM] = [:]
-    /// Which of them closes its bot's branch (the last row under it).
-    private var botChildLast = Set<String>()
-    /// How many chats a bot's branch folds, and the first of them named
-    /// quietly at the "N more" row's right.
-    private var botMore: [String: (count: Int, detail: String)] = [:]
-    /// The bots whose opened branch draws its "Show less" foot row.
-    private var botLess = Set<String>()
-    /// The bots whose whole branch is open (a tap on "N more"). Held for the
-    /// process, as the mock decides: a restart shows the first five again.
-    private var expandedBots = Set<String>()
-    /// Bots whose row `+` has a NewBotChat in flight: a second press while it
-    /// is out would make a second chat (the call is only idempotent when the
-    /// caller names the id).
-    private var makingBotConversations = Set<String>()
+    /// Bot directory rows shown above this list's session sections (the Bots
+    /// directory and search's bot matches, issue #917).
+    var botSection: (header: String, rows: [BotDirectoryRowVM])? {
+        didSet { if viewIfLoaded?.window != nil { reload(animated: true) } }
+    }
+    private(set) var botProfiles: [String: BotDirectoryRowVM] = [:]
+    /// Show a one-line host-reach notice at the top of this list (front page).
+    var showsHostNotice = false
     private(set) var folders: [String: FolderRowVM] = [:]
     private var headers: [String: String] = [:]
     /// One-line notes drawn in place of a section's rows.
@@ -60,20 +44,15 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             var s = dataSource.snapshot()
             let ids = Set([oldValue, currentChatId].compactMap { $0 })
             s.reconfigureItems(s.itemIdentifiers.filter { item in
-                switch item {
-                case let .session(id), let .botChild(id): return ids.contains(id)
-                default: return false
-                }
+                if case let .session(id) = item { return ids.contains(id) }
+                return false
             })
             dataSource.apply(s, animatingDifferences: false)
         }
     }
     /// Headers are disclosure rows that fold their section (front page).
     var collapsible = false
-    /// The bots' section at the top of the list (the front page's home,
-    /// ADR 0033): each bot one row, above the person's own chats.
-    var showsBots = false
-    /// The front page's live search is showing matches: no bots' section.
+    /// The front page's live search is showing matches: no directory rows.
     var filtering = false
     /// Long-press drags a session between the list's sections (front page);
     /// `dropTarget` names what each section means as a destination.
@@ -117,22 +96,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             cell.isCurrent = id == self.currentChatId
             cell.accessories = self.reorderable ? [.reorder(displayed: .whenEditing)] : []
         }
-        let botReg = UICollectionView.CellRegistration<BotCell, String> { [weak self] cell, _, id in
-            guard let self, let vm = self.botRows[id] else { return }
+        let botReg = UICollectionView.CellRegistration<BotDirectoryCell, String> { [weak self] cell, _, id in
+            guard let self, let vm = self.botProfiles[id] else { return }
             cell.configure(vm)
-            cell.onNewConversation = { [weak self] in self?.newBotConversation(id) }
-        }
-        let botChildReg = UICollectionView.CellRegistration<BotChildCell, String> { [weak self] cell, _, id in
-            guard let self, let vm = self.botChildren[id] else { return }
-            cell.configure(vm, last: self.botChildLast.contains(id))
-            cell.isCurrent = id == self.currentChatId
-        }
-        let botMoreReg = UICollectionView.CellRegistration<BotMoreCell, String> { [weak self] cell, _, id in
-            guard let self, let more = self.botMore[id] else { return }
-            cell.configure(count: more.count, detail: more.detail, botId: id)
-        }
-        let botLessReg = UICollectionView.CellRegistration<BotMoreCell, String> { cell, _, id in
-            cell.configureShowLess(botId: id)
         }
         let noteReg = UICollectionView.CellRegistration<ListNoteCell, String> { [weak self] cell, _, id in
             guard let note = self?.notes[id] else { return }
@@ -174,9 +140,6 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             switch item {
             case let .session(id): cv.dequeueConfiguredReusableCell(using: sessionReg, for: path, item: id)
             case let .bot(id): cv.dequeueConfiguredReusableCell(using: botReg, for: path, item: id)
-            case let .botChild(id): cv.dequeueConfiguredReusableCell(using: botChildReg, for: path, item: id)
-            case let .botMore(id): cv.dequeueConfiguredReusableCell(using: botMoreReg, for: path, item: id)
-            case let .botLess(id): cv.dequeueConfiguredReusableCell(using: botLessReg, for: path, item: id)
             case let .note(id): cv.dequeueConfiguredReusableCell(using: noteReg, for: path, item: id)
             case let .folder(id): cv.dequeueConfiguredReusableCell(using: folderReg, for: path, item: id)
             case let .header(id) where self?.collapsible == true: cv.dequeueConfiguredReusableCell(using: sectionReg, for: path, item: id)
@@ -210,47 +173,37 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
     func reload(animated: Bool) {
         var sections = buildSections()
-        // The Bots section is the front page's own: above the chats, one row
-        // per bot (ADR 0033). Folders and search results list chats only.
-        if showsBots, !filtering {
-            // A host that stopped answering is said above the rows it draws
-            // (ADR 0035): those rows keep their last words, so the page is
-            // where "the host is gone" is told apart from "nothing is
-            // running".
-            var at = 0
-            if !app.hostReach.isEmpty {
-                sections.insert((id: "host", header: nil, folders: [], sessions: []), at: 0)
-                at = 1
-            }
-            sections.insert((id: "bots", header: "Bots", folders: [], sessions: []), at: at)
+        // Host reach sits above the rows it draws (ADR 0035): the rows keep
+        // their last words, so the page says the host is gone.
+        if showsHostNotice, !filtering, !app.hostReach.isEmpty {
+            sections.insert((id: "host", header: nil, folders: [], sessions: []), at: 0)
+        }
+        // A directory/search bot section sits above the room sections; the
+        // home list itself has no Bots section (issue #917, Unit 8).
+        if !filtering, let bots = botSection, !bots.rows.isEmpty {
+            sections.insert((id: "bots", header: bots.header, folders: [], sessions: []), at: 0)
         }
         var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
         var nextSessions: [String: SessionRowVM] = [:]
         var nextFolders: [String: FolderRowVM] = [:]
-        var nextBots: [String: BotRowVM] = [:]
-        var nextBotChildren: [String: BotChildRowVM] = [:]
-        var nextBotLast = Set<String>()
-        var nextBotMore: [String: (count: Int, detail: String)] = [:]
-        var nextBotLess = Set<String>()
+        var nextBots: [String: BotDirectoryRowVM] = [:]
         var nextNotes: [String: (title: String, detail: String)] = [:]
         var changed: [Item] = []
         for s in sections {
             snapshot.appendSections([s.id])
             var items: [Item] = []
-            let botsHere = s.id == "bots" ? app.bots : []
+            let botRowsHere: [BotDirectoryRowVM] = s.id == "bots" ? (botSection?.rows ?? []) : []
             if let header = s.header {
                 headers[s.id] = header
                 items.append(.header(s.id))
                 if collapsible {
-                    let working = botsHere.contains { $0.state == .working } || s.sessions.contains { $0.status == .working }
-                    let asking = botsHere.contains { $0.needsYou } || s.sessions.contains { $0.status == .awaiting }
-                    // The Bots header has no running indicator (issue #711):
-                    // its rows already say what each bot is doing.
-                    let running: StatusGlyph.Kind? = s.id == "bots" || !working ? nil : .spinner
+                    let working = s.sessions.contains { $0.status == .working }
+                    let asking = s.sessions.contains { $0.status == .awaiting }
+                    let running: StatusGlyph.Kind? = !working ? nil : .spinner
                     let state = SectionHeaderCell.State(
                         id: s.id,
                         title: header,
-                        count: botsHere.isEmpty ? s.sessions.count : botsHere.count,
+                        count: botRowsHere.isEmpty ? s.sessions.count : botRowsHere.count,
                         collapsed: isCollapsed(s.id),
                         live: running ?? (asking ? .dot(StatusTone.input) : nil)
                     )
@@ -262,41 +215,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                     }
                 }
             }
-            for b in botsHere {
-                if let old = botRows[b.id], old != b { changed.append(.bot(b.id)) }
+            for b in botRowsHere {
+                if let old = botProfiles[b.id], old != b { changed.append(.bot(b.id)) }
                 nextBots[b.id] = b
                 items.append(.bot(b.id))
-                // Its additional chats, indented under it (issue #227): the
-                // first five, or the whole branch once it was opened.
-                let pager = BotChildRowVM.pager(childCount: b.children.count, expanded: expandedBots.contains(b.id))
-                let collapsed = if case .more = pager { true } else { false }
-                let shown = collapsed ? Array(b.children.prefix(BotChildRowVM.shownWhenCollapsed)) : b.children
-                // The pager's row is the branch's last leaf, folded or open
-                // (issue #835): the branch closes there, not on a chat.
-                let pagerLast = pager != .none
-                for (i, child) in shown.enumerated() {
-                    // The branch closes on the last row drawn under the bot. A
-                    // child that starts or stops being last is redrawn even
-                    // when its own row did not change, or the hairline would
-                    // keep closing in the old place (issue #227).
-                    let last = !pagerLast && i == shown.count - 1
-                    if let old = botChildren[child.id], old != child || botChildLast.contains(child.id) != last {
-                        changed.append(.botChild(child.id))
-                    }
-                    nextBotChildren[child.id] = child
-                    if last { nextBotLast.insert(child.id) }
-                    items.append(.botChild(child.id))
-                }
-                if case .more(let rest) = pager {
-                    let detail = b.children.dropFirst(shown.count).prefix(2).map(\.title).joined(separator: " · ")
-                    if botMore[b.id]?.count != rest || botMore[b.id]?.detail != detail { changed.append(.botMore(b.id)) }
-                    nextBotMore[b.id] = (count: rest, detail: detail)
-                    items.append(.botMore(b.id))
-                } else if pager == .less {
-                    if !botLess.contains(b.id) { changed.append(.botLess(b.id)) }
-                    nextBotLess.insert(b.id)
-                    items.append(.botLess(b.id))
-                }
             }
             for f in s.folders {
                 if folders[f.id] != nil, folders[f.id] != f { changed.append(.folder(f.id)) }
@@ -323,11 +245,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         }
         sessions = nextSessions
         folders = nextFolders
-        botRows = nextBots
-        botChildren = nextBotChildren
-        botChildLast = nextBotLast
-        botMore = nextBotMore
-        botLess = nextBotLess
+        botProfiles = nextBots
         notes = nextNotes
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
@@ -353,21 +271,6 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             openSession(id)
         case let .bot(id):
             openBot(id)
-        case let .botChild(id):
-            // A bot's chat row — its main conversation or an additional one —
-            // opens its transcript directly (issue #227, #651). The bot's own
-            // row above it is the Dashboard entry, so the two taps stay apart.
-            openSession(id)
-        case let .botMore(id):
-            // Opens that bot's branch only; the row itself is not a place.
-            expandedBots.insert(id)
-            UISelectionFeedbackGenerator().selectionChanged()
-            reload(animated: true)
-        case let .botLess(id):
-            // Folds that bot's branch back to the first five (issue #835).
-            expandedBots.remove(id)
-            UISelectionFeedbackGenerator().selectionChanged()
-            reload(animated: true)
         case let .folder(id):
             openFolder(id)
         case let .header(id) where collapsible:
@@ -437,49 +340,22 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         navigationController?.pushViewController(FolderViewController(app: app, folder: f), animated: true)
     }
 
-    /// A bot row opens its Dashboard (issue #425, #496): its conversations
-    /// (the main one and any made under it), a `+` that makes one more, its
-    /// open tasks and its automations. The row no longer jumps into one fixed
-    /// conversation — the main one is one row in the Dashboard, marked as
-    /// such, with the same way in. An offline host still opens the Dashboard:
-    /// the conversations are synced rows, and only the ledgers wait on the
-    /// host (the Dashboard says so in place of the rows it cannot read).
+    /// Open a bot's profile/home (issue #917, Unit 8): from the directory,
+    /// search matches or a room's participant sheet.
     func openBot(_ id: String) {
-        guard let bot = botRows[id] ?? app.bots.first(where: { $0.id == id }) else { return }
-        // iPad: the Dashboard opens in the main column beside the sidebar.
+        guard let bot = app.botById(id) else { return }
         if let split = splitViewController as? SplitRootController, !split.isCollapsed {
-            split.openBot(bot.id)
+            split.openBot(bot.botId)
             return
         }
         if let shell = mainShell {
-            shell.openBot(bot.id)
+            shell.openBot(bot.botId)
             return
         }
-        router?.openBot(bot.id)
+        router?.openBot(bot.botId)
     }
 
     // MARK: Actions
-
-    /// The `+` on a bot's home row (issue #595): one more conversation of that
-    /// bot, then open it. The same `NewBotChat` the Dashboard's Conversations
-    /// `+` calls (issue #180/#496); this is only the shortcut from the row.
-    /// The home footer no longer carries New session (issue #711): it makes a
-    /// project session, which is another object and another picker.
-    private func newBotConversation(_ id: String) {
-        guard !makingBotConversations.contains(id),
-              let bot = botRows[id] ?? app.bots.first(where: { $0.id == id }) else { return }
-        makingBotConversations.insert(id)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        app.newBotConversation(botId: bot.id) { [weak self] chatId in
-            guard let self else { return }
-            self.makingBotConversations.remove(id)
-            guard let chatId else {
-                Toast.show("Couldn't start a conversation with \(bot.name).", in: self.view.window)
-                return
-            }
-            self.openSession(chatId)
-        }
-    }
 
     private func sessionId(_ path: IndexPath) -> String? {
         if case let .session(id) = dataSource.itemIdentifier(for: path) { return id }
@@ -556,21 +432,6 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
         if let path = indexPaths.first, case let .header(id) = dataSource.itemIdentifier(for: path), let menu = headerMenu(id) {
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
-        }
-        // A bot's chats hang under its row rather than in `sessions`: give
-        // them the same long-press menu (archive, rename, delete) on the
-        // thread they long-pressed.
-        if let path = indexPaths.first, case let .botChild(id) = dataSource.itemIdentifier(for: path) {
-            return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
-                guard let self else { return nil }
-                let pinned = self.app.row(id)?.pinned ?? false
-                return UIMenu(children: [
-                    UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(id, !pinned) },
-                    UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in self.rename(id) },
-                    UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self.app.archive(id) },
-                    self.deleteAction(id),
-                ])
-            }
         }
         guard let path = indexPaths.first, let id = sessionId(path), let vm = sessions[id] else { return nil }
         let archivedRow = isArchivedRow(path)
@@ -691,7 +552,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         let alert = UIAlertController(title: "Rename Session", message: nil, preferredStyle: .alert)
         alert.addTextField { [weak self] in
             guard let self else { return }
-            $0.text = self.sessions[id]?.title ?? self.botChildren[id]?.title
+            $0.text = self.sessions[id]?.title
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Rename", style: .default) { [weak self] _ in
@@ -830,7 +691,7 @@ class SessionsViewController: SessionListController {
 
     override func viewDidLoad() {
         collapsible = true
-        showsBots = true
+        showsHostNotice = true
         movesAcrossSections = true
         super.viewDidLoad()
         let backdrop = UIView()
@@ -881,7 +742,7 @@ class SessionsViewController: SessionListController {
         }
         // The chats under the Bots section: the mock's "Chats" (the id stays
         // `recent`, which is the drop target and the section's storage key).
-        out.append(("recent", "Chats", [], app.frontPage.sessions))
+        out.append(("recent", "Rooms", [], app.frontPage.sessions))
         return out
     }
 
@@ -930,12 +791,10 @@ class SessionsViewController: SessionListController {
             // reported · last seen 12m ago": the rows under it are the last
             // ones that host sent, not what is running now (ADR 0035).
             return (app.hostReach.title, app.hostReach.detail())
-        case "bots" where app.bots.isEmpty:
-            return ("No bots yet", "Bots made on a host show up here with what they're doing.")
         case "recent" where app.frontPage.sessions.isEmpty:
             let foldersEmpty = app.frontPage.sectionSessions.values.allSatisfy(\.isEmpty)
             guard foldersEmpty, app.frontPage.projectGroups.isEmpty else { return nil }
-            return ("No chats yet", "Chats started on a host show up here.")
+            return ("No rooms yet", "Rooms started on a host show up here. Invite a bot from a room's header.")
         default:
             return nil
         }
@@ -1056,6 +915,11 @@ class SessionsViewController: SessionListController {
                     },
                 ])
             },
+            UIAction(title: "Bots", image: UIImage(systemName: "cpu")) { [weak self] _ in
+                guard let self else { return }
+                let directory = BotDirectoryViewController(app: self.app)
+                self.navigationController?.pushViewController(directory, animated: true)
+            },
             UIAction(title: "Archived", image: UIImage(systemName: "archivebox")) { [weak self] _ in
                 guard let self else { return }
                 self.navigationController?.pushViewController(FolderViewController(app: self.app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
@@ -1162,13 +1026,15 @@ final class SearchViewController: SessionListController, UISearchResultsUpdating
         let search = UISearchController(searchResultsController: nil)
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = "Sessions, projects, branches"
+        search.searchBar.placeholder = "Rooms, bots, projects, branches"
         navigationItem.searchController = search
         navigationItem.hidesSearchBarWhenScrolling = false
     }
 
     func updateSearchResults(for searchController: UISearchController) {
         query = searchController.searchBar.text ?? ""
+        let bots = app.searchBots(query)
+        botSection = query.trimmingCharacters(in: .whitespaces).isEmpty || bots.isEmpty ? nil : ("Bots", bots)
         reload(animated: true)
     }
 

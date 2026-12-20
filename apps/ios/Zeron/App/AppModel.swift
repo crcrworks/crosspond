@@ -93,10 +93,9 @@ final class AppModel {
     private(set) var client: CoreClient?
     private(set) var frontPage = FrontPage()
     private(set) var archived: [SessionRowVM] = []
-    /// The account's bots, as the home page's Bots section lists them (ADR
-    /// 0033): each with its conversation's state and what its host's thread
-    /// ledger last said.
-    private(set) var bots: [BotRowVM] = []
+    /// The account's bots, in the workspace's shared order (issue #917):
+    /// the directory, room participant sheet and bot profile read them.
+    private(set) var bots: [BotSummary] = []
     /// The hosts those rows are drawn from that stopped answering (ADR 0035):
     /// the home page says so above them instead of letting their last-known
     /// rows read as live.
@@ -105,11 +104,6 @@ final class AppModel {
     /// Front-page sessions that are working / waiting on the user.
     private(set) var live = LiveCounts()
     private var rows: [String: SessionRow] = [:]
-    /// Bot thread ledgers last read, by bot id (device-local host state,
-    /// pulled — never synced).
-    private var botThreads: [String: [BotThreadSummary]] = [:]
-    private var botLedgerSignature = ""
-    private var botLedgerTask: Task<Void, Never>?
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
     private var workspaceRevision: UInt64 = 0
@@ -676,7 +670,6 @@ final class AppModel {
         refreshWorkspace()
         // The bot ledgers are pulled, not streamed (ADR 0030): coming forward
         // is when they are worth asking for again.
-        pullBotLedgers(force: true)
     }
 
     /// Pull to refresh: redial the registry and rooms and re-probe health (the
@@ -805,7 +798,7 @@ final class AppModel {
         // An archived additional chat of a bot leaves the tree, so the shelf
         // keeps it (issue #227): otherwise archiving it would lose it.
         let archivedVMs = ws.archived.filter(Self.listsAmongArchived).map(Self.vm)
-        let botVMs = Self.botRows(ws.bots, devices: ws.devices, rows: all, ledgers: botThreads, drafted: Drafts.draftedChatIds())
+        let nextBots = ws.bots
         // Which of the hosts those rows live on answer at all: presence is a
         // heartbeat, and a host that stopped beating keeps its last rows.
         let listed = page.sessions
@@ -831,8 +824,8 @@ final class AppModel {
         // don't show it: open sessions read their chips from it.
         let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
         rows = all
-        let botsChanged = botVMs != bots
-        bots = botVMs
+        let botsChanged = nextBots != bots
+        bots = nextBots
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = hostOptions
         let changed = rowsChanged || botsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts || reachChanged
@@ -844,239 +837,76 @@ final class AppModel {
         if changed { observers.values.forEach { $0() } }
         workspaceObservers.values.forEach { $0() }
         sweepIdle(pinsReady: ws.pinsReady)
-        // Its ledgers are the host's; ask again when what it would answer
-        // about changes.
-        pullBotLedgers()
     }
 
-    // MARK: Bots
+    // MARK: Rooms & bots
 
-    /// Every synced chat as the Bots tree classifies it. Shared by the home
-    /// rows and by the `+` rule, so both read the same chat fields.
-    static func botChatRows(_ rows: [String: SessionRow]) -> [BotChatRow] {
-        rows.values.map { row in
-            BotChatRow(
-                id: row.id,
-                botId: row.botId,
-                title: row.title,
-                harness: row.harness,
-                deviceName: row.deviceName,
-                deviceId: row.deviceId,
-                createdAt: TimeInterval(row.createdAtMs) / 1000,
-                isBotConversation: row.isBotConversation,
-                isBotUserChat: row.isBotUserChat,
-                isBotChildThread: row.isBotChildThread,
-                parentChatId: row.parentChatId,
-                archived: row.archived,
-                empty: row.empty,
-                activity: BotRows.activity(
-                    indicator: row.indicator,
-                    unseen: row.unseen,
-                    lastActivity: TimeInterval(row.lastActivityMs) / 1000,
-                    unreadCount: Int(row.unreadCount),
-                    runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
-                ),
-                timeLabel: row.timeLabel
-            )
-        }
+    /// A chat is listed in the room lists when it is a top-level room: legacy
+    /// bot-owned conversations and old collaborations included, while side
+    /// chats, subagents and bot threads stay in their parent's work panel
+    /// (issue #917, Unit 8).
+    static func listsAmongChats(_ row: SessionRow) -> Bool { RoomRules.listsAmongRooms(row) }
+    static func listsAmongArchived(_ row: SessionRow) -> Bool { RoomRules.listsAmongRooms(row) }
+
+    func botById(_ id: String) -> BotSummary? {
+        bots.first { $0.botId == id }
     }
 
-    /// The home page's Bots rows: each bot with the synced chat that carries
-    /// its conversation, the chats it started, and the last ledger its host
-    /// answered with. Nothing here needs the desktop: a bot's identity and
-    /// chats are registry state, its thread rows are the host's own.
-    static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]], drafted: Set<String> = []) -> [BotRowVM] {
-        let byDevice = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        // `ws.bots` already carries the desktop sidebar's shared order (issue
-        // #798); the row builder below preserves it while mapping inputs.
-        // Every synced chat as the tree classifies it: the bot's own row and
-        // its ledger read its conversation and threads, and the chats under
-        // it are those `SessionRow` already calls its user chats (issue #227).
-        let chats = Self.botChatRows(rows)
-        let inputs = bots.map { bot -> BotRowInput in
-            let device = byDevice[bot.deviceId]
-            let conversationRow = bot.conversationChatId.flatMap { rows[$0] }
-            let conversation = conversationRow.map {
-                BotRows.activity(
-                    indicator: $0.indicator,
-                    unseen: $0.unseen,
-                    lastActivity: TimeInterval($0.lastActivityMs) / 1000,
-                    unreadCount: Int($0.unreadCount),
-                    runningSubagents: Int($0.runningSubagents) + Int($0.workingSideChats)
-                )
-            }
-            // Its own child chats first (synced rows carry the engine's
-            // reading), then whatever its ledger names that this device has
-            // not seen (a child chat gone from the lists, an older host).
-            var threads: [BotThreadSignal] = []
-            var known = Set<String>()
-            for row in rows.values where row.isBotChildThread && row.botId == bot.botId {
-                known.insert(row.id)
-                threads.append(BotThreadSignal(
-                    chatId: row.id,
-                    activity: BotRows.activity(
-                        indicator: row.indicator,
-                        unseen: row.unseen,
-                        lastActivity: TimeInterval(row.lastActivityMs) / 1000,
-                        unreadCount: Int(row.unreadCount),
-                        runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
-                    )
-                ))
-            }
-            for thread in ledgers[bot.botId] ?? [] where !known.contains(thread.childChatId) {
-                let synced = rows[thread.childChatId].map {
-                    BotRows.activity(
-                        indicator: $0.indicator,
-                        unseen: $0.unseen,
-                        lastActivity: TimeInterval($0.lastActivityMs) / 1000,
-                        unreadCount: Int($0.unreadCount),
-                        runningSubagents: Int($0.runningSubagents) + Int($0.workingSideChats)
-                    )
-                }
-                threads.append(BotThreadSignal(
-                    chatId: thread.childChatId,
-                    activity: BotRows.activity(status: thread.status, synced: synced)
-                ))
-            }
-            return BotRowInput(
-                botId: bot.botId,
-                name: bot.name,
-                handle: bot.handle,
-                harness: bot.harness,
-                deviceId: bot.deviceId,
-                deviceName: device?.name,
-                deviceOnline: device.map(\.online) ?? true,
-                archived: bot.archived,
-                conversationChatId: bot.conversationChatId,
-                conversation: conversation,
-                threads: threads
-            )
-        }
-        return BotRows.rows(inputs, chats: chats, drafted: drafted)
+    /// Every synced room row (active, archived and children), for bot
+    /// profiles and the directory.
+    func roomRows() -> [SessionRow] {
+        Array(rows.values)
     }
 
-    /// Whether a chat is listed under Chats: a bot's conversation is its
-    /// bot's row, an additional chat of its hangs under that row, and a
-    /// thread it started is that row's — none is one of the person's own
-    /// chats (issue #227, ADR 0045).
-    static func listsAmongChats(_ row: SessionRow) -> Bool {
-        BotRows.listsAmongChats(
-            isBotConversation: row.isBotConversation,
-            isBotUserChat: row.isBotUserChat,
-            isBotChildThread: row.isBotChildThread
-        )
+    /// The Bots directory rows: live bots with room counts and descriptions.
+    func botDirectoryRows() -> [BotDirectoryRowVM] {
+        BotDirectory.rows(bots, rows: Array(rows.values), deviceName: deviceName)
     }
 
-    /// Whether a chat is listed under Archived: an additional chat of a bot
-    /// keeps that shelf, so archiving it does not lose its only phone surface
-    /// (issue #227).
-    static func listsAmongArchived(_ row: SessionRow) -> Bool {
-        BotRows.listsAmongArchived(
-            isBotConversation: row.isBotConversation,
-            isBotUserChat: row.isBotUserChat,
-            isBotChildThread: row.isBotChildThread
-        )
+    func botDirectoryRow(_ id: String) -> BotDirectoryRowVM? {
+        botDirectoryRows().first { $0.id == id }
     }
 
-    /// Ask each online bot's device for its threads. Ledgers are device-local
-    /// and pulled, never synced (ADR 0030); `force` re-asks on coming forward,
-    /// otherwise only a change in what it would answer about costs a call.
-    private func pullBotLedgers(force: Bool = false) {
-        guard let client, !isDemo else { return }
-        let ws = client.workspace()
-        let online = Set(ws.devices.filter(\.online).map(\.id))
-        // Archived bots have no home row to feed (issue #698), so their
-        // ledgers are not asked for either.
-        let asks = ws.bots.filter { !$0.archived && online.contains($0.deviceId) }
-        let signature = asks.map { bot in
-            "\(bot.botId):\(bot.conversationChatId ?? "-"):\(bot.conversationChatId.flatMap { rows[$0]?.revision } ?? 0)"
-        }.joined(separator: "|")
-        guard force || signature != botLedgerSignature else { return }
-        botLedgerSignature = signature
-        botLedgerTask?.cancel()
-        botLedgerTask = Task { [weak self] in
-            var ledgers: [String: [BotThreadSummary]] = [:]
-            for bot in asks {
-                guard let list = try? await client.listBotThreads(deviceId: bot.deviceId, botId: bot.botId, chatId: nil) else { continue }
-                ledgers[bot.botId] = list
-            }
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self, !Task.isCancelled else { return }
-                self.botThreads = ledgers
-                self.refreshWorkspace()
-            }
-        }
+    /// The rooms a bot takes an active part in, most recently moved first.
+    func rooms(ofBot botId: String) -> [SessionRowVM] {
+        RoomRules.rooms(ofBot: botId, rows: Array(rows.values)).map(Self.vm)
     }
 
-    /// One more conversation of the bot (`NewBotChat`, issue #180), for the
-    /// Dashboard's `+` (issue #496): a chat running the bot's identity, with
-    /// its own transcript and turn order. The bot's main conversation is not
-    /// touched. The new chat's row reaches this device with the next registry
-    /// frame, so this waits for it before answering, the way an open does.
-    /// `completion` gets nil when the host refused the call (an unknown or
-    /// archived bot, a leader that went away).
-    ///
-    /// Desktop's `+` rule (ADR 0044, issue #212): a chat with nothing said in
-    /// it yet is reopened rather than making a second empty chat, and an
-    /// archived one is not reused (issue #863). Only when no live empty chat
-    /// of the bot exists on its device does this call `NewBotChat`.
-    func newBotConversation(botId: String, completion: @escaping (String?) -> Void) {
-        guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
-        if let empty = BotRows.newestEmptyChat(
-            botId: bot.id,
-            deviceId: bot.deviceId,
-            chats: Self.botChatRows(rows)
-        ) {
-            return completion(empty.id)
-        }
-        Task { @MainActor in
-            do {
-                let conversation = try await client.newBotConversation(
-                    deviceId: bot.deviceId,
-                    botId: bot.id,
-                    title: nil
-                )
-                self.refreshWorkspace()
-                for _ in 0..<12 {
-                    if self.client?.sessionRow(chatId: conversation.chatId) != nil { break }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    self.refreshWorkspace()
-                }
-                completion(conversation.chatId)
-            } catch {
-                NSLog("new bot conversation failed: \(error)")
-                completion(nil)
-            }
-        }
+    /// Invite a bot into a room; the participant row follows through the
+    /// returned workspace.
+    func inviteParticipant(chatId: String, botId: String) async throws {
+        guard let client else { throw CoreError.Closed }
+        try await client.inviteParticipant(chatId: chatId, botId: botId)
+        refreshWorkspace()
     }
 
-    /// The bot's conversation: the one it has, or the one its host makes now
-    /// (`OpenBotConversation`). A conversation made by this call lands here
-    /// with the next registry frame, so the answer waits for its row rather
-    /// than failing the open on the first look.
-    func openBotConversation(botId: String, completion: @escaping (String?) -> Void) {
-        guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
-        if let chatId = bot.conversationChatId, client.sessionRow(chatId: chatId) != nil {
-            return completion(chatId)
-        }
-        Task { @MainActor in
-            do {
-                let conversation = try await client.openBotConversation(deviceId: bot.deviceId, botId: bot.id)
-                self.refreshWorkspace()
-                for _ in 0..<12 {
-                    if self.client?.sessionRow(chatId: conversation.chatId) != nil { break }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    self.refreshWorkspace()
-                }
-                completion(conversation.chatId)
-            } catch {
-                NSLog("open bot conversation failed: \(error)")
-                completion(nil)
-            }
-        }
+    func leaveParticipant(chatId: String, botId: String) async throws {
+        guard let client else { throw CoreError.Closed }
+        try await client.leaveRoom(chatId: chatId, botId: botId)
+        refreshWorkspace()
     }
 
+    func kickParticipant(chatId: String, botId: String) async throws {
+        guard let client else { throw CoreError.Closed }
+        try await client.kickParticipant(chatId: chatId, botId: botId)
+        refreshWorkspace()
+    }
+
+    func setBotDescription(botId: String, description: String?) async throws {
+        guard let client else { throw CoreError.Closed }
+        try await client.setBotDescription(botId: botId, description: description)
+        refreshWorkspace()
+    }
+
+    /// Start a room on a bot's device with the bot invited (the profile CTA,
+    /// issue #917): returns the new room's id.
+    func createRoom(inviting botId: String?, deviceId: String) async throws -> String {
+        guard let client else { throw CoreError.Closed }
+        let title = botId.flatMap { botById($0)?.name }.map { "Room with \($0)" }
+        let chatId = try await client.createRoom(deviceId: deviceId, title: title, inviteBotId: botId)
+        refreshWorkspace()
+        return chatId
+    }
 
     /// Activity's auto-archive, at most once a minute: each chat idle longer
     /// than the days set goes to Archived. Never one that's pinned, open now,
@@ -1191,7 +1021,8 @@ final class AppModel {
             sleepUntil: r.sleepUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             wokeAt: r.wokeAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             lastActivity: Date(timeIntervalSince1970: TimeInterval(r.lastActivityMs) / 1000),
-            botName: botName
+            botName: botName,
+            participants: RoomRules.participants(of: r)
         )
     }
 
@@ -1210,13 +1041,16 @@ final class AppModel {
     func search(_ query: String) -> [SessionRowVM] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard let client, !q.isEmpty else { return frontPage.sessions }
-        // A bot-owned chat a search turns up says whose it is: it is not one
-        // of the person's own chats, and the result must not read like one
-        // (issue #227).
-        let names = Dictionary(bots.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let names = Dictionary(bots.map { ($0.botId, $0.name) }, uniquingKeysWith: { a, _ in a })
         return client.search(query: q, limit: 60).map { hit in
             Self.vm(hit.session, botName: hit.session.botId.flatMap { names[$0] })
         }
+    }
+
+    /// Bot matches for the search screen (issue #917, Unit 8): bots are
+    /// reachable from search without a Bots section on the home list.
+    func searchBots(_ query: String) -> [BotDirectoryRowVM] {
+        BotDirectory.matching(botDirectoryRows(), query: query)
     }
 
 

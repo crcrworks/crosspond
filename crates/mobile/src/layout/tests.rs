@@ -714,7 +714,7 @@ fn bench_layout_passes() {
             continuation_of: None,
             duration_ms: None,
         }));
-        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None, bot_id: None, chat_id: None, threads: Vec::new() };
+        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None, bot_id: None, room: false, chat_id: None, threads: Vec::new() };
         let t = Instant::now();
         w.pass();
         total += t.elapsed();
@@ -1691,6 +1691,7 @@ fn bot_workspace_with_handle(handle: &str) -> Arc<zeron_client::workspace::Works
         harness: "claude-code".into(),
         model: None,
         reasoning: None,
+        description: None,
         send_mode: None,
         archived: false,
         created_at_ms: 0,
@@ -1989,6 +1990,66 @@ fn a_wake_that_needs_the_person_starts_open() {
         assert!(d.text.contains(body), "open by default: {}", d.text);
         assert!(d.runs.iter().any(|r| r.color == display::ColorRole::DangerSoft || r.color == display::ColorRole::Warning), "the state is marked");
     }
+}
+
+/// A room transcript (issue #917, Unit 8): each bot turn stamped with its
+/// `speaker_bot_id` is its own speaker card, while the room's wake labels
+/// fold backstage like a bot conversation's machinery.
+#[test]
+fn a_room_transcript_speaks_each_bot_in_its_own_speaker_card() {
+    let spoken = Arc::new(zeron_doc::schema::SessionMessageEntry {
+        answers: None,
+        speaker_bot_id: Some("bot1".into()),
+        reply_to: None,
+        id: "a1".into(),
+        role: MessageRole::Assistant,
+        parts: vec![text("t0", "I checked the parser.")],
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    });
+    let wake = entry(
+        "u2",
+        MessageRole::User,
+        vec![text(
+            "t0",
+            &zeron_proto::bot_turn::TurnLabel::Room {
+                chat: Some("Design review".into()),
+            }
+            .message("consider speaking in the room"),
+        )],
+        None,
+    );
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![
+            entry("u1", MessageRole::User, vec![text("t0", "What do you think?")], None),
+            spoken,
+            wake,
+        ],
+        workspace: Some(bot_workspace()),
+        room: true,
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let speakers: Vec<u32> = (0..frame.row_count())
+        .filter(|i| frame.placement(*i).unwrap().kind == RowKind::Speaker)
+        .collect();
+    assert_eq!(speakers.len(), 1, "the bot's turn is a speaker card");
+    let head = frame.display(speakers[0]).unwrap();
+    assert_eq!(head.text, "Hermes");
+    assert!(head.widgets.iter().any(|w| matches!(&w.kind, display::WidgetKind::Avatar { seed } if seed == "bot1")));
+    let backstage: Vec<u32> = (0..frame.row_count())
+        .filter(|i| frame.placement(*i).unwrap().kind == RowKind::Backstage)
+        .collect();
+    assert_eq!(backstage.len(), 1, "the room wake folds backstage");
+    let folded = frame.display(backstage[0]).unwrap();
+    assert!(!folded.text.contains("consider speaking in the room"), "{}", folded.text);
+    let all: String = (0..frame.row_count()).filter_map(|i| frame.display(i)).map(|d| d.text).collect::<Vec<_>>().join("\n");
+    assert!(all.contains("What do you think?"), "{all}");
+    assert!(all.contains("I checked the parser."), "{all}");
 }
 
 /// The person's own words in a bot's conversation stay their bubble.
@@ -2308,6 +2369,7 @@ fn speaker_header_display(name: &str, width: f32) -> display::RowDisplay {
         harness: "claude-code".into(),
         model: None,
         reasoning: None,
+        description: None,
         send_mode: None,
         archived: false,
         created_at_ms: 0,

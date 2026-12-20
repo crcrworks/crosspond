@@ -40,6 +40,45 @@ fn ids(rows: &[Arc<zeron_client::SessionRow>]) -> Vec<&str> {
 }
 
 #[test]
+fn room_participants_survive_invite_leave_kick_and_create_room_in_demo() {
+    let (client, _dir) = demo(fast());
+    let bot = client.workspace().bot("bot-hermes").cloned().expect("demo bot");
+    let device = bot.device_id.clone();
+    assert_eq!(bot.conversation_chat_id.as_deref(), Some("chat-hermes"));
+    // A legacy bot-owned conversation is a room with its bot as member.
+    let legacy = client.workspace().session("chat-hermes").unwrap().clone();
+    assert!(legacy.is_room);
+    assert_eq!(legacy.participants.len(), 1);
+    assert_eq!(legacy.participants[0].bot_id, "bot-hermes");
+
+    // Start a room with the bot invited, then check the participants.
+    let room_id = zeron_client::runtime::shared()
+        .block_on(client.create_room(&device, Some("Room with Hermes"), Some("bot-hermes")))
+        .unwrap();
+    let row = client.workspace().session(&room_id).expect("new room row").clone();
+    assert!(row.is_room);
+    assert_eq!(row.title, "Room with Hermes");
+    let hermes = row.participants.iter().find(|p| p.bot_id == "bot-hermes").expect("invited");
+    assert_eq!(hermes.status, zeron_proto::ParticipantStatus::Invited);
+    assert_eq!(hermes.name, "Hermes");
+
+    // Invite another bot, have one leave and kick another.
+    zeron_client::runtime::shared()
+        .block_on(async {
+            client.invite_participant(&room_id, "bot-veil").await?;
+            client.leave_room(&room_id, "bot-veil").await?;
+            client.kick_participant(&room_id, "bot-hermes").await?;
+            Ok::<(), zeron_client::ClientError>(())
+        })
+        .unwrap();
+    let row = client.workspace().session(&room_id).unwrap().clone();
+    let veil = row.participants.iter().find(|p| p.bot_id == "bot-veil").unwrap();
+    assert_eq!(veil.status, zeron_proto::ParticipantStatus::Left);
+    let hermes = row.participants.iter().find(|p| p.bot_id == "bot-hermes").unwrap();
+    assert_eq!(hermes.status, zeron_proto::ParticipantStatus::Kicked);
+}
+
+#[test]
 fn front_page_mirrors_the_desktop_sidebar() {
     let (client, _dir) = demo(fast());
     let ws = client.workspace();

@@ -28,6 +28,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     /// Shown beside another session (the inspector holds a side chat): it
     /// isn't the split's current session.
     var isCompanion = false
+    /// The room header: title and participant avatars, tapping opens the
+    /// participant sheet (issue #917, Unit 8).
+    private let roomHeader = RoomHeaderView()
     /// A Cloud chat out of credits says so once, above the composer.
     private let creditsNotice = CloudCreditsNotice()
     private let bottom = UIStackView()
@@ -62,6 +65,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         menuItem.accessibilityLabel = "More"
         menuItem.accessibilityIdentifier = "session-menu"
         navigationItem.rightBarButtonItem = menuItem
+        roomHeader.onTap = { [weak self] in self?.showRoomParticipants() }
+        if app.row(chatId)?.isRoom == true {
+            navigationItem.titleView = roomHeader
+        }
 
         list.frame = view.bounds
         list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -154,7 +161,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             // would be a list of things that do not work (desktop does the
             // same, `apps/zgx/src/sessions.rs`).
             var bots: [(String, MentionCandidate)] = []
-            for bot in self.app.client?.bots() ?? [] where !bot.archived {
+            let row = self.app.row(self.chatId)
+            let active = Set(row?.participants.filter(\.isActive).map(\.botId) ?? [])
+            let roomBots: [BotSummary]
+            if let row, row.isRoom, !active.isEmpty {
+                // A room's @ picker offers its participants: only they can be
+                // woken by a mention in the room's transcript (issue #917).
+                roomBots = self.app.bots.filter { active.contains($0.botId) && !$0.archived }
+            } else {
+                roomBots = self.app.bots.filter { !$0.archived }
+            }
+            for bot in roomBots {
                 let handle = bot.handle
                 if !q.isEmpty, !handle.localizedCaseInsensitiveContains(q), !bot.name.localizedCaseInsensitiveContains(q) { continue }
                 let device = self.app.deviceName(bot.deviceId)
@@ -259,8 +276,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         app.markSeen(chatId)
         Self.liveSessions[chatId] = WeakSession(self)
         companionTokens = [
-            app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
-            app.observe { [weak self] in self?.scheduleCompanionSync() },
+            app.observeSession(chatId) { [weak self] in
+                self?.scheduleCompanionSync()
+                self?.updateRoomHeader()
+            },
+            app.observe { [weak self] in
+                self?.scheduleCompanionSync()
+                self?.updateRoomHeader()
+            },
             // The transcript's rows that name other chats (a delegated
             // chat's start line: Working, Needs you) read them again.
             app.observeWorkspace { [weak self] in self?.engine.workspaceChanged() },
@@ -270,7 +293,33 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             },
         ]
         syncCompanions(animated: false)
+        updateRoomHeader()
         setUpBotActivity()
+    }
+
+    /// Keep the room header's title and participant avatars current as the
+    /// workspace moves (issue #917, Unit 8).
+    private func updateRoomHeader() {
+        guard let row = app.row(chatId), row.isRoom else { return }
+        if navigationItem.titleView !== roomHeader { navigationItem.titleView = roomHeader }
+        let title = shown.title.isEmpty ? row.title : shown.title
+        roomHeader.configure(title: title, participants: RoomRules.participants(of: row))
+    }
+
+    private func showRoomParticipants() {
+        let sheet = RoomParticipantsViewController(app: app, chatId: chatId)
+        let nav = UINavigationController(rootViewController: sheet)
+        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
+        nav.navigationBar.tintColor = Palette.text
+        if let presentation = nav.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+            presentation.prefersScrollingExpandsWhenScrolledToEdge = false
+        }
+        sheet.onOpenChat = { [weak self, weak nav] id in
+            nav?.dismiss(animated: true) { self?.openChat(id) }
+        }
+        present(nav, animated: true)
     }
 
     // MARK: Bot activity (tasks and running child threads)
@@ -631,6 +680,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     #if DEBUG
     private static var debugPickerShown = false
+    private static var debugRoomSheetShown = false
     private static var debugCompanionShown = false
     private static var debugSendDone = false
 
@@ -665,6 +715,15 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if ProcessInfo.processInfo.arguments.contains("-model-picker"), !Self.debugPickerShown, let picker = source.modelPicker() {
             Self.debugPickerShown = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.present(picker, animated: true) }
+        }
+        #endif
+        #if DEBUG
+        // Screenshots: open the room's participant sheet once.
+        if ProcessInfo.processInfo.arguments.contains("-room-participants"),
+           !Self.debugRoomSheetShown, !isCompanion, parentId == nil,
+           app.row(chatId)?.isRoom == true {
+            Self.debugRoomSheetShown = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.showRoomParticipants() }
         }
         #endif
         #if DEBUG
@@ -959,7 +1018,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let old = shown
         shown = c
         if c.title != old.title || c.subtitle != old.subtitle || navigationItem.title == nil {
-            navigationItem.title = c.title
+            if app.row(chatId)?.isRoom == true {
+                updateRoomHeader()
+            } else {
+                navigationItem.title = c.title
+            }
             menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
         list.uploadProgress = c.uploadProgress

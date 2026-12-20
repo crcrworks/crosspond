@@ -415,6 +415,33 @@ pub struct ProjectRef {
     pub color_index: u32,
 }
 
+/// One bot participant of a room (issue #917, Unit 8): what the mobile room
+/// list avatars and the participant sheet read.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoomParticipant {
+    pub bot_id: String,
+    pub name: String,
+    /// `invited`, `member`, `left` or `kicked`.
+    pub status: String,
+    /// Whether the participant may speak and be mentioned (`invited`/`member`).
+    pub is_active: bool,
+    pub invited_by: Option<String>,
+    pub left_reason: Option<String>,
+}
+
+impl From<&zeron_proto::RoomParticipant> for RoomParticipant {
+    fn from(p: &zeron_proto::RoomParticipant) -> Self {
+        Self {
+            bot_id: p.bot_id.clone(),
+            name: p.name.clone(),
+            status: p.status.as_str().to_owned(),
+            is_active: p.is_active(),
+            invited_by: p.invited_by.clone(),
+            left_reason: p.left_reason.clone(),
+        }
+    }
+}
+
 /// One session row, as every list renders it.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SessionRow {
@@ -511,6 +538,11 @@ pub struct SessionRow {
     /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
     /// `+` reopens instead of making another empty one (ADR 0044, issue #212).
     pub empty: bool,
+    /// The room's bot participants (issue #917): explicit rows, or the legacy
+    /// `bot_id` read as its one member.
+    pub participants: Vec<RoomParticipant>,
+    /// A top-level room (not a side chat, subagent or bot thread).
+    pub is_room: bool,
 }
 
 impl From<&zc::SessionRow> for SessionRow {
@@ -567,6 +599,8 @@ impl From<&zc::SessionRow> for SessionRow {
             is_bot_user_chat: r.is_bot_user_chat,
             is_bot_child_thread: r.is_bot_child_thread,
             empty: r.empty,
+            participants: r.participants.iter().map(RoomParticipant::from).collect(),
+            is_room: r.is_room,
         }
     }
 }
@@ -794,6 +828,8 @@ pub struct BotSummary {
     pub model: Option<String>,
     /// Wire effort (`xhigh`).
     pub reasoning: Option<String>,
+    /// A short profile description / specialty (issue #917).
+    pub description: Option<String>,
     /// It steps aside: its conversation keeps working, its turns run without
     /// its identity, instructions or memory.
     pub archived: bool,
@@ -813,6 +849,7 @@ impl From<&zc::BotView> for BotSummary {
             harness: b.harness.clone(),
             model: b.model.clone(),
             reasoning: b.reasoning.clone(),
+            description: b.description.clone(),
             archived: b.archived,
             created_at_ms: b.created_at_ms,
             updated_at_ms: b.updated_at_ms,
@@ -1707,6 +1744,7 @@ mod tests {
             harness: "claude-code".into(),
             model: Some("opus-4".into()),
             reasoning: Some("high".into()),
+            description: Some("Plans releases.".into()),
             send_mode: None,
             archived: false,
             created_at_ms: 1_766_000_000_000,
@@ -1735,6 +1773,7 @@ mod tests {
             harness: "claude-code".into(),
             model: None,
             reasoning: None,
+            description: None,
             send_mode: None,
             archived: false,
             created_at_ms: 0,
@@ -1762,6 +1801,7 @@ mod tests {
             harness: "claude-code".into(),
             model: None,
             reasoning: None,
+            description: None,
             send_mode: None,
             archived: false,
             created_at_ms: 0,
@@ -1825,6 +1865,28 @@ mod tests {
         let ffi = SessionRow::from(&bot);
         assert!(!ffi.is_plain_session, "a bot-owned row stays bot-owned");
         assert_eq!(ffi.bot_id.as_deref(), Some("ada"));
+    }
+
+    #[test]
+    fn session_rows_carry_room_participants_and_the_room_classification() {
+        let mut row = test_session_row("room-1", Some("ada"));
+        let now = chrono::Utc::now();
+        row.participants = vec![
+            zeron_proto::RoomParticipant::invited("bo", "Bo", Some("person".into()), now),
+            zeron_proto::room::RoomParticipant::legacy_member("ada", now),
+        ];
+        row.is_room = true;
+        let ffi = SessionRow::from(&row);
+        assert!(ffi.is_room);
+        assert_eq!(ffi.participants.len(), 2);
+        let bo = ffi.participants.iter().find(|p| p.bot_id == "bo").unwrap();
+        assert_eq!(bo.name, "Bo");
+        assert_eq!(bo.status, "invited");
+        assert!(bo.is_active);
+        assert_eq!(bo.invited_by.as_deref(), Some("person"));
+        let ada = ffi.participants.iter().find(|p| p.bot_id == "ada").unwrap();
+        assert_eq!(ada.status, "member");
+        assert!(ada.is_active);
     }
 
     #[test]
@@ -1899,6 +1961,10 @@ mod tests {
             is_bot_user_chat: bot.is_some(),
             is_bot_child_thread: false,
             empty: false,
+            participants: bot
+                .map(|id| vec![zeron_proto::room::RoomParticipant::legacy_member(id, chrono::Utc::now())])
+                .unwrap_or_default(),
+            is_room: true,
         }
     }
 

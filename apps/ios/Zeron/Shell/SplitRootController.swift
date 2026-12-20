@@ -7,6 +7,8 @@ protocol AppRouter: AnyObject {
     /// A bot's Dashboard (issue #425, #496): its conversations, a `+` for one
     /// more, its tasks and its automations.
     func openBot(_ botId: String)
+    /// The Bots directory (issue #917, Unit 8).
+    func openBots()
     func presentNewSession(prompt: String?)
     func showSettings()
     func showSearch()
@@ -201,6 +203,16 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         let dashboard = BotDashboardViewController(app: app, botId: botId)
         dashboard.openChat = { [weak self] chatId in self?.openSession(chatId) }
         detail.setViewControllers([dashboard], animated: false)
+        show(.secondary)
+    }
+
+    func openBots() {
+        if presentedViewController != nil { dismiss(animated: true) }
+        guard !isCollapsed else { return tabs.openBots() }
+        currentChatId = nil
+        sidebar.currentChatId = nil
+        let directory = BotDirectoryViewController(app: app)
+        detail.setViewControllers([directory], animated: false)
         show(.secondary)
     }
 

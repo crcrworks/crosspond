@@ -425,6 +425,13 @@ fn session_input(
         // The chat row's bot: `Some` makes this the bot's own conversation,
         // where turns group by speaker and machinery folds backstage.
         bot_id: client.client().workspace().session(&snap.chat_id).and_then(|row| row.bot_id.clone()),
+        // A top-level room folds its wake/turn machinery the same way, with
+        // each bot turn stamped by its speaker (issue #917, Unit 8).
+        room: client
+            .client()
+            .workspace()
+            .session(&snap.chat_id)
+            .is_some_and(|row| row.is_room),
         chat_id: Some(snap.chat_id.clone()),
         threads,
     }
@@ -444,6 +451,7 @@ impl zeron_client::SubagentSink for SubagentInput {
             streaming: live,
             workspace: None,
             bot_id: None,
+            room: false,
             chat_id: None,
             threads: Vec::new(),
         };
@@ -655,6 +663,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         streaming: working,
         workspace: None,
         bot_id: None,
+        room: false,
         chat_id: None,
         threads: Vec::new(),
     }

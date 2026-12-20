@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -19,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -38,6 +40,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -104,6 +108,8 @@ fun NewSessionScreen(
         }
     }
     var newProject by remember { mutableStateOf(false) }
+    var inviteBotId by remember { mutableStateOf<String?>(null) }
+    var invitePicker by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -202,7 +208,7 @@ fun NewSessionScreen(
     fun create() {
         model.lastDraft = draft
         if (runsOnCloud) return createOnCloud()
-        val id = model.createSession(draft.copy(model = draft.model ?: choice?.model?.id), composer.encoded(), composer.images.map { it.outgoing })
+        val id = model.createSession(draft.copy(model = draft.model ?: choice?.model?.id), composer.encoded(), composer.images.map { it.outgoing }, inviteBotId)
         if (id != null) {
             created = true
             model.newSessionText = ""
@@ -223,6 +229,16 @@ fun NewSessionScreen(
             TopAppBar(
                 title = { Text("New session", style = MaterialTheme.typography.titleLargeEmphasized, modifier = Modifier.padding(start = 12.dp)) },
                 navigationIcon = { onClose?.let { TonalCircleButton(ZIcons.Close, "Close", onClick = it, modifier = Modifier.padding(start = 8.dp), size = 44.dp) } },
+                actions = {
+                    inviteBotId?.let { id ->
+                        model.botById(id)?.let { bot ->
+                            Text(bot.name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    IconButton(onClick = { invitePicker = true }, modifier = Modifier.padding(end = 8.dp)) {
+                        ZIcon(ZIcons.Bot, "Invite a bot", Modifier.size(24.dp), tint = if (inviteBotId == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
             )
         },
@@ -285,6 +301,23 @@ fun NewSessionScreen(
                 } else if (project != null && project.gitDetected) {
                     BranchChip(model, draft, project.deviceId, project.path) { draft = it }
                 }
+                Surface(
+                    onClick = { invitePicker = true },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.semantics { contentDescription = "Invite a bot" },
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ZIcon(ZIcons.Bot, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            inviteBotId?.let { id -> model.botById(id)?.name }?.let { "Invite $it" } ?: "Invite a bot",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 ModelChip(
                     draft,
                     choice,
@@ -297,6 +330,26 @@ fun NewSessionScreen(
                 if (efforts.isNotEmpty()) {
                     val effort = draft.effort?.takeIf { it in efforts } ?: choice?.model?.defaultReasoning ?: efforts[efforts.size / 2]
                     EffortChip(effort, efforts) { draft = draft.copy(effort = it) }
+                }
+            }
+        }
+    }
+    if (invitePicker) {
+        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { invitePicker = false }) {
+            Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
+                Text("Invite a bot", style = MaterialTheme.typography.headlineSmallEmphasized, modifier = Modifier.padding(vertical = 8.dp))
+                val bots = workspace?.bots.orEmpty().filter { !it.archived }
+                if (bots.isEmpty()) Text("No bots yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                bots.forEach { bot ->
+                    BotRow(
+                        bot = bot,
+                        subtitle = bot.description?.trim().orEmpty().ifEmpty { "@${bot.handle}" },
+                        trailing = if (inviteBotId == bot.botId) "Selected" else null,
+                        onClick = {
+                            inviteBotId = bot.botId
+                            invitePicker = false
+                        },
+                    )
                 }
             }
         }

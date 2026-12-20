@@ -63,6 +63,9 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private let heroStack = UIStackView()
     private var draft: NewSessionDraft
     private var models: [ModelChoice] = []
+    /// A bot chosen from the invite picker before this room's first message
+    /// (issue #917, Unit 8): the room is created and it is invited at once.
+    private var inviteBotId: String?
 
     /// Embedded in the iPad split's main column (no sheet chrome).
     private let embedded: Bool
@@ -128,6 +131,13 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 self?.dismiss(animated: true)
             })
         }
+        refreshInviteButton()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "person.badge.plus"),
+            primaryAction: UIAction { [weak self] _ in self?.pickInviteBot() }
+        )
+        navigationItem.rightBarButtonItem?.accessibilityLabel = "Invite a bot"
+        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "new-room-invite"
 
         mark.image = BrandMarks.image(for: draft.harness, side: 34)
         mark.tintColor = Palette.text
@@ -549,6 +559,37 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         })
     }
 
+    /// Choose a bot to invite into the room this page starts (issue #917,
+    /// Unit 8): the Bots directory is the invite sheet.
+    private func pickInviteBot() {
+        let directory = BotDirectoryViewController(app: app)
+        let nav = UINavigationController(rootViewController: directory)
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        directory.onOpenBot = { [weak self, weak nav] id in
+            self?.inviteBotId = id
+            self?.refreshInviteButton()
+            nav?.dismiss(animated: true)
+        }
+        present(nav, animated: true)
+    }
+
+    private func refreshInviteButton() {
+        guard let item = navigationItem.rightBarButtonItem else { return }
+        if let id = inviteBotId, let bot = app.botById(id) {
+            item.image = nil
+            item.title = bot.name
+            item.accessibilityLabel = "Inviting \(bot.name) · change"
+        } else {
+            item.image = UIImage(systemName: "person.badge.plus")
+            item.title = nil
+            item.accessibilityLabel = "Invite a bot"
+        }
+    }
+
     /// False when the session couldn't be created (the prompt stays put).
     private func create(text: String, images: [StagedImage]) -> Bool {
         app.lastDraft = draft
@@ -563,6 +604,13 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             return false
         }
         created = true
+        if let botId = inviteBotId {
+            let room = chatId
+            let appModel = app
+            Task { @MainActor in
+                try? await appModel.inviteParticipant(chatId: room, botId: botId)
+            }
+        }
         PushNotifications.shared.askAfterFirstSession()
         app.newSessionText = ""
         app.newSessionImages = []
