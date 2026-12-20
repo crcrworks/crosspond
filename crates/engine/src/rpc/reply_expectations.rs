@@ -281,6 +281,11 @@ impl EngineRpc {
     /// second is what keeps two members of one shared chat apart — the chat
     /// id alone cannot.
     fn caller_bot(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
+        if let Some(bot) = super::bot_threads::calling_bot()
+            .and_then(|id| self.workspace.bot(&id).map_err(|e| RpcError::Failed(e.to_string())).ok().flatten())
+        {
+            return Ok(bot);
+        }
         if let Some(bot) = self.doc_host.run_speaker(chat_id) {
             return Ok(bot);
         }

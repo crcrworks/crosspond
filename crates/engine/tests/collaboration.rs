@@ -964,37 +964,35 @@ async fn a_close_hands_the_outcome_to_the_hosts_own_conversation() {
     assert!(!store.get(&collaboration_id).unwrap().host_told);
     assert!(rig.core.workspace.chat(&collab_chat).unwrap().unwrap().archived);
 
-    // The turn ends: now the thread's last words are written, and the host's
-    // own conversation is woken with them.
+    // The turn ends: the synthesis is in the room transcript, and nothing is
+    // copied into Ada's separate conversation (issue #917, Unit 2).
     rig.let_go();
-    rig.wait_for("the close reached Ada's own conversation", |rig| {
-        rig.ran().iter().any(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
+    rig.wait_for("the close is settled once the turn ends", |rig| {
+        rig.core
+            .doc_host
+            .collaborations()
+            .and_then(|store| store.get(&collaboration_id))
+            .is_some_and(|row| row.host_told)
     })
     .await;
-    let report = rig
-        .ran()
-        .into_iter()
-        .find(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
-        .expect("the close woke the host's conversation");
     assert!(
-        report.starts_with("You are Ada, a Crosspond bot."),
-        "the report is Ada's, in Ada's own conversation: {report}"
+        rig.entries(&collab_chat)
+            .iter()
+            .any(|entry| words(entry).contains("noted")),
+        "the host's synthesis stays in the room's single transcript"
     );
     assert!(
-        report.contains("[collaboration closed: Fix the pond parser]"),
-        "the label names the thread: {report}"
+        !rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]")),
+        "no outcome transfer wakes the host's separate conversation"
     );
     assert!(
-        report.contains("Why: Bo fixed the parser and the fuzz target is green"),
-        "the closer's reason travels with it: {report}"
-    );
-    assert!(
-        report.contains(&collab_chat),
-        "the report says where the record is: {report}"
-    );
-    assert!(
-        report.contains("noted"),
-        "the thread's last words — the synthesis — travel with it: {report}"
+        !rig.entries(&ada_chat)
+            .iter()
+            .any(|entry| entry.id.starts_with("collab-outcome-")
+                || words(entry).contains("The collaboration with")),
+        "nothing was posted into Ada's separate conversation"
     );
     assert!(
         store.get(&collaboration_id).unwrap().host_told,
@@ -1002,11 +1000,6 @@ async fn a_close_hands_the_outcome_to_the_hosts_own_conversation() {
     );
 
     // And once: a second turn end in a closed thread does not report again.
-    let before = rig
-        .ran()
-        .iter()
-        .filter(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
-        .count();
     rig.rpc(
         methods::QUEUE_MESSAGE,
         json!({ "chatId": ada_chat, "text": "thanks" }),
@@ -1014,12 +1007,11 @@ async fn a_close_hands_the_outcome_to_the_hosts_own_conversation() {
     .await
     .expect("the person answers in Ada's conversation");
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        rig.ran()
+    assert!(
+        !rig.entries(&ada_chat)
             .iter()
-            .filter(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
-            .count(),
-        before,
+            .any(|entry| entry.id.starts_with("collab-outcome-")
+                || words(entry).contains("The collaboration with")),
         "one closing, one report"
     );
 
@@ -1129,46 +1121,31 @@ async fn a_passthrough_close_is_the_answer_and_runs_no_host_turn() {
     );
 
     rig.let_go();
-    rig.wait_for("the outcome landed in Ada's own conversation", |rig| {
-        rig.entries(&ada_chat)
-            .iter()
-            .any(|entry| words(entry).contains("The collaboration with Bo closed."))
+    rig.wait_for("the close is settled once the turn ends", |rig| {
+        rig.core
+            .doc_host
+            .collaborations()
+            .and_then(|store| store.get(&collaboration_id))
+            .is_some_and(|row| row.host_told)
     })
     .await;
-    let posted = rig
-        .entries(&ada_chat)
-        .into_iter()
-        .find(|entry| words(entry).contains("The collaboration with Bo closed."))
-        .expect("the outcome is in Ada's conversation");
-    assert_eq!(
-        posted.id,
-        format!("collab-outcome-{collaboration_id}"),
-        "one closing, one message, recognisable by id"
-    );
-    assert_eq!(posted.role, zeron_doc::MessageRole::Assistant);
-    assert_eq!(posted.status, Some(zeron_doc::MessageStatus::Complete));
-    assert_eq!(
-        posted.speaker_bot_id.as_deref(),
-        Some("ada"),
-        "the host's own utterance carries its speakerBotId on every bot row (issue #917)"
-    );
-    let text = words(&posted);
     assert!(
-        text.contains("Ada:\n> noted"),
-        "the closer's last words are quoted, attributed: {text}"
-    );
-    assert!(
-        text.contains("Why: answered: registration is person-only by design"),
-        "the reason travels with the outcome: {text}"
-    );
-    assert!(
-        text.contains(&collab_chat),
-        "the person is told which thread it came from: {text}"
+        rig.entries(&collab_chat)
+            .iter()
+            .any(|entry| words(entry).contains("noted")),
+        "the closing words stay in the room's transcript"
     );
     let store = rig.core.doc_host.collaborations().expect("ledger wired");
     assert!(
         store.get(&collaboration_id).unwrap().host_told,
         "the close is settled: no wake is owed"
+    );
+    assert!(
+        !rig.entries(&ada_chat)
+            .iter()
+            .any(|entry| entry.id.starts_with("collab-outcome-")
+                || words(entry).contains("The collaboration with Bo closed.")),
+        "no outcome is copied into the host's separate conversation"
     );
     assert!(
         !rig.ran()
@@ -1193,13 +1170,11 @@ async fn a_passthrough_close_is_the_answer_and_runs_no_host_turn() {
     .await;
 
     // And once: the host was told, so no later turn end posts a second one.
-    assert_eq!(
-        rig.entries(&ada_chat)
+    assert!(
+        !rig.entries(&ada_chat)
             .iter()
-            .filter(|entry| entry.id.starts_with("collab-outcome-"))
-            .count(),
-        1,
-        "one closing, one message"
+            .any(|entry| entry.id.starts_with("collab-outcome-")),
+        "one closing, no copy"
     );
 
     rig.core.shutdown().await;
@@ -1258,25 +1233,34 @@ async fn a_passthrough_thread_that_dies_without_an_outcome_wakes_its_host() {
         "a decline is not an outcome to quote"
     );
 
-    // The person puts the thread away: the host is woken to say how it ended.
+    // The person puts the thread away: the close is settled in the room's
+    // own transcript, with no transfer into the host's separate conversation.
     rig.rpc(
         methods::MUTATE,
         json!({ "op": "setChatArchived", "chatId": collab_chat, "archived": true }),
     )
     .await
     .expect("the person archives the thread");
-    rig.wait_for("the ending reached the host", |rig| {
-        rig.ran().iter().any(|prompt| {
-            prompt.starts_with("You are Ada")
-                && prompt.contains("[collaboration closed: Audit the release notes]")
-        })
+    rig.wait_for("the ending is settled", |rig| {
+        rig.core
+            .doc_host
+            .collaborations()
+            .and_then(|store| store.by_chat(&collab_chat))
+            .is_some_and(|row| !row.is_open() && row.host_told)
     })
     .await;
+    assert!(
+        !rig.ran().iter().any(|prompt| {
+            prompt.starts_with("You are Ada")
+                && prompt.contains("[collaboration closed: Audit the release notes]")
+        }),
+        "a room collaboration close does not wake the host's separate conversation"
+    );
     assert!(
         !rig.entries(&ada_chat)
             .iter()
             .any(|entry| entry.id.starts_with("collab-outcome-")),
-        "a thread with no outcome to pass through wakes the host instead of posting"
+        "a thread with no outcome to pass through posts nothing into the host's chat"
     );
 
     rig.core.shutdown().await;

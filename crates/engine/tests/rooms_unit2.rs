@@ -18,6 +18,7 @@ use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+    UserInputKind, UserInputQuestion,
 };
 use zeron_rpc::methods;
 
@@ -25,6 +26,7 @@ struct Recorder {
     prompts: Arc<Mutex<Vec<String>>>,
     started: Arc<AtomicUsize>,
     both_started: Arc<tokio::sync::Notify>,
+    input_answered: Arc<AtomicUsize>,
 }
 
 #[async_trait]
@@ -61,9 +63,53 @@ impl Harness for Recorder {
     async fn run(
         &self,
         request: RunRequest,
-        _controls: RunControls,
+        controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        if request.prompt.contains("ASK") {
+            let who = if request.prompt.contains("You are Ada") {
+                "Ada"
+            } else {
+                "Someone"
+            };
+            let answered = self.input_answered.clone();
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            tokio::spawn(async move {
+                let question = UserInputQuestion {
+                    id: "q-1".into(),
+                    header: "Pick".into(),
+                    question: "Pick one?".into(),
+                    options: vec!["Yes".into(), "No".into()],
+                    multi_select: false,
+                    prefill: None,
+                    multiline: false,
+                    note: None,
+                    kind: UserInputKind::Question,
+                    metadata: None,
+                };
+                let answers = (controls.request_input)(vec![question]).await.unwrap_or_default();
+                if !answers.is_empty() {
+                    answered.fetch_add(1, Ordering::SeqCst);
+                }
+                let _ = tx
+                    .send(Ok(AgentEvent::TextDelta {
+                        text: format!("ASK_ANSWER from {who}"),
+                    }))
+                    .await;
+                let _ = tx
+                    .send(Ok(AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                        result: None,
+                        error: None,
+                        session_id: Some("rooms-2".into()),
+                    }))
+                    .await;
+            });
+            return Ok(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|event| (event, rx))
+            })
+            .boxed());
+        }
         if request.prompt.contains("BARRIER") {
             self.started.fetch_add(1, Ordering::SeqCst);
             self.both_started.notify_waiters();
@@ -111,16 +157,19 @@ impl Harness for Recorder {
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
+    input_answered: Arc<AtomicUsize>,
 }
 
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
         let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let input_answered = Arc::new(AtomicUsize::new(0));
         let registry = HarnessRegistry::new();
         registry.register(Arc::new(Recorder {
             prompts: prompts.clone(),
             started: Arc::new(AtomicUsize::new(0)),
             both_started: Arc::new(tokio::sync::Notify::new()),
+            input_answered: input_answered.clone(),
         }));
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
@@ -137,7 +186,11 @@ impl Rig {
                 retry: Duration::from_millis(20),
             });
         }
-        Self { core, prompts }
+        Self {
+            core,
+            prompts,
+            input_answered,
+        }
     }
 
     async fn rpc(
@@ -481,6 +534,95 @@ async fn a_thread_started_from_a_room_wakes_its_owner_without_copying_the_reply(
     assert!(
         !rig.ran().iter().any(|p| p.contains("CHILD_SECRET_REPLY_UNIQUE")),
         "the child's full reply is not quoted into the room wake: {:?}",
+        rig.ran()
+    );
+    rig.core.shutdown().await;
+}
+
+/// A run token's actor bot overrides any room-speaker fallback: StartWork from
+/// Bo's room actor starts work with Bo as its owner even while another actor is
+/// the fallback speaker (issue #917).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_work_uses_the_calling_actor_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+    let room = "actor-token-room";
+    rig.room(room, "Actor Token Room").await;
+    rig.invite(room, "ada").await;
+    rig.invite(room, "bo").await;
+
+    let started = zeron_rpc::memory_client(zeron_rpc::agent_service_actor(
+        rig.core.rpc_service(),
+        room.to_owned(),
+        Some("bo".to_owned()),
+    ))
+    .call(
+        methods::START_WORK,
+        json!({ "brief": "work owned by the calling actor" }),
+    )
+    .await
+    .expect("startWork with an actor token");
+    assert_eq!(started["botId"], "bo");
+    assert_eq!(started["parentChatId"], room);
+    rig.core.shutdown().await;
+}
+
+/// A room actor's question is answered on its actor-keyed run: RespondInput
+/// reaches the actor's resolver and starts no second non-actor run (issue #917).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_actors_input_answer_reaches_its_actor_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let room = "ask-room";
+    rig.room(room, "Ask Room").await;
+    rig.invite(room, "ada").await;
+
+    rig.rpc(
+        methods::MENTION_BOTS,
+        json!({ "chatId": room, "text": "@ada ASK" }),
+    )
+    .await
+    .expect("mention Ada");
+    rig.wait_for("the question is listed", |rig| {
+        rig.core
+            .doc_host
+            .list_input_requests(Some(room), true, false)
+            .is_ok_and(|rows| !rows.is_empty())
+    })
+    .await;
+    let listed = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": room }))
+        .await
+        .expect("list inputs");
+    let request_id = listed["requests"][0]["id"]
+        .as_str()
+        .expect("request id")
+        .to_string();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": room,
+            "requestId": request_id,
+            "answers": [{ "questionId": "q-1", "labels": ["Yes"] }],
+        }),
+    )
+    .await
+    .expect("respond");
+    rig.wait_for("the actor received its answer", |rig| {
+        rig.input_answered.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    rig.wait_for("the actor finished its turn", |rig| {
+        rig.occurrences(room, "ASK_ANSWER from Ada") == 1
+    })
+    .await;
+    assert_eq!(
+        rig.ran().len(),
+        1,
+        "no second non-actor run was dispatched: {:?}",
         rig.ran()
     );
     rig.core.shutdown().await;

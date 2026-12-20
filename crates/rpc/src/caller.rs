@@ -70,6 +70,14 @@ tokio::task_local! {
     static CALLER: Caller;
 }
 
+/// The bot whose actor turn an agent call belongs to, when the run token named
+/// one (issue #917): a room may have several bots in flight on the same chat,
+/// and a call from one of their runs must resolve *that* actor, not whichever
+/// happened to be delivered last.
+tokio::task_local! {
+    static ACTOR_BOT: Option<String>;
+}
+
 /// The caller of the request this task serves (`Unknown` when none was set:
 /// a task spawned away from the dispatch that knew who asked is not the
 /// person, and every gate that asks must say no).
@@ -80,4 +88,23 @@ pub fn caller() -> Caller {
 /// Run `f` as `caller`.
 pub async fn with_caller<F: Future>(caller: Caller, f: F) -> F::Output {
     CALLER.scope(caller, f).await
+}
+
+/// The actor bot this agent call speaks for, when the run token pinned one.
+pub fn actor_bot() -> Option<String> {
+    ACTOR_BOT.try_with(Clone::clone).ok().flatten()
+}
+
+/// Run `f` as `caller` with the actor bot its run token named.
+pub async fn with_caller_actor<F: Future>(
+    caller: Caller,
+    actor: Option<String>,
+    f: F,
+) -> F::Output {
+    ACTOR_BOT.scope(actor, CALLER.scope(caller, f)).await
+}
+
+/// Run `f` with an actor bot but the caller slot unchanged.
+pub async fn with_actor_bot<F: Future>(actor: Option<String>, f: F) -> F::Output {
+    ACTOR_BOT.scope(actor, f).await
 }

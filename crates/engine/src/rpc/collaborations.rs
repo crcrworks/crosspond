@@ -17,6 +17,7 @@
 use serde_json::{Value, json};
 use zeron_proto::ChildKind;
 use zeron_proto::collaboration::{Member, MemberStatus, OutcomeMode};
+use zeron_proto::{ParticipantStatus, RoomParticipant};
 use zeron_rpc::RpcError;
 
 use super::{EngineRpc, RpcReply, bots::display_name};
@@ -210,6 +211,31 @@ impl EngineRpc {
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         self.workspace
             .set_chat_bot(&chat_id, &host.id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        // A new collaboration is an ordinary explicit room (issue #917,
+        // Unit 2): its host and invited bots are participants, so its single
+        // transcript and in-room outcome replace the old host-chat transfer.
+        let now = chrono::Utc::now();
+        let mut participants = vec![RoomParticipant {
+            bot_id: host.id.clone(),
+            name: display_name(&host),
+            status: ParticipantStatus::Member,
+            invited_by: None,
+            invited_at: now,
+            joined_at: Some(now),
+            left_at: None,
+            left_reason: None,
+        }];
+        for (bot_id, name) in &invited {
+            participants.push(RoomParticipant::invited(
+                bot_id.clone(),
+                name.clone(),
+                Some(host.id.clone()),
+                now,
+            ));
+        }
+        self.workspace
+            .set_chat_participants(&chat_id, &participants)
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         self.workspace
             .rename_chat(&chat_id, &title)

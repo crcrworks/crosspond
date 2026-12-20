@@ -2133,10 +2133,14 @@ impl EngineRpc {
         };
         let sender_chat_row = self.workspace.chat(&sender_chat).map_err(failed)?;
         let sender = match sender_chat_row.as_ref().filter(|chat| chat.is_explicit_room()) {
-            Some(room) => self
-                .doc_host
-                .run_speaker(&room.id)
+            Some(room) => super::bot_threads::calling_bot()
+                .and_then(|id| self.workspace.bot(&id).map_err(failed).ok().flatten())
                 .filter(|bot| room.is_active_participant(&bot.id))
+                .or_else(|| {
+                    self.doc_host
+                        .run_speaker(&room.id)
+                        .filter(|bot| room.is_active_participant(&bot.id))
+                })
                 .ok_or_else(|| {
                     RpcError::Failed(format!(
                         "no bot's turn is active in room {sender_chat}: mention a participant or call from the bot's own conversation"

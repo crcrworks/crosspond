@@ -549,7 +549,14 @@ impl WorkspaceDoc {
     /// Upsert a session-status row (writer discipline: each device writes only its
     /// own runs' rows). Staleness is checked client-side against `updatedAt`.
     pub fn upsert_session(&self, session: &Session) -> Result<(), DocError> {
-        let row = self.row("sessions", &session.chat_id)?;
+        self.upsert_session_at(&session.chat_id, session)
+    }
+
+    /// [`Self::upsert_session`] under an explicit row key, so a room's bot
+    /// actors keep their own status rows instead of overwriting the chat's
+    /// (issue #917).
+    pub fn upsert_session_at(&self, key: &str, session: &Session) -> Result<(), DocError> {
+        let row = self.row("sessions", key)?;
         row.insert("chatId", session.chat_id.as_str())?;
         row.insert("deviceId", session.device_id.as_str())?;
         row.insert("status", status_str(session.status))?;

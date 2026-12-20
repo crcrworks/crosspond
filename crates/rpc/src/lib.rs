@@ -25,7 +25,7 @@ pub mod ipc_auth;
 mod server;
 mod ws;
 
-pub use caller::{Caller, caller, with_caller};
+pub use caller::{Caller, actor_bot, caller, with_actor_bot, with_caller, with_caller_actor};
 pub use client::{RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ws};
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
@@ -35,8 +35,8 @@ pub use device_room::{
     serve_peer_frames,
 };
 pub use server::{
-    agent_service, serve_connection, serve_connection_as, serve_ws_listener,
-    serve_ws_listener_scoped,
+    agent_service, agent_service_actor, serve_connection, serve_connection_as,
+    serve_ws_listener, serve_ws_listener_scoped,
 };
 
 /// RPC method names — single source of truth for both ends.

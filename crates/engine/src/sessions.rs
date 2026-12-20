@@ -874,7 +874,11 @@ impl SessionsEngine {
         let factory: zeron_mcp::http::ToolsFactory = Arc::new(move |origin: &zeron_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
             Arc::new(zeron_mcp::Tools::new(Arc::new(zeron_mcp::Crosspond::with_client(
-                zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
+                zeron_rpc::memory_client(zeron_rpc::agent_service_actor(
+                    service.clone(),
+                    chat,
+                    origin.bot_id.clone(),
+                )),
                 origin.clone(),
             ))))
         });
@@ -1042,20 +1046,15 @@ impl SessionsEngine {
 
     pub fn session_status(&self, chat_id: &str) -> Option<Session> {
         let statuses = lock(&self.inner.statuses);
-        if let Some(exact) = statuses.get(chat_id) {
-            return Some(exact.clone());
-        }
         let mut matching: Vec<&Session> = statuses
             .iter()
             .filter(|(key, _)| slot_chat(key) == chat_id)
             .map(|(_, row)| row)
             .collect();
-        matching.sort_by_key(|row| {
-            (
-                !is_active(row),
-                std::cmp::Reverse(row.updated_at),
-            )
-        });
+        // A live actor turn wins over an idle row in the same room: a second
+        // actor settling must not make the room read Idle while another is
+        // still working (issue #917).
+        matching.sort_by_key(|row| (!is_active(row), std::cmp::Reverse(row.updated_at)));
         matching.first().map(|row| (*row).clone())
     }
 
@@ -1079,9 +1078,10 @@ impl SessionsEngine {
     /// When the turn now running started (epoch millis), while one is.
     pub fn turn_started_ms(&self, chat_id: &str) -> Option<i64> {
         lock(&self.inner.statuses)
-            .get(chat_id)
-            .filter(|session| is_active(session))
-            .and_then(|session| session.started_at)
+            .iter()
+            .filter(|(key, session)| slot_chat(key) == chat_id && is_active(session))
+            .filter_map(|(_, session)| session.started_at)
+            .min()
             .map(|started| started.timestamp_millis())
     }
 
@@ -1090,6 +1090,23 @@ impl SessionsEngine {
             .iter()
             .filter(|(key, _)| slot_chat(key) == chat_id)
             .any(|(_, session)| is_active(session))
+    }
+
+    /// The room's active actor bots, oldest turn first (issue #917): used as
+    /// the fallback speaker when a caller carries no actor identity of its own.
+    pub fn active_actor_bots(&self, chat_id: &str) -> Vec<String> {
+        let statuses = lock(&self.inner.statuses);
+        let mut rows: Vec<(Option<chrono::DateTime<chrono::Utc>>, String)> = statuses
+            .iter()
+            .filter_map(|(key, session)| {
+                if slot_chat(key) != chat_id || !is_active(session) {
+                    return None;
+                }
+                Some((session.started_at, slot_bot(key)?.to_owned()))
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        rows.into_iter().map(|(_, bot)| bot).collect()
     }
 
     /// Whether the actor `(chat, bot)` has a turn in flight (issue #917): one
@@ -1373,7 +1390,15 @@ impl SessionsEngine {
         if !self.turn_in_flight(chat_id) {
             return None;
         }
-        lock(&self.inner.runs).get(chat_id).map(|h| h.runtime_config.harness_id)
+        let runs = lock(&self.inner.runs);
+        runs.get(chat_id)
+            .or_else(|| {
+                runs.iter()
+                    .filter(|(key, _)| slot_chat(key) == chat_id)
+                    .min_by(|(a, _), (b, _)| a.cmp(b))
+                    .map(|(_, h)| h)
+            })
+            .map(|h| h.runtime_config.harness_id)
     }
 
     /// Whether the chat's live turn (if one is in flight) already runs with
@@ -1389,7 +1414,12 @@ impl SessionsEngine {
             return true;
         }
         let runs = lock(&self.inner.runs);
-        let Some(handle) = runs.get(chat_id) else {
+        let Some(handle) = runs.get(chat_id).or_else(|| {
+            runs.iter()
+                .filter(|(key, _)| slot_chat(key) == chat_id)
+                .min_by(|(a, _), (b, _)| a.cmp(b))
+                .map(|(_, h)| h)
+        }) else {
             return true;
         };
         let r = &handle.runtime_config.request;
@@ -1417,22 +1447,54 @@ impl SessionsEngine {
     /// Whether an accepted agent update gates the chat's live run, so a new
     /// prompt waits in the queue rather than joining that run's transcript.
     pub fn live_run_update_pending(&self, chat_id: &str) -> bool {
-        let harness = lock(&self.inner.runs)
-            .get(chat_id)
-            .map(|h| h.runtime_config.harness_id);
+        let harness = {
+            let runs = lock(&self.inner.runs);
+            runs.get(chat_id)
+                .or_else(|| {
+                    runs.iter()
+                        .filter(|(key, _)| slot_chat(key) == chat_id)
+                        .min_by(|(a, _), (b, _)| a.cmp(b))
+                        .map(|(_, h)| h)
+                })
+                .map(|h| h.runtime_config.harness_id)
+        };
         harness.is_some_and(|harness| self.inner.registry.update_pending(harness))
     }
 
     /// The chat's live run accepts steering into its mailbox.
     pub fn live_run_steerable(&self, chat_id: &str) -> bool {
-        lock(&self.inner.runs)
-            .get(chat_id)
+        let runs = lock(&self.inner.runs);
+        runs.get(chat_id)
+            .or_else(|| {
+                runs.iter()
+                    .filter(|(key, _)| slot_chat(key) == chat_id)
+                    .min_by(|(a, _), (b, _)| a.cmp(b))
+                    .map(|(_, h)| h)
+            })
             .is_some_and(|h| h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire))
     }
 
     /// The last request dispatched for a chat (steer→new-turn fallback).
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
-        lock(&self.inner.last_requests).get(chat_id).cloned()
+        let requests = lock(&self.inner.last_requests);
+        requests.get(chat_id).cloned().or_else(|| {
+            requests
+                .iter()
+                .filter(|(key, _)| slot_chat(key) == chat_id)
+                .min_by(|(a, _), (b, _)| a.cmp(b))
+                .map(|(_, request)| request.clone())
+        })
+    }
+
+    /// The last request dispatched for one actor `(chat, bot)` (issue #917).
+    pub(crate) fn last_request_actor(
+        &self,
+        chat_id: &str,
+        actor: Option<&str>,
+    ) -> Option<RunRequest> {
+        let key = actor_slot(chat_id, actor);
+        let requests = lock(&self.inner.last_requests);
+        requests.get(&key).cloned().or_else(|| requests.get(chat_id).cloned())
     }
 
     /// Subscribe to a chat's live event stream: returns the journal replay after
@@ -1897,7 +1959,7 @@ impl SessionsEngine {
         // way: never start the stopped work again in a fresh runtime.
         if let Some(id) = &message_id
             && lock(&self.inner.cancelled_sends)
-                .get_mut(chat_id)
+                .get_mut(slot_chat(&slot))
                 .is_some_and(|ids| ids.remove(id))
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
@@ -2740,12 +2802,17 @@ impl SessionsEngine {
         *lock(&self.inner.user_stops)
             .entry(chat_id.to_string())
             .or_default() += 1;
-        let live = if let Some(run) = lock(&self.inner.runs).get(chat_id) {
-            run.shutdown_cut
-                .store(false, std::sync::atomic::Ordering::Release);
-            true
-        } else {
-            false
+        let live = {
+            let runs = lock(&self.inner.runs);
+            let mut live = false;
+            for (key, run) in runs.iter() {
+                if slot_chat(key) == chat_id {
+                    run.shutdown_cut
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    live = true;
+                }
+            }
+            live
         };
         if live && self.turn_in_flight(chat_id) {
             self.inner.journal.note_user_stop(chat_id);
@@ -2914,9 +2981,19 @@ impl SessionsEngine {
         chat_id: &str,
         request_id: &str,
     ) -> Result<bool, EngineError> {
-        let target = lock(&self.inner.runs)
-            .get(chat_id)
-            .map(|h| (h.pending_inputs.clone(), h.engine_tx.clone()));
+        let target = {
+            let runs = lock(&self.inner.runs);
+            runs.iter()
+                .filter(|(key, _)| slot_chat(key) == chat_id)
+                .min_by(|(a, _), (b, _)| a.cmp(b))
+                .filter(|(_, h)| lock(&h.pending_inputs).contains_key(request_id))
+                .or_else(|| {
+                    runs.iter()
+                        .filter(|(key, _)| slot_chat(key) == chat_id)
+                        .min_by(|(a, _), (b, _)| a.cmp(b))
+                })
+                .map(|(_, h)| (h.pending_inputs.clone(), h.engine_tx.clone()))
+        };
         let Some((pending, engine_tx)) = target else {
             return Ok(false);
         };
@@ -3016,9 +3093,25 @@ impl SessionsEngine {
                 }
             }
         }
-        let target = lock(&self.inner.runs)
-            .get(&target_chat)
-            .map(|h| (h.pending_inputs.clone(), h.engine_tx.clone()));
+        let source_run = resolved
+            .as_ref()
+            .and_then(|record| record.metadata.source_run_id.clone());
+        let target = {
+            let runs = lock(&self.inner.runs);
+            let mut candidates: Vec<&RunHandle> = runs
+                .iter()
+                .filter(|(key, _)| slot_chat(key) == target_chat)
+                .map(|(_, handle)| handle)
+                .collect();
+            if let Some(run_id) = source_run.as_deref() {
+                candidates.sort_by_key(|handle| handle.run_id != run_id);
+            }
+            candidates.into_iter().find_map(|handle| {
+                lock(&handle.pending_inputs)
+                    .contains_key(request_id)
+                    .then(|| (handle.pending_inputs.clone(), handle.engine_tx.clone()))
+            })
+        };
         if let Some((pending, engine_tx)) = target
             && let Some(resolver) = lock(&pending).remove(request_id)
         {
@@ -3489,10 +3582,14 @@ impl SessionsEngine {
             .store(false, std::sync::atomic::Ordering::Release);
     }
 
-    fn is_live(&self, chat_id: &str, run_id: &str) -> bool {
-        lock(&self.inner.runs)
-            .get(chat_id)
-            .is_some_and(|h| h.run_id == run_id)
+    fn is_live(&self, key: &str, run_id: &str) -> bool {
+        let runs = lock(&self.inner.runs);
+        if let Some(handle) = runs.get(key) {
+            return handle.run_id == run_id;
+        }
+        runs.iter()
+            .filter(|(slot, _)| slot_chat(slot) == slot_chat(key))
+            .any(|(_, handle)| handle.run_id == run_id)
     }
 
     fn set_status(&self, chat_id: &str, status: SessionStatus, fresh_start: bool) {
@@ -3797,7 +3894,7 @@ impl Inner {
         if self.activity_tx.get().is_none()
             && let Some(ws) = self.workspace()
         {
-            ws.record_session(&session);
+            ws.record_session_at(key, &session);
         }
     }
 
@@ -3830,7 +3927,7 @@ impl Inner {
         if self.activity_tx.get().is_none()
             && let Some(ws) = self.workspace()
         {
-            ws.record_session(&session);
+            ws.record_session_at(key, &session);
         }
     }
 
@@ -3880,7 +3977,7 @@ impl Inner {
         if self.activity_tx.get().is_none()
             && let Some(ws) = self.workspace()
         {
-            ws.record_session(&session);
+            ws.record_session_at(key, &session);
         }
     }
 
@@ -4015,7 +4112,7 @@ impl Inner {
         if self.activity_tx.get().is_none()
             && let Some(ws) = self.workspace()
         {
-            ws.record_session(&session);
+            ws.record_session_at(key, &session);
         }
         // A settled turn — completed, errored or interrupted — leaves one more
         // reply the person may not have read: the chat row carries how many
@@ -4224,7 +4321,7 @@ impl Inner {
         if self.activity_tx.get().is_none()
             && let Some(ws) = self.workspace()
         {
-            ws.record_session(&session);
+            ws.record_session_at(key, &session);
         }
     }
 
@@ -4728,20 +4825,21 @@ impl Inner {
         // harnesses put this env on a command line (Claude's inline
         // `--mcp-config`), so where there is no folder to write in the run
         // gets the shared token and no chat rather than a token in its argv.
+        let token_slot = actor_slot(chat_id, actor);
         let run_token = match (lock(&self.run_tokens).clone(), lock(&self.run_token_dir).clone()) {
-            (Some(tokens), Some(dir)) => match tokens.mint(chat_id) {
+            (Some(tokens), Some(dir)) => match tokens.mint_actor(chat_id, actor) {
                 Ok(run) => match zeron_rpc::ipc_auth::RunTokenFile::publish(
                     run,
                     zeron_rpc::ipc_auth::run_token_path(&dir, &crate::new_id()),
                 ) {
                     Ok(file) => {
                         let mut held = lock(&self.run_token_files);
-                        // One live token a chat: a new run replaces the last,
-                        // so the old token is revoked with it (a chat runs
-                        // one turn at a time). Held until this engine stops.
-                        held.retain(|(chat, _file)| chat != chat_id);
-                        held.push((chat_id.to_owned(), Arc::new(file)));
-                        held.iter().rev().find(|(chat, _)| chat == chat_id).map(|(_, file)| file.clone())
+                        // One live token per actor `(chat, bot)` (a room's
+                        // actors each keep their own); a new run of the same
+                        // actor replaces the last and revokes it with it.
+                        held.retain(|(slot, _file)| slot != &token_slot);
+                        held.push((token_slot.clone(), Arc::new(file)));
+                        held.iter().rev().find(|(slot, _)| slot == &token_slot).map(|(_, file)| file.clone())
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, chat = chat_id, "no run token file; the agent's MCP server gets the shared token and no chat");
@@ -5422,7 +5520,10 @@ impl Inner {
     }
 
     fn user_stop_count(&self, key: &str) -> u64 {
-        lock(&self.user_stops).get(key).copied().unwrap_or(0)
+        lock(&self.user_stops)
+            .get(slot_chat(key))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// End a start retry that will not run (see `dispatch_inner`): its turn
@@ -7112,7 +7213,15 @@ async fn drive_run(
                 // a changed prompt on the session being resumed. Memory and
                 // instructions are read every turn, so an edit is a changed
                 // prompt and does reach the session.
-                let prompt_key = (slot.clone(), harness_id);
+                let in_collaboration = inner
+                    .doc_host()
+                    .and_then(|host| host.collaborations())
+                    .and_then(|store| store.by_chat(&chat_id))
+                    .is_some_and(|row| row.is_open());
+                let prompt_key = (
+                    if in_collaboration { chat_id.clone() } else { slot.clone() },
+                    harness_id,
+                );
                 if let Some(prompt) = bot_prompt.as_deref() {
                     let fingerprint = bot_prompt_fingerprint(prompt);
                     let sent = lock(&inner.bot_prompts).get(&prompt_key).copied();

@@ -2789,8 +2789,28 @@ impl DocHost {
     /// The bot a run of `chat_id` speaks as when it is not a collaboration
     /// member: a room's active speaker, else the chat's legacy `bot_id`.
     pub(crate) fn run_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
-        self.collaboration_speaker(chat_id)
-            .or_else(|| self.room_speaker(chat_id))
+        if let Some(bot) = self.collaboration_speaker(chat_id) {
+            return Some(bot);
+        }
+        // With several room actors live, the last-delivered speaker is not a
+        // safe fallback for a caller that carries no actor identity: choose the
+        // oldest live participant deterministically. A run token's actor (the
+        // normal path) is resolved before this by `run_speaker_for` / RPC
+        // callers reading `zeron_rpc::actor_bot`.
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        if chat.is_explicit_room()
+            && let Some(sessions) = self.sessions()
+        {
+            for bot_id in sessions.active_actor_bots(chat_id) {
+                if chat.is_active_participant(&bot_id)
+                    && let Ok(Some(bot)) = workspace.bot(&bot_id)
+                {
+                    return Some(bot);
+                }
+            }
+        }
+        self.room_speaker(chat_id)
     }
 
     /// The bot an actor run of `chat_id` speaks as (issue #917): the explicit
@@ -3076,7 +3096,16 @@ impl DocHost {
             .and_then(|workspace| workspace.chat(&row.chat_id).ok().flatten())
             .is_some_and(|chat| chat.is_explicit_room());
         if in_room {
-            if row.outcome_mode == zeron_proto::collaboration::OutcomeMode::Input {
+            // The room already holds every member's words and the closer's
+            // synthesis. Closing archives it, so no further wake can be
+            // delivered there and nothing is copied to the host's separate
+            // chat (issue #917, Unit 2). An unarchived room (an ending read
+            // before the archive lands) still wakes its host in place once.
+            let archived = self
+                .workspace()
+                .and_then(|workspace| workspace.chat(&row.chat_id).ok().flatten())
+                .is_some_and(|chat| chat.archived);
+            if !archived && row.outcome_mode == zeron_proto::collaboration::OutcomeMode::Input {
                 let body = format!(
                     "The collaboration in this room closed. Its record is the room's \
                      transcript above, not a copy in another chat. Write in the room if the \
@@ -7789,7 +7818,7 @@ impl DocHost {
         if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
             sessions.stop_turn(chat_id).await?;
         }
-        let mut previous = sessions.last_request(chat_id);
+        let mut previous = sessions.last_request_actor(chat_id, actor_bot);
         // That prior request is a config donor only. Its reply target belongs
         // to the message that already went out, and this queued prompt may
         // answer nothing at all — so it must never inherit one (issue #129).

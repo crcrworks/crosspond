@@ -81,6 +81,12 @@ impl EngineRpc {
                 chat: Some(caller_chat),
             } => {
                 if caller_chat == room.id {
+                    if let Some(bot) = zeron_rpc::actor_bot()
+                        .and_then(|id| self.workspace.bot(&id).map_err(failed).ok().flatten())
+                        .filter(|bot| room.is_active_participant(&bot.id))
+                    {
+                        return Ok(bot);
+                    }
                     if let Some(bot) = self.doc_host.run_speaker(&room.id)
                         && room.is_active_participant(&bot.id)
                     {

@@ -1946,11 +1946,17 @@ impl WorkspaceHost {
     /// Session-status row upsert (sessions engine transitions land here too, in
     /// addition to the local watch channel).
     pub fn record_session(&self, session: &Session) {
+        self.record_session_at(&session.chat_id, session);
+    }
+
+    /// [`Self::record_session`] under an explicit row key, so a room's bot
+    /// actors keep separate durable session rows (issue #917).
+    pub fn record_session_at(&self, key: &str, session: &Session) {
         // (A deleted chat's run settling: its status row went with the chat.)
         if self.chat_deleted(&session.chat_id) {
             return;
         }
-        if let Err(err) = self.mutate(|doc| doc.upsert_session(session)) {
+        if let Err(err) = self.mutate(|doc| doc.upsert_session_at(key, session)) {
             tracing::warn!(chat = %session.chat_id, error = %err, "registry session write failed");
         }
     }
