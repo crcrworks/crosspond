@@ -1093,8 +1093,13 @@ test("the foot's this computer opens Devices, and its settings button toggles se
 	app:click('#settings-nav >> role:checkbox "Settings"')
 	app:frames(20)
 	expect(app:has("#settings-nav")).to_be(false)
-	-- This computer: its Devices page (there is no account page any more).
+	-- This computer: the foot's row opens the device switcher (issue #812);
+	-- its Devices… row opens its Devices page (there is no account page any
+	-- more).
 	app:click('#shell-sidebar >> role:button "MacBook Pro"')
+	app:frames(20)
+	expect(app:has("#sidebar-devices-menu")).to_be(true)
+	app:click('#sidebar-devices-menu >> role:menuitem "Devices…"')
 	app:frames(20)
 	expect(app:has("#settings-nav")).to_be(true)
 	expect(app:tree()).to_contain('heading "Devices"')

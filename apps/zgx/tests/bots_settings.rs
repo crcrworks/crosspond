@@ -108,6 +108,7 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
         for name in [
             "sessions.set_bot_binding",
             "sessions.set_bot_threads",
+            "sessions.set_bot_decision_model",
             "sessions.rename_bot",
             "sessions.set_bot_archived",
             "roles.set",
@@ -724,6 +725,7 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
     // The shared detail card's groups: the same component and ids the bot
     // pane's settings view draws.
     for id in [
+        "#panel-bot-info-group-decision-model",
         "#panel-bot-info-group-profile",
         "#panel-bot-info-group-model",
         "#panel-bot-info-group-limits",
@@ -758,6 +760,175 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
         app.find("#settings-bots-detail-Ada").is_none(),
         "the row did not collapse: {}",
         app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// ADR 0091: the shared detail card's very first row is the bot's dedicated
+/// Decision Model, separate from the Conversation and Threads pickers in the
+/// Model group below. Unset, it says so and names the reviewer fallback; a
+/// pick writes through `SetBotDecisionModel` (not the bot binding or threads).
+#[test]
+fn the_decision_model_row_is_first_and_picking_writes_set_bot_decision_model() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    // The new group stands first, above Profile, and its folded summary says
+    // where the stage decides today.
+    let decision = app.bounds("#panel-bot-info-group-decision-model");
+    let profile = app.bounds("#panel-bot-info-group-profile");
+    assert!(
+        decision.y < profile.y,
+        "the Decision Model group is not at the top of the detail card: {decision:?} / {profile:?}"
+    );
+    assert!(
+        app.find("#settings-bots-detail-Ada >> #panel-bot-info-group-decision-model >> \"Reviewer fallback\"")
+            .is_some(),
+        "the unset decision model does not say the reviewer fallback: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-decision-model");
+    app.frames(30);
+    // The picker and the fallback explained beneath it.
+    assert!(
+        app.find("#panel-bot-info-decision-model >> role:button")
+            .is_some(),
+        "no decision model picker in the opened group: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-decision-model >> ~\"Not set — judged stages use the reviewer fallback.\"")
+            .is_some(),
+        "the unset fallback line is missing: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-decision-model-picker >> role:button");
+    app.frames(20);
+    if app
+        .find("#panel-bot-info-decision-model-picker >> .folded")
+        .is_some()
+    {
+        app.click("#panel-bot-info-decision-model-picker >> .folded");
+        app.frames(20);
+    }
+    pick(
+        &mut app,
+        "#panel-bot-info-decision-model-picker",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_decision_model", 1),
+        "the pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_decision_model");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(
+        wrote[0].get("clear").is_none(),
+        "a pick sent a clear: {:?}",
+        wrote[0]
+    );
+    assert!(
+        called(&calls, "sessions.set_bot_binding").is_empty()
+            && called(&calls, "sessions.set_bot_threads").is_empty(),
+        "the decision pick touched another model row: {:?}",
+        calls.borrow()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// A bot whose decision model is configured shows it when the card opens (the
+/// summary and the picker's chip), and clearing sends `clear` — no harness,
+/// model or reasoning — so the stage returns to the reviewer fallback.
+#[test]
+fn a_configured_decision_model_shows_and_clears_to_the_reviewer_fallback() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_decision_model"),
+        "no command test.bots_settings_decision_model"
+    );
+    app.frames(20);
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-decision-model >> \"Sonnet 5\"")
+            .is_some(),
+        "the folded summary does not name the decision model: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-group-decision-model >> \"Reviewer fallback\"")
+            .is_none(),
+        "a configured decision model still says reviewer fallback: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-decision-model");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-decision-model >> \"Sonnet 5\"")
+            .is_some(),
+        "the picker does not name the stored decision model: {}",
+        app.tree()
+    );
+    // A pick keeps the stored effort where the picked model declares it, and
+    // sends the harness with it through SetBotDecisionModel.
+    app.click("#panel-bot-info-decision-model-picker >> role:button");
+    app.frames(20);
+    if app
+        .find("#panel-bot-info-decision-model-picker >> .folded")
+        .is_some()
+    {
+        app.click("#panel-bot-info-decision-model-picker >> .folded");
+        app.frames(20);
+    }
+    pick(
+        &mut app,
+        "#panel-bot-info-decision-model-picker",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_decision_model", 1),
+        "the pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let picked = called(&calls, "sessions.set_bot_decision_model");
+    assert_eq!(picked[0]["bot"], "Ada");
+    assert_eq!(picked[0]["harness"], "claude-code");
+    assert_eq!(picked[0]["model"], "sonnet-5");
+    assert_eq!(
+        picked[0]["reasoning"], "high",
+        "the effort the stored binding ran is kept when the picked model declares it: {:?}",
+        picked[0]
+    );
+    // Clearing then takes the setting away entirely: a clear names no model.
+    app.click("#panel-bot-info-decision-model-picker >> role:button");
+    app.frames(20);
+    if app
+        .find("#panel-bot-info-decision-model-picker >> .folded")
+        .is_some()
+    {
+        app.click("#panel-bot-info-decision-model-picker >> .folded");
+        app.frames(20);
+    }
+    app.click("#panel-bot-info-decision-model-picker-clear");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_decision_model", 2),
+        "the clear wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_decision_model");
+    assert_eq!(wrote[1]["bot"], "Ada");
+    assert_eq!(wrote[1]["clear"], "true");
+    assert!(
+        wrote[1].get("harness").is_none()
+            && wrote[1].get("model").is_none()
+            && wrote[1].get("reasoning").is_none(),
+        "a clear sent a model: {:?}",
+        wrote[1]
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

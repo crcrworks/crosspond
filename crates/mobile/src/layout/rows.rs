@@ -2506,10 +2506,12 @@ fn place_thread_chip(c: &ThreadChipRow, px: Px, x: f32, top: f32, cw: f32, mut o
 pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines: usize, px: Px, out: &mut DisplayBuilder) -> f32 {
     let runs_before = out.runs.len();
     let links_before = out.links.len();
-    if max_lines == 1 && t.p.max_content_width() > width {
-        // One unwrapped line; runs starting past the slot are dropped, the
-        // straddling one is clipped by the fade.
-        place_text(t, x, y, t.p.max_content_width() + 1.0, Some(out));
+    if max_lines == 1 {
+        // A one-line slot keeps only its first line and never folds downward:
+        // a forced break or a taller line box must not turn it into a
+        // bottom-faded first line. Overflow fades at the trailing edge instead.
+        let full = t.p.max_content_width();
+        place_text(t, x, y, full + 1.0, Some(out));
         let limit = x + width;
         let first_baseline = y + t.base;
         let mut i = runs_before;
@@ -2525,8 +2527,10 @@ pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines:
         // (an action trailing the clamped text) is not this line's to drop.
         let tail = out.links.split_off(links_before);
         out.links.extend(tail.into_iter().filter(|l| l.x < limit && l.y < y + t.lh));
-        let fw = px.v(geom::FADE).min(width);
-        out.fade(limit - fw, y, fw, t.lh, FadeEdge::Trailing);
+        if full > width {
+            let fw = px.v(geom::FADE).min(width);
+            out.fade(limit - fw, y, fw, t.lh, FadeEdge::Trailing);
+        }
         return t.lh;
     }
     let h = place_text(t, x, y, width, Some(out));

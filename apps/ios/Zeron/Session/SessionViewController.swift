@@ -89,15 +89,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         self.voiceBar = voiceBar
         // A custom view reads as horizontal-only; on iPhone Duo it joins ⋯ in
         // the vertical bar.
-        #if compiler(>=6.4)
         if #available(iOS 27.1, *) {
-            voiceBar.item.axisBehavior = .verticalPreferred
+            VerticalBarCompatibility.preferVerticalBar(voiceBar.item)
             // Folding or turning the Duo moves the bar between the edge and the top.
-            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: SessionViewController, _) in
-                self.syncBarItems()
+            // An SDK/OS without the API has no traits to observe, and UIKit
+            // asserts if asked to register none (#851).
+            if let traits = VerticalBarCompatibility.systemTraitsAffectingVerticalBarEdge, !traits.isEmpty {
+                registerForTraitChanges(traits) { (self: SessionViewController, _) in
+                    self.syncBarItems()
+                }
             }
         }
-        #endif
         voiceToken = app.voice.observe { [weak self] in self?.syncBarItems() }
         hostsToken = app.observe { [weak self] in self?.syncBarItems() }
         syncBarItems()
@@ -209,6 +211,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.composer.becomeFirstResponder()
         }
         composer.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
+        // Keep the saved draft current, as desktop's bot row reads the draft
+        // out in the open chat for its `+` dot (issue #800).
+        composer.onTextChange = { [weak self] in self?.saveDraft() }
         questions.onSubmit = { [weak self] answers in
             guard let self, let id = self.shown.questions?.requestId else { return }
             self.source.answer(requestId: id, answers: answers)
@@ -1112,10 +1117,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     /// Whether the bar is the vertical strip at the screen's edge (iPhone Duo).
     private var onVerticalBar: Bool {
-        #if compiler(>=6.4)
-        if #available(iOS 27.1, *) { return traitCollection.verticalBarEdge != .unspecified }
-        #endif
-        return false
+        VerticalBarCompatibility.isOnVerticalBar(traitCollection)
     }
 
     /// ⋯, companions and voice (once a host can run it). On the vertical
@@ -1425,6 +1427,11 @@ final class StatusPill: UIControl {
 enum Drafts {
     private static let key = "drafts"
 
+    /// A chat's draft became present or went away (not every keystroke): the
+    /// bot rows' `+` draft dot and anything else reading draft presence
+    /// listens for this, object: the chat id.
+    static let didChange = Notification.Name("ZeronDraftsDidChange")
+
     static func load(_ chatId: String) -> String {
         (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[chatId] ?? ""
     }
@@ -1432,7 +1439,17 @@ enum Drafts {
     static func save(_ chatId: String, _ text: String) {
         var all = (UserDefaults.standard.dictionary(forKey: key) as? [String: String]) ?? [:]
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let had = all[chatId] != nil
         all[chatId] = trimmed.isEmpty ? nil : text
         UserDefaults.standard.set(all, forKey: key)
+        if had != (all[chatId] != nil) {
+            NotificationCenter.default.post(name: didChange, object: chatId)
+        }
+    }
+
+    /// Chats with a non-blank draft kept.
+    static func draftedChatIds() -> Set<String> {
+        let all = (UserDefaults.standard.dictionary(forKey: key) as? [String: String]) ?? [:]
+        return Set(all.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.keys)
     }
 }

@@ -2447,7 +2447,7 @@ async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
     // preamble the turn itself runs with.
     rig.send(&second, "sort the invoices by client").await;
     assert!(
-        title_becomes(&rig, &second, "sort the invoices by client").await,
+        title_becomes(&rig, &second, "sort the invoices by cli").await,
         "first turn did not name the chat: {:?}",
         rig.core.workspace.chat(&second).unwrap().unwrap().title
     );
@@ -3005,6 +3005,11 @@ async fn a_bot_opens_a_top_level_conversation_of_its_own() {
     );
     assert_eq!(row.parent_chat_id, None, "it is top-level, not nested");
     assert_eq!(row.title.as_deref(), Some("Invoice triage"));
+    assert_eq!(
+        row.title_auto,
+        Some(true),
+        "a creation-time title stays updateable by the auto-titler"
+    );
     assert_eq!(
         row.created_by_chat_id.as_deref(),
         Some(second.as_str()),

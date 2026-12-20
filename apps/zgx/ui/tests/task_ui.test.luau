@@ -343,6 +343,9 @@ test("a task's row opens its detail in the pane, and the back arrow returns to t
 	app:frames(30)
 	-- The detail: what it is, where it stands, what it asks for, what does it.
 	expect(app:has("#panel-bot-info-task")).to_be(true)
+	-- (The task's GitHub issue / PR links aggregate in their own slot row —
+	-- issue #861; the GitHub plugin fills it.)
+	expect(app:has("#panel-bot-info-task-links")).to_be(true)
 	expect(app:has('#panel-bot-info-task >> ~"Fix the invoice import"')).to_be(true)
 	expect(app:has('#panel-bot-info-task >> ~"Imports the sample file"')).to_be(true)
 	expect(app:has('#panel-bot-info-task >> ~"Keeps the totals the same"')).to_be(true)

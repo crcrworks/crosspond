@@ -2295,3 +2295,73 @@ fn a_thread_chip_moves_when_its_status_moves() {
     assert!(after.text.contains("Failed"), "{}", after.text);
     assert_ne!(before.version, after.version);
 }
+
+
+fn speaker_header_display(name: &str, width: f32) -> display::RowDisplay {
+    let bot = zeron_client::workspace::BotView {
+        id: "bot-cd".into(),
+        name: name.into(),
+        handle: "crosspond-dev".into(),
+        device_id: "dev".into(),
+        home: Some("/home/cd".into()),
+        conversation_chat_id: Some("chat-cd".into()),
+        harness: "claude-code".into(),
+        model: None,
+        reasoning: None,
+        send_mode: None,
+        archived: false,
+        created_at_ms: 0,
+        updated_at_ms: None,
+    };
+    let ws = Arc::new(zeron_client::workspace::WorkspaceSnapshot::for_tests_with_bots(vec![bot]));
+    let mut w = worker(width);
+    w.input = TranscriptInput {
+        entries: vec![
+            entry("u1", MessageRole::User, vec![text("t0", "hi")], None),
+            entry("a1", MessageRole::Assistant, vec![text("t0", "done")], None),
+        ],
+        workspace: Some(ws),
+        bot_id: Some("bot-cd".into()),
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let header = (0..frame.row_count())
+        .find(|i| frame.placement(*i).unwrap().kind == RowKind::Speaker)
+        .expect("speaker header row");
+    frame.display(header).unwrap()
+}
+
+/// A one-line slot never takes the folded bottom fade: a forced break in a
+/// speaker's name drops the later line instead of fading the first line down
+/// (issue #843).
+#[test]
+fn a_one_line_speaker_name_never_bottom_fades() {
+    let d = speaker_header_display("Crosspond Dev\n@crosspond-dev", 402.0);
+    assert!(
+        d.fades.iter().all(|f| f.edge != display::FadeEdge::Bottom),
+        "a one-line header must not bottom-fade: {:?}",
+        d.fades
+    );
+    assert_eq!(d.runs.len(), 1, "only the first line is painted: {:?}", d.runs);
+    let r = &d.runs[0];
+    assert_eq!(&d.text[r.start as usize..(r.start + r.len) as usize], "Crosspond Dev");
+}
+
+/// A one-line header that overflows horizontally fades at its trailing edge,
+/// never downward.
+#[test]
+fn a_one_line_speaker_name_overflow_fades_trailing() {
+    let name = "Crosspond Development Bot With A Very Long Name That Overflows The Card Header";
+    let d = speaker_header_display(name, 402.0);
+    assert!(
+        d.fades.iter().any(|f| f.edge == display::FadeEdge::Trailing),
+        "overflowing one-line header keeps a trailing fade: {:?}",
+        d.fades
+    );
+    assert!(
+        d.fades.iter().all(|f| f.edge != display::FadeEdge::Bottom),
+        "a one-line header must never bottom-fade: {:?}",
+        d.fades
+    );
+    assert_eq!(d.runs.len(), 1, "only the first line is painted: {:?}", d.runs);
+}
