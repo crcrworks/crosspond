@@ -210,6 +210,10 @@ export type Bot = {
 	-- thread model binding (absent: follows `backend`) and whether they are
 	-- read-only. The setting lives on the bot row, not a subbot.
 	threads: { model: BotBinding?, readOnly: boolean? }?,
+	-- The dedicated model its workflow judged stages decide with (ADR 0091):
+	-- absent means the stage's decision role, else the reviewer role, else the
+	-- bot itself resolves as before.
+	decisionModel: BotBinding?,
 	-- How a message sent while one of this bot's turns runs reaches it
 	-- (issue #428): "queue" or "steer", absent meaning this device's default
 	-- holds. `@account/send_mode` is where it is read and written; the row
@@ -429,6 +433,27 @@ function M.set_bot_threads(req: {
 		model = if req.model ~= nil then req.model.model else nil,
 		reasoning = if req.model ~= nil then req.model.reasoning else nil,
 		readOnly = if req.readOnly ~= nil then (if req.readOnly then "true" else "false") else nil,
+	})
+end
+
+-- The dedicated model a bot's workflow judged stages decide with (ADR 0091):
+-- `{ bot, harness, model?, reasoning? }` pins it, `{ bot, clear = true }` clears
+-- it so the stage's decision role or the reviewer role resolves as before.
+-- Written through `SetBotDecisionModel`; the bot's row comes back through
+-- `WatchBots`.
+function M.set_bot_decision_model(req: {
+	bot: string,
+	clear: boolean?,
+	harness: string?,
+	model: string?,
+	reasoning: string?,
+}): any
+	return ui.call("sessions.set_bot_decision_model", {
+		bot = req.bot,
+		clear = if req.clear ~= nil then (if req.clear then "true" else "false") else nil,
+		harness = req.harness,
+		model = req.model,
+		reasoning = req.reasoning,
 	})
 end
 
