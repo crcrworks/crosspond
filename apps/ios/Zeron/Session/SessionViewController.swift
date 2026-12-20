@@ -159,7 +159,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 if !q.isEmpty, !handle.localizedCaseInsensitiveContains(q), !bot.name.localizedCaseInsensitiveContains(q) { continue }
                 let device = self.app.deviceName(bot.deviceId)
                 let detail = device.isEmpty ? bot.name : "\(bot.name) · \(device)"
-                bots.append((handle, .bot(handle: handle, name: bot.name, detail: detail)))
+                bots.append((handle, .bot(id: bot.botId, handle: handle, name: bot.name, detail: detail)))
             }
             let files = await self.source.searchFiles(q)
             return bots.sorted { $0.0 < $1.0 }.map(\.1) + files.map { .file($0) }
