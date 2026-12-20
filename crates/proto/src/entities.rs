@@ -1258,6 +1258,10 @@ pub struct Session {
     pub last_completed_turn: Option<String>,
     pub chat_id: String,
     pub device_id: String,
+    /// The room actor bot this row belongs to, when a room's runs are keyed by
+    /// `(chat, bot)` (issue #917). Absent on legacy chat-keyed rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_bot_id: Option<String>,
     pub status: SessionStatus,
     pub started_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
@@ -1414,6 +1418,15 @@ pub struct ToolOutputChunk {
 }
 
 impl Session {
+    /// The row key this session belongs to: the chat id, or the actor slot for
+    /// a room's `(chat, bot)` run (issue #917).
+    pub fn row_key(&self) -> String {
+        match self.actor_bot_id.as_deref().map(str::trim).filter(|bot| !bot.is_empty()) {
+            Some(bot) => format!("{}\u{1f}{bot}", self.chat_id),
+            None => self.chat_id.clone(),
+        }
+    }
+
     /// Attention across native and terminal work. Native execution control must
     /// keep using `status`: a terminal report cannot complete/steer a native run.
     pub fn activity_status(&self) -> SessionStatus {

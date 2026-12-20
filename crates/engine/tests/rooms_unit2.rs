@@ -500,7 +500,10 @@ async fn a_thread_started_from_a_room_wakes_its_owner_without_copying_the_reply(
     assert_eq!(started["parentChatId"], room);
 
     rig.wait_for("the owner was woken by the result", |rig| {
-        rig.ran().iter().any(|p| p.contains("[result for"))
+        rig.ran().iter().any(|p| {
+            p.rsplit_once("\n---\n\n")
+                .is_some_and(|(_, turn)| turn.starts_with("[result for"))
+        })
     })
     .await;
     rig.wait_for("the work card is in the room", |rig| {

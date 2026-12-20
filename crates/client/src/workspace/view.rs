@@ -1553,6 +1553,7 @@ mod tests {
             last_completed_turn: None,
             chat_id: id.into(),
             device_id: device.into(),
+            actor_bot_id: None,
             status,
             started_at: Some(now),
             updated_at: now,

@@ -7690,6 +7690,7 @@ mod tests {
         let session = Session {
             chat_id: chats[0].id.clone(),
             device_id: "dev-local".into(),
+            actor_bot_id: None,
             status: SessionStatus::Working,
             started_at: None,
             updated_at: chrono::Utc::now() - chrono::Duration::minutes(10),

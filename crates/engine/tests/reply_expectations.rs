@@ -305,6 +305,7 @@ impl Rig {
         self.core.workspace.record_session(&Session {
             chat_id: chat.into(),
             device_id: "other-device".into(),
+            actor_bot_id: None,
             status,
             started_at: Some(now),
             updated_at: now,

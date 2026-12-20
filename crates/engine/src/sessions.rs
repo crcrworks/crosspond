@@ -2983,15 +2983,11 @@ impl SessionsEngine {
     ) -> Result<bool, EngineError> {
         let target = {
             let runs = lock(&self.inner.runs);
+            // The request id names the actor slot holding it; a room's other
+            // actor may be the oldest live run (issue #917).
             runs.iter()
                 .filter(|(key, _)| slot_chat(key) == chat_id)
-                .min_by(|(a, _), (b, _)| a.cmp(b))
-                .filter(|(_, h)| lock(&h.pending_inputs).contains_key(request_id))
-                .or_else(|| {
-                    runs.iter()
-                        .filter(|(key, _)| slot_chat(key) == chat_id)
-                        .min_by(|(a, _), (b, _)| a.cmp(b))
-                })
+                .find(|(_, h)| lock(&h.pending_inputs).contains_key(request_id))
                 .map(|(_, h)| (h.pending_inputs.clone(), h.engine_tx.clone()))
         };
         let Some((pending, engine_tx)) = target else {
@@ -3887,7 +3883,7 @@ impl Inner {
             entry.updated_at = now;
             let session = entry.clone();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id).then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id)));
             self.sessions_tx.send_replace(list);
             session
         };
@@ -3920,7 +3916,7 @@ impl Inner {
             entry.updated_at = Utc::now();
             let session = entry.clone();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id).then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id)));
             self.sessions_tx.send_replace(list);
             session
         };
@@ -3970,7 +3966,7 @@ impl Inner {
             entry.updated_at = Utc::now();
             let session = entry.clone();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id).then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id)));
             self.sessions_tx.send_replace(list);
             session
         };
@@ -4000,6 +3996,7 @@ impl Inner {
     ) {
         let chat_id = slot_chat(key);
         let actor = slot_bot(key);
+        let actor_owned = actor.map(str::to_owned);
         let now = Utc::now();
         // While it waits on what it delegated, its turn's end isn't its own
         // (whatever harness ran it): the mark it would leave is held back.
@@ -4042,6 +4039,7 @@ impl Inner {
                     last_completed_turn: None,
                     chat_id: chat_id.to_string(),
                     device_id: self.device_id.clone(),
+                    actor_bot_id: actor_owned.clone(),
                     status,
                     started_at: None,
                     updated_at: now,
@@ -4072,6 +4070,9 @@ impl Inner {
             if let Some(turn) = completed_turn {
                 entry.last_completed_turn = Some(turn);
             }
+            if entry.actor_bot_id.is_none() && actor_owned.is_some() {
+                entry.actor_bot_id = actor_owned.clone();
+            }
             entry.status = status;
             if let Some(outcome) = outcome {
                 entry.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
@@ -4100,7 +4101,7 @@ impl Inner {
             }
             let session = entry.clone();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id).then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id)));
             // send_replace: keep the current value fresh even with no receivers,
             // so late WatchSessions subscribers see the last transition.
             self.sessions_tx.send_replace(list);
@@ -4314,7 +4315,7 @@ impl Inner {
             entry.updated_at = Utc::now();
             let session = entry.clone();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
-            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id).then_with(|| a.actor_bot_id.cmp(&b.actor_bot_id)));
             self.sessions_tx.send_replace(list);
             session
         };
@@ -9147,6 +9148,7 @@ mod tests {
         Session {
             chat_id: "c".into(),
             device_id: "d".into(),
+            actor_bot_id: None,
             status,
             started_at: None,
             updated_at,

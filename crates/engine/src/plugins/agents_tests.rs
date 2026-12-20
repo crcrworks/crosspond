@@ -77,6 +77,7 @@ pub(crate) fn session(chat: &str, status: SessionStatus, outcome: Option<DoneSta
         last_completed_turn: None,
         chat_id: chat.into(),
         device_id: "dev-1".into(),
+        actor_bot_id: None,
         status,
         started_at: None,
         updated_at: Utc::now(),
