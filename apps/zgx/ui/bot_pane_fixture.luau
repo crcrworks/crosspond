@@ -129,6 +129,40 @@ local function answer(value: any): any
 		end,
 	}
 end
+-- A bot's dedicated decision model (ADR 0091): noted as what it said —
+-- `decision_model:<bot>:harness=…:model=…` or `decision_model:<bot>:clear=true`
+-- — and landed on the bot row as `WatchBots` would bring it back.
+ui.actions {
+	["sessions.set_bot_decision_model"] = function(arg: any): any
+		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
+		local clear = type(arg) == "table" and arg.clear == "true"
+		local said = {}
+		if clear then
+			table.insert(said, "clear=true")
+		else
+			for _, field in { "harness", "model", "reasoning" } do
+				local value = if type(arg) == "table" then arg[field] else nil
+				if value ~= nil then
+					table.insert(said, `{field}={value}`)
+				end
+			end
+		end
+		note(`decision_model:{bot}:{table.concat(said, ":")}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if row.id == bot then
+				row.decisionModel = if clear
+					then nil
+					else { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+		return answer(bot)
+	end,
+}
+
 local HOME = "/Users/ada"
 -- The rows `subbots.list { bot = … }` answers with (issue #371): Ada's own
 -- `worker` first, then — nothing else, since the account's list is where the
@@ -609,6 +643,25 @@ ui.command {
 			table.insert(rows, row)
 		end
 		sessions.now:set_key({ "projects" }, rows)
+	end,
+}
+
+-- Ada with a dedicated decision model (ADR 0091): the shared detail card's
+-- Decision Model group reads it as set, and clearing it shows the reviewer
+-- fallback again.
+ui.command {
+	id = "test.bot_pane_decision_model",
+	title = "Ada with a dedicated decision model",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.decisionModel = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
 	end,
 }
 

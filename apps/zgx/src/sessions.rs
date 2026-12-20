@@ -69,6 +69,11 @@
 //!   sessions.set_bot_mcp_servers({ bot, mcpServers })
 //!                                  the MCP servers attached to a bot, whole
 //!                                  (`SetBotMcpServers`)
+//!   sessions.set_bot_decision_model({ bot, clear? | harness, model?, reasoning? })
+//!                                  the dedicated model a bot's workflow
+//!                                  judged stages decide with
+//!                                  (`SetBotDecisionModel`, ADR 0091); `clear`
+//!                                  returns to the reviewer fallback
 //!   sessions.set_bot_tool_profile({ bot, profile?, categories? })
 //!                                  the bot's optional zeron tool categories
 //!                                  (`SetBotToolProfile`), or a whole
@@ -1275,6 +1280,32 @@ fn bot_mcp_servers_params(args: &Value) -> Json {
     })
 }
 
+/// `SetBotDecisionModel`'s params from the settings card's Decision Model
+/// picker: `clear` takes the dedicated decision model away (`clearModel`), so
+/// judged stages fall back to their decision role/reviewer; a pick names the
+/// harness with its model and effort, as every bot binding does.
+fn bot_decision_model_params(args: &Value) -> Json {
+    let mut params = json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+    });
+    if args.field("clear").map(text).as_deref() == Some("true") {
+        params["clearModel"] = Json::from(true);
+        return params;
+    }
+    let mut model = serde_json::Map::new();
+    model.insert(
+        "harness".into(),
+        Json::from(args.field("harness").map(text).unwrap_or_default()),
+    );
+    for key in ["model", "reasoning"] {
+        if let Some(v) = args.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+            model.insert(key.into(), Json::from(v));
+        }
+    }
+    params["model"] = Json::Object(model);
+    params
+}
+
 /// `SetBotToolProfile`'s params from the pane's args. `profile` and
 /// `categories` pass through as the RPC's two forms; a whole `toolProfile`
 /// object also passes through, and the engine refuses mixing them.
@@ -1507,6 +1538,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             params["readOnly"] = Json::from(read_only == "true");
         }
         let answer = engine::get().call("SetBotThreads", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // The dedicated model a bot's workflow judged stages decide with (ADR
+    // 0091): `SetBotDecisionModel`. A pick names the harness/model/effort; a
+    // clear takes it back to the stage's decision role or reviewer fallback.
+    host.async_action("sessions.set_bot_decision_model", move |args| async move {
+        let params = bot_decision_model_params(&args);
+        let answer = engine::get().call("SetBotDecisionModel", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
     // A bot's own thread limits (issue #406, revised by #453), from its
@@ -2848,6 +2887,17 @@ impl Sessions {
                     "threads",
                     if b["threads"].is_object() {
                         Value::from_json(&b["threads"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
+                // The dedicated model its workflow judged stages decide
+                // with (ADR 0091): nil means the stage's decision role or
+                // the reviewer role resolves as before.
+                (
+                    "decisionModel",
+                    if b["decisionModel"].is_object() {
+                        Value::from_json(&b["decisionModel"].to_string()).unwrap_or(Value::Nil)
                     } else {
                         Value::Nil
                     },
@@ -4406,6 +4456,70 @@ mod tests {
         assert!(ids(&rows[2], "mcpServers").is_empty());
         let empty = rows[2].field("toolProfile").expect("toolProfile");
         assert!(matches!(&empty, Value::Map(_)), "an empty profile stays an object");
+    }
+
+    /// A bot row keeps its dedicated decision model (ADR 0091) as the
+    /// settings card reads it: the binding comes through whole, and an
+    /// absent one is nil (the reviewer fallback).
+    #[test]
+    fn a_bot_row_keeps_its_decision_model() {
+        use serde_json::json;
+
+        let s = super::Sessions::default();
+        s.heard(
+            Slot::Bots,
+            json!([
+                {
+                    "id": "ada", "name": "Ada", "deviceId": "mac",
+                    "decisionModel": {
+                        "harness": "claude-code", "model": "sonnet-5", "reasoning": "high"
+                    }
+                },
+                { "id": "bob", "name": "Bob", "deviceId": "mac" },
+            ]),
+        );
+        let (bots, _) = s.bots_values();
+        let rows = bots.list();
+        let decision = rows[0].field("decisionModel").expect("decisionModel");
+        assert_eq!(decision.field("harness").map(super::text).as_deref(), Some("claude-code"));
+        assert_eq!(decision.field("model").map(super::text).as_deref(), Some("sonnet-5"));
+        assert_eq!(decision.field("reasoning").map(super::text).as_deref(), Some("high"));
+        assert!(matches!(rows[1].field("decisionModel"), Some(Value::Nil)));
+    }
+
+    /// The Decision Model picker's host action builds `SetBotDecisionModel`'s
+    /// params: a pick carries the harness with its model and effort, and a
+    /// clear takes the setting away without a model.
+    #[test]
+    fn bot_decision_model_action_builds_the_engine_params() {
+        use serde_json::json;
+
+        let args = Value::from_json(
+            r#"{"bot":"ada","harness":"claude-code","model":"sonnet-5","reasoning":"high"}"#,
+        )
+        .expect("args");
+        assert_eq!(
+            super::bot_decision_model_params(&args),
+            json!({
+                "botId": "ada",
+                "model": {
+                    "harness": "claude-code",
+                    "model": "sonnet-5",
+                    "reasoning": "high",
+                },
+            })
+        );
+        let bare = Value::from_json(r#"{"bot":"ada","harness":"pi"}"#).expect("args");
+        assert_eq!(
+            super::bot_decision_model_params(&bare),
+            json!({ "botId": "ada", "model": { "harness": "pi" } }),
+            "a binding with no model pinned names only its harness"
+        );
+        let clear = Value::from_json(r#"{"bot":"ada","clear":"true"}"#).expect("args");
+        assert_eq!(
+            super::bot_decision_model_params(&clear),
+            json!({ "botId": "ada", "clearModel": true })
+        );
     }
 
     /// "Delete session?" counts what the engine's `deleteChat` takes: its

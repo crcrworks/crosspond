@@ -4107,6 +4107,7 @@
       "automations_empty": "还没有自动化。",
       "all_threads": "所有会话",
       "group": {
+        "decision_model": "决策模型",
         "profile": "资料",
         "projects": "项目",
         "model": "模型",
@@ -4155,6 +4156,14 @@
         "bot": "对话",
         "worker": "线程",
         "roles": "Workflow 角色"
+      },
+      "decision_model": {
+        "note": "每个评审工作流阶段作判断时使用的模型。清除后，阶段按原来的 decision role 或 reviewer 回退来决定。",
+        "label": "决策模型",
+        "none": "Reviewer 回退",
+        "fallback": "未设置——评审阶段使用 reviewer 回退。",
+        "fallback_short": "Reviewer 回退",
+        "failed": "决策模型没有改变"
       },
       "worker": {
         "summary": "线程运行的模型",
