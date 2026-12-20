@@ -223,6 +223,8 @@ impl EngineRpc {
         methods::INVITE_PARTICIPANT,
         methods::LEAVE_ROOM,
         methods::KICK_PARTICIPANT,
+        methods::JOIN_ROOM,
+        methods::DECLINE_INVITE,
         methods::START_WORKFLOW,
         methods::GET_WORKFLOW_STATE,
         methods::WORKFLOW_WAIT,
@@ -428,6 +430,8 @@ impl EngineRpc {
                 | methods::INVITE_PARTICIPANT
                 | methods::LEAVE_ROOM
                 | methods::KICK_PARTICIPANT
+                | methods::JOIN_ROOM
+                | methods::DECLINE_INVITE
         ) {
             let Some(chat) = chat else {
                 return Err(refused(

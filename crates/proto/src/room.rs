@@ -270,6 +270,89 @@ pub fn mention_turn_body(text: &str, room_title: Option<&str>, from: &str) -> St
     )
 }
 
+/// The body an invited bot is handed once (issue #917, Unit 3): the room's
+/// title and purpose, who else is there, the recent context it missed, and how
+/// to join or decline. No answer is owing — an invitation is notification, not
+/// a reply expectation.
+pub fn invitation_body(
+    chat: &crate::Chat,
+    bot_id: &str,
+    from: &str,
+    participants: &[RoomParticipant],
+    recent: &[(String, String)],
+) -> String {
+    let title = chat
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or("this room");
+    let purpose = chat
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|purpose| !purpose.is_empty());
+    let mut text = format!("{from} invited you to the room \"{title}\".");
+    if let Some(purpose) = purpose {
+        text.push_str(&format!("\n\nPurpose: {purpose}"));
+    }
+    let mut lines = Vec::new();
+    for participant in participants.iter().filter(|p| p.is_active()) {
+        let name = participant_name(participant);
+        let you = if participant.bot_id == bot_id {
+            " (you)"
+        } else {
+            ""
+        };
+        let status = match participant.status {
+            ParticipantStatus::Invited => " — invited",
+            _ => "",
+        };
+        lines.push(format!("- {name} (`{}`){you}{status}", participant.bot_id));
+    }
+    if lines.is_empty() {
+        lines.push("- only you and the person".to_string());
+    }
+    text.push_str("\n\nParticipants:\n");
+    text.push_str(&lines.join("\n"));
+    if !recent.is_empty() {
+        text.push_str("\n\nRecent context (oldest first):\n");
+        for (speaker, words) in recent {
+            let words = truncate_chars(words.trim(), 500);
+            if words.is_empty() {
+                continue;
+            }
+            text.push_str(&format!("- {speaker}: {words}\n"));
+        }
+    }
+    text.push_str(
+        "\n\nYou are invited, not required to answer. To join, speak in this room (or call \
+         `join_room`); to decline, call `leave_room` (or `decline_invite`). What you say \
+         here is your own utterance in the room's single transcript and is not copied into \
+         another chat. The invitation is not repeated and nothing is owed if you stay quiet.",
+    );
+    text
+}
+
+/// The display name a participant row carries, falling back to its bot id.
+pub fn participant_name(participant: &RoomParticipant) -> &str {
+    let name = participant.name.trim();
+    if name.is_empty() {
+        &participant.bot_id
+    } else {
+        name
+    }
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(max).collect();
+    cut.push('…');
+    cut
+}
+
 /// The etiquette a room adds to a participant bot's prompt: where it is, who
 /// else is there, and that what it says is its own utterance in the room's
 /// single transcript.
@@ -396,6 +479,40 @@ mod tests {
         }));
         assert!(!explicit.is_active_participant("ada"));
         assert!(explicit.is_active_participant("bo"));
+    }
+
+    #[test]
+    fn an_invitation_body_names_the_room_its_purpose_participants_and_context() {
+        let chat = chat_with(serde_json::json!({
+            "title": "Pond Room",
+            "summary": "fix the parser"
+        }));
+        let at = Utc.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap();
+        let participants = vec![
+            {
+                let mut p = RoomParticipant::legacy_member("ada", at);
+                p.name = "Ada".into();
+                p
+            },
+            RoomParticipant::invited("bo", "Bo", Some("ada".into()), at),
+        ];
+        let recent = vec![
+            (
+                "the person".to_string(),
+                "the fuzz target is red".to_string(),
+            ),
+            ("Ada (`ada`)".to_string(), "looking at it".to_string()),
+        ];
+        let body = invitation_body(&chat, "bo", "Ada", &participants, &recent);
+        assert!(
+            body.contains("Ada invited you to the room \"Pond Room\""),
+            "{body}"
+        );
+        assert!(body.contains("Purpose: fix the parser"), "{body}");
+        assert!(body.contains("Ada (`ada`)"), "{body}");
+        assert!(body.contains("Bo (`bo`) (you) — invited"), "{body}");
+        assert!(body.contains("the fuzz target is red"), "{body}");
+        assert!(body.contains("not required to answer"), "{body}");
     }
 
     #[test]

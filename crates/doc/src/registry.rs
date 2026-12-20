@@ -2981,6 +2981,32 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Promote a legacy collaboration chat to a top-level room (issue #917,
+    /// Unit 3): its `parentChatId` and `childKind` are cleared, and the host
+    /// conversation it came from is kept as `createdByChatId` provenance when
+    /// no provenance is recorded yet.
+    pub fn promote_chat_to_room(
+        &mut self,
+        chat_id: &str,
+        provenance_chat_id: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        let mut set = fields([
+            ("parentChatId", Value::Null),
+            ("childKind", Value::Null),
+        ]);
+        if let Some(provenance) = provenance_chat_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            set.insert("createdByChatId".into(), json!(provenance));
+        }
+        self.write(KIND_CHATS, chat_id, OpKind::Update, set);
+        Ok(true)
+    }
+
     /// Claim-on-first-command row: ONLY the fields the claim actually knows
     /// (identity, cwd, space). Absent fields carry no clocked write, so the
     /// real `createChat` upsert — racing behind on the registry channel with

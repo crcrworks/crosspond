@@ -2540,6 +2540,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_participants(chat_id, participants))??)
     }
 
+    /// Promote a legacy collaboration chat to a top-level room, keeping its
+    /// origin chat as provenance (issue #917, Unit 3).
+    pub fn promote_chat_to_room(
+        &self,
+        chat_id: &str,
+        provenance_chat_id: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.promote_chat_to_room(chat_id, provenance_chat_id))??)
+    }
+
     /// LWW full-config replace on the chat row (zeron `SetChatConfig` — the
     /// composer's mid-session model/reasoning/options changes). Returns false
     /// when the chat doesn't exist.

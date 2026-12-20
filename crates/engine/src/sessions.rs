@@ -2791,6 +2791,44 @@ impl SessionsEngine {
         self.terminate(chat_id).await
     }
 
+    /// Stop one bot actor's turn in a room (issue #917, Unit 3): a kick ends
+    /// the removed bot's runtime without touching another participant's
+    /// concurrent turn. `legacy_owner` also stops the chat's plain slot, which
+    /// is where a legacy one-bot chat's run lives.
+    pub async fn interrupt_actor(
+        &self,
+        chat_id: &str,
+        bot_id: &str,
+        legacy_owner: bool,
+    ) -> Result<bool, EngineError> {
+        let keys: Vec<String> = {
+            let runs = lock(&self.inner.runs);
+            let mut keys: Vec<String> = runs
+                .keys()
+                .filter(|key| {
+                    slot_chat(key) == chat_id
+                        && (slot_bot(key) == Some(bot_id)
+                            || (legacy_owner && slot_bot(key).is_none()))
+                })
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        if keys.is_empty() {
+            if legacy_owner {
+                return Ok(self.settle_stopped_turn(chat_id));
+            }
+            return Ok(false);
+        }
+        self.note_user_stop(chat_id);
+        let mut any = false;
+        for key in keys {
+            any |= self.terminate_key(&key).await?;
+        }
+        Ok(any)
+    }
+
     /// A Stop from the user, noted before it looks for the run to stop: it
     /// is counted (see `Inner::user_stops`), and the turn it stops is no
     /// longer the shutdown's to revive — nor the next boot's: the stopped
@@ -4142,10 +4180,23 @@ impl Inner {
         if status != SessionStatus::Working
             && let Some(host) = self.doc_host()
             && let Some(store) = host.collaborations()
+            && !store.is_migrated_chat(chat_id)
             && let Some(row) = store.by_chat(chat_id)
             && !row.is_open()
         {
             host.tell_host_of_closed_collaboration(&row.id);
+        }
+        // A room invitation is accepted by speaking: once an invited bot's
+        // turn settles with words in the room (and it did not leave or decline
+        // meanwhile), its participant row becomes a member (issue #917,
+        // Unit 3).
+        if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
+            && let Some(actor) = actor.as_deref()
+            && let Some(host) = self.doc_host()
+            && let Err(error) = host.settle_room_join_from_speech(chat_id, actor)
+        {
+            tracing::warn!(chat = %chat_id, bot = %actor, %error,
+                "room participant join from speech could not be settled");
         }
         // A room speaker lives only for the turn it was stamped for: once the
         // turn settles, a later run in the same room must not be attributed to
@@ -4564,8 +4615,14 @@ impl Inner {
     fn collaboration_of(&self, chat_id: &str) -> Option<zeron_proto::Collaboration> {
         self.doc_host()
             .and_then(|host| host.collaborations())
-            .and_then(|store| store.by_chat(chat_id))
-            .filter(zeron_proto::Collaboration::is_open)
+            .and_then(|store| {
+                if store.is_migrated_chat(chat_id) {
+                    return None;
+                }
+                store
+                    .by_chat(chat_id)
+                    .filter(zeron_proto::Collaboration::is_open)
+            })
     }
 
     fn mcp_origin(
@@ -7217,7 +7274,12 @@ async fn drive_run(
                 let in_collaboration = inner
                     .doc_host()
                     .and_then(|host| host.collaborations())
-                    .and_then(|store| store.by_chat(&chat_id))
+                    .and_then(|store| {
+                        if store.is_migrated_chat(&chat_id) {
+                            return None;
+                        }
+                        store.by_chat(&chat_id)
+                    })
                     .is_some_and(|row| row.is_open());
                 let prompt_key = (
                     if in_collaboration { chat_id.clone() } else { slot.clone() },

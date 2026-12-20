@@ -25,6 +25,10 @@ use zeron_proto::{
 };
 use zeron_rpc::methods;
 
+fn is_invitation_prompt(prompt: &str) -> bool {
+    prompt.starts_with("[invitation from") || prompt.contains("\n[invitation from")
+}
+
 struct Recorder {
     prompts: Arc<Mutex<Vec<String>>>,
 }
@@ -66,6 +70,15 @@ impl Harness for Recorder {
         _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        if is_invitation_prompt(&request.prompt) {
+            let events = vec![Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: None,
+            })];
+            return Ok(futures::stream::iter(events).boxed());
+        }
         let who = if request.prompt.contains("You are Ada") {
             "Ada"
         } else if request.prompt.contains("You are Bo") {
@@ -83,7 +96,7 @@ impl Harness for Recorder {
                 status: DoneStatus::Completed,
                 result: None,
                 error: None,
-                session_id: Some("rooms".into()),
+                session_id: None,
             }),
         ];
         Ok(futures::stream::iter(events).boxed())
@@ -180,12 +193,33 @@ impl Rig {
     }
 
     async fn invite(&self, chat_id: &str, bot_id: &str) -> serde_json::Value {
-        self.rpc(
-            methods::INVITE_PARTICIPANT,
-            json!({ "chatId": chat_id, "botId": bot_id }),
-        )
-        .await
-        .expect("inviteParticipant")
+        let ran_before = self.ran().len();
+        let sent = self
+            .rpc(
+                methods::INVITE_PARTICIPANT,
+                json!({ "chatId": chat_id, "botId": bot_id }),
+            )
+            .await
+            .expect("inviteParticipant");
+        if sent["invitationTurnId"].is_string() {
+            self.wait_for("invitation wake settled", |rig| {
+                rig.ran()[ran_before..]
+                    .iter()
+                    .any(|p| is_invitation_prompt(p))
+                    && rig
+                        .core
+                        .doc_host
+                        .bot_turns()
+                        .is_none_or(|turns| turns.pending().is_empty())
+                    && rig
+                        .core
+                        .sessions
+                        .session_status(chat_id)
+                        .is_none_or(|s| s.status == SessionStatus::Idle)
+            })
+            .await;
+        }
+        sent
     }
 
     fn entries(&self, chat_id: &str) -> Vec<zeron_doc::SessionMessageEntry> {
@@ -219,6 +253,13 @@ impl Rig {
 
     fn ran(&self) -> Vec<String> {
         self.prompts.lock().unwrap().clone()
+    }
+
+    fn non_invitation_ran(&self) -> Vec<String> {
+        self.ran()
+            .into_iter()
+            .filter(|p| !is_invitation_prompt(p))
+            .collect()
     }
 
     async fn wait_for(&self, what: &str, mut ready: impl FnMut(&Rig) -> bool) {
@@ -295,7 +336,7 @@ async fn a_room_has_one_transcript_and_a_mention_wakes_its_participant_there() {
         })
     })
     .await;
-    let prompts = rig.ran();
+    let prompts = rig.non_invitation_ran();
     assert_eq!(prompts.len(), 1, "only the mentioned bot ran: {prompts:?}");
     assert!(prompts[0].starts_with("You are Bo"), "{}", prompts[0]);
     assert!(prompts[0].contains("## Room"), "{}", prompts[0]);
@@ -355,7 +396,11 @@ async fn invite_leave_and_kick_keep_the_participant_list_and_wakes() {
         .expect("post without a mention");
     assert!(quiet["mentions"].as_array().unwrap().is_empty());
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert!(rig.ran().is_empty(), "no mention, no wake: {:?}", rig.ran());
+    assert!(
+        rig.non_invitation_ran().is_empty(),
+        "no mention, no wake: {:?}",
+        rig.non_invitation_ran()
+    );
     assert!(rig.core.doc_host.bot_turns().unwrap().pending().is_empty());
     assert_eq!(rig.occurrences(room, "a quiet note"), 1);
 
@@ -373,7 +418,7 @@ async fn invite_leave_and_kick_keep_the_participant_list_and_wakes() {
         })
     })
     .await;
-    assert_eq!(rig.ran().len(), 1);
+    assert_eq!(rig.non_invitation_ran().len(), 1);
 
     // Bo leaves: the row says left, and mentioning Bo no longer wakes it.
     let left = rig
@@ -397,7 +442,11 @@ async fn invite_leave_and_kick_keep_the_participant_list_and_wakes() {
     assert!(after_leave["mentions"].as_array().unwrap().is_empty());
     assert_eq!(after_leave["unresolved"][0]["typed"], "bo");
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(rig.ran().len(), 1, "a left participant is not woken");
+    assert_eq!(
+        rig.non_invitation_ran().len(),
+        1,
+        "a left participant is not woken"
+    );
 
     // Re-invite brings Bo back; another mention wakes it again.
     let reinvited = rig.invite(room, "bo").await;
@@ -409,12 +458,15 @@ async fn invite_leave_and_kick_keep_the_participant_list_and_wakes() {
     )
     .await
     .expect("mention Bo after re-invite");
-    rig.wait_for("Bo was woken a second time", |rig| rig.ran().len() == 2)
-        .await;
+    rig.wait_for("Bo was woken a second time", |rig| {
+        rig.non_invitation_ran().len() == 2
+    })
+    .await;
+    let runs = rig.non_invitation_ran();
     assert!(
-        rig.ran()[1].contains("welcome back"),
+        runs[1].contains("welcome back"),
         "second run carries the message text: {:?}",
-        rig.ran()[1]
+        runs[1]
     );
 
     // A bot may not kick another bot; the person can.
@@ -446,7 +498,11 @@ async fn invite_leave_and_kick_keep_the_participant_list_and_wakes() {
     assert!(after_kick["mentions"].as_array().unwrap().is_empty());
     assert_eq!(after_kick["unresolved"][0]["typed"], "bo");
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(rig.ran().len(), 2, "a kicked participant is not woken");
+    assert_eq!(
+        rig.non_invitation_ran().len(),
+        2,
+        "a kicked participant is not woken"
+    );
 
     // A kicked participant can be invited again.
     let again = rig.invite(room, "bo").await;
@@ -500,7 +556,7 @@ async fn a_retried_room_say_writes_once_and_does_not_wake_the_mention_twice() {
             .is_some_and(|s| s.status == SessionStatus::Idle)
     })
     .await;
-    let ran_before = rig.ran().len();
+    let ran_before = rig.non_invitation_ran().len();
     assert_eq!(ran_before, 1);
 
     let retry = rig
@@ -518,7 +574,11 @@ async fn a_retried_room_say_writes_once_and_does_not_wake_the_mention_twice() {
     assert_eq!(retry["messageId"], "fixed-1");
     assert!(retry["mentions"].as_array().unwrap().is_empty());
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(rig.ran().len(), ran_before, "a retry wakes nobody again");
+    assert_eq!(
+        rig.non_invitation_ran().len(),
+        ran_before,
+        "a retry wakes nobody again"
+    );
     assert_eq!(rig.occurrences(room, "@bo hello once"), 1);
     assert_eq!(rig.occurrences(room, "noted from Bo"), 1);
     assert_eq!(

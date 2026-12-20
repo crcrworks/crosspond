@@ -834,6 +834,15 @@ impl EngineCore {
         // run's identity, and the RPC writes it when a thread opens.
         let collaborations = collaborations::CollaborationStore::open(profile.store_root());
         doc_host.set_collaborations(collaborations.clone());
+        match collaborations.migrate_to_rooms(&workspace) {
+            Ok(0) => {}
+            Ok(migrated) => {
+                tracing::info!(migrated, "migrated collaboration threads into rooms")
+            }
+            Err(error) => {
+                tracing::warn!(%error, "collaboration room migration failed; it retries next boot")
+            }
+        }
         doc_host.set_reply_expectations(reply_expectations.clone());
         bot_turns::Supervisor {
             turns: bot_turns.clone(),

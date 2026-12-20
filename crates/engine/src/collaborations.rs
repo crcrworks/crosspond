@@ -22,6 +22,7 @@ use zeron_proto::collaboration::{
     Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET, Member, MemberStatus, OutcomeMode,
     TurnFailure, TurnFailureKind,
 };
+use zeron_proto::{ParticipantStatus, RoomParticipant};
 
 /// Kept rows: a closed collaboration is history, not a reason to grow forever.
 const KEEP_CLOSED: usize = 200;
@@ -30,6 +31,10 @@ const KEEP_CLOSED: usize = 200;
 #[serde(default, rename_all = "camelCase")]
 struct State {
     collaborations: Vec<Collaboration>,
+    /// Chats already migrated to rooms (issue #917, Unit 3): the ledger row is
+    /// kept as history, but the room's participants are the truth from then on
+    /// and the migrator leaves it alone.
+    migrated_chats: Vec<String>,
 }
 
 /// What to write: the chat is made by the caller (the RPC), the ledger only
@@ -163,6 +168,119 @@ impl CollaborationStore {
             .iter()
             .find(|row| row.chat_id == chat_id)
             .cloned()
+    }
+
+    /// Whether `chat_id` was migrated to an ordinary room: its ledger row is
+    /// history now and the room's participants and transcript rule.
+    pub fn is_migrated_chat(&self, chat_id: &str) -> bool {
+        lock(&self.inner.state)
+            .migrated_chats
+            .iter()
+            .any(|id| id == chat_id)
+    }
+
+    fn mark_migrated_chat(&self, chat_id: &str) {
+        self.update(|state| {
+            if !state.migrated_chats.iter().any(|id| id == chat_id) {
+                state.migrated_chats.push(chat_id.to_string());
+            }
+        });
+    }
+
+    /// One-way, idempotent migration of existing collaboration rows into rooms
+    /// (issue #917, Unit 3): every collaboration chat keeps its id, title and
+    /// transcript, gains `participants` from its members, is promoted to a
+    /// top-level room (its host conversation kept as provenance), and a closed
+    /// thread's chat is archived. Runs at boot; a second pass changes nothing.
+    /// Returns how many ledger rows were migrated by this call.
+    pub fn migrate_to_rooms(
+        &self,
+        workspace: &crate::workspace_host::WorkspaceHost,
+    ) -> Result<usize, crate::EngineError> {
+        let rows = self.all();
+        let mut migrated = 0usize;
+        for row in rows {
+            if self.is_migrated_chat(&row.chat_id) {
+                continue;
+            }
+            let Some(chat) = workspace.chat(&row.chat_id)? else {
+                self.mark_migrated_chat(&row.chat_id);
+                migrated += 1;
+                continue;
+            };
+            if chat.participants.is_empty() {
+                let participants = participants_from_collaboration(&row);
+                if !participants.is_empty() {
+                    workspace.set_chat_participants(&row.chat_id, &participants)?;
+                }
+            }
+            if !row.is_open() && !chat.archived {
+                workspace.set_chat_archived(&row.chat_id, true)?;
+            }
+            let provenance = if chat.created_by_chat_id.is_none()
+                && !row.host_chat_id.trim().is_empty()
+            {
+                Some(row.host_chat_id.as_str())
+            } else {
+                None
+            };
+            if chat.parent_chat_id.is_some()
+                || chat.child_kind.is_some()
+                || provenance.is_some()
+            {
+                workspace.promote_chat_to_room(&row.chat_id, provenance)?;
+            }
+            if chat
+                .summary
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .is_empty()
+                && !row.brief.trim().is_empty()
+            {
+                workspace.set_chat_summary(&row.chat_id, Some(row.brief.trim()))?;
+            }
+            self.mark_migrated_chat(&row.chat_id);
+            migrated += 1;
+        }
+        Ok(migrated)
+    }
+
+    /// Reflect a new invitation in a legacy (not yet migrated) ledger row, so
+    /// the old collaboration path and the room participants agree.
+    pub fn set_member_invited(
+        &self,
+        id: &str,
+        bot_id: &str,
+        name: &str,
+    ) -> Option<Collaboration> {
+        let now = Utc::now();
+        self.change(id, |row| {
+            if let Some(member) = row.members.iter_mut().find(|m| m.bot_id == bot_id) {
+                member.name = name.to_string();
+                member.status = MemberStatus::Invited;
+                member.invited_at = now;
+                member.joined_at = None;
+            } else {
+                row.members.push(Member {
+                    bot_id: bot_id.to_string(),
+                    name: name.to_string(),
+                    status: MemberStatus::Invited,
+                    invited_at: now,
+                    joined_at: None,
+                });
+            }
+        })
+    }
+
+    /// Reflect a leave/kick in a legacy (not yet migrated) ledger row: the
+    /// member is no longer addressable and its turn is not delivered.
+    pub fn set_member_declined(&self, id: &str, bot_id: &str) -> Option<Collaboration> {
+        self.change(id, |row| {
+            if let Some(member) = row.members.iter_mut().find(|m| m.bot_id == bot_id) {
+                member.status = MemberStatus::Declined;
+            }
+        })
     }
 
     /// Every row, newest first (a bot's list and the app's).
@@ -415,6 +533,67 @@ impl CollaborationStore {
         }
         out
     }
+}
+
+/// The room participant rows a legacy collaboration row becomes (issue #917,
+/// Unit 3): the host is a member, guests keep joined/invited, and a declined
+/// invitation reads as a left participant, its reason kept.
+pub fn participants_from_collaboration(row: &Collaboration) -> Vec<RoomParticipant> {
+    row.members
+        .iter()
+        .map(|member| {
+            let name = if member.name.trim().is_empty() {
+                member.bot_id.clone()
+            } else {
+                member.name.clone()
+            };
+            let is_host = member.bot_id == row.host_bot_id;
+            match member.status {
+                MemberStatus::Member => RoomParticipant {
+                    bot_id: member.bot_id.clone(),
+                    name,
+                    status: ParticipantStatus::Member,
+                    invited_by: if is_host {
+                        None
+                    } else {
+                        Some(row.host_bot_id.clone())
+                    },
+                    invited_at: member.invited_at,
+                    joined_at: member.joined_at.or(Some(member.invited_at)),
+                    left_at: None,
+                    left_reason: None,
+                },
+                MemberStatus::Invited => RoomParticipant {
+                    bot_id: member.bot_id.clone(),
+                    name,
+                    status: ParticipantStatus::Invited,
+                    invited_by: if is_host {
+                        None
+                    } else {
+                        Some(row.host_bot_id.clone())
+                    },
+                    invited_at: member.invited_at,
+                    joined_at: None,
+                    left_at: None,
+                    left_reason: None,
+                },
+                MemberStatus::Declined => RoomParticipant {
+                    bot_id: member.bot_id.clone(),
+                    name,
+                    status: ParticipantStatus::Left,
+                    invited_by: if is_host {
+                        None
+                    } else {
+                        Some(row.host_bot_id.clone())
+                    },
+                    invited_at: member.invited_at,
+                    joined_at: member.joined_at,
+                    left_at: Some(row.closed_at.unwrap_or(member.invited_at)),
+                    left_reason: Some("declined the invitation".to_string()),
+                },
+            }
+        })
+        .collect()
 }
 
 /// The event a fired breaker carries to the host: one line naming the thread,

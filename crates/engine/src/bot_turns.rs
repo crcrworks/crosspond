@@ -463,6 +463,12 @@ impl Supervisor {
         // the thread and change what its last words are.
         if let Some(store) = &self.collaborations {
             for row in store.closed_untold() {
+                // A migrated collaboration is an ordinary room now: its ledger
+                // row is read-only history and its room transcript is the one
+                // record, so no outcome is transferred to a host chat.
+                if store.is_migrated_chat(&row.chat_id) {
+                    continue;
+                }
                 self.doc_host.tell_host_of_closed_collaboration(&row.id);
             }
         }
@@ -563,6 +569,7 @@ impl Supervisor {
         // is not woken here again.
         let mut in_collaboration = false;
         if let Some(store) = &self.collaborations
+            && !store.is_migrated_chat(&turn.chat_id)
             && let Some(row) = store.by_chat(&turn.chat_id)
         {
             in_collaboration = true;
@@ -586,7 +593,7 @@ impl Supervisor {
         // left or kicked bot is not woken, an invited one joins by taking the
         // turn, and the turn's bot is stamped as the room's speaker so its run
         // and its assistant entries are attributed to it.
-        if !in_collaboration && !chat.participants.is_empty() {
+        if !chat.participants.is_empty() {
             let Some(participant) = chat.participant(&turn.bot_id) else {
                 tracing::info!(turn = %turn.id, bot = %turn.bot_id, chat = %turn.chat_id,
                     "room turn dropped: the bot is not a participant of this room");
@@ -600,7 +607,12 @@ impl Supervisor {
                 self.turns.settle(&turn.id);
                 return Handed::Gone;
             }
-            if participant.status == zeron_proto::ParticipantStatus::Invited {
+            // An invitation wake is how a guest decides, so it does not join
+            // by reading it: the first speech (or an explicit join) does
+            // (issue #917, Unit 3).
+            if participant.status == zeron_proto::ParticipantStatus::Invited
+                && !matches!(turn.label, zeron_proto::TurnLabel::Invitation { .. })
+            {
                 let mut participants = chat.participants.clone();
                 if let Some(p) = participants.iter_mut().find(|p| p.bot_id == turn.bot_id) {
                     p.join(Utc::now());

@@ -1031,9 +1031,17 @@ pub mod methods {
     pub const LEAVE_ROOM: &str = "LeaveRoom";
     /// `KickParticipant {chatId?, bot | botId | name, reason?}` →
     /// `{chatId, participant, participants}`: the person removes a bot from a
-    /// room (`status: "kicked"`); pending wakes for it are dropped. Bots may
-    /// not kick each other.
+    /// room (`status: "kicked"`); its running turn is interrupted and pending
+    /// wakes are dropped. Bots may not kick each other.
     pub const KICK_PARTICIPANT: &str = "KickParticipant";
+    /// `JoinRoom {chatId?, fromChatId?, botId?}` → `{chatId, participant,
+    /// participants}`: an invited bot joins without waiting to speak
+    /// (issue #917, Unit 3).
+    pub const JOIN_ROOM: &str = "JoinRoom";
+    /// `DeclineInvite {chatId?, fromChatId?, botId?, reason?}` → `{chatId,
+    /// participant, participants}`: an invited bot declines; its row becomes
+    /// `left` and nothing is owed back (issue #917, Unit 3).
+    pub const DECLINE_INVITE: &str = "DeclineInvite";
     /// `ListReplyExpectations {chatId?, includeClosed?, limit?}` →
     /// `{expectations}`: the durable waits a conversation is holding — the
     /// questions it asked other bots and has no answer to yet (issue #79).
@@ -2154,6 +2162,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::INVITE_PARTICIPANT
             | methods::LEAVE_ROOM
             | methods::KICK_PARTICIPANT
+            | methods::JOIN_ROOM
+            | methods::DECLINE_INVITE
             // The waits under that mail (issue #79): the asking conversation
             // reads and cancels its own, and the asked one declines. The engine
             // pins every call to the bot whose conversation is calling, so
