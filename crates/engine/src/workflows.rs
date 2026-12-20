@@ -8737,8 +8737,10 @@ transitions:
         // A stage may name the role that decides it, and only a judged stage
         // has a decision to route: the default is the reviewer role.
         let mut decided = development_template();
-        assert_eq!(decided.decision_role_of("triage"), "reviewer");
-        assert_eq!(decided.declared_decision_role("triage"), None);
+        assert_eq!(decided.decision_role_of("triage"), "triage");
+        assert_eq!(decided.declared_decision_role("triage"), Some("triage"));
+        assert_eq!(decided.decision_role_of("review"), "reviewer");
+        assert_eq!(decided.declared_decision_role("review"), None);
         decided
             .contracts
             .iter_mut()

@@ -233,6 +233,10 @@ contracts:
   # issue at start, as every entry stage with `publish-issue` does.
   - stage: triage
     role: implementer
+    # Triage has its own decision role so a bot can bind a dedicated subbot or
+    # model for routing without changing the reviewer everywhere (ADR 0091).
+    # Unbound, it falls back to `reviewer` exactly as before.
+    decisionRole: triage
     produces: []
     judged: true
     fanout: false

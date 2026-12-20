@@ -619,14 +619,17 @@ async fn route_started(rig: &Rig, mut started: Value, outcome: &str) -> Value {
         .as_str()
         .expect("a started run has an id")
         .to_string();
+    let decision_role = started["run"]["contract"]["decisionRole"]
+        .as_str()
+        .unwrap_or("reviewer");
     let reviewer = started["run"]["threads"]
         .as_array()
         .expect("threads")
         .iter()
-        .find(|thread| thread["role"] == "reviewer")
-        .expect("the triage reviewer thread is open")["chatId"]
+        .find(|thread| thread["role"] == decision_role)
+        .expect("the triage decision thread is open")["chatId"]
         .as_str()
-        .expect("a reviewer chat")
+        .expect("a decision chat")
         .to_string();
     let review = review_tools(rig, &reviewer, &run_id);
     let routed = call(
@@ -641,6 +644,24 @@ async fn route_started(rig: &Rig, mut started: Value, outcome: &str) -> Value {
     .await;
     started["run"] = routed["run"].clone();
     started
+}
+
+/// The recorded thread for a role in a run view, so tests do not depend on
+/// the order threads happen to be listed in.
+fn role_thread<'a>(run: &'a serde_json::Value, role: &str) -> &'a serde_json::Value {
+    run["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == role)
+        .unwrap_or_else(|| panic!("a `{role}` thread: {run}"))
+}
+
+fn role_chat(run: &serde_json::Value, role: &str) -> String {
+    role_thread(run, role)["chatId"]
+        .as_str()
+        .expect("a thread chat")
+        .to_string()
 }
 
 /// The walk itself: start, freeze, implement, review, two fix rounds, the merge
@@ -1544,6 +1565,7 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         .as_str()
         .expect("the task's thread")
         .to_string();
+    let triage_chat = role_chat(&started["run"], "triage");
     // The implementer hands its report over; the move into the judged stage
     // is the engine's, and so is opening the reviewer.
     let worker = rig.tools_as(&worker_chat, None);
@@ -1627,8 +1649,8 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     );
     assert_eq!(
         threads.of_parent(&worker_chat).len(),
-        1,
-        "the edge the task's thread owns"
+        2,
+        "the task's thread owns the triage decision thread and the reviewer thread"
     );
     let listed = rig
         .rpc(methods::LIST_BOT_THREADS, json!({ "chatId": chat }))
@@ -1658,7 +1680,15 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         .iter()
         .map(|thread| thread.chat_id.as_str())
         .collect();
-    assert_eq!(held, [worker_chat.as_str(), review_chat.as_str()]);
+    assert_eq!(
+        held,
+        [
+            worker_chat.as_str(),
+            triage_chat.as_str(),
+            review_chat.as_str()
+        ],
+        "implementer, triage decision and reviewer threads are one task's threads"
+    );
     assert_eq!(
         tasks.of_chat(&review_chat).map(|task| task.task_id),
         Some(task_id.clone()),
@@ -2027,8 +2057,8 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
         "the engine opened the round: {second_round}"
     );
     assert_eq!(
-        second_round["run"]["threads"][1]["chatId"],
-        review_chat.as_str(),
+        role_chat(&second_round["run"], "reviewer"),
+        review_chat,
         "one reviewer thread per run, briefed again: {second_round}"
     );
     // A bot that follows the older procedure — read the verdict, then ask for
@@ -2261,10 +2291,7 @@ async fn the_engine_takes_the_happy_path_and_wakes_the_working_chat_only_for_the
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
     assert_eq!(handed["transition"]["reviewOpened"], true, "{handed}");
     assert_eq!(handed["transition"]["wokeChat"], false, "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     // Wait for the reviewer's brief to be dispatched, then check the working
     // chat got nothing: a prompt to it would be in the same list.
     rig.wait_for("the reviewer's brief", |rig| {
@@ -2343,10 +2370,7 @@ async fn a_refused_step_is_the_runs_recorded_attention_and_wakes_the_chat_once()
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     assert!(
         rig.store().get(&run_id).unwrap().attention.is_none(),
         "a stage that has just been entered has nothing waiting"
@@ -2783,10 +2807,7 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -4726,12 +4747,9 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     assert_eq!(
-        handed["run"]["threads"][1]["subbotId"], "reviewer",
+        role_thread(&handed["run"], "reviewer")["subbotId"], "reviewer",
         "the role's binding names the reviewer: {handed}"
     );
     let row = rig
@@ -5015,10 +5033,7 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -5187,10 +5202,7 @@ async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_a
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -5337,10 +5349,7 @@ async fn a_persons_loop_back_is_not_overwritten_by_a_merge() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -6572,10 +6581,8 @@ async fn the_agent_merges_in_the_merge_stage_and_the_engine_records_the_receipt(
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = call(&tools, "workflow_state", json!({})).await["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let standard = call(
         &review,
@@ -6687,10 +6694,8 @@ async fn a_merge_receipt_is_refused_by_name_and_writes_nothing() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = call(&tools, "workflow_state", json!({})).await["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -6837,10 +6842,8 @@ async fn a_gitlab_remote_merges_with_an_agent_receipt_without_a_published_pull_r
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = call(&tools, "workflow_state", json!({})).await["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     rig.forge.unavailable_next("the remote is gitlab, not github");
     call(
@@ -6919,10 +6922,8 @@ async fn a_confirm_run_waits_for_the_person_to_enter_merge_and_a_rejection_merge
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = call(&tools, "workflow_state", json!({})).await["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -7037,10 +7038,8 @@ async fn a_person_merging_by_hand_settles_a_confirm_run_in_merge() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = call(&tools, "workflow_state", json!({})).await["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -7129,10 +7128,8 @@ async fn a_superseded_publish_row_allows_a_new_change_request_url() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = call(&tools, "workflow_state", json!({})).await["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -7207,10 +7204,8 @@ async fn a_loop_back_never_enters_merge_or_records_a_receipt() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = call(&tools, "workflow_state", json!({})).await["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let back = call(
         &review,
@@ -7836,10 +7831,7 @@ async fn a_bug_fix_run_reaches_done_on_no_change_without_entering_fix() {
     )
     .await;
     assert_eq!(rooted["run"]["stage"], "root-cause", "{rooted}");
-    let review_chat = rooted["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&rooted["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
 
     // The named outcome ends the run: the report is the conclusion, and no pull
@@ -7939,10 +7931,7 @@ async fn a_perf_run_reaches_done_when_the_budget_is_already_met() {
             && !measure_brief.contains("Only the outcome `improved` ends the run"),
         "a branching stage does not mistake `improved` for the conclusion: {measure_brief}"
     );
-    let review_chat = evidence["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&evidence["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let judged = call(
         &review,
@@ -8030,10 +8019,7 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
         }),
     )
     .await;
-    let review_chat = rooted["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&rooted["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let confirmed = call(
         &review,
@@ -8056,10 +8042,7 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
     )
     .await;
     assert_eq!(decided["run"]["stage"], "decide", "{decided}");
-    let second_chat = decided["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("the review chat")
-        .to_string();
+    let second_chat = role_chat(&decided["run"], "reviewer");
     assert_eq!(
         second_chat, review_chat,
         "one reviewer thread across stages"
@@ -8134,10 +8117,7 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
         json!({ "name": "measurement-report", "content": "still 180 ms" }),
     )
     .await;
-    let review_chat = evidence["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&evidence["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let refusal = refused(
         &review,
@@ -8185,10 +8165,7 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
         json!(["trivial", "standard", "escalate"]),
         "{handed}"
     );
-    let plain_review = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let plain_review = role_chat(&handed["run"], "reviewer");
     let plain_review = review_tools(&rig, &plain_review, &plain_id);
     let refusal = refused(
         &plain_review,
@@ -8342,10 +8319,10 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     // Issue #810: every run enters the triage gate; no `tiny` path is named at
-    // start, and the reviewer's thread is already open at the gate.
+    // start, and the triage decision thread is already open at the gate.
     assert_eq!(started["run"]["stage"], "triage", "{started}");
     assert_eq!(started["run"]["path"], json!(null), "{started}");
-    assert_eq!(started["run"]["threads"][1]["role"], "reviewer");
+    assert_eq!(started["run"]["threads"][1]["role"], "triage");
     assert_eq!(started["run"]["publications"][0]["step"], "publish-issue");
     assert_eq!(started["run"]["publications"][0]["stage"], "triage");
 
@@ -8386,10 +8363,7 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     assert_eq!(rows[1]["published"], true);
     assert_eq!(rows[1]["url"], "https://github.com/acme/zeron/pull/1");
 
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("the reviewer's chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
 
     // loopBack → fix → review stays on the shared capped loop and publishes the
@@ -8494,10 +8468,7 @@ async fn a_confirm_review_trivial_outcome_finishes_after_the_person_approves() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let trivial = call(
         &review,
@@ -8567,10 +8538,7 @@ async fn a_merged_pull_request_settles_a_confirm_trivial_review() {
         json!({ "name": "implementation-report", "content": "fixed the typo in the parser." }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let trivial = call(
         &review,
@@ -8633,10 +8601,7 @@ async fn a_triage_outcome_outside_the_frozen_path_is_refused() {
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "triage", "{started}");
-    let review_chat = started["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&started["run"], "triage");
     let review = review_tools(&rig, &review_chat, &run_id);
     let refusal = refused(
         &review,
@@ -8691,10 +8656,7 @@ async fn triage_visual_parity_without_a_start_path_enters_parity_and_confirm() {
     )
     .await;
     assert_eq!(parity["run"]["stage"], "visual-review", "{parity}");
-    let review_chat = parity["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&parity["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let visual = call(
         &review,
@@ -8756,10 +8718,7 @@ async fn a_review_standard_outcome_goes_through_merge_proposal() {
         json!({ "name": "implementation-report", "content": "the flag is gone; tests pass." }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let standard = call(
         &review,
@@ -8780,10 +8739,7 @@ async fn a_review_standard_outcome_goes_through_merge_proposal() {
     )
     .await;
     assert_eq!(proposed["run"]["stage"], "merge-proposal", "{proposed}");
-    let review_chat = proposed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&proposed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let merging = call(
         &review,
@@ -8952,10 +8908,7 @@ async fn an_escalated_review_is_a_person_only_approval_card() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -9109,10 +9062,7 @@ async fn a_triage_escalation_card_answer_moves_the_run() {
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "triage", "{started}");
-    let review_chat = started["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&started["run"], "triage");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -9193,10 +9143,7 @@ async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -9759,6 +9706,208 @@ async fn a_judged_stage_decides_on_the_decision_roles_model_and_thread() {
     assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
 }
 
+/// The bundled `development` template names `triage` as the entry gate's
+/// decision role: binding that role gives triage its own model (and subbot)
+/// without touching the reviewer used by later judged stages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bundled_triage_stage_decides_on_its_own_role_binding() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "reviewer",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-1" },
+        }),
+    )
+    .await
+    .expect("bind the reviewer role's model");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "triage",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+        }),
+    )
+    .await
+    .expect("bind the triage role's model");
+    // The role listing discovers `triage` from the bundled template and shows
+    // its resolved model, so the existing settings surface can select it.
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let triage_row = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "triage")
+        .expect("the bundled template's triage role is listed: {listed}");
+    assert_eq!(triage_row["templates"], json!(["development"]), "{triage_row}");
+    assert_eq!(triage_row["resolved"]["role"], "triage", "{triage_row}");
+    assert_eq!(triage_row["resolved"]["model"], "mock-2", "{triage_row}");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["triage picks the right route"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(
+        started["run"]["contract"]["decisionRole"], "triage",
+        "the bundled triage gate names its own decision role: {started}"
+    );
+    let triage_thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "triage")
+        .expect("the triage decision thread is open: {started}");
+    let triage_chat = triage_thread["chatId"]
+        .as_str()
+        .expect("the triage chat")
+        .to_string();
+    let triage_config = rig
+        .core
+        .workspace
+        .chat(&triage_chat)
+        .unwrap()
+        .expect("the triage chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        triage_config.model.as_deref(),
+        Some("mock-2"),
+        "triage ran on its own role's model, not the reviewer's"
+    );
+    assert_eq!(triage_config.reasoning, Some(ReasoningLevel::High));
+
+    let triage = review_tools(&rig, &triage_chat, &run_id);
+    let routed = call(
+        &triage,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the work is a feature",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change and its test" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(handed["run"]["contract"]["decisionRole"], "reviewer", "{handed}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.thread("triage").unwrap().chat_id, triage_chat);
+    let reviewer_chat = run
+        .thread("reviewer")
+        .expect("review opened its own reviewer thread")
+        .chat_id
+        .clone();
+    assert_ne!(reviewer_chat, triage_chat);
+    let reviewer_config = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        reviewer_config.model.as_deref(),
+        Some("mock-1"),
+        "the reviewer kept its own role's model"
+    );
+}
+
+/// With no `triage` role binding, the bundled entry gate falls back to the
+/// `reviewer` role exactly as it did before the dedicated role existed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bundled_triage_stage_falls_back_to_the_reviewer_when_unbound() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "reviewer",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-2" },
+        }),
+    )
+    .await
+    .expect("bind the reviewer role's model");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["triage picks the right route"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["contract"]["decisionRole"], "triage", "{started}");
+    let triage_thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "triage")
+        .expect("the declared triage role keys the thread: {started}");
+    let triage_chat = triage_thread["chatId"]
+        .as_str()
+        .expect("the triage chat")
+        .to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&triage_chat)
+        .unwrap()
+        .expect("the triage chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-2"),
+        "the unbound triage role fell back to the reviewer role's model"
+    );
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let triage_row = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "triage")
+        .expect("the triage role is listed: {listed}");
+    assert_eq!(triage_row["resolved"]["role"], "reviewer", "{triage_row}");
+    assert_eq!(triage_row["resolved"]["model"], "mock-2", "{triage_row}");
+
+    let triage = review_tools(&rig, &triage_chat, &run_id);
+    let routed = call(
+        &triage,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the work is a feature",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+}
+
 /// A stage may declare its decision role before the bot binds it: the declared
 /// role is recorded as the stage's decision thread, but with no binding it
 /// resolves through the reviewer role (a bound reviewer subbot here), keeping
@@ -9936,13 +10085,13 @@ async fn a_bots_decision_model_decides_every_judged_stage() {
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "triage", "{started}");
-    assert_eq!(started["run"]["contract"]["decisionRole"], "reviewer");
+    assert_eq!(started["run"]["contract"]["decisionRole"], "triage");
     let triage_thread = started["run"]["threads"]
         .as_array()
         .expect("threads")
         .iter()
-        .find(|thread| thread["role"] == "reviewer")
-        .expect("the reviewer thread carries the default decision role");
+        .find(|thread| thread["role"] == "triage")
+        .expect("the triage role thread carries the decision model");
     let decision_chat = triage_thread["chatId"]
         .as_str()
         .expect("the decision chat")
@@ -9983,15 +10132,20 @@ async fn a_bots_decision_model_decides_every_judged_stage() {
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
     let run = rig.store().get(&run_id).unwrap();
-    assert_eq!(
-        run.thread("reviewer").unwrap().chat_id,
-        decision_chat,
-        "the same reviewer thread takes the next judged stage"
+    assert_eq!(run.thread("triage").unwrap().chat_id, decision_chat);
+    let reviewer_chat = run
+        .thread("reviewer")
+        .expect("review has its own reviewer-role thread")
+        .chat_id
+        .clone();
+    assert_ne!(
+        reviewer_chat, decision_chat,
+        "the triage role and the reviewer role keep separate threads"
     );
     assert_eq!(
         rig.core
             .workspace
-            .chat(&decision_chat)
+            .chat(&reviewer_chat)
             .unwrap()
             .unwrap()
             .config
@@ -10299,16 +10453,13 @@ async fn a_manual_advance_follows_the_verdict_word_and_counts_its_edge() {
     )
     .await;
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
-    call(
+    let handed = call(
         &tools,
         "workflow_artifact",
         json!({ "name": "implementation-report", "content": "the change" }),
     )
     .await;
-    let review_chat = started["run"]["threads"][1]["chatId"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     // The `post-review` publish is refused so the verdict stays unspent on the
     // stage while the caller tries to move it by hand.
@@ -10428,10 +10579,7 @@ async fn a_frozen_path_triage_refusal_is_recoverable() {
     )
     .await;
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
-    let review_chat = started["run"]["threads"][1]["chatId"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let review_chat = role_chat(&started["run"], "triage");
     let review = review_tools(&rig, &review_chat, &run_id);
     let refused = refused(
         &review,
@@ -10580,10 +10728,7 @@ async fn a_settled_reviewer_thread_without_a_verdict_is_woken_again() {
     )
     .await;
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
-    let review_chat = started["run"]["threads"][1]["chatId"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let review_chat = role_chat(&started["run"], "triage");
     rig.wait_for("the reviewer watchdog reminder", |rig| {
         rig.runs().iter().any(|(prompt, env)| {
             env.get(zeron_proto::McpServer::CHAT_ID_ENV)
@@ -10727,10 +10872,7 @@ async fn a_judged_stage_fanout_consumes_the_verdict_at_join() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let fanned = call(
         &tools,
         "workflow_fanout",

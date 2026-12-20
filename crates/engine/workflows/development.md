@@ -62,10 +62,9 @@ the subgraph boundary itself is the graph's topology.
 
 ### Triage
 
-`triage` is judged once, at the start of the run (its reviewer thread is opened
+`triage` is judged once, at the start of the run (its decision thread is opened
 by the engine as soon as the run exists), and it hands over no deliverable of its
-own. The reviewer reads the frozen criteria and names one of the gate's
-outcomes:
+own. The judge reads the frozen criteria and names one of the gate's outcomes:
 
 - **`why`** is for an investigation whose answer may be "do not change it"; its
   subgraph cannot reach `implement` or any pull-request stage.
@@ -103,7 +102,7 @@ certifies a route's evidence: `root-cause` on `bug-fix`, `cause` and `decide` on
 `why`, `measure` on `perf`, `prototype-review` on `prototype`, `spec-review` on
 `spec`, `eval-review` on `eval`, and `visual-review` on `visual-parity`. A judged
 stage's move needs a verdict from a context that
-did not do the work — the reviewer subbot's thread of this task, read-only, with
+did not do the work — its decision role's thread of this task, read-only, with
 the frozen criteria and your deliverables in hand. The engine opens that thread
 and briefs it as soon as the judged stage's deliverables are recorded (and at
 the start for the entry `triage` gate), so it is
@@ -152,11 +151,13 @@ while its identity still follows the stage's decision role and the reviewer
 fallback. When it is unset, the existing resolution runs: the reviewer role
 (subbot and model, then the bot's thread model, then the bot itself — the
 legacy `worker` fallback). A template may also give one stage its own decision
-role with `decisionRole`; when this bot binds that role, the binding overrides
-the bot's `decisionModel` for that stage (its model and identity both), and an
-unbound declared role falls back to the reviewer role. A binding that names a
-subbot or model this device cannot run is refused by name, never silently
-replaced. The verdict, outcome, scores and engine validation are the same
+role with `decisionRole`; the bundled template gives `triage` its own `triage`
+role, so binding that role with `SetRoleBinding` gives triage a dedicated subbot
+or model without changing the reviewer. When this bot binds that role, the
+binding overrides the bot's `decisionModel` for that stage (its model and
+identity both), and an unbound declared role falls back to the reviewer role. A
+binding that names a subbot or model this device cannot run is refused by name,
+never silently replaced. The verdict, outcome, scores and engine validation are the same
 whichever model decides: a malformed verdict, an undeclared outcome or a
 malformed score row is refused, and an unavailable decision model leaves the
 stage where it is with the refusal recorded rather than moving on.
@@ -329,7 +330,7 @@ the project has no worktree to work in.
    optional `path` narrowing the route. The engine writes the run at the entry
    `triage` gate and **freezes** the criteria and path — and, on
    seeded `development`, **files the issue** the work is done against (see
-   §2, *The engine files the issue*). The reviewer thread for `triage` is
+   §2, *The engine files the issue*). The decision thread for `triage` is
    opened as soon as the run exists. If the person already has an issue, put
    its number in the criteria or the start `note` (`#292`,
    `crcrworks/crosspond#292`, or the full URL) and the engine adopts that issue
