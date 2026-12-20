@@ -4705,11 +4705,12 @@ impl Inner {
                  keeping the run's bot identity"
             );
         }
-        let room_conversation = collaboration.is_none()
-            && self
-                .workspace()
-                .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
-                .is_some_and(|chat| !chat.archived && chat.is_explicit_room());
+        let room_conversation = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| {
+                chat.is_room_conversation(collaboration.is_some(), speaker.as_deref())
+            });
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),

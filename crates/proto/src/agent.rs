@@ -936,17 +936,6 @@ impl McpServer {
     /// so the tools that only make sense there are offered exactly there.
     pub const COLLABORATION_ENV: &'static str = "ZERON_COLLABORATION";
 
-    /// Whether this is Crosspond's server for a room conversation turn (§4.4).
-    pub fn room_conversation(&self) -> bool {
-        self.env
-            .get(Self::CHAT_ID_ENV)
-            .is_some_and(|id| !id.is_empty())
-            && self
-                .env
-                .get(Self::ROOM_CONVERSATION_ENV)
-                .is_some_and(|value| value == "1")
-    }
-
     /// Set to `1` on Crosspond's own server for a chat a bot works in: its own
     /// conversation, and a thread it started (a thread row carries the bot's
     /// id). Only a task's workflow is offered there — `workflow_state`,

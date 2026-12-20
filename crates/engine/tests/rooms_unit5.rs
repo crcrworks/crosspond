@@ -948,3 +948,102 @@ async fn queued_room_wake_survives_restart_and_is_delivered_exactly_once() {
     );
     rig.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quiet_room_second_decision_keeps_previous_message_in_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada = rig.bot("ada", "Ada").await;
+    let _bo = rig.bot("bo", "Bo").await;
+    let room = "quiet-room";
+    rig.room(room, "Quiet Room").await;
+    rig.join(room, "ada").await;
+    rig.join(room, "bo").await;
+
+    let model = Arc::new(FixedModel::json(&[], "nobody for now"));
+    rig.use_model(&model);
+    rig.human_says(room, "POND_PARSER_MARKER the module is called PondParser")
+        .await;
+    rig.wait_log("first quiet decision", 1).await;
+    rig.human_says(room, "and who owns it").await;
+    rig.wait_log("second quiet decision", 2).await;
+
+    let inputs = model.inputs();
+    assert_eq!(inputs.len(), 2, "{inputs:?}");
+    assert!(inputs[0].contains("POND_PARSER_MARKER"), "{}", inputs[0]);
+    let second = &inputs[1];
+    assert!(second.contains("and who owns it"), "{second}");
+    assert!(
+        second.contains("POND_PARSER_MARKER"),
+        "the previous message is kept in the rolling summary after the cursor advances: {second}"
+    );
+    let summary = rig
+        .core
+        .room_decider
+        .room_summary(room)
+        .expect("a small room still gets its rolling summary");
+    assert!(summary.contains("POND_PARSER_MARKER"), "{summary}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inviting_into_a_bots_own_chat_keeps_prompt_and_origin_gated_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+
+    // Inviting Bo into Ada's own conversation makes the row an explicit room
+    // while it still carries Ada's legacy botId and no active speaker for a
+    // person's plain dispatch. The light prompt must not be half-applied.
+    let invited = rig
+        .rpc(
+            methods::INVITE_PARTICIPANT,
+            json!({ "chatId": ada_chat, "botId": "bo" }),
+        )
+        .await
+        .expect("invite Bo into Ada's chat");
+    assert!(invited["invitationTurnId"].is_string(), "{invited}");
+    rig.wait_for("the invitation wake settles", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("You are Bo") && is_invitation_prompt(prompt))
+            && rig
+                .core
+                .doc_host
+                .bot_turns()
+                .is_none_or(|turns| turns.pending().is_empty())
+            && !rig.core.sessions.turn_in_flight_actor(&ada_chat, "bo")
+    })
+    .await;
+    let chat = rig.core.workspace.chat(&ada_chat).unwrap().unwrap();
+    assert!(
+        chat.is_explicit_room(),
+        "the row now has explicit participants"
+    );
+    assert_eq!(chat.bot_id.as_deref(), Some("ada"));
+
+    rig.human_says(&ada_chat, "PROBE_MSG please help").await;
+    rig.wait_for("Ada's plain turn ran", |rig| {
+        rig.ran_for("Ada")
+            .iter()
+            .any(|prompt| prompt.contains("PROBE_MSG please help"))
+    })
+    .await;
+    let prompt = rig
+        .ran_for("Ada")
+        .into_iter()
+        .rev()
+        .find(|prompt| prompt.contains("PROBE_MSG please help"))
+        .expect("Ada's prompt");
+    assert!(
+        prompt.contains("## Your instructions")
+            && prompt.contains("## Commands that outlive the turn"),
+        "with no active room speaker this is still the full work prompt: {prompt}"
+    );
+    assert!(
+        !prompt.contains("## Room"),
+        "the light room prompt is not half-applied: {prompt}"
+    );
+    rig.core.shutdown().await;
+}

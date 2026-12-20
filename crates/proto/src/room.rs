@@ -239,6 +239,21 @@ impl crate::Chat {
         !self.participants.is_empty()
     }
 
+    /// Whether a run in this chat is a room conversation turn (issue #917,
+    /// Unit 5): an explicit, non-archived room, not a collaboration, whose run
+    /// speaks as an active participant. Both the light prompt and the light
+    /// MCP tool surface gate on this one predicate so they never disagree.
+    pub fn is_room_conversation(
+        &self,
+        in_collaboration: bool,
+        speaker_bot_id: Option<&str>,
+    ) -> bool {
+        !in_collaboration
+            && !self.archived
+            && self.is_explicit_room()
+            && speaker_bot_id.is_some_and(|bot_id| self.is_active_participant(bot_id))
+    }
+
     /// Add a participant or replace the row for the same bot.
     pub fn upsert_participant(&mut self, participant: RoomParticipant) {
         if let Some(existing) = self
@@ -435,6 +450,32 @@ mod tests {
         let read: RoomParticipant = serde_json::from_value(unknown).unwrap();
         assert_eq!(read.status, ParticipantStatus::Left);
         assert!(!read.is_active());
+    }
+
+    #[test]
+    fn room_conversation_predicate_gates_prompt_and_tool_surface_together() {
+        let room = chat_with(serde_json::json!({
+            "participants": [
+                { "botId": "ada", "name": "Ada", "status": "member",
+                  "invitedAt": "2026-12-20T10:00:00Z" },
+                { "botId": "bo", "name": "Bo", "status": "invited",
+                  "invitedAt": "2026-12-20T10:00:00Z" }
+            ]
+        }));
+        assert!(room.is_explicit_room());
+        assert!(room.is_room_conversation(false, Some("ada")));
+        assert!(room.is_room_conversation(false, Some("bo")));
+        assert!(
+            !room.is_room_conversation(false, None),
+            "a plain-slot run with no active speaker is not the light room turn"
+        );
+        assert!(!room.is_room_conversation(false, Some("stranger")));
+        assert!(
+            !room.is_room_conversation(true, Some("ada")),
+            "a collaboration keeps its own profile"
+        );
+        let plain = chat_with(serde_json::json!({}));
+        assert!(!plain.is_room_conversation(false, Some("ada")));
     }
 
     #[test]

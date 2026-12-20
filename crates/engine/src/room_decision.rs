@@ -61,12 +61,9 @@ pub const DECISION_INPUT_CHAR_LIMIT: usize = 10_000;
 pub const DECISION_INPUT_TOKEN_LIMIT: usize = 2_500;
 pub const DECISION_OUTPUT_CHAR_LIMIT: usize = 1_024;
 pub const DECISION_OUTPUT_TOKEN_LIMIT: usize = 256;
-/// When unsummarized entries pass this window, the older ones are folded into
-/// the room's rolling summary (a deterministic digest) and the last few stay
-/// in the delta.
+/// The rolling summary's first seed keeps at most this many newest entries
+/// (a deterministic bounded digest), and every later fold appends to it.
 const SUMMARY_TRIGGER_ENTRIES: usize = 8;
-const SUMMARY_TRIGGER_CHARS: usize = 1_200;
-const SUMMARY_KEEP_RECENT: usize = 2;
 const MAX_SUMMARY_CHARS: usize = 1_200;
 /// The bounded delta a wake prompt carries when a participant returns.
 const WAKE_DELTA_CHARS: usize = 1_500;
@@ -376,6 +373,20 @@ fn truncate_chars(text: &str, max: usize) -> String {
     let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
     cut.push('…');
     cut
+}
+
+/// Clamp the decision input to its hard ceiling, reporting whether the
+/// pre-clamp input was over the character OR token limit so the measurement
+/// records the overflow instead of measuring only the already-truncated text.
+fn clamp_decision_input(input: String) -> (String, bool) {
+    let over = input.chars().count() > DECISION_INPUT_CHAR_LIMIT
+        || estimate_tokens(&input) > DECISION_INPUT_TOKEN_LIMIT;
+    let clamped = if over {
+        truncate_chars(&input, DECISION_INPUT_CHAR_LIMIT)
+    } else {
+        input
+    };
+    (clamped, over)
 }
 
 /// Normalize a message for the verbatim duplicate guard: case, whitespace and
@@ -755,13 +766,17 @@ impl RoomDecider {
         }
     }
 
-    /// Fold the oldest unsummarized entries into the room's rolling digest when
-    /// they pass the window, keeping the last few entries for the delta.
+    /// Fold everything up to `through_entry_id` that is not already summarized
+    /// into the room's rolling digest. The caller's cursor only advances after
+    /// the entries it passed are covered here, so a quiet room never drops the
+    /// previous message between two decisions (or wakes) with neither delta nor
+    /// summary carrying it.
     fn refresh_summary(
         &self,
         chat: &Chat,
         entries: &[Arc<zeron_doc::SessionMessageEntry>],
         skip_ids: &HashSet<String>,
+        through_entry_id: Option<&str>,
     ) -> RoomSummaryState {
         let current = {
             let state = lock(&self.inner.state);
@@ -772,6 +787,12 @@ impl RoomDecider {
                 .map(|room| room.summary.clone())
                 .unwrap_or_default()
         };
+        let Some(through_id) = through_entry_id else {
+            return current;
+        };
+        let Some(target_index) = entries.iter().position(|entry| entry.id == through_id) else {
+            return current;
+        };
         let start = match current.through_entry_id.as_deref() {
             Some(id) => entries
                 .iter()
@@ -780,36 +801,27 @@ impl RoomDecider {
                 .unwrap_or(0),
             None => 0,
         };
-        if start >= entries.len() {
+        if start > target_index {
             return current;
         }
-        let renderable: Vec<(usize, RoomContextMessage, usize)> = (start..entries.len())
+        let renderable: Vec<(usize, RoomContextMessage)> = (start..=target_index)
             .filter(|&index| !skip_ids.contains(&entries[index].id))
             .filter_map(|index| {
-                Self::render_entry(chat, &entries[index], 400).map(|message| {
-                    let full_chars = entry_text(&entries[index]).trim().chars().count();
-                    (index, message, full_chars)
-                })
+                Self::render_entry(chat, &entries[index], 400).map(|message| (index, message))
             })
             .collect();
-        let pending_chars: usize = renderable
-            .iter()
-            .map(|(_, message, full_chars)| message.speaker.chars().count() + *full_chars + 6)
-            .sum();
-        let need =
-            renderable.len() > SUMMARY_TRIGGER_ENTRIES || pending_chars > SUMMARY_TRIGGER_CHARS;
-        if !need {
+        if renderable.is_empty() {
             return current;
         }
         let first_summary = current.through_entry_id.is_none() && current.digest.is_empty();
-        if first_summary {
+        let new_lines: Vec<String> = if first_summary {
             // Seed the rolling summary from the newest bounded window, never
             // from an ancient backlog: old history stays outside the prompt.
-            let mut seed_lines: Vec<String> = renderable
+            let mut lines: Vec<String> = renderable
                 .iter()
                 .rev()
                 .take(SUMMARY_TRIGGER_ENTRIES)
-                .map(|(_, message, _)| {
+                .map(|(_, message)| {
                     format!(
                         "- {}: {}",
                         message.speaker,
@@ -817,37 +829,23 @@ impl RoomDecider {
                     )
                 })
                 .collect();
-            seed_lines.reverse();
-            let digest = Self::append_summary_lines("", &seed_lines);
-            let through_id = entries
-                .last()
-                .map(|entry| entry.id.clone())
-                .unwrap_or_default();
-            let covered = entries.len() as u64;
-            return self.update_state(|state| {
-                let room = Self::room_state_mut(state, &chat.id);
-                room.summary = RoomSummaryState {
-                    digest,
-                    through_entry_id: Some(through_id),
-                    entries_covered: covered,
-                    updated_at: Some(Utc::now()),
-                };
-                room.summary.clone()
-            });
-        }
-        let keep = renderable.len().saturating_sub(SUMMARY_KEEP_RECENT);
-        if keep == 0 {
-            return current;
-        }
-        let mut new_lines = Vec::with_capacity(keep);
-        for (_, message, _) in renderable.iter().take(keep) {
-            let text = truncate_chars(&message.text, 100);
-            new_lines.push(format!("- {}: {text}", message.speaker));
-        }
-        let through_index = renderable[keep - 1].0;
-        let through_id = entries[through_index].id.clone();
-        let folded = keep as u64;
+            lines.reverse();
+            lines
+        } else {
+            renderable
+                .iter()
+                .map(|(_, message)| {
+                    format!(
+                        "- {}: {}",
+                        message.speaker,
+                        truncate_chars(&message.text, 100)
+                    )
+                })
+                .collect()
+        };
         let digest = Self::append_summary_lines(&current.digest, &new_lines);
+        let through_id = entries[target_index].id.clone();
+        let folded = renderable.len() as u64;
         self.update_state(|state| {
             let room = Self::room_state_mut(state, &chat.id);
             room.summary = RoomSummaryState {
@@ -919,7 +917,6 @@ impl RoomDecider {
         Option<String>,
     ) {
         let entries = self.room_entries(&chat.id);
-        let summary = self.refresh_summary(chat, &entries, skip_ids);
         let cursor = {
             let state = lock(&self.inner.state);
             state
@@ -933,6 +930,7 @@ impl RoomDecider {
                         .map(|cursor| cursor.last_seen_entry_id.clone())
                 })
         };
+        let summary = self.refresh_summary(chat, &entries, skip_ids, cursor.as_deref());
         let base = Self::base_after(
             &entries,
             cursor.as_deref(),
@@ -1572,7 +1570,8 @@ impl RoomDecider {
             });
             return;
         }
-        let (input, decision_latest) = self.build_input(&chat, &candidates, &events);
+        let (input, decision_latest, input_over_limit) =
+            self.build_input(&chat, &candidates, &events);
         let input_chars = input.chars().count();
         let input_tokens_estimate = estimate_tokens(&input);
         let has_human = events
@@ -1681,7 +1680,8 @@ impl RoomDecider {
                     .decision_output_tokens_max
                     .max(output_tokens_estimate as u64);
             }
-            if input_chars > DECISION_INPUT_CHAR_LIMIT
+            if input_over_limit
+                || input_chars > DECISION_INPUT_CHAR_LIMIT
                 || input_tokens_estimate > DECISION_INPUT_TOKEN_LIMIT
             {
                 state.metrics.decision_input_over_limit += 1;
@@ -1811,7 +1811,7 @@ impl RoomDecider {
         chat: &Chat,
         candidates: &[(String, String, Bot)],
         events: &[RoomEvent],
-    ) -> (String, Option<String>) {
+    ) -> (String, Option<String>, bool) {
         let title = chat
             .title
             .as_deref()
@@ -1820,7 +1820,15 @@ impl RoomDecider {
             .unwrap_or("this room");
         let entries = self.room_entries(&chat.id);
         let skip_ids: HashSet<String> = events.iter().map(|event| event.id.clone()).collect();
-        let summary = self.refresh_summary(chat, &entries, &skip_ids);
+        let decision_cursor = {
+            let state = lock(&self.inner.state);
+            state
+                .rooms
+                .iter()
+                .find(|room| room.chat_id == chat.id)
+                .and_then(|room| room.decision_cursor.clone())
+        };
+        let summary = self.refresh_summary(chat, &entries, &skip_ids, decision_cursor.as_deref());
         let purpose = chat
             .summary
             .as_deref()
@@ -1890,14 +1898,6 @@ impl RoomDecider {
         // The decision context is the delta since the room's last decision
         // (bounded), never the full history; the rolling summary carries what
         // was folded earlier.
-        let decision_cursor = {
-            let state = lock(&self.inner.state);
-            state
-                .rooms
-                .iter()
-                .find(|room| room.chat_id == chat.id)
-                .and_then(|room| room.decision_cursor.clone())
-        };
         let fixed_chars =
             header.chars().count() + profiles.chars().count() + trigger.chars().count() + 1_200; // prompt template + headings
         let context_budget = MAX_CONTEXT_CHARS
@@ -1931,13 +1931,9 @@ impl RoomDecider {
              ## Recent context (bounded delta; machinery rows omitted)\n{recent}\n\n\
              ## Trigger\n{trigger}\n"
         );
-        let input = if input.chars().count() > DECISION_INPUT_CHAR_LIMIT {
-            truncate_chars(&input, DECISION_INPUT_CHAR_LIMIT)
-        } else {
-            input
-        };
+        let (input, input_over_limit) = clamp_decision_input(input);
         let latest = entries.last().map(|entry| entry.id.clone());
-        (input, latest)
+        (input, latest, input_over_limit)
     }
 
     fn profile_text(&self, bot: &Bot) -> String {
@@ -2287,5 +2283,15 @@ mod tests {
         assert_eq!(RoomVerbosity::Quiet.max_human_wakes(), 0);
         assert_eq!(RoomVerbosity::Normal.max_bot_wakes(), 1);
         assert_eq!(RoomVerbosity::Quiet.max_bot_wakes(), 0);
+    }
+
+    #[test]
+    fn decision_input_limit_flag_is_measured_before_clamping() {
+        let (clamped, over) = clamp_decision_input("x".repeat(DECISION_INPUT_CHAR_LIMIT + 1));
+        assert!(over, "overflow is measured before truncation");
+        assert!(clamped.chars().count() <= DECISION_INPUT_CHAR_LIMIT);
+        let (fits, over) = clamp_decision_input("short decision input".to_string());
+        assert!(!over);
+        assert_eq!(fits, "short decision input");
     }
 }
