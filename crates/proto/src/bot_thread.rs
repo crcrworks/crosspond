@@ -398,6 +398,41 @@ pub fn result_body(thread: &BotThread, reply: Option<&str>) -> String {
     body
 }
 
+/// The internal wake a thread in a room writes for its owner (issue #917,
+/// Unit 2). A room already holds the work card, and the thread holds its own
+/// words; quoting the whole final reply into the room would duplicate it.
+/// The owner is told that the work settled, where its record is, and that the
+/// room is where the person reads — answer there only if a short report helps.
+pub fn room_result_body(thread: &BotThread) -> String {
+    let status = match thread.status {
+        BotThreadStatus::Completed => "completed",
+        BotThreadStatus::Failed => "failed",
+        BotThreadStatus::Cancelled => "stopped before it finished",
+        _ => "finished",
+    };
+    format!(
+        "A work thread you started {status}: \"{title}\" (thread chat `{chat}`, id `{id}`).\n         Its record is the thread itself; nothing from it was copied into the room.\n         The room has one work card linking the thread. Read the thread if you need the details,          and write in the room only if the person needs a short report.",
+        title = thread.title,
+        chat = thread.child_chat_id,
+        id = thread.thread_id,
+    )
+}
+
+/// The one work card a room shows for a settled thread (issue #917, Unit 2):
+/// a short line linking the thread chat, never the thread's transcript.
+pub fn room_work_card(thread: &BotThread) -> String {
+    let status = match thread.status {
+        BotThreadStatus::Completed => "completed",
+        BotThreadStatus::Failed => "failed",
+        BotThreadStatus::Cancelled => "stopped",
+        _ => "finished",
+    };
+    format!(
+        "[work thread \"{}\" {status} — read `{}`]",
+        thread.title, thread.child_chat_id
+    )
+}
+
 /// The status a `[result for …]` turn's body carries, as [`result_body`]
 /// writes it in its `<result … status="…">` block: `completed`, `failed`,
 /// or `stopped before it finished`.

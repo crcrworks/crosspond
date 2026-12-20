@@ -22,6 +22,7 @@ use zeron_rpc::methods;
 use super::Tools;
 
 pub(super) const CREATE_THREAD: &str = "create_thread";
+pub(super) const START_WORK: &str = "start_work";
 pub(super) const BOT_THREAD_STATUS: &str = "bot_thread_status";
 pub(super) const NEW_BOT_CONVERSATION: &str = "new_bot_conversation";
 
@@ -123,6 +124,33 @@ impl Tools {
         Ok(json!({
             "thread": thread,
             "note": "Started in the background. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do — don't poll. A follow-up on this thread is `send_message` to it: it reopens the thread and its answer comes back here the same way.",
+        }))
+    }
+
+    /// Start a thread of work from a room (issue #917, Unit 2): the engine
+    /// takes the room's active speaker as the owner, the thread's result wakes
+    /// that owner back in the room, and one short work card is left there.
+    pub(super) async fn start_work(&self, args: CreateThreadArgs) -> anyhow::Result<Value> {
+        let brief = args.brief.trim();
+        anyhow::ensure!(!brief.is_empty(), "a thread needs a brief");
+        let thread = self
+            .zeron
+            .call(
+                methods::START_WORK,
+                json!({
+                    "brief": brief,
+                    "title": args.title,
+                    "project": args.project,
+                    "worktree": args.worktree,
+                    "device": args.device,
+                    "subbot": args.subbot,
+                    "model": args.model,
+                }),
+            )
+            .await?;
+        Ok(json!({
+            "thread": thread,
+            "note": "Started in the background. Its result wakes you here in the room as an internal `[result for …]` turn, and the room shows one short work card linking the thread — the thread's words are not copied here. End your turn; don't poll.",
         }))
     }
 

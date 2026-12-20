@@ -42,7 +42,7 @@ mod workflows;
 pub use plugins::ListedTool;
 use automations::{AUTOMATION, AUTOMATION_RUNS, AUTOMATIONS};
 use bot_threads::{
-    BOT_THREAD_STATUS, CREATE_THREAD, NEW_BOT_CONVERSATION, NewBotConversationArgs,
+    BOT_THREAD_STATUS, CREATE_THREAD, NEW_BOT_CONVERSATION, START_WORK, NewBotConversationArgs,
 };
 use commitments::{
     COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
@@ -200,6 +200,7 @@ const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the
 /// the boundary and brief discipline the engine states in the bot's prompt
 /// (issue 67: threads are the default place for work, not only for large tasks).
 const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Start the thread first and say so after: this call is the turn's first act, and a turn that ends with a line saying it is looking into it, and no call behind it, has started nothing — the person waits on work that does not exist. Then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A repository URL you do not have yet is intake first: clone it into your home's `repos/`, register it with `add_project`, then name that project — the `development` skill's §0 is the procedure — because naming it is what gives the thread a worktree of its own. A small follow-up on work a thread already did is not a new thread: `send_message` it to that same thread. When a fresh thread must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. What the thread runs is the `subbot` it runs as (leave it out to run as the bot itself, with your threads model); a subbot carries its own model configuration, so name the subbot rather than a model. A few threads open at once is the bound (it is what this device or this bot allows): a thread that finishes gives its slot back, so start as many in a turn as you have room for, and what is refused says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
+const START_WORK_DESCRIPTION: &str = "Start work from this room in a thread of its own: a thread owns code or file changes, investigation and diagnosis, commands and verification, artifacts or long-running research. Put the whole task in `brief`, name a `project` when it belongs to a repository, and leave the approach to the thread. Its result wakes you back here as an internal `[result for …]` turn and one short work card links the thread in the room — the thread's full words are not copied here. End your turn after starting it; don't poll.";
 
 
 /// A bot opening a top-level conversation of its own (issue #455, ADR 0086).
@@ -290,7 +291,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // A thread reports back to a bot: only a bot's own
             // conversation can start one (ADR 0006), and any bot may list the
             // subbots it can run there.
-            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH | LIST_SUBBOTS => own.is_some(),
+            CREATE_THREAD | START_WORK | BOT_THREAD_STATUS | MEMORY_SEARCH | LIST_SUBBOTS => own.is_some(),
             // A bot opens a top-level conversation of its own (issue #455):
             // the same authority as a thread — a bot's own conversation with
             // its person, not a thread it started and not a collaboration. A
@@ -406,7 +407,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         return None;
     }
     Some(match name {
-        LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | BOT_THREAD_STATUS
+        LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | START_WORK | BOT_THREAD_STATUS
         | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | NEW_BOT_CONVERSATION | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS
         | COMMITMENT | COMMITMENTS => IN_BOT_CONVERSATION,
         COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
@@ -1246,6 +1247,22 @@ fn catalog() -> Vec<ToolDef> {
                     "worktree": { "type": "string", "description": "An existing worktree of that project to work in, instead of cutting a fresh `zeron/<name>` one: the `cwd` a chat on the same work reported (`get_chat`) — so a follow-up continues on the branch that exists. The engine verifies it against the repository's own worktree list, and refuses a path that is not one of that project's worktrees. Leave it out to cut a fresh worktree; continuing small follow-ups in the thread that did the work (`send_message`) is usually better than a new thread at all." },
                     "device": { "type": "string", "description": "One of your person's other computers (`list_devices`, its id or name), when the work has to happen on that machine — the files are there, or the checkout is. The thread then runs there (its own worktree is made there) and its result still comes back here. Leave it out to run on this device. A device that is offline, a phone or a Cloud machine is refused now, not queued." },
                     "subbot": { "type": "string", "description": "The identity this thread runs as: a named subbot (its id or name) — your own or a shared one. Leave it out (or name the legacy `worker`) to run as the bot itself. A subbot has its own model configuration, memory and folder, and is never wider than you: an unknown subbot, one that is retired, another bot's own, and one whose home is on another device are each refused by name. A subbot decides what it runs." }
+                },
+                "required": ["brief"]
+            }),
+        },
+        ToolDef {
+            name: START_WORK,
+            description: START_WORK_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "brief": { "type": "string", "description": "The whole task, one paragraph: what to achieve and how you will know it is done. Link existing state instead of copying it." },
+                    "title": { "type": "string", "description": "What the thread is called in the room's work panel. Otherwise its brief's first line." },
+                    "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the thread then works in that checkout instead of your home." },
+                    "worktree": { "type": "string", "description": "An existing worktree of that project to work in." },
+                    "device": { "type": "string", "description": "One of your person's other computers to run the thread on; leave it out to run here." },
+                    "subbot": { "type": "string", "description": "The identity this thread runs as; leave it out to run as the bot itself." }
                 },
                 "required": ["brief"]
             }),
@@ -2565,6 +2582,7 @@ impl Tools {
             "whoami" => self.whoami().await,
             DESCRIBE_TOOL => self.describe_tool(parse(args)?).await,
             CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
+            START_WORK => Box::pin(self.start_work(parse(args)?)).await,
             NEW_BOT_CONVERSATION => {
                 Box::pin(self.new_bot_conversation(parse::<NewBotConversationArgs>(args)?)).await
             }

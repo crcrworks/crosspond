@@ -357,7 +357,11 @@ impl EngineRpc {
             .chat(&parent_chat_id)
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such chat: {parent_chat_id}")))?;
-        if parent.bot_id.as_deref() != Some(bot.id.as_str()) {
+        // A room carries its bots in `participants` (issue #917): a participant
+        // bot starts work from the room itself, and the result wakes it there.
+        let room_participant =
+            parent.is_explicit_room() && parent.is_active_participant(&bot.id);
+        if parent.bot_id.as_deref() != Some(bot.id.as_str()) && !room_participant {
             return Err(RpcError::Failed(format!(
                 "chat {parent_chat_id} is not {}'s conversation",
                 bot.id
@@ -1046,6 +1050,21 @@ impl EngineRpc {
         let Some(chat) = chat else {
             return Err(RpcError::Failed(format!("no such chat: {chat_id}")));
         };
+        // A room's current speaker is the bot whose turn is calling (issue #917):
+        // its participants are the room's truth rather than a legacy `botId`.
+        if chat.is_explicit_room() {
+            if let Some(bot) = self.doc_host.run_speaker(chat_id)
+                && chat.is_active_participant(&bot.id)
+            {
+                if bot.is_archived() {
+                    return Err(RpcError::Failed(format!(
+                        "bot {} is archived: it starts no threads",
+                        bot.id
+                    )));
+                }
+                return Ok(bot.id);
+            }
+        }
         let bot = match chat.bot_id.as_deref() {
             Some(bot_id) => self.workspace.bot(bot_id).map_err(failed)?,
             None => None,

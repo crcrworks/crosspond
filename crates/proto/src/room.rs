@@ -232,6 +232,13 @@ impl crate::Chat {
             .collect()
     }
 
+    /// Whether this chat carries explicit room participants (the Unit 1+
+    /// room model), rather than being a legacy single-bot chat or a plain
+    /// chat with no participant rows.
+    pub fn is_explicit_room(&self) -> bool {
+        !self.participants.is_empty()
+    }
+
     /// Add a participant or replace the row for the same bot.
     pub fn upsert_participant(&mut self, participant: RoomParticipant) {
         if let Some(existing) = self
@@ -299,6 +306,8 @@ pub fn prompt(chat: &crate::Chat, bot_id: &str) -> String {
          room's single transcript and is not copied into another chat.\n\n\
          Other participants:\n{others}\n\n\
          - Naming a participant with `@handle` wakes that bot here.\n\
+         - Start work in a thread with `start_work`; its result wakes you here as a \
+           short work card, without copying the thread's words into the room.\n\
          - You may invite another bot into the room, or leave it, with the room tools.\n"
     )
 }

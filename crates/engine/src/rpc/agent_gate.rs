@@ -193,6 +193,7 @@ impl EngineRpc {
     /// than falling through to the person's view.
     const BOT_SCOPED_METHODS: &[&str] = &[
         methods::SPAWN_BOT_THREAD,
+        methods::START_WORK,
         methods::LIST_BOT_THREADS,
         methods::START_TASK,
         methods::LIST_TASKS,

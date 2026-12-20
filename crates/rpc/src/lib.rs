@@ -584,6 +584,12 @@ pub mod methods {
     /// `[result for …]` turn. Bounded by what the bot has open (issue #453):
     /// a few at once, and a settling thread gives its slot back.
     pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
+    /// `StartWork {brief, title?, project?, worktree?, device?, subbot?,
+    /// chatId?}` → the thread row: start a bot's thread of work from the room
+    /// it is taking part in (issue #917, Unit 2). The room's active speaker is
+    /// the owner; the thread's result wakes that owner back in the room as an
+    /// internal result turn and leaves one short work card there.
+    pub const START_WORK: &str = "StartWork";
     /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
@@ -2028,6 +2034,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // only ever start a thread as itself — the child inherits that
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
+            | methods::START_WORK
             | methods::LIST_BOT_THREADS
             // A bot opens a new top-level conversation of its own (issue
             // #455, ADR 0086): the engine pins it to the bot whose conversation

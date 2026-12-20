@@ -765,6 +765,9 @@ pub struct SessionDoc {
     /// long chat's every entry.
     entry_cache: std::sync::Mutex<EntryCache>,
     entry_changes: std::sync::Arc<std::sync::Mutex<EntryChanges>>,
+    /// Serializes appends and streaming edits to the messages list: one room
+    /// may have several bot actors writing concurrently (issue #917).
+    messages_lock: std::sync::Mutex<()>,
     /// The same for [`Self::read_commands`] (the drain reads it every pass).
     command_cache: std::sync::Mutex<ListCache<SessionCommandEntry>>,
     command_changes: std::sync::Arc<std::sync::Mutex<EntryChanges>>,
@@ -801,6 +804,7 @@ impl SessionDoc {
         Self {
             doc,
             queue_rows: std::sync::Mutex::new(()),
+            messages_lock: std::sync::Mutex::new(()),
             entry_cache: Default::default(),
             entry_changes,
             command_cache: Default::default(),
@@ -1010,6 +1014,7 @@ impl SessionDoc {
     /// Insert a complete message entry (user/system messages, command-side inserts).
     /// Streaming assistant entries go through [`SegmentWriter`].
     pub fn push_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
+        let _messages = self.messages_lock.lock().unwrap_or_else(|e| e.into_inner());
         let messages = self.doc.get_list("messages");
         let map = messages.push_container(LoroMap::new())?;
         write_entry_scalar_fields(&map, entry)?;
@@ -1028,6 +1033,7 @@ impl SessionDoc {
         from_end: usize,
         entry: &SessionMessageEntry,
     ) -> Result<(), DocError> {
+        let _messages = self.messages_lock.lock().unwrap_or_else(|e| e.into_inner());
         let messages = self.doc.get_list("messages");
         let at = messages.len().saturating_sub(from_end);
         let map = messages.insert_container(at, LoroMap::new())?;
@@ -2361,6 +2367,7 @@ impl<'a> SegmentWriter<'a> {
         device_id: &str,
         created_at: i64,
     ) -> Result<Self, DocError> {
+        let _messages = doc.messages_lock.lock().unwrap_or_else(|e| e.into_inner());
         let messages = doc.doc.get_list("messages");
         let entry_index = messages.len();
         let map = messages.push_container(LoroMap::new())?;
@@ -2468,6 +2475,15 @@ impl<'a> SegmentWriter<'a> {
 
     /// Diff `folded` (the full folded segment so far) into the doc.
     pub fn sync(&mut self, folded: &[MessagePart]) -> Result<(), DocError> {
+        let _messages = self
+            .doc
+            .messages_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.sync_parts(folded)
+    }
+
+    fn sync_parts(&mut self, folded: &[MessagePart]) -> Result<(), DocError> {
         let parts = self.parts_list()?;
         let mut dirty = false;
 
@@ -2537,7 +2553,12 @@ impl<'a> SegmentWriter<'a> {
     /// Finish the stream: sync final parts, stamp a terminal status, and
     /// record how long the turn ran (`now - createdAt`).
     pub fn finish(mut self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
-        self.sync(folded)?;
+        let _messages = self
+            .doc
+            .messages_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.sync_parts(folded)?;
         let map = self.entry_map()?;
         map.insert("status", status_str(status))?;
         let now = std::time::SystemTime::now()

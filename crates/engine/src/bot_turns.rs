@@ -237,6 +237,16 @@ impl BotTurns {
             .collect()
     }
 
+    /// The waiting turns of one actor — one bot in one room (issue #917).
+    pub fn of_chat_bot(&self, chat_id: &str, bot_id: &str) -> Vec<Turn> {
+        lock(&self.inner.state)
+            .turns
+            .iter()
+            .filter(|turn| turn.chat_id == chat_id && turn.bot_id == bot_id)
+            .cloned()
+            .collect()
+    }
+
     /// Write a turn down. Durable before it is handed back: whoever enqueues
     /// can report it as queued even if the engine stops a moment later.
     pub fn enqueue(&self, new: NewTurn) -> Turn {
@@ -378,8 +388,15 @@ impl BotTurns {
     }
 }
 
-/// Drains the queue: one task, one turn per chat at a time, for the life of the
-/// engine.
+/// The execution key of one bot in one chat (issue #917): a room may have a
+/// turn waiting for each of its bots, and one bot's busy turn never blocks
+/// another's.
+pub fn actor_key(chat_id: &str, bot_id: &str) -> String {
+    format!("{chat_id}\u{1f}{bot_id}")
+}
+
+/// Drains the queue: one task, one turn per actor `(chat, bot)` at a time, for
+/// the life of the engine.
 #[derive(Clone)]
 pub(crate) struct Supervisor {
     pub(crate) turns: BotTurns,
@@ -402,7 +419,9 @@ impl Supervisor {
     async fn run(self) {
         self.reconcile().await;
         let mut changed = self.turns.inner.changed.subscribe();
-        // Waits that found the chat busy: tries so far, and when to look again.
+        // Waits that found the actor busy: tries so far, and when to look
+        // again. Keyed by `(chat, bot)` — one actor's busy turn does not hold
+        // another bot's turn in the same room (issue #917).
         let mut backoff: HashMap<String, (u32, tokio::time::Instant)> = HashMap::new();
         loop {
             changed.borrow_and_update();
@@ -461,28 +480,28 @@ impl Supervisor {
         let mut seen: HashSet<String> = HashSet::new();
         for turn in self.turns.pending() {
             let now = tokio::time::Instant::now();
-            // One turn per chat per pass: the rest would find it busy anyway.
-            if !seen.insert(turn.chat_id.clone()) {
+            let actor = actor_key(&turn.chat_id, &turn.bot_id);
+            // One turn per actor per pass: the rest would find it busy anyway.
+            if !seen.insert(actor.clone()) {
                 continue;
             }
-            if let Some((_, at)) = backoff.get(&turn.chat_id) {
+            if let Some((_, at)) = backoff.get(&actor) {
                 if *at > now {
                     let left = *at - now;
                     next = Some(next.map_or(left, |n: Duration| n.min(left)));
                     continue;
                 }
-                backoff.remove(&turn.chat_id);
+                backoff.remove(&actor);
             }
-            let chat_id = turn.chat_id.clone();
             match self.hand_over(turn).await {
                 Handed::Sent => {}
                 Handed::Waiting(retry) => {
-                    let tries = backoff.get(&chat_id).map_or(0, |(tries, _)| *tries + 1);
-                    // A busy chat is looked at again soon after it moves, and the
-                    // chat's own turn end wakes this queue; the wait only bounds a
-                    // case where neither happens.
+                    let tries = backoff.get(&actor).map_or(0, |(tries, _)| *tries + 1);
+                    // A busy actor is looked at again soon after it moves, and
+                    // the actor's own turn end wakes this queue; the wait only
+                    // bounds a case where neither happens.
                     let wait = (retry * 2u32.saturating_pow(tries.min(6))).min(MAX_RETRY);
-                    backoff.insert(chat_id, (tries, now + wait));
+                    backoff.insert(actor, (tries, now + wait));
                 }
                 Handed::Gone => {}
             }
@@ -615,7 +634,7 @@ impl Supervisor {
                 zeron_proto::reply_expectation::request_block(id, &from)
             });
         }
-        match self.doc_host.deliver_wake(&turn.chat_id, &turn.id, &text).await {
+        match self.doc_host.deliver_wake_actor(&turn.chat_id, Some(&turn.bot_id), &turn.id, &text).await {
             Ok(true) => {
                 self.turns.settle(&turn.id);
                 Handed::Sent

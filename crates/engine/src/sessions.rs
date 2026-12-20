@@ -221,6 +221,27 @@ impl Drop for VoiceCall {
     }
 }
 
+/// The execution key of one bot in one chat (issue #917, Unit 2): a room's
+/// actors each have their own run, session and cursor. A chat without an actor
+/// (a person's turn, a thread, a legacy bot conversation) keeps its plain chat
+/// id as the key, so every existing path is unchanged.
+const ACTOR_SEP: char = '\u{1f}';
+
+pub(crate) fn actor_slot(chat_id: &str, bot_id: Option<&str>) -> String {
+    match bot_id.map(str::trim).filter(|bot| !bot.is_empty()) {
+        Some(bot) => format!("{chat_id}{ACTOR_SEP}{bot}"),
+        None => chat_id.to_owned(),
+    }
+}
+
+pub(crate) fn slot_chat(slot: &str) -> &str {
+    slot.split_once(ACTOR_SEP).map_or(slot, |(chat, _)| chat)
+}
+
+pub(crate) fn slot_bot(slot: &str) -> Option<&str> {
+    slot.split_once(ACTOR_SEP).map(|(_, bot)| bot)
+}
+
 struct RunHandle {
     voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
@@ -1020,7 +1041,22 @@ impl SessionsEngine {
     }
 
     pub fn session_status(&self, chat_id: &str) -> Option<Session> {
-        lock(&self.inner.statuses).get(chat_id).cloned()
+        let statuses = lock(&self.inner.statuses);
+        if let Some(exact) = statuses.get(chat_id) {
+            return Some(exact.clone());
+        }
+        let mut matching: Vec<&Session> = statuses
+            .iter()
+            .filter(|(key, _)| slot_chat(key) == chat_id)
+            .map(|(_, row)| row)
+            .collect();
+        matching.sort_by_key(|row| {
+            (
+                !is_active(row),
+                std::cmp::Reverse(row.updated_at),
+            )
+        });
+        matching.first().map(|row| (*row).clone())
     }
 
     /// Whether this harness takes a prompt *during* a turn, rather than only at
@@ -1051,9 +1087,20 @@ impl SessionsEngine {
 
     pub fn turn_in_flight(&self, chat_id: &str) -> bool {
         lock(&self.inner.statuses)
-            .get(chat_id)
+            .iter()
+            .filter(|(key, _)| slot_chat(key) == chat_id)
+            .any(|(_, session)| is_active(session))
+    }
+
+    /// Whether the actor `(chat, bot)` has a turn in flight (issue #917): one
+    /// bot's busy turn does not make another bot in the same room busy.
+    pub fn turn_in_flight_actor(&self, chat_id: &str, bot_id: &str) -> bool {
+        let slot = actor_slot(chat_id, Some(bot_id));
+        lock(&self.inner.statuses)
+            .get(&slot)
             .is_some_and(is_active)
     }
+
 
     /// The user message the chat's live run answers, when one is running.
     ///
@@ -1068,8 +1115,9 @@ impl SessionsEngine {
     /// user message starts a new cohort instead of spending the last one's
     /// (issues #408, #454).
     pub fn answered_message(&self, chat_id: &str) -> Option<String> {
-        lock(&self.inner.runs)
-            .get(chat_id)
+        let runs = lock(&self.inner.runs);
+        runs.get(chat_id)
+            .or_else(|| runs.iter().find(|(key, _)| slot_chat(key) == chat_id).map(|(_, run)| run))
             .map(|handle| handle.user_message_id.clone())
     }
 
@@ -1077,8 +1125,9 @@ impl SessionsEngine {
     /// background shells) still running — parked or not.
     pub fn holds_background_work(&self, chat_id: &str) -> bool {
         lock(&self.inner.runs)
-            .get(chat_id)
-            .is_some_and(|h| h.turn.background_live())
+            .iter()
+            .filter(|(key, _)| slot_chat(key) == chat_id)
+            .any(|(_, h)| h.turn.background_live())
     }
 
     /// The chat's agent says it waits on these background processes (or,
@@ -1447,6 +1496,7 @@ impl SessionsEngine {
         }
         self.dispatch_inner(
             chat_id,
+            None,
             HarnessId::Codex,
             request,
             None,
@@ -1492,6 +1542,42 @@ impl SessionsEngine {
             .await
     }
 
+    /// Dispatch a turn for one actor `(chat, bot)` (issue #917, Unit 2): a
+    /// room's actors have independent runs and provider sessions while writing
+    /// the same room transcript.
+    pub async fn dispatch_actor(
+        &self,
+        chat_id: &str,
+        actor_bot: Option<&str>,
+        harness_id: HarnessId,
+        request: RunRequest,
+        message_id: Option<String>,
+    ) -> Result<String, EngineError> {
+        self.dispatch_with_actor(chat_id, actor_bot, harness_id, request, message_id)
+            .await
+    }
+
+    fn dispatch_with_actor<'a>(
+        &'a self,
+        chat_id: &'a str,
+        actor_bot: Option<&'a str>,
+        harness_id: HarnessId,
+        request: RunRequest,
+        message_id: Option<String>,
+    ) -> futures::future::BoxFuture<'a, Result<String, EngineError>> {
+        Box::pin(self.dispatch_inner(
+            chat_id,
+            actor_bot,
+            harness_id,
+            request,
+            message_id,
+            false,
+            0,
+            None,
+            false,
+        ))
+    }
+
     /// [`Self::dispatch`] with the retry markers: the startup-crash retry
     /// re-dispatches with `startup_retry = true`, which makes that attempt
     /// final (its own startup death surfaces instead of retrying again);
@@ -1514,6 +1600,7 @@ impl SessionsEngine {
     ) -> futures::future::BoxFuture<'a, Result<String, EngineError>> {
         Box::pin(self.dispatch_inner(
             chat_id,
+            None,
             harness_id,
             request,
             message_id,
@@ -1528,6 +1615,7 @@ impl SessionsEngine {
     async fn dispatch_inner(
         &self,
         chat_id: &str,
+        actor_bot: Option<&str>,
         harness_id: HarnessId,
         mut request: RunRequest,
         mut message_id: Option<String>,
@@ -1542,6 +1630,9 @@ impl SessionsEngine {
             message_id.clone(),
             idle,
         );
+        let actor_bot = actor_bot.map(str::to_owned);
+        let slot = actor_slot(chat_id, actor_bot.as_deref());
+        let actor = actor_bot.as_deref();
         // A thread that names a subbot which may no longer run stops here, by
         // name (ADR 0046): retired subbots are kept as reference and start
         // nothing new, and one whose model configuration names neither the
@@ -1581,7 +1672,7 @@ impl SessionsEngine {
         if let Some(bot) = self
             .inner
             .doc_host()
-            .and_then(|host| host.run_speaker(&chat_id))
+            .and_then(|host| host.run_speaker_for(&chat_id, actor))
         {
             request.cwd = crate::bots::BotStore::home_cwd(&bot.id);
         } else if let Some(cwd) = self
@@ -1608,10 +1699,10 @@ impl SessionsEngine {
         // it would deliver the old request a second time. Checked again as
         // the run starts, under the run lock.
         if let Some(id) = &message_id
-            && self.inner.reviving(chat_id, id)
-            && lock(&self.inner.runs).contains_key(chat_id)
+            && self.inner.reviving(&slot, id)
+            && lock(&self.inner.runs).contains_key(&slot)
         {
-            self.inner.drop_revival(chat_id, id);
+            self.inner.drop_revival(&slot, id);
             tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             return Ok(String::new());
         }
@@ -1621,7 +1712,7 @@ impl SessionsEngine {
         request.code_mode = false;
         request.zeron_mcp_only = false;
         let mcp = self.inner.mcp_runtime_config(chat_id);
-        let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
+        let routed = lock(&self.inner.runs).get(&slot).map(|h| {
             (
                 h.run_id.clone(),
                 h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire),
@@ -1751,20 +1842,20 @@ impl SessionsEngine {
                     // sends compare against it, and a re-dispatch of an
                     // orphaned steer starts from it.
                     if let Some(h) = lock(&self.inner.runs)
-                        .get_mut(chat_id)
+                        .get_mut(&slot)
                         .filter(|h| h.run_id == run_id)
                     {
                         h.runtime_config.request = request.clone();
                     }
-                    lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
+                    lock(&self.inner.last_requests).insert(slot.clone(), request.clone());
                 }
                 let handle = self.doc_handle(chat_id)?;
                 self.note_turn_start(chat_id, &request.cwd);
-                if self.is_live(chat_id, &run_id) {
+                if self.is_live(&slot, &run_id) {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    self.set_status(chat_id, SessionStatus::Working, false);
+                    self.set_status(&slot, SessionStatus::Working, false);
                     handle.write_user_message_with_reply(
                         &user_id,
                         &request.prompt,
@@ -1818,8 +1909,8 @@ impl SessionsEngine {
         let user_id = message_id.unwrap_or_else(new_id);
         let revival = {
             let mut revivals = lock(&self.inner.revivals);
-            match revivals.get(chat_id) {
-                Some(revival) if revival.message_id == user_id => revivals.remove(chat_id),
+            match revivals.get(&slot) {
+                Some(revival) if revival.message_id == user_id => revivals.remove(&slot),
                 _ => None,
             }
         };
@@ -1864,10 +1955,10 @@ impl SessionsEngine {
         // An id the provider has rejected is skipped wherever it comes from.
         let mut resume_injected = false;
         if request.resume.is_none() {
-            let live = |id: &String| !self.inner.resume_was_rejected(chat_id, id);
+            let live = |id: &String| !self.inner.resume_was_rejected(&slot, id);
             request.resume = self
                 .inner
-                .resume_for(chat_id, &request.cwd, harness_id)
+                .resume_for(&slot, &request.cwd, harness_id)
                 .filter(live)
                 .or_else(|| {
                     Inner::own_provider_session(handle.doc(), harness_id, &request.cwd).filter(live)
@@ -1882,7 +1973,7 @@ impl SessionsEngine {
             }
             revival
         });
-        lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
+        lock(&self.inner.last_requests).insert(slot.clone(), request.clone());
 
         let run_id = new_id();
         let (steer_tx, steer_rx) = mpsc::channel::<SteerMessage>(32);
@@ -1905,7 +1996,7 @@ impl SessionsEngine {
                     .as_ref()
                     .and_then(|h| h.workspace())
                     .and_then(|ws| ws.chat(chat_id).ok().flatten());
-                (row.as_ref().and_then(|c| c.parent_chat_id.clone()), row.and_then(|c| c.bot_id))
+                (row.as_ref().and_then(|c| c.parent_chat_id.clone()), actor_bot.clone().or_else(|| row.and_then(|c| c.bot_id)))
             };
             Box::new(move |mut questions: Vec<UserInputQuestion>| {
                 let (mut tx, rx) = oneshot::channel();
@@ -2032,8 +2123,8 @@ impl SessionsEngine {
         // (or the shutdown overtook) while no run was live, and a revival a
         // newer message has taken the chat from, end here instead of starting.
         let mut runs = lock(&self.inner.runs);
-        let stops = self.inner.user_stop_count(chat_id);
-        let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
+        let stops = self.inner.user_stop_count(&slot);
+        let moved_on = superseded || (revival.is_some() && runs.contains_key(&slot));
         let stopped = stops_seen.is_some_and(|seen| seen != stops);
         let shutting_down = stops_seen.is_some()
             && self
@@ -2056,7 +2147,7 @@ impl SessionsEngine {
                 tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             } else {
                 tracing::info!(chat = %chat_id, stopped, "start retry abandoned");
-                self.inner.abandon_retry(chat_id, shutting_down && !stopped);
+                self.inner.abandon_retry(&slot, shutting_down && !stopped);
             }
             return Ok(String::new());
         }
@@ -2066,7 +2157,7 @@ impl SessionsEngine {
         }
         let mcp = self.inner.mcp_runtime_config(chat_id);
         runs.insert(
-            chat_id.to_string(),
+            slot.clone(),
             RunHandle {
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
@@ -2103,7 +2194,7 @@ impl SessionsEngine {
         );
         drop(runs);
         self.set_status(
-            chat_id,
+            &slot,
             if idle {
                 SessionStatus::Idle
             } else {
@@ -2143,13 +2234,22 @@ impl SessionsEngine {
                 )
             });
 
+        let writer_speaker = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.speaker_bot_id_for(chat_id, actor));
+        let run_bot_prompt = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.bot_prompt_for(chat_id, actor));
         tokio::spawn(drive_run(
             self.inner.clone(),
-            chat_id.to_string(),
+            slot.clone(),
             run_id.clone(),
             harness,
             request,
-            handle.writer(),
+            run_bot_prompt,
+            handle.writer_with_speaker(writer_speaker.as_deref()),
             controls,
             engine_rx,
             cancel_rx,
@@ -2715,7 +2815,29 @@ impl SessionsEngine {
     /// streaming entry stamped `aborted`; this waits (bounded) for that
     /// settlement. Background work the runtime held dies with it.
     pub async fn terminate(&self, chat_id: &str) -> Result<bool, EngineError> {
-        let target = lock(&self.inner.runs).get(chat_id).map(|h| {
+        let keys: Vec<String> = {
+            let runs = lock(&self.inner.runs);
+            let mut keys: Vec<String> = runs
+                .keys()
+                .filter(|key| slot_chat(key) == chat_id)
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        if keys.is_empty() {
+            return Ok(self.settle_stopped_turn(chat_id));
+        }
+        let mut any = false;
+        for key in keys {
+            any |= self.terminate_key(&key).await?;
+        }
+        Ok(any)
+    }
+
+    async fn terminate_key(&self, key: &str) -> Result<bool, EngineError> {
+        let chat_id = slot_chat(key);
+        let target = lock(&self.inner.runs).get(key).map(|h| {
             (
                 h.run_id.clone(),
                 h.interrupt_token.clone(),
@@ -2750,7 +2872,7 @@ impl SessionsEngine {
         token.cancel();
         // Bounded settle wait (the run task appends Done + stamps `aborted`).
         for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
+            if !self.is_live(key, &run_id) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2760,7 +2882,9 @@ impl SessionsEngine {
 
     /// Whether the chat has a run on this device (one `inject_event` can reach).
     pub fn has_run(&self, chat_id: &str) -> bool {
-        lock(&self.inner.runs).contains_key(chat_id)
+        lock(&self.inner.runs)
+            .keys()
+            .any(|key| slot_chat(key) == chat_id)
     }
 
     /// Boot recovery means to bring this chat's killed turn back, and hasn't got
@@ -2774,8 +2898,9 @@ impl SessionsEngine {
     /// into the chat's live run, after whatever the harness streamed so far.
     /// Returns `false` when the chat has no run on this device.
     pub fn inject_event(&self, chat_id: &str, event: AgentEvent) -> bool {
-        lock(&self.inner.runs)
-            .get(chat_id)
+        let runs = lock(&self.inner.runs);
+        runs.get(chat_id)
+            .or_else(|| runs.iter().find(|(key, _)| slot_chat(key) == chat_id).map(|(_, h)| h))
             .is_some_and(|h| h.engine_tx.send(event).is_ok())
     }
 
@@ -3311,14 +3436,14 @@ impl SessionsEngine {
             .load(std::sync::atomic::Ordering::Acquire)
         {
             let working: Vec<String> = lock(&self.inner.statuses)
-                .values()
-                .filter(|session| session.status == SessionStatus::Working)
-                .map(|session| session.chat_id.clone())
+                .iter()
+                .filter(|(_, session)| session.status == SessionStatus::Working)
+                .map(|(key, _)| key.clone())
                 .collect();
             let runs = lock(&self.inner.runs);
-            for chat_id in working {
+            for key in working {
                 if let Some(run) = runs
-                    .get(&chat_id)
+                    .get(&key)
                     .filter(|h| !h.retiring.load(std::sync::atomic::Ordering::Acquire))
                 {
                     run.shutdown_cut
@@ -3331,13 +3456,20 @@ impl SessionsEngine {
             // through the loop below must not leave the chats it never
             // reached reading as crashed (and revived at the next sign-in).
             let live: Vec<String> = lock(&self.inner.runs).keys().cloned().collect();
-            for chat_id in live {
+            for key in live {
+                let chat_id = slot_chat(&key).to_owned();
                 if self.turn_in_flight(&chat_id) {
                     self.inner.journal.note_user_stop(&chat_id);
                 }
             }
         }
-        let chats: Vec<String> = lock(&self.inner.runs).keys().cloned().collect();
+        let chats: Vec<String> = {
+            let runs = lock(&self.inner.runs);
+            let mut chats: Vec<String> = runs.keys().map(|key| slot_chat(key).to_owned()).collect();
+            chats.sort();
+            chats.dedup();
+            chats
+        };
         for chat_id in chats {
             if let Err(err) = self.terminate(&chat_id).await {
                 tracing::warn!(chat = %chat_id, error = %err, "shutdown interrupt failed");
@@ -3624,10 +3756,10 @@ impl Inner {
         seq
     }
 
-    /// Whether a question of this chat's waits on the person.
-    fn awaiting_input(&self, chat_id: &str) -> bool {
+    /// Whether a question of this actor's turn waits on the person.
+    fn awaiting_input(&self, key: &str) -> bool {
         lock(&self.statuses)
-            .get(chat_id)
+            .get(key)
             .is_some_and(|session| session.status == SessionStatus::AwaitingInput)
     }
 
@@ -3645,11 +3777,11 @@ impl Inner {
     /// ([`zeron_proto::view::SESSION_HEARTBEAT_MS`]), and never for a row
     /// with nothing to expire: a session parked idle after its turn read the
     /// same with or without one, and touched every 15 s for its 30 minutes.
-    fn touch_session(&self, chat_id: &str) {
+    fn touch_session(&self, key: &str) {
         let now = Utc::now();
         let session = {
             let mut statuses = lock(&self.statuses);
-            let Some(entry) = statuses.get_mut(chat_id) else {
+            let Some(entry) = statuses.get_mut(key) else {
                 return;
             };
             if !touch_due(entry, now) {
@@ -3669,19 +3801,19 @@ impl Inner {
         }
     }
 
-    fn set_status(&self, chat_id: &str, status: SessionStatus, fresh_start: bool) {
-        self.set_status_with_completion(chat_id, status, fresh_start, None, None);
+    fn set_status(&self, key: &str, status: SessionStatus, fresh_start: bool) {
+        self.set_status_with_completion(key, status, fresh_start, None, None);
     }
 
     /// Publish how many subagents of `chat_id` are streaming. A change is
     /// mirrored like any status transition (it doubles as a heartbeat); an
     /// unchanged count is a no-op, and a chat without a status row has
     /// nothing to badge yet.
-    fn set_running_subagents(&self, chat_id: &str, running: usize) {
+    fn set_running_subagents(&self, key: &str, running: usize) {
         let running = u32::try_from(running).unwrap_or(u32::MAX);
         let session = {
             let mut statuses = lock(&self.statuses);
-            let Some(entry) = statuses.get_mut(chat_id) else {
+            let Some(entry) = statuses.get_mut(key) else {
                 return;
             };
             if entry.running_subagents == running {
@@ -3705,7 +3837,8 @@ impl Inner {
     /// Publish the background processes `chat_id`'s runtime runs, mirrored
     /// like [`Self::set_running_subagents`]. The live heartbeat keeps the row
     /// fresh while they run; an engine that stops beating took them with it.
-    fn set_background_tasks(&self, chat_id: &str, tasks: Vec<zeron_proto::BackgroundTask>) {
+    fn set_background_tasks(&self, key: &str, tasks: Vec<zeron_proto::BackgroundTask>) {
+        let chat_id = slot_chat(key);
         {
             let mut runtime = lock(&self.runtime_tasks);
             if tasks.is_empty() {
@@ -3714,12 +3847,13 @@ impl Inner {
                 runtime.insert(chat_id.to_owned(), tasks);
             }
         }
-        self.publish_background_tasks(chat_id);
+        self.publish_background_tasks(key);
     }
 
     /// The session row's background processes: its runtime's, then the
     /// commands its agent left running with `run_command`.
-    fn publish_background_tasks(&self, chat_id: &str) {
+    fn publish_background_tasks(&self, key: &str) {
+        let chat_id = slot_chat(key);
         let mut tasks = lock(&self.runtime_tasks)
             .get(chat_id)
             .cloned()
@@ -3729,7 +3863,7 @@ impl Inner {
         }
         let session = {
             let mut statuses = lock(&self.statuses);
-            let Some(entry) = statuses.get_mut(chat_id) else {
+            let Some(entry) = statuses.get_mut(key) else {
                 return;
             };
             if entry.background_tasks == tasks {
@@ -3750,9 +3884,9 @@ impl Inner {
         }
     }
 
-    fn has_pending_steers(&self, chat_id: &str, run_id: &str) -> bool {
+    fn has_pending_steers(&self, key: &str, run_id: &str) -> bool {
         lock(&self.runs)
-            .get(chat_id)
+            .get(key)
             .filter(|h| h.run_id == run_id)
             .is_some_and(|h| !lock(&h.routed_steers).is_empty())
     }
@@ -3761,12 +3895,14 @@ impl Inner {
     /// it on subsequent Working/heartbeat rows for coalesced and remote watches.
     fn set_status_with_completion(
         &self,
-        chat_id: &str,
+        key: &str,
         status: SessionStatus,
         fresh_start: bool,
         completed_turn: Option<String>,
         outcome: Option<DoneStatus>,
     ) {
+        let chat_id = slot_chat(key);
+        let actor = slot_bot(key);
         let now = Utc::now();
         // While it waits on what it delegated, its turn's end isn't its own
         // (whatever harness ran it): the mark it would leave is held back.
@@ -3775,36 +3911,36 @@ impl Inner {
         let resumes = {
             let mut resuming = lock(&self.resuming);
             if status == SessionStatus::Working {
-                resuming.remove(chat_id);
+                resuming.remove(key);
             }
-            resuming.contains(chat_id)
+            resuming.contains(key)
         };
         let (mut completed_turn, mut outcome) = (completed_turn, outcome);
         if status == SessionStatus::Idle && delegated.is_some() {
             let mut held = lock(&self.held_ends);
-            let end = held.entry(chat_id.to_owned()).or_insert_with(|| HeldEnd {
+            let end = held.entry(key.to_owned()).or_insert_with(|| HeldEnd {
                 since: now,
                 completed_turn: None,
                 outcome: None,
             });
             end.completed_turn = completed_turn.take().or(end.completed_turn.take());
             end.outcome = outcome.take().or(end.outcome.take());
-        } else if let Some(end) = lock(&self.held_ends).remove(chat_id)
+        } else if let Some(end) = lock(&self.held_ends).remove(key)
             && status == SessionStatus::Idle
         {
             completed_turn = completed_turn.or(end.completed_turn);
             outcome = outcome.or(end.outcome);
         }
         if status != SessionStatus::Idle {
-            lock(&self.runtime_waits).remove(chat_id);
+            lock(&self.runtime_waits).remove(key);
         }
         let waiting = (status == SessionStatus::Idle)
-            .then(|| self.compose_waiting(chat_id, delegated))
+            .then(|| self.compose_waiting(key, delegated))
             .flatten();
         let session = {
             let mut statuses = lock(&self.statuses);
             let entry = statuses
-                .entry(chat_id.to_string())
+                .entry(key.to_string())
                 .or_insert_with(|| Session {
                     last_completed_turn: None,
                     chat_id: chat_id.to_string(),
@@ -3919,22 +4055,25 @@ impl Inner {
         if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
             && let Some(host) = self.doc_host()
         {
-            host.clear_room_speaker(chat_id);
+            match actor {
+                Some(bot) => host.clear_room_speaker_if(chat_id, bot),
+                None => host.clear_room_speaker(chat_id),
+            }
         }
     }
 
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
     /// no wait), mirrored like [`Self::set_background_tasks`]; the live
     /// heartbeat keeps the row fresh while the wait holds.
-    fn set_waiting(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_waiting(&self, key: &str, waiting: Option<zeron_proto::SessionWaiting>) {
         {
             let mut waits = lock(&self.runtime_waits);
             match waiting {
-                Some(waiting) => waits.insert(chat_id.to_owned(), waiting),
-                None => waits.remove(chat_id),
+                Some(waiting) => waits.insert(key.to_owned(), waiting),
+                None => waits.remove(key),
             };
         }
-        self.publish_waiting(chat_id);
+        self.publish_waiting(key);
     }
 
     /// What `chat_id` delegated and hasn't been told of, when that holds it.
@@ -3973,10 +4112,11 @@ impl Inner {
     /// run.
     fn compose_waiting(
         &self,
-        chat_id: &str,
+        key: &str,
         delegated: Option<Vec<zeron_proto::WaitingOn>>,
     ) -> Option<zeron_proto::SessionWaiting> {
-        let runtime = lock(&self.runtime_waits).get(chat_id).cloned();
+        let chat_id = slot_chat(key);
+        let runtime = lock(&self.runtime_waits).get(key).cloned();
         let workflow = self.workflow_waits(chat_id);
         if runtime.is_none() && delegated.is_none() && workflow.is_empty() {
             return None;
@@ -3985,7 +4125,7 @@ impl Inner {
             since: workflow
                 .first()
                 .and_then(|on| on.started_at)
-                .or_else(|| lock(&self.held_ends).get(chat_id).map(|end| end.since))
+                .or_else(|| lock(&self.held_ends).get(key).map(|end| end.since))
                 .unwrap_or_else(Utc::now),
             on: Vec::new(),
         });
@@ -4038,17 +4178,18 @@ impl Inner {
 
     /// The turn in flight does nothing but block on another chat (see
     /// [`Session::blocked_on_wait`]).
-    fn set_blocked_on_wait(&self, chat_id: &str, blocked: bool) {
-        self.change_row(chat_id, |row| {
+    fn set_blocked_on_wait(&self, key: &str, blocked: bool) {
+        self.change_row(key, |row| {
             let changed = row.blocked_on_wait != blocked;
             row.blocked_on_wait = blocked;
             changed
         });
     }
 
-    fn publish_waiting(&self, chat_id: &str) {
-        let waiting = self.compose_waiting(chat_id, self.delegated_waits(chat_id));
-        self.change_row(chat_id, |row| {
+    fn publish_waiting(&self, key: &str) {
+        let chat_id = slot_chat(key);
+        let waiting = self.compose_waiting(key, self.delegated_waits(chat_id));
+        self.change_row(key, |row| {
             let waiting = waiting.filter(|_| row.status == SessionStatus::Idle).map(|mut waiting| {
                 // (A wait that only changed what it's on began when it began.)
                 if let Some(old) = &row.waiting {
@@ -4064,10 +4205,10 @@ impl Inner {
 
     /// Change a status row in place, publishing and mirroring it when
     /// `change` says it changed.
-    fn change_row(&self, chat_id: &str, change: impl FnOnce(&mut Session) -> bool) {
+    fn change_row(&self, key: &str, change: impl FnOnce(&mut Session) -> bool) {
         let session = {
             let mut statuses = lock(&self.statuses);
-            let Some(entry) = statuses.get_mut(chat_id) else {
+            let Some(entry) = statuses.get_mut(key) else {
                 return;
             };
             if !change(entry) {
@@ -4332,6 +4473,7 @@ impl Inner {
     fn mcp_origin(
         &self,
         chat_id: &str,
+        actor: Option<&str>,
         side_chats_only: bool,
         waits: bool,
         harness: HarnessId,
@@ -4346,6 +4488,12 @@ impl Inner {
         let speaker = collaboration
             .as_ref()
             .and_then(|row| row.speaker_bot_id.clone())
+            .or_else(|| {
+                actor
+                    .map(str::trim)
+                    .filter(|bot| !bot.is_empty())
+                    .map(str::to_owned)
+            })
             .or_else(|| {
                 self.doc_host()
                     .and_then(|host| host.room_speaker(chat_id))
@@ -4394,9 +4542,31 @@ impl Inner {
         }
     }
 
+    fn mcp_origin_for(
+        &self,
+        chat_id: &str,
+        actor: Option<&str>,
+        side_chats_only: bool,
+        waits: bool,
+        harness: HarnessId,
+    ) -> zeron_mcp::Origin {
+        self.mcp_origin(chat_id, actor, side_chats_only, waits, harness)
+    }
+
     fn zeron_mcp(
         &self,
         chat_id: &str,
+        side_chats_only: bool,
+        waits: bool,
+        harness: HarnessId,
+    ) -> Option<(zeron_proto::McpServer, Option<zeron_mcp::http::Grant>, Vec<String>)> {
+        self.zeron_mcp_for(chat_id, None, side_chats_only, waits, harness)
+    }
+
+    fn zeron_mcp_for(
+        &self,
+        chat_id: &str,
+        actor: Option<&str>,
         side_chats_only: bool,
         waits: bool,
         harness: HarnessId,
@@ -4431,7 +4601,7 @@ impl Inner {
         // origin carries the markers below and names the tool surface a
         // session was handed (the stale-session check in `run_once`, issue
         // #99).
-        let origin = self.mcp_origin(chat_id, side_chats_only, waits, harness);
+        let origin = self.mcp_origin(chat_id, actor, side_chats_only, waits, harness);
         // The bot's optional zeron tool profile travels with the run's env too:
         // the same origin decides the surface whether the engine serves the
         // MCP endpoint or a stdio `zeron mcp` process reads these variables.
@@ -4634,9 +4804,9 @@ impl Inner {
     /// host's MCP servers and grant onto it. `RuntimeConfig` keeps this copy
     /// beside the client request so a reader sees what the process launched
     /// with without routing a later turn against host-stamped fields.
-    fn note_launched_request(&self, chat_id: &str, run_id: &str, request: &RunRequest) {
+    fn note_launched_request(&self, key: &str, run_id: &str, request: &RunRequest) {
         if let Some(handle) = lock(&self.runs)
-            .get_mut(chat_id)
+            .get_mut(key)
             .filter(|handle| handle.run_id == run_id)
         {
             handle.runtime_config.launched = request.clone();
@@ -4897,7 +5067,7 @@ impl Inner {
     /// engine restart (zeron sessions.ts:1039).
     fn remember_harness_session(
         &self,
-        chat_id: &str,
+        key: &str,
         session_id: &str,
         cwd: &str,
         harness: HarnessId,
@@ -4906,15 +5076,20 @@ impl Inner {
             return;
         }
         lock(&self.harness_sessions).insert(
-            chat_id.to_string(),
+            key.to_string(),
             HarnessSessionRef {
                 session_id: session_id.to_string(),
                 cwd: cwd.to_string(),
                 harness: Some(harness),
             },
         );
-        if let Some(ws) = self.workspace() {
-            ws.set_chat_harness_session(chat_id, session_id, cwd, Some(harness));
+        // An actor's provider session is its own in memory (issue #917): the
+        // durable chat row carries one session per chat, which is still the
+        // right slot for a chat that has no actors.
+        if slot_bot(key).is_none()
+            && let Some(ws) = self.workspace()
+        {
+            ws.set_chat_harness_session(key, session_id, cwd, Some(harness));
         }
     }
 
@@ -4937,14 +5112,18 @@ impl Inner {
     /// harness (the chat switched provider since) is meaningless to `harness`
     /// and never resumed. An empty stored id is the explicit tombstone — no
     /// resume, no falling through to staler sources.
-    fn resume_for(&self, chat_id: &str, cwd: &str, harness: HarnessId) -> Option<String> {
+    fn resume_for(&self, key: &str, cwd: &str, harness: HarnessId) -> Option<String> {
         let cwd_ok = |session_cwd: &str| session_cwd_matches(session_cwd, cwd);
-        if let Some(known) = lock(&self.harness_sessions).get(chat_id).cloned()
+        if let Some(known) = lock(&self.harness_sessions).get(key).cloned()
             && let Some(owner) = known.harness
         {
             return (!known.session_id.is_empty() && cwd_ok(&known.cwd) && owner == harness)
                 .then_some(known.session_id);
         }
+        if slot_bot(key).is_some() {
+            return None;
+        }
+        let chat_id = slot_chat(key);
         if let Some(ws) = self.workspace()
             && let Some(stored) = ws.chat_harness_session(chat_id)
         {
@@ -4957,13 +5136,13 @@ impl Inner {
             let owner = stored.harness.or_else(|| {
                 let (id, session_cwd, owner) = self.journal_harness_session(chat_id)?;
                 let owner = owner?;
-                self.remember_harness_session(chat_id, &id, &session_cwd, owner);
+                self.remember_harness_session(key, &id, &session_cwd, owner);
                 Some(owner)
             });
             let cwd_ok_row = cwd_ok(stored.cwd.as_deref().unwrap_or(""));
             if let Some(owner) = owner {
                 lock(&self.harness_sessions).insert(
-                    chat_id.to_string(),
+                    key.to_string(),
                     HarnessSessionRef {
                         session_id: stored.session_id.clone(),
                         cwd: stored.cwd.clone().unwrap_or_default(),
@@ -4979,7 +5158,7 @@ impl Inner {
         let (session_id, session_cwd, owner) = self.journal_harness_session(chat_id)?;
         // Cache the journal hit (memory + row) so later dispatches skip the scan.
         if let Some(owner) = owner {
-            self.remember_harness_session(chat_id, &session_id, &session_cwd, owner);
+            self.remember_harness_session(key, &session_id, &session_cwd, owner);
         }
         (cwd_ok(&session_cwd) && owner.is_none_or(|owner| owner == harness)).then_some(session_id)
     }
@@ -5167,25 +5346,25 @@ impl Inner {
     /// [`SessionsEngine::shutdown`]). Marks the chat for the next boot if so
     /// — here, as the turn ends, so one that finished on its own while the
     /// shutdown was busy elsewhere is never picked back up.
-    fn mark_shutdown_cut(&self, chat_id: &str, run_id: &str) -> bool {
+    fn mark_shutdown_cut(&self, key: &str, run_id: &str) -> bool {
         let cut = self
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
-            && lock(&self.runs).get(chat_id).is_some_and(|h| {
+            && lock(&self.runs).get(key).is_some_and(|h| {
                 h.run_id == run_id && h.shutdown_cut.load(std::sync::atomic::Ordering::Acquire)
             });
         if cut {
-            self.journal.note_shutdown_interrupt(chat_id, now_ms());
-            lock(&self.resuming).insert(chat_id.to_owned());
+            self.journal.note_shutdown_interrupt(slot_chat(key), now_ms());
+            lock(&self.resuming).insert(key.to_owned());
         }
         cut
     }
 
     /// Whether the provider has said it no longer has `chat_id`'s session
     /// `session_id` (see [`Self::reject_resume`]).
-    fn resume_was_rejected(&self, chat_id: &str, session_id: &str) -> bool {
+    fn resume_was_rejected(&self, key: &str, session_id: &str) -> bool {
         lock(&self.rejected_resumes)
-            .get(chat_id)
+            .get(key)
             .is_some_and(|ids| ids.contains(session_id))
     }
 
@@ -5193,7 +5372,7 @@ impl Inner {
     /// `harness` starts a fresh session, and says so in the transcript.
     fn reject_resume(
         &self,
-        chat_id: &str,
+        key: &str,
         session_id: Option<&str>,
         harness: HarnessId,
         cwd: &str,
@@ -5202,7 +5381,7 @@ impl Inner {
         // replaces it, and nothing durable is lost if that run fails too (a
         // restart re-reads the stored id).
         lock(&self.harness_sessions).insert(
-            chat_id.to_string(),
+            key.to_string(),
             HarnessSessionRef {
                 session_id: String::new(),
                 cwd: cwd.to_string(),
@@ -5211,11 +5390,11 @@ impl Inner {
         );
         if let Some(id) = session_id.filter(|id| !id.is_empty()) {
             lock(&self.rejected_resumes)
-                .entry(chat_id.to_string())
+                .entry(key.to_string())
                 .or_default()
                 .insert(id.to_string());
         }
-        lock(&self.fresh_start_notices).insert(chat_id.to_string());
+        lock(&self.fresh_start_notices).insert(key.to_string());
     }
 
     /// Whether the last turn journaled for `chat_id` is one the shutdown cut
@@ -5236,20 +5415,21 @@ impl Inner {
     }
 
     /// Whether `message_id`'s dispatch is `chat_id`'s pending revival.
-    fn reviving(&self, chat_id: &str, message_id: &str) -> bool {
+    fn reviving(&self, key: &str, message_id: &str) -> bool {
         lock(&self.revivals)
-            .get(chat_id)
+            .get(key)
             .is_some_and(|revival| revival.message_id == message_id)
     }
 
-    fn user_stop_count(&self, chat_id: &str) -> u64 {
-        lock(&self.user_stops).get(chat_id).copied().unwrap_or(0)
+    fn user_stop_count(&self, key: &str) -> u64 {
+        lock(&self.user_stops).get(key).copied().unwrap_or(0)
     }
 
     /// End a start retry that will not run (see `dispatch_inner`): its turn
     /// ends interrupted, and is marked for the next boot when it was the
     /// shutdown, not a Stop, that overtook it.
-    fn abandon_retry(&self, chat_id: &str, cut_by_shutdown: bool) {
+    fn abandon_retry(&self, key: &str, cut_by_shutdown: bool) {
+        let chat_id = slot_chat(key);
         let cut = cut_by_shutdown
             && self
                 .revive_after_shutdown
@@ -5257,7 +5437,7 @@ impl Inner {
         if cut {
             self.journal.note_shutdown_interrupt(chat_id, now_ms());
         }
-        lock(&self.fresh_start_notices).remove(chat_id);
+        lock(&self.fresh_start_notices).remove(key);
         self.publish(
             chat_id,
             &AgentEvent::Done {
@@ -5268,7 +5448,7 @@ impl Inner {
             },
         );
         self.set_status_with_completion(
-            chat_id,
+            key,
             SessionStatus::Idle,
             false,
             None,
@@ -5277,29 +5457,29 @@ impl Inner {
     }
 
     /// Withdraw `chat_id`'s pending revival of `message_id`, if still unclaimed.
-    fn drop_revival(&self, chat_id: &str, message_id: &str) {
+    fn drop_revival(&self, key: &str, message_id: &str) {
         let mut revivals = lock(&self.revivals);
         if revivals
-            .get(chat_id)
+            .get(key)
             .is_some_and(|revival| revival.message_id == message_id)
         {
-            revivals.remove(chat_id);
+            revivals.remove(key);
         }
     }
 
-    fn remove_run(&self, chat_id: &str, run_id: &str) {
+    fn remove_run(&self, key: &str, run_id: &str) {
         let mut runs = lock(&self.runs);
-        if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
-            runs.remove(chat_id);
+        if runs.get(key).is_some_and(|h| h.run_id == run_id) {
+            runs.remove(key);
         }
     }
 
     /// A steer boundary renamed the turn this run answers: the message that
     /// joined it is the newest turn now, for [`SessionsEngine::answered_message`]
     /// and everything keyed off it (a thread's cohort, issue #454).
-    fn set_answered_message(&self, chat_id: &str, run_id: &str, message_id: &str) {
+    fn set_answered_message(&self, key: &str, run_id: &str, message_id: &str) {
         if let Some(handle) = lock(&self.runs)
-            .get_mut(chat_id)
+            .get_mut(key)
             .filter(|h| h.run_id == run_id)
         {
             handle.user_message_id = message_id.to_owned();
@@ -6160,15 +6340,6 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
         .collect()
 }
 
-/// Whose words this run's entries are (issue #159, issue #917): the
-/// collaboration's ledger speaker, a room's active speaker, or the chat's own
-/// `botId` for its conversation or thread.
-fn entry_speaker(inner: &Inner, chat_id: &str) -> Option<String> {
-    lock(&inner.doc_host)
-        .as_ref()
-        .and_then(|host| host.speaker_bot_id(chat_id))
-}
-
 /// The persisted assistant text of a folded segment (workspace preview source).
 fn folded_text(parts: &[MessagePart]) -> String {
     parts
@@ -6459,10 +6630,11 @@ fn wake_grace() -> std::time::Duration {
 
 async fn drive_run(
     inner: Arc<Inner>,
-    chat_id: String,
+    slot: String,
     run_id: String,
     harness: Arc<dyn Harness>,
     mut request: RunRequest,
+    bot_prompt: Option<String>,
     doc: crate::doc_host::DocWriter,
     mut controls: RunControls,
     mut engine_rx: mpsc::UnboundedReceiver<AgentEvent>,
@@ -6474,6 +6646,8 @@ async fn drive_run(
     zeron_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
+    let chat_id = slot_chat(&slot).to_owned();
+    let actor_bot = slot_bot(&slot).map(str::to_owned);
     let device_id = inner.device_id.clone();
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
@@ -6489,9 +6663,6 @@ async fn drive_run(
     // it (issue #509), so re-sending it would put a second copy in the context
     // on every turn. The recovery prompt below carries it when a resumed
     // session turns out to be unrestorable and starts fresh instead.
-    let bot_prompt = inner
-        .doc_host()
-        .and_then(|host| host.bot_prompt(&chat_id));
     let user_prompt = request.prompt.clone();
     let turn_message_id = resume_state.user_message_id.clone();
     let run_cwd = request.cwd.clone();
@@ -6543,8 +6714,9 @@ async fn drive_run(
         } else if taken.parked.zeron_mcp_only != zeron_mcp_only {
             Some("MCP servers switched")
         } else if taken.parked.origin
-            != inner.mcp_origin(
+            != inner.mcp_origin_for(
                 &chat_id,
+                actor_bot.as_deref(),
                 side_chats_only,
                 harness.wakes_on_background(),
                 harness_id,
@@ -6587,8 +6759,9 @@ async fn drive_run(
         }
     }
     if request.mcp.is_none()
-        && let Some((server, grant, tools)) = inner.zeron_mcp(
+        && let Some((server, grant, tools)) = inner.zeron_mcp_for(
             &chat_id,
+            actor_bot.as_deref(),
             side_chats_only,
             harness.wakes_on_background(),
             harness_id,
@@ -6602,8 +6775,9 @@ async fn drive_run(
         // A parked server from an earlier turn: it was built from this chat's
         // own origin (that is why it is parked here), so the surface offered
         // now is the one it serves.
-        offered_tools = zeron_mcp::offered(&inner.mcp_origin(
+        offered_tools = zeron_mcp::offered(&inner.mcp_origin_for(
             &chat_id,
+            actor_bot.as_deref(),
             side_chats_only,
             harness.wakes_on_background(),
             harness_id,
@@ -6623,7 +6797,7 @@ async fn drive_run(
     request.extra_mcp = inner.extra_mcp_servers(&chat_id, _mcp_grant.as_ref());
     request.code_mode = code_mode;
     request.zeron_mcp_only = zeron_mcp_only;
-    inner.note_launched_request(&chat_id, &run_id, &request);
+    inner.note_launched_request(&slot, &run_id, &request);
     // The MCP servers the agent starts from this run's config: the only
     // children it may hold when stopped idle (see the reaper).
     let mut known_servers: Vec<zeron_harness::process::KnownServer> = request
@@ -6750,7 +6924,7 @@ async fn drive_run(
     // list the harness froze when it was created — the engine did not see it.
     let resume_asked = request.resume.clone();
     let known_session = lock(&inner.harness_sessions)
-        .get(&chat_id)
+        .get(&slot)
         .map(|known| known.session_id.clone())
         .filter(|id| !id.is_empty());
     // Startup can stop before the SDK saves user text, with no new session
@@ -6771,7 +6945,7 @@ async fn drive_run(
     // (A call that returned stays closed: drivers refresh a call in place.)
     let mut closed_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
     let open_count = lock(&inner.runs)
-        .get(&chat_id)
+        .get(&slot)
         .filter(|h| h.run_id == run_id)
         .map(|h| h.open_tools.clone())
         .unwrap_or_default();
@@ -6798,7 +6972,7 @@ async fn drive_run(
     // the chat's prior transcript into the fresh session and note it.
     if !resume_state.idle
         && resumed_session.is_none()
-        && lock(&inner.fresh_start_notices).remove(&chat_id)
+        && lock(&inner.fresh_start_notices).remove(&slot)
     {
         if !carried_history
             && let Some(prompt) = inner.recovery_history_prompt(
@@ -6825,7 +6999,7 @@ async fn drive_run(
     // Whose words the segments are: the addressed collaboration member, the
     // room's active speaker, or the chat's own bot, stamped on every bot
     // utterance it writes (issue #159, issue #917).
-    let speaker = entry_speaker(&inner, &chat_id);
+    let speaker = doc.speaker_bot_id();
     // A Cloud session machine's own setup (started or woke, cloning,
     // checked out) opens its first answer after it boots, as tool chips
     // under the message that brought it up, updated live while the clone
@@ -6938,7 +7112,7 @@ async fn drive_run(
                 // a changed prompt on the session being resumed. Memory and
                 // instructions are read every turn, so an edit is a changed
                 // prompt and does reach the session.
-                let prompt_key = (chat_id.clone(), harness_id);
+                let prompt_key = (slot.clone(), harness_id);
                 if let Some(prompt) = bot_prompt.as_deref() {
                     let fingerprint = bot_prompt_fingerprint(prompt);
                     let sent = lock(&inner.bot_prompts).get(&prompt_key).copied();
@@ -6983,7 +7157,7 @@ async fn drive_run(
                     let now = inner.registry.run_credential(harness_id, Some(&chat_id)).await;
                     let binary = {
                         let mut runs = lock(&inner.runs);
-                        let handle = runs.get_mut(&chat_id).filter(|h| h.run_id == run_id);
+                        let handle = runs.get_mut(&slot).filter(|h| h.run_id == run_id);
                         handle.map(|h| {
                             h.credential = now.clone();
                             h.binary.clone()
@@ -7119,14 +7293,14 @@ async fn drive_run(
                 tracing::warn!(chat = %chat_id, error = %err, "setup entry finish failed");
             }
             let ours = lock(&inner.runs)
-                .get(&chat_id)
+                .get(&slot)
                 .is_some_and(|h| h.run_id == run_id);
             if !ours {
                 return;
             }
             // A shutdown during the wait cut this turn off before it began.
-            let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
-            inner.remove_run(&chat_id, &run_id);
+            let cut = stopped && inner.mark_shutdown_cut(&slot, &run_id);
+            inner.remove_run(&slot, &run_id);
             if stopped {
                 inner.publish(
                     &chat_id,
@@ -7138,7 +7312,7 @@ async fn drive_run(
                     },
                 );
                 inner.set_status_with_completion(
-                    &chat_id,
+                    &slot,
                     SessionStatus::Idle,
                     false,
                     None,
@@ -7150,7 +7324,7 @@ async fn drive_run(
                 return;
             };
             if let Some(revival) = resume_state.revival.clone() {
-                lock(&inner.revivals).insert(chat_id.clone(), revival);
+                lock(&inner.revivals).insert(slot.clone(), revival);
             }
             let engine = SessionsEngine {
                 inner: inner.clone(),
@@ -7228,8 +7402,8 @@ async fn drive_run(
                     session_id: None,
                 },
             );
-            inner.remove_run(&chat_id, &run_id);
-            inner.set_status(&chat_id, SessionStatus::Errored, false);
+            inner.remove_run(&slot, &run_id);
+            inner.set_status(&slot, SessionStatus::Errored, false);
             return;
         }
     };
@@ -7427,12 +7601,12 @@ async fn drive_run(
                     session_id: None,
                 },
                 _ = live_heartbeat.tick() => {
-                    inner.touch_session(&chat_id);
+                    inner.touch_session(&slot);
                     continue;
                 }
                 Ok(()) = background_processes.changed() => {
                     let tasks = background_processes.borrow_and_update().clone();
-                    inner.set_background_tasks(&chat_id, tasks);
+                    inner.set_background_tasks(&slot, tasks);
                     continue;
                 }
                 // What a parked wait waits on changed: shown as it is; once
@@ -7446,7 +7620,7 @@ async fn drive_run(
                             None
                         };
                         inner.set_waiting(
-                            &chat_id,
+                            &slot,
                             Some(zeron_proto::SessionWaiting { since: parked.since, on }),
                         );
                     }
@@ -7459,9 +7633,9 @@ async fn drive_run(
                 ), if wait.as_ref().is_some_and(|w| w.grace.is_some()) => {
                     if let Some(parked) = wait.take() {
                         tracing::info!(chat = %chat_id, "wait ended without a wake turn");
-                        inner.set_waiting(&chat_id, None);
+                        inner.set_waiting(&slot, None);
                         inner.set_status_with_completion(
-                            &chat_id,
+                            &slot,
                             SessionStatus::Idle,
                             false,
                             parked.completed_turn,
@@ -7485,7 +7659,7 @@ async fn drive_run(
                         last_stream_activity = tokio::time::Instant::now();
                         entry_id = new_id();
                         segment_started = now_ms();
-                        inner.set_status(&chat_id, SessionStatus::Working, true);
+                        inner.set_status(&slot, SessionStatus::Working, true);
                     }
                     continue;
                 }
@@ -7509,7 +7683,7 @@ async fn drive_run(
                             || last_subagent_activity.is_none_or(|at| at.elapsed() >= subagent_silence)) =>
                 {
                     if let Some(token) = lock(&inner.runs)
-                        .get(&chat_id)
+                        .get(&slot)
                         .filter(|h| h.run_id == run_id)
                         .map(|h| h.interrupt_token.clone())
                     {
@@ -7582,7 +7756,7 @@ async fn drive_run(
                         Some("the agent waits on background work")
                     } else if scheduled.is_some() {
                         scheduled
-                    } else if inner.awaiting_input(&chat_id) {
+                    } else if inner.awaiting_input(&slot) {
                         Some("a question waits on the person")
                     } else {
                         None
@@ -7622,7 +7796,7 @@ async fn drive_run(
                         "reaping idle persistent session"
                     );
                     if let Some(token) = lock(&inner.runs)
-                        .get(&chat_id)
+                        .get(&slot)
                         .filter(|h| h.run_id == run_id)
                         .map(|h| h.interrupt_token.clone())
                     {
@@ -7749,8 +7923,8 @@ async fn drive_run(
                     // completion notice, but never notify for an empty boundary
                     // or while an accepted steer still awaits delivery.
                     let completed_turn = ((!folded.is_empty() || writer.is_some())
-                        && !inner.has_pending_steers(&chat_id, &run_id)
-                        && !inner.continues_with_sent_message(&chat_id))
+                        && !inner.has_pending_steers(&slot, &run_id)
+                        && !inner.continues_with_sent_message(&slot))
                         .then(|| entry_id.clone());
                     if !folded.is_empty() || writer.is_some() {
                         if let Err(err) = finish_segment(
@@ -7777,7 +7951,7 @@ async fn drive_run(
                     reap_deferred_until = None;
                     self_continued_turn = false;
                     inner.set_status_with_completion(
-                        &chat_id, SessionStatus::Idle, false, completed_turn, Some(DoneStatus::Completed),
+                        &slot, SessionStatus::Idle, false, completed_turn, Some(DoneStatus::Completed),
                     );
                     continue;
                 }
@@ -7816,7 +7990,7 @@ async fn drive_run(
             // traffic for minutes: keep the row (and its count) inside the
             // UI's staleness window while any is live.
             if !subagents.is_empty() {
-                inner.touch_session(&chat_id);
+                inner.touch_session(&slot);
             }
             let is_steer = matches!(
                 sub_event.as_ref(),
@@ -7899,7 +8073,7 @@ async fn drive_run(
                             dirty: false,
                         },
                     );
-                    inner.set_running_subagents(&chat_id, subagents.len());
+                    inner.set_running_subagents(&slot, subagents.len());
                     if !chip_streaming {
                         let _ = doc_ref.update_subagent_chip(
                             parent_tool_use_id,
@@ -7956,7 +8130,7 @@ async fn drive_run(
                         _ => MessageStatus::Complete,
                     };
                     let sink = subagents.remove(parent_tool_use_id).expect("checked");
-                    inner.set_running_subagents(&chat_id, subagents.len());
+                    inner.set_running_subagents(&slot, subagents.len());
                     let doc_id = sink.doc_id.clone();
                     // FREEZE: the finished transcript uploads as a static R2
                     // blob (`blob/{chatId}/{subDocId}`) so viewers of
@@ -7983,7 +8157,7 @@ async fn drive_run(
         // Any stream activity proves the run is alive — keep the session's
         // freshness inside the UI's 45s staleness window (throttled), and
         // push the quiesce watchdog's window out.
-        inner.touch_session(&chat_id);
+        inner.touch_session(&slot);
         last_stream_activity = tokio::time::Instant::now();
         resume_state
             .last_activity
@@ -7998,7 +8172,7 @@ async fn drive_run(
         // reaper with no turn running (a leaked child no reap ever ends).
         if let AgentEvent::InputRequested { request_id, .. } = &event {
             let pending = lock(&inner.runs)
-                .get(&chat_id)
+                .get(&slot)
                 .map(|h| h.pending_inputs.clone());
             let known = pending.is_some_and(|p| lock(&p).contains_key(request_id))
                 || inner
@@ -8024,7 +8198,7 @@ async fn drive_run(
         } = &event
         {
             let credential = lock(&inner.runs)
-                .get(&chat_id)
+                .get(&slot)
                 .and_then(|h| h.credential.clone());
             if let Some(credential) = credential {
                 inner
@@ -8057,7 +8231,7 @@ async fn drive_run(
         } = &event
             && let Some(store) = inner.usage_store()
         {
-            let bot_id = inner.bot_id_of_chat(&chat_id);
+            let bot_id = actor_bot.clone().or_else(|| inner.bot_id_of_chat(&chat_id));
             let session_id = run_session
                 .as_ref()
                 .map(|(id, _)| id.clone())
@@ -8137,7 +8311,7 @@ async fn drive_run(
                 // fall through — this event is the new segment's first part.
                 entry_id = new_id();
                 segment_started = now_ms();
-                inner.set_status(&chat_id, SessionStatus::Working, true);
+                inner.set_status(&slot, SessionStatus::Working, true);
             } else {
                 match &event {
                     AgentEvent::SessionStarted { .. }
@@ -8146,7 +8320,7 @@ async fn drive_run(
                         idle_since = None;
                         // The person wrote: their turn supersedes the wait.
                         wait = None;
-                        inner.set_status(&chat_id, SessionStatus::Working, true);
+                        inner.set_status(&slot, SessionStatus::Working, true);
                     }
                     AgentEvent::Done { .. } => {
                         idle_since = None;
@@ -8154,7 +8328,7 @@ async fn drive_run(
                         // wake turn with nothing to say): the wait is over,
                         // and the end it held back stands.
                         if let Some(parked) = wait.take() {
-                            inner.set_waiting(&chat_id, None);
+                            inner.set_waiting(&slot, None);
                             inner.set_status_with_completion(
                                 &chat_id,
                                 SessionStatus::Idle,
@@ -8170,7 +8344,7 @@ async fn drive_run(
                     // ever coming — stranded status, leaked warm child.
                     AgentEvent::InputRequested { request_id, .. } => {
                         let resolver = lock(&inner.runs)
-                            .get(&chat_id)
+                            .get(&slot)
                             .and_then(|h| lock(&h.pending_inputs).remove(request_id));
                         if let Some(tx) = resolver {
                             let _ = tx.send(Vec::new());
@@ -8262,7 +8436,7 @@ async fn drive_run(
         let blocked = !open_waits.is_empty() && open_waits.len() == open_tools.len();
         if blocked != blocked_on_wait {
             blocked_on_wait = blocked;
-            inner.set_blocked_on_wait(&chat_id, blocked);
+            inner.set_blocked_on_wait(&slot, blocked);
         }
 
         // Startup-crash retry: a run that dies before ever starting (errored
@@ -8303,7 +8477,7 @@ async fn drive_run(
                     chat = %chat_id,
                     "provider no longer has the resumed session; retrying once in a fresh one"
                 );
-                inner.reject_resume(&chat_id, resumed_session.as_deref(), harness_id, &run_cwd);
+                inner.reject_resume(&slot, resumed_session.as_deref(), harness_id, &run_cwd);
             } else {
                 tracing::warn!(
                     chat = %chat_id,
@@ -8311,10 +8485,10 @@ async fn drive_run(
                 );
                 // The resumed session still holds the revived turn.
                 if let Some(revival) = resume_state.revival.clone() {
-                    lock(&inner.revivals).insert(chat_id.clone(), revival);
+                    lock(&inner.revivals).insert(slot.clone(), revival);
                 }
             }
-            inner.remove_run(&chat_id, &run_id);
+            inner.remove_run(&slot, &run_id);
             let engine = SessionsEngine {
                 inner: inner.clone(),
             };
@@ -8358,7 +8532,7 @@ async fn drive_run(
                 result,
                 error,
                 session_id,
-            } if interrupted && turn_was_active && inner.mark_shutdown_cut(&chat_id, &run_id) => {
+            } if interrupted && turn_was_active && inner.mark_shutdown_cut(&slot, &run_id) => {
                 if let Some(error) = error.filter(|_| status == DoneStatus::Errored) {
                     tracing::info!(chat = %chat_id, %error, "a turn the shutdown cut off ended with an error");
                 }
@@ -8435,18 +8609,18 @@ async fn drive_run(
             // The elapsed timer is per user message, not per child process: a
             // steer boundary restarts it (matches the parked-resume path and
             // the composer's optimistic overlay, which already reads 0:00).
-            inner.set_status(&chat_id, SessionStatus::Working, true);
+            inner.set_status(&slot, SessionStatus::Working, true);
             // The boundary confirms delivery of the oldest accepted steer —
             // retire its at-least-once ledger entry.
             let confirmed = lock(&inner.runs)
-                .get(&chat_id)
+                .get(&slot)
                 .filter(|h| h.run_id == run_id)
                 .and_then(|h| lock(&h.routed_steers).pop_front());
             // Consumed: a steer carrying the fork history delivered it to
             // this runtime's provider session.
             if confirmed.as_ref().is_some_and(|steer| steer.fork_history)
                 && let Some(session) = lock(&inner.harness_sessions)
-                    .get(&chat_id)
+                    .get(&slot)
                     .map(|known| known.session_id.clone())
                     .filter(|id| !id.is_empty())
             {
@@ -8462,7 +8636,7 @@ async fn drive_run(
                 // (The boundary closed the entry above, so no writer is left
                 // holding the previous message.)
                 answers = Answers::new(joined.clone());
-                inner.set_answered_message(&chat_id, &run_id, &joined);
+                inner.set_answered_message(&slot, &run_id, &joined);
             }
             continue;
         }
@@ -8474,7 +8648,7 @@ async fn drive_run(
                 saw_session_started = true;
                 // The event's own cwd (where the harness actually created the
                 // session) scopes the stored id, not the request's.
-                inner.remember_harness_session(&chat_id, session_id, cwd, harness_id);
+                inner.remember_harness_session(&slot, session_id, cwd, harness_id);
                 note_fork_history_session(&doc, carried_history, session_id);
                 // An idle start's fresh session has seen nothing yet.
                 if !resume_state.idle {
@@ -8492,7 +8666,7 @@ async fn drive_run(
                 session_id: Some(session_id),
                 ..
             } => {
-                inner.remember_harness_session(&chat_id, session_id, &run_cwd, harness_id);
+                inner.remember_harness_session(&slot, session_id, &run_cwd, harness_id);
                 note_fork_history_session(&doc, carried_history, session_id);
                 let cwd = run_session
                     .take()
@@ -8503,10 +8677,10 @@ async fn drive_run(
             AgentEvent::InputRequested { .. } => {
                 // Known-id guaranteed: the unknown-id twin was dropped above,
                 // before the parked gate.
-                inner.set_status(&chat_id, SessionStatus::AwaitingInput, false);
+                inner.set_status(&slot, SessionStatus::AwaitingInput, false);
             }
             AgentEvent::InputResolved { .. } => {
-                inner.set_status(&chat_id, SessionStatus::Working, false);
+                inner.set_status(&slot, SessionStatus::Working, false);
             }
             _ => {}
         }
@@ -8545,7 +8719,7 @@ async fn drive_run(
             // Working, timer forever, reaper disarmed. Empty answers unblock
             // the harness-side bridge like an interrupt does.
             let pending = lock(&inner.runs)
-                .get(&chat_id)
+                .get(&slot)
                 .filter(|h| h.run_id == run_id)
                 .map(|h| h.pending_inputs.clone());
             if let Some(pending) = pending {
@@ -8628,7 +8802,7 @@ async fn drive_run(
             // ahead of itself: they were sent first, and still go.
             if stopped_in_place
                 && let Some((ledger, redeliver_on_stop, redeliver)) = lock(&inner.runs)
-                    .get(&chat_id)
+                    .get(&slot)
                     .filter(|h| h.run_id == run_id)
                     .map(|h| {
                         (
@@ -8648,12 +8822,12 @@ async fn drive_run(
             // So does a message the user already sent that is still on its
             // way (see `continues_with_sent_message`); rows the user queued
             // themselves still notify.
-            let pending_steer = inner.has_pending_steers(&chat_id, &run_id);
+            let pending_steer = inner.has_pending_steers(&slot, &run_id);
             let completed_turn = (*status == DoneStatus::Completed
                 && !interrupted
                 && turn_was_active
                 && !pending_steer
-                && !inner.continues_with_sent_message(&chat_id))
+                && !inner.continues_with_sent_message(&slot))
             .then(|| entry_id.clone());
             // PERSISTENT SESSION: a cleanly completed turn on a steerable
             // harness PARKS instead of ending — child + mailbox stay warm for
@@ -8685,8 +8859,8 @@ async fn drive_run(
                         outcome,
                         grace: None,
                     });
-                    inner.set_status_with_completion(&chat_id, SessionStatus::Idle, false, None, None);
-                    inner.set_waiting(&chat_id, Some(zeron_proto::SessionWaiting { since, on }));
+                    inner.set_status_with_completion(&slot, SessionStatus::Idle, false, None, None);
+                    inner.set_waiting(&slot, Some(zeron_proto::SessionWaiting { since, on }));
                     continue;
                 }
                 wait = None;
@@ -8738,9 +8912,9 @@ async fn drive_run(
             );
         }
     }
-    inner.set_running_subagents(&chat_id, 0);
+    inner.set_running_subagents(&slot, 0);
     // The runtime is gone, and its background processes with it.
-    inner.set_background_tasks(&chat_id, Vec::new());
+    inner.set_background_tasks(&slot, Vec::new());
     // So is anything it waited on. A wait's held end stands, unless the
     // person stopped the run.
     if let Some(parked) = wait.take() {
@@ -8749,19 +8923,19 @@ async fn drive_run(
             final_outcome = final_outcome.or(parked.outcome);
         }
     }
-    inner.set_waiting(&chat_id, None);
+    inner.set_waiting(&slot, None);
 
     // Claim any accepted-but-unconfirmed steers BEFORE the handle goes away:
     // a routed send that raced this exit either finds its entry gone (we own
     // it — re-dispatched below) or reclaims it and starts a fresh run itself.
     let orphans: Vec<RoutedSteer> = lock(&inner.runs)
-        .get(&chat_id)
+        .get(&slot)
         .filter(|h| h.run_id == run_id)
         .map(|h| std::mem::take(&mut *lock(&h.routed_steers)).into())
         .unwrap_or_default();
-    inner.remove_run(&chat_id, &run_id);
+    inner.remove_run(&slot, &run_id);
     inner.set_status_with_completion(
-        &chat_id,
+        &slot,
         final_status,
         false,
         final_completed_turn,

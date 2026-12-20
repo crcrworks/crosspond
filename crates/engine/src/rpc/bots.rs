@@ -2131,7 +2131,19 @@ impl EngineRpc {
         let Some(turns) = self.doc_host.bot_turns() else {
             return Err(RpcError::Failed("the turn queue is not wired here".into()));
         };
-        let sender = self.bot_of_conversation(&sender_chat)?;
+        let sender_chat_row = self.workspace.chat(&sender_chat).map_err(failed)?;
+        let sender = match sender_chat_row.as_ref().filter(|chat| chat.is_explicit_room()) {
+            Some(room) => self
+                .doc_host
+                .run_speaker(&room.id)
+                .filter(|bot| room.is_active_participant(&bot.id))
+                .ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "no bot's turn is active in room {sender_chat}: mention a participant or call from the bot's own conversation"
+                    ))
+                })?,
+            None => self.bot_of_conversation(&sender_chat)?,
+        };
         let sender_name = display_name(&sender);
         let target = self.resolve_bot(p.bot.as_deref(), p.bot_id.as_deref(), p.name.as_deref())?;
         if target.id == sender.id {
@@ -2142,6 +2154,162 @@ impl EngineRpc {
                 "bot {} is archived: it takes no turns",
                 target.id
             )));
+        }
+        // A room holding both bots is where a message between them belongs
+        // (issue #917, Unit 2): one attempt writes the sender's words into the
+        // room's transcript and wakes the recipient there — no BotMail mirror,
+        // no turn in another chat, and a reply is just the next utterance in
+        // the same room.
+        let room_id = {
+            let mut found = sender_chat_row
+                .as_ref()
+                .filter(|chat| {
+                    !chat.archived
+                        && chat.is_explicit_room()
+                        && chat.is_active_participant(&sender.id)
+                        && chat.is_active_participant(&target.id)
+                })
+                .map(|chat| chat.id.clone());
+            if found.is_none() {
+                found = self
+                    .workspace
+                    .read_chats()
+                    .map_err(failed)?
+                    .into_iter()
+                    .find(|chat| {
+                        !chat.archived
+                            && chat.is_explicit_room()
+                            && chat.is_active_participant(&sender.id)
+                            && chat.is_active_participant(&target.id)
+                    })
+                    .map(|chat| chat.id);
+            }
+            found
+        };
+        if let Some(room_id) = room_id {
+            let room = self
+                .workspace
+                .chat(&room_id)
+                .map_err(failed)?
+                .ok_or_else(|| RpcError::Failed(format!("no such room: {room_id}")))?;
+            if room.device_id != self.doc_host.device_id() {
+                return Err(RpcError::Failed(format!(
+                    "room {room_id} is hosted on {}, not this device",
+                    room.device_id
+                )));
+            }
+            let message_id = format!("room-msg-{}", crate::new_id());
+            let expectations = self.doc_host.reply_expectations();
+            if p.expects_reply && expectations.is_none() {
+                return Err(RpcError::Failed(
+                    "the reply-expectation ledger is not wired here".into(),
+                ));
+            }
+            let wait = if p.reply {
+                self.reply_wait(p.expectation_id.as_deref(), &room_id, &target.id)?
+            } else {
+                None
+            };
+            let expectation_id = if p.expects_reply {
+                expectations.as_ref().map(|store| store.next_id())
+            } else {
+                None
+            };
+            let handle = self.doc_host.open(&room_id).map_err(failed)?;
+            let now = chrono::Utc::now();
+            let already = handle
+                .doc()
+                .read_entries_shared()
+                .is_ok_and(|entries| entries.iter().any(|entry| entry.id == message_id));
+            if !already {
+                let entry = zeron_doc::SessionMessageEntry {
+                    answers: None,
+                    speaker_bot_id: Some(sender.id.clone()),
+                    reply_to: None,
+                    id: message_id.clone(),
+                    role: zeron_doc::MessageRole::Assistant,
+                    parts: vec![zeron_doc::MessagePart::Text {
+                        id: format!("{message_id}-text"),
+                        text: p.text.clone(),
+                    }],
+                    created_at: now.timestamp_millis(),
+                    device_id: self.doc_host.device_id().to_owned(),
+                    status: Some(zeron_doc::MessageStatus::Complete),
+                    continuation_of: None,
+                    duration_ms: None,
+                };
+                handle.doc().push_message(&entry).map_err(|error| {
+                    RpcError::Failed(format!("room message could not be written: {error}"))
+                })?;
+                handle.publish_messages();
+                self.workspace.note_message(&room.id, &p.text);
+                crate::unread::note_unread(&self.doc_host, &self.workspace, &room.id);
+            }
+            let mut turn_id = message_id.clone();
+            if !p.reply {
+                let label = if p.reply {
+                    zeron_proto::TurnLabel::Reply {
+                        from: sender_name.clone(),
+                    }
+                } else {
+                    zeron_proto::TurnLabel::Message {
+                        from: sender_name.clone(),
+                    }
+                };
+                let turn = turns.enqueue(crate::bot_turns::NewTurn::plain(
+                    target.id.clone(),
+                    room.id.clone(),
+                    label,
+                    p.text.clone(),
+                ));
+                turn_id = turn.id.clone();
+            }
+            let mut opened = None;
+            let mut answered = None;
+            let mut already_closed = false;
+            if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
+                let subject = p.text.clone();
+                match store.create_with_id(
+                    id,
+                    crate::reply_expectations::NewExpectation {
+                        sender_bot_id: sender.id.clone(),
+                        sender_chat_id: room.id.clone(),
+                        recipient_bot_id: target.id.clone(),
+                        recipient_chat_id: room.id.clone(),
+                        message_turn_id: turn_id.clone(),
+                        subject,
+                    },
+                    chrono::Utc::now(),
+                ) {
+                    Ok((row, _)) => opened = Some(row.id),
+                    Err(error) => tracing::error!(%error, turn = %turn_id,
+                        "a reply expectation couldn't be written; the message still goes"),
+                }
+            }
+            if let (Some(store), Some(row)) = (expectations.as_ref(), wait.as_ref()) {
+                match store.close(
+                    &row.id,
+                    zeron_proto::reply_expectation::ReplyResolution::Answered,
+                    None,
+                    Some(turn_id.clone()),
+                    chrono::Utc::now(),
+                ) {
+                    Ok(closed) => {
+                        already_closed = !closed.changed();
+                        answered = Some(closed.row().id.clone());
+                    }
+                    Err(error) => tracing::warn!(%error, expectation = %row.id,
+                        "an answer could not close its reply expectation"),
+                }
+            }
+            return RpcReply::value(&serde_json::json!({
+                "turnId": turn_id,
+                "botId": target.id,
+                "chatId": room.id,
+                "expectationId": opened.or_else(|| answered.clone()),
+                "expectationClosed": answered,
+                "alreadyClosed": already_closed,
+            }));
         }
         // A question that expects an answer reserves its wait's id first: the
         // turn carries it, and the ledger row is written under it with the turn
@@ -2250,35 +2418,6 @@ impl EngineRpc {
         // `sender_chat`, so that direction is recorded too.
         turns.record_pair(&sender_chat, &target.id, &chat_id);
         turns.record_pair(&chat_id, &sender.id, &sender_chat);
-        // The outbound half of #112 (issue #580): the words the sender's bot
-        // actually sent, in the sender's own transcript, attributed to it and
-        // naming the chat they went to, so the person can read both sides and
-        // open where it happened.
-        let sent_chat_title = chat
-            .title
-            .clone()
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| target.name.clone());
-        match self.doc_host.open(&sender_chat) {
-            Ok(host) => {
-                if let Err(error) = host.push_bot_mail(
-                    &format!("bot-mail-{}", turn.id),
-                    &sender.id,
-                    &sender_name,
-                    &target.id,
-                    &display_name(&target),
-                    &chat_id,
-                    &sent_chat_title,
-                    if p.reply { "reply" } else { "message" },
-                    &subject,
-                ) {
-                    tracing::warn!(%error, chat = %sender_chat, turn = %turn.id,
-                        "the sent mail could not be recorded in the sender's transcript");
-                }
-            }
-            Err(error) => tracing::warn!(%error, chat = %sender_chat,
-                "the sender's transcript could not be opened to record its mail"),
-        }
         let mut opened = None;
         if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
             match store.create_with_id(
@@ -2716,6 +2855,93 @@ impl EngineRpc {
                     &mention.typed,
                     format!("{} runs on another device — mention it there", mention.name),
                 ));
+                continue;
+            }
+            // A room's participants are its truth (issue #917, Unit 2): a
+            // mention in an explicit room wakes the named participant in the
+            // room itself. Nothing is queued in the bot's own conversation and
+            // nothing is copied back — the bot speaks in the room's transcript.
+            if chat.is_explicit_room() {
+                if !chat.is_active_participant(&bot.id) {
+                    unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                        &mention.typed,
+                        format!(
+                            "{} is not a participant of this room — invite it first",
+                            mention.name
+                        ),
+                    ));
+                    continue;
+                }
+                if let Some(subbot_id) = mention.subbot_id.clone() {
+                    let subbot = match subbot_rows.iter().find(|subbot| {
+                        subbot.id == subbot_id && subbot.serves(&bot.id) && !subbot.is_done()
+                    }) {
+                        Some(subbot) => subbot,
+                        None => {
+                            unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                                &mention.typed,
+                                format!(
+                                    "{} no longer runs for {}",
+                                    mention
+                                        .subbot_name
+                                        .as_deref()
+                                        .unwrap_or("that subbot"),
+                                    mention.name
+                                ),
+                            ));
+                            continue;
+                        }
+                    };
+                    if subbot.device_id != self.doc_host.device_id() {
+                        unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                            &mention.typed,
+                            format!(
+                                "{} runs on another device — mention it there",
+                                subbot.name.trim()
+                            ),
+                        ));
+                        continue;
+                    }
+                    match self
+                        .start_thread(
+                            &bot,
+                            &chat,
+                            p.text.clone(),
+                            None,
+                            None,
+                            None,
+                            Some(subbot.id.clone()),
+                            None,
+                            None,
+                            false,
+                        )
+                        .await
+                    {
+                        Ok(_) => sent.push(mention),
+                        Err(error) => {
+                            unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                                &mention.typed,
+                                error.to_string(),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                let body = zeron_proto::room::mention_turn_body(
+                    &p.text,
+                    title.as_deref(),
+                    "The person",
+                );
+                let label = TurnLabel::Mention {
+                    chat: title.clone(),
+                };
+                turns.enqueue(crate::bot_turns::NewTurn::plain(
+                    bot.id.clone(),
+                    chat.id.clone(),
+                    label,
+                    body,
+                ));
+                sent.push(mention);
                 continue;
             }
             // A subbot has no conversation of its own: naming it starts a
