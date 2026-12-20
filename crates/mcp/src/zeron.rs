@@ -93,6 +93,9 @@ pub struct Origin {
     /// authoring tools require `full` or their category (the Settings bot
     /// always has them).
     pub tool_profile: zeron_proto::BotToolProfile,
+    /// A room conversation turn (docs/design/chat-centric-rooms.md §4.4):
+    /// offered only the light room tool surface plus `start_work`.
+    pub room_conversation: bool,
 }
 
 /// How an agent works with others (Settings → General).
@@ -156,6 +159,8 @@ impl Origin {
                 read(zeron_proto::McpServer::TOOL_PROFILE_ENV).as_deref(),
                 read(zeron_proto::McpServer::TOOL_CATEGORIES_ENV).as_deref(),
             ),
+            room_conversation: read(zeron_proto::McpServer::ROOM_CONVERSATION_ENV).as_deref()
+                == Some("1"),
         }
     }
 }

@@ -3544,6 +3544,11 @@ impl DocHost {
             // worker it started (issue #159, ADR 0036): the thread-started
             // boilerplate is replaced by the shared-transcript one.
             bots.prompt_in_collaboration(&bot, &projects)
+        } else if in_room {
+            // A room conversation turn gets the light profile (issue #917,
+            // Unit 5, §4.4): short identity, short memory index, room tools,
+            // never the full work-turn prompt.
+            bots.prompt_in_room(&bot, &projects)
         } else if as_subbot {
             match (
                 workspace.bot(&bot_id).ok().flatten(),

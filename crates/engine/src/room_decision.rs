@@ -55,6 +55,25 @@ const MAX_CONTEXT_CHARS: usize = 4_500;
 const MAX_TRIGGER_CHARS: usize = 600;
 const MAX_LOG_ROWS: usize = 500;
 const MAX_SEEN_EVENTS: usize = 2_000;
+/// The decision input/output limits from §4.1, in characters (about 4
+/// characters per token) and in estimated tokens.
+pub const DECISION_INPUT_CHAR_LIMIT: usize = 10_000;
+pub const DECISION_INPUT_TOKEN_LIMIT: usize = 2_500;
+pub const DECISION_OUTPUT_CHAR_LIMIT: usize = 1_024;
+pub const DECISION_OUTPUT_TOKEN_LIMIT: usize = 256;
+/// When unsummarized entries pass this window, the older ones are folded into
+/// the room's rolling summary (a deterministic digest) and the last few stay
+/// in the delta.
+const SUMMARY_TRIGGER_ENTRIES: usize = 8;
+const SUMMARY_TRIGGER_CHARS: usize = 1_200;
+const SUMMARY_KEEP_RECENT: usize = 2;
+const MAX_SUMMARY_CHARS: usize = 1_200;
+/// The bounded delta a wake prompt carries when a participant returns.
+const WAKE_DELTA_CHARS: usize = 1_500;
+const WAKE_DELTA_MESSAGES: usize = 12;
+/// Room context returned by the explicit `read_room` tool.
+const READ_ROOM_CHARS: usize = 4_500;
+const READ_ROOM_MESSAGES: usize = 30;
 
 /// How talkative a room is by default (§3.6). Stored per room by the decider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -220,6 +239,31 @@ pub struct DecisionMetrics {
     pub bot_messages: u64,
     pub consecutive_bot_turns_max: u64,
     pub pauses: u64,
+    /// Decision input/output token estimates accumulated over model calls,
+    /// with their per-call maxima and how often a bound was exceeded.
+    pub decision_input_tokens_total: u64,
+    pub decision_input_tokens_max: u64,
+    pub decision_output_tokens_total: u64,
+    pub decision_output_tokens_max: u64,
+    pub decision_input_over_limit: u64,
+    pub decision_output_over_limit: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RoomSummaryState {
+    digest: String,
+    through_entry_id: Option<String>,
+    entries_covered: u64,
+    updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParticipantCursor {
+    bot_id: String,
+    last_seen_entry_id: String,
+    updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -229,6 +273,34 @@ struct RoomState {
     verbosity: RoomVerbosity,
     consecutive_bot_turns: u32,
     paused: bool,
+    summary: RoomSummaryState,
+    cursors: Vec<ParticipantCursor>,
+    decision_cursor: Option<String>,
+}
+
+/// One message in the bounded room context returned to a participant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomContextMessage {
+    pub id: String,
+    pub speaker: String,
+    pub speaker_bot_id: Option<String>,
+    pub text: String,
+}
+
+/// What `read_room` answers: the room header/summary and only the entries
+/// since this participant's cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomContextView {
+    pub chat_id: String,
+    pub title: Option<String>,
+    pub purpose: Option<String>,
+    pub summary: String,
+    pub participants: Vec<String>,
+    pub messages: Vec<RoomContextMessage>,
+    pub cursor: Option<String>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -479,8 +551,7 @@ impl RoomDecider {
                 state.rooms.push(RoomState {
                     chat_id: chat_id.to_string(),
                     verbosity,
-                    consecutive_bot_turns: 0,
-                    paused: false,
+                    ..Default::default()
                 });
             }
         });
@@ -605,6 +676,526 @@ impl RoomDecider {
             ..Default::default()
         });
         state.rooms.last_mut().expect("just pushed")
+    }
+
+    fn room_entries(&self, chat_id: &str) -> Vec<Arc<zeron_doc::SessionMessageEntry>> {
+        self.inner
+            .doc_host
+            .open(chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries_shared().ok())
+            .unwrap_or_default()
+    }
+
+    fn entry_speaker(chat: &Chat, entry: &zeron_doc::SessionMessageEntry) -> String {
+        match entry.role {
+            MessageRole::User => "The person".to_string(),
+            MessageRole::Assistant => entry
+                .speaker_bot_id
+                .as_deref()
+                .map(|id| {
+                    let name = chat
+                        .effective_participant(id)
+                        .map(|p| {
+                            if p.name.trim().is_empty() {
+                                id.to_string()
+                            } else {
+                                p.name.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| id.to_string());
+                    format!("{name} (`{id}`)")
+                })
+                .unwrap_or_else(|| "Another bot".to_string()),
+            MessageRole::System => "The room".to_string(),
+        }
+    }
+
+    fn render_entry(
+        chat: &Chat,
+        entry: &zeron_doc::SessionMessageEntry,
+        max_chars: usize,
+    ) -> Option<RoomContextMessage> {
+        if is_machinery_entry(entry) {
+            return None;
+        }
+        let text = entry_text(entry);
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        Some(RoomContextMessage {
+            id: entry.id.clone(),
+            speaker: Self::entry_speaker(chat, entry),
+            speaker_bot_id: entry.speaker_bot_id.clone(),
+            text: truncate_chars(text, max_chars),
+        })
+    }
+
+    fn append_summary_lines(existing: &str, new_lines: &[String]) -> String {
+        let mut lines: Vec<String> = existing
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        lines.extend(new_lines.iter().cloned());
+        loop {
+            let total: usize = lines.iter().map(|line| line.chars().count() + 1).sum();
+            if lines.len() <= 1 || total <= MAX_SUMMARY_CHARS {
+                break;
+            }
+            lines.remove(0);
+        }
+        let joined = lines.join("\n");
+        if joined.chars().count() > MAX_SUMMARY_CHARS {
+            truncate_chars(&joined, MAX_SUMMARY_CHARS)
+        } else {
+            joined
+        }
+    }
+
+    /// Fold the oldest unsummarized entries into the room's rolling digest when
+    /// they pass the window, keeping the last few entries for the delta.
+    fn refresh_summary(
+        &self,
+        chat: &Chat,
+        entries: &[Arc<zeron_doc::SessionMessageEntry>],
+        skip_ids: &HashSet<String>,
+    ) -> RoomSummaryState {
+        let current = {
+            let state = lock(&self.inner.state);
+            state
+                .rooms
+                .iter()
+                .find(|room| room.chat_id == chat.id)
+                .map(|room| room.summary.clone())
+                .unwrap_or_default()
+        };
+        let start = match current.through_entry_id.as_deref() {
+            Some(id) => entries
+                .iter()
+                .position(|entry| entry.id == id)
+                .map(|index| index + 1)
+                .unwrap_or(0),
+            None => 0,
+        };
+        if start >= entries.len() {
+            return current;
+        }
+        let renderable: Vec<(usize, RoomContextMessage, usize)> = (start..entries.len())
+            .filter(|&index| !skip_ids.contains(&entries[index].id))
+            .filter_map(|index| {
+                Self::render_entry(chat, &entries[index], 400).map(|message| {
+                    let full_chars = entry_text(&entries[index]).trim().chars().count();
+                    (index, message, full_chars)
+                })
+            })
+            .collect();
+        let pending_chars: usize = renderable
+            .iter()
+            .map(|(_, message, full_chars)| message.speaker.chars().count() + *full_chars + 6)
+            .sum();
+        let need =
+            renderable.len() > SUMMARY_TRIGGER_ENTRIES || pending_chars > SUMMARY_TRIGGER_CHARS;
+        if !need {
+            return current;
+        }
+        let first_summary = current.through_entry_id.is_none() && current.digest.is_empty();
+        if first_summary {
+            // Seed the rolling summary from the newest bounded window, never
+            // from an ancient backlog: old history stays outside the prompt.
+            let mut seed_lines: Vec<String> = renderable
+                .iter()
+                .rev()
+                .take(SUMMARY_TRIGGER_ENTRIES)
+                .map(|(_, message, _)| {
+                    format!(
+                        "- {}: {}",
+                        message.speaker,
+                        truncate_chars(&message.text, 100)
+                    )
+                })
+                .collect();
+            seed_lines.reverse();
+            let digest = Self::append_summary_lines("", &seed_lines);
+            let through_id = entries
+                .last()
+                .map(|entry| entry.id.clone())
+                .unwrap_or_default();
+            let covered = entries.len() as u64;
+            return self.update_state(|state| {
+                let room = Self::room_state_mut(state, &chat.id);
+                room.summary = RoomSummaryState {
+                    digest,
+                    through_entry_id: Some(through_id),
+                    entries_covered: covered,
+                    updated_at: Some(Utc::now()),
+                };
+                room.summary.clone()
+            });
+        }
+        let keep = renderable.len().saturating_sub(SUMMARY_KEEP_RECENT);
+        if keep == 0 {
+            return current;
+        }
+        let mut new_lines = Vec::with_capacity(keep);
+        for (_, message, _) in renderable.iter().take(keep) {
+            let text = truncate_chars(&message.text, 100);
+            new_lines.push(format!("- {}: {text}", message.speaker));
+        }
+        let through_index = renderable[keep - 1].0;
+        let through_id = entries[through_index].id.clone();
+        let folded = keep as u64;
+        let digest = Self::append_summary_lines(&current.digest, &new_lines);
+        self.update_state(|state| {
+            let room = Self::room_state_mut(state, &chat.id);
+            room.summary = RoomSummaryState {
+                digest,
+                through_entry_id: Some(through_id),
+                entries_covered: room.summary.entries_covered + folded,
+                updated_at: Some(Utc::now()),
+            };
+            room.summary.clone()
+        })
+    }
+
+    fn base_after(
+        entries: &[Arc<zeron_doc::SessionMessageEntry>],
+        cursor: Option<&str>,
+        summary_through: Option<&str>,
+    ) -> usize {
+        let mut base = 0;
+        for id in [cursor, summary_through].into_iter().flatten() {
+            if let Some(index) = entries.iter().position(|entry| entry.id == id) {
+                base = base.max(index + 1);
+            }
+        }
+        base
+    }
+
+    fn collect_delta(
+        chat: &Chat,
+        entries: &[Arc<zeron_doc::SessionMessageEntry>],
+        start: usize,
+        max_chars: usize,
+        max_messages: usize,
+        skip_ids: &HashSet<String>,
+        text_chars: usize,
+    ) -> (Vec<RoomContextMessage>, bool) {
+        let mut picked: Vec<RoomContextMessage> = Vec::new();
+        let mut used = 0usize;
+        let mut truncated = false;
+        for entry in entries.iter().skip(start).rev() {
+            if skip_ids.contains(&entry.id) {
+                continue;
+            }
+            let Some(message) = Self::render_entry(chat, entry, text_chars) else {
+                continue;
+            };
+            let len = message.speaker.chars().count() + message.text.chars().count() + 6;
+            if picked.len() >= max_messages || used + len > max_chars {
+                truncated = true;
+                break;
+            }
+            used += len;
+            picked.push(message);
+        }
+        picked.reverse();
+        (picked, truncated)
+    }
+
+    fn ensure_room_context(
+        &self,
+        chat: &Chat,
+        bot_id: &str,
+        skip_ids: &HashSet<String>,
+        max_chars: usize,
+        max_messages: usize,
+    ) -> (
+        RoomSummaryState,
+        Vec<RoomContextMessage>,
+        bool,
+        Option<String>,
+    ) {
+        let entries = self.room_entries(&chat.id);
+        let summary = self.refresh_summary(chat, &entries, skip_ids);
+        let cursor = {
+            let state = lock(&self.inner.state);
+            state
+                .rooms
+                .iter()
+                .find(|room| room.chat_id == chat.id)
+                .and_then(|room| {
+                    room.cursors
+                        .iter()
+                        .find(|cursor| cursor.bot_id == bot_id)
+                        .map(|cursor| cursor.last_seen_entry_id.clone())
+                })
+        };
+        let base = Self::base_after(
+            &entries,
+            cursor.as_deref(),
+            summary.through_entry_id.as_deref(),
+        );
+        let (messages, truncated) =
+            Self::collect_delta(chat, &entries, base, max_chars, max_messages, skip_ids, 400);
+        let latest = entries.last().map(|entry| entry.id.clone());
+        if let Some(latest) = latest.as_deref() {
+            self.advance_participant_cursor(&chat.id, bot_id, latest);
+        }
+        (summary, messages, truncated, latest)
+    }
+
+    fn advance_participant_cursor(&self, chat_id: &str, bot_id: &str, entry_id: &str) {
+        self.update_state(|state| {
+            let room = Self::room_state_mut(state, chat_id);
+            let now = Utc::now();
+            if let Some(cursor) = room
+                .cursors
+                .iter_mut()
+                .find(|cursor| cursor.bot_id == bot_id)
+            {
+                cursor.last_seen_entry_id = entry_id.to_string();
+                cursor.updated_at = now;
+            } else {
+                room.cursors.push(ParticipantCursor {
+                    bot_id: bot_id.to_string(),
+                    last_seen_entry_id: entry_id.to_string(),
+                    updated_at: now,
+                });
+            }
+        });
+    }
+
+    fn advance_decision_cursor(&self, chat_id: &str, entry_id: Option<&str>) {
+        let Some(entry_id) = entry_id else {
+            return;
+        };
+        self.update_state(|state| {
+            let room = Self::room_state_mut(state, chat_id);
+            room.decision_cursor = Some(entry_id.to_string());
+        });
+    }
+
+    /// Initialize (or reset) a newly invited participant's cursor at the
+    /// current end of the room, so the invitation is the base it reads from.
+    pub fn note_participant_invited(&self, chat_id: &str, bot_id: &str) {
+        let entries = self.room_entries(chat_id);
+        if let Some(latest) = entries.last().map(|entry| entry.id.clone()) {
+            self.advance_participant_cursor(chat_id, bot_id, &latest);
+        }
+    }
+
+    /// The participant's persisted cursor (last entry it has seen).
+    pub fn participant_cursor(&self, chat_id: &str, bot_id: &str) -> Option<String> {
+        let state = lock(&self.inner.state);
+        state
+            .rooms
+            .iter()
+            .find(|room| room.chat_id == chat_id)
+            .and_then(|room| {
+                room.cursors
+                    .iter()
+                    .find(|cursor| cursor.bot_id == bot_id)
+                    .map(|cursor| cursor.last_seen_entry_id.clone())
+            })
+    }
+
+    /// The room's rolling summary (purpose plus the deterministic digest).
+    pub fn room_summary(&self, chat_id: &str) -> Option<String> {
+        let purpose = self
+            .inner
+            .workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .and_then(|chat| {
+                chat.summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|summary| !summary.is_empty())
+                    .map(str::to_owned)
+            });
+        let digest = {
+            let state = lock(&self.inner.state);
+            state
+                .rooms
+                .iter()
+                .find(|room| room.chat_id == chat_id)
+                .map(|room| room.summary.digest.trim().to_string())
+                .unwrap_or_default()
+        };
+        match (purpose, digest.is_empty()) {
+            (Some(purpose), true) => Some(purpose),
+            (Some(purpose), false) => Some(format!("{purpose}\n{digest}")),
+            (None, false) => Some(digest),
+            (None, true) => None,
+        }
+    }
+
+    fn compose_wake_body(
+        &self,
+        chat: &Chat,
+        bot_id: &str,
+        trigger: &str,
+        extra: Option<&str>,
+        skip_ids: &HashSet<String>,
+    ) -> String {
+        let title = chat
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or("this room");
+        let purpose = chat
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty());
+        let (summary, messages, truncated, _) = self.ensure_room_context(
+            chat,
+            bot_id,
+            skip_ids,
+            WAKE_DELTA_CHARS,
+            WAKE_DELTA_MESSAGES,
+        );
+        let participants: Vec<String> = chat
+            .effective_participants()
+            .into_iter()
+            .filter(|p| p.is_active())
+            .map(|p| {
+                let name = zeron_proto::room::participant_name(&p);
+                let you = if p.bot_id == bot_id { " (you)" } else { "" };
+                format!("{name} (`{}`){you}", p.bot_id)
+            })
+            .collect();
+        let mut body = format!("You were woken in the room \"{title}\" to consider speaking.\n");
+        if let Some(purpose) = purpose {
+            body.push_str(&format!("Purpose: {purpose}\n"));
+        }
+        if !participants.is_empty() {
+            body.push_str(&format!("Participants: {}\n", participants.join(", ")));
+        }
+        if summary.digest.trim().is_empty() {
+            body.push_str("Room summary: (no older summary yet)\n");
+        } else {
+            body.push_str(&format!("Room summary:\n{}\n", summary.digest.trim()));
+        }
+        if messages.is_empty() {
+            body.push_str("\nNew since your last look:\n(nothing new — only the trigger below)\n");
+        } else {
+            body.push_str("\nNew since your last look (oldest first):\n");
+            body.push_str(&Self::format_context_messages(&messages, 400));
+            if truncated {
+                body.push_str("…(older messages are folded into the room summary above)\n");
+            }
+        }
+        if let Some(extra) = extra.filter(|extra| !extra.trim().is_empty()) {
+            body.push_str(&format!("\n{extra}\n"));
+        }
+        body.push_str(&format!("\nTrigger:\n{}\n\n", trigger.trim()));
+        body.push_str(
+            "What you write in this room is your own utterance in its single transcript. \
+             If you have something useful to add, say it briefly with `room_say`; if not, \
+             call `stay_silent` or end your turn without posting. Do not repeat another \
+             participant's words verbatim.",
+        );
+        body
+    }
+
+    fn format_context_messages(messages: &[RoomContextMessage], _text_chars: usize) -> String {
+        let mut out = String::new();
+        for message in messages {
+            out.push_str(&format!("- {}: {}\n", message.speaker, message.text.trim()));
+        }
+        out
+    }
+
+    /// The wake body for a direct cue or explicit wake (mention, reply,
+    /// `wake_participant`, `read_room`), carrying only the delta since the
+    /// participant's cursor plus the room summary.
+    pub fn wake_body_for(
+        &self,
+        chat: &Chat,
+        bot_id: &str,
+        trigger: &str,
+        skip_ids: &[String],
+    ) -> String {
+        let skip: HashSet<String> = skip_ids.iter().cloned().collect();
+        self.compose_wake_body(chat, bot_id, trigger, None, &skip)
+    }
+
+    /// Record an explicit `wake_participant` call as a strong cue in the same
+    /// measurement log the decision path writes.
+    pub fn note_explicit_wake(&self, chat_id: &str, sender: &str, bot_id: &str, turn_id: &str) {
+        self.update_state(|state| {
+            state.metrics.strong_cues += 1;
+            state.metrics.woken_total += 1;
+            state.log.push(DecisionLog {
+                at: Utc::now(),
+                chat_id: chat_id.to_string(),
+                trigger_id: turn_id.to_string(),
+                kind: RoomEventKind::BotMessage,
+                sender: sender.to_string(),
+                decision_called: false,
+                strong_cue: true,
+                fallback: false,
+                candidates: 0,
+                selected: vec![bot_id.to_string()],
+                woken: vec![bot_id.to_string()],
+                reason: "wake_participant".to_string(),
+                input_chars: 0,
+                input_tokens_estimate: 0,
+                output_chars: 0,
+                output_tokens_estimate: 0,
+            });
+        });
+    }
+
+    /// The bounded context for the room's explicit `read_room` tool: summary
+    /// plus messages since the participant's cursor, advancing the cursor.
+    pub fn read_room_context(
+        &self,
+        chat: &Chat,
+        bot_id: &str,
+        limit: Option<usize>,
+    ) -> RoomContextView {
+        let max_messages = limit.unwrap_or(READ_ROOM_MESSAGES).clamp(1, 50);
+        let skip = HashSet::new();
+        let (summary, messages, truncated, latest) =
+            self.ensure_room_context(chat, bot_id, &skip, READ_ROOM_CHARS, max_messages);
+        RoomContextView {
+            chat_id: chat.id.clone(),
+            title: chat
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .map(str::to_owned),
+            purpose: chat
+                .summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|summary| !summary.is_empty())
+                .map(str::to_owned),
+            summary: summary.digest,
+            participants: chat
+                .effective_participants()
+                .into_iter()
+                .filter(|p| p.is_active())
+                .map(|p| {
+                    format!(
+                        "{} (`{}`)",
+                        zeron_proto::room::participant_name(&p),
+                        p.bot_id
+                    )
+                })
+                .collect(),
+            messages,
+            cursor: latest,
+            truncated,
+        }
     }
 
     /// A person wrote in an explicit room: reset the loop limit/pause, record
@@ -777,8 +1368,10 @@ impl RoomDecider {
                 } else {
                     event.sender_name.clone()
                 };
-                let body =
+                let trigger =
                     zeron_proto::room::mention_turn_body(&event.text, title.as_deref(), &from);
+                let body =
+                    self.wake_body_for(&chat, bot_id, &trigger, std::slice::from_ref(&event.id));
                 let turn = self.inner.turns.enqueue(NewTurn::plain(
                     bot_id.clone(),
                     chat.id.clone(),
@@ -979,7 +1572,7 @@ impl RoomDecider {
             });
             return;
         }
-        let input = self.build_input(&chat, &candidates, &events);
+        let (input, decision_latest) = self.build_input(&chat, &candidates, &events);
         let input_chars = input.chars().count();
         let input_tokens_estimate = estimate_tokens(&input);
         let has_human = events
@@ -1008,6 +1601,7 @@ impl RoomDecider {
         let mut fallback = false;
         let mut output_chars = 0;
         let mut output_tokens_estimate = 0;
+        let mut output_over_limit = false;
         let (selected, reason) = match model {
             Some(model) => {
                 decision_called = true;
@@ -1019,7 +1613,17 @@ impl RoomDecider {
                     .and_then(|raw| {
                         output_chars = raw.chars().count();
                         output_tokens_estimate = estimate_tokens(&raw);
-                        parse_decision_output(&raw)
+                        if output_chars > DECISION_OUTPUT_CHAR_LIMIT
+                            || output_tokens_estimate > DECISION_OUTPUT_TOKEN_LIMIT
+                        {
+                            output_over_limit = true;
+                            Err(format!(
+                                "decision output exceeded {} chars / {} tokens",
+                                DECISION_OUTPUT_CHAR_LIMIT, DECISION_OUTPUT_TOKEN_LIMIT
+                            ))
+                        } else {
+                            parse_decision_output(&raw)
+                        }
                     });
                 match answer {
                     Ok(output) => {
@@ -1053,8 +1657,9 @@ impl RoomDecider {
         }
         let mut woken = Vec::new();
         for bot_id in &selected {
-            let body = self.wake_body(&chat, &candidates, &events, &selected);
-            if let Some(turn_id) = self.enqueue_decision_wake(&chat, bot_id, body, &events) {
+            if let Some(turn_id) =
+                self.enqueue_decision_wake(&chat, bot_id, &candidates, &events, &selected)
+            {
                 self.note_wake_enqueued(&chat_id, bot_id);
                 woken.push(bot_id.clone());
                 tracing::debug!(chat = %chat_id, bot = %bot_id, turn = %turn_id,
@@ -1064,6 +1669,26 @@ impl RoomDecider {
         self.update_state(|state| {
             state.metrics.candidate_total += candidates.len() as u64;
             state.metrics.woken_total += woken.len() as u64;
+            state.metrics.decision_input_tokens_total += input_tokens_estimate as u64;
+            state.metrics.decision_input_tokens_max = state
+                .metrics
+                .decision_input_tokens_max
+                .max(input_tokens_estimate as u64);
+            if decision_called {
+                state.metrics.decision_output_tokens_total += output_tokens_estimate as u64;
+                state.metrics.decision_output_tokens_max = state
+                    .metrics
+                    .decision_output_tokens_max
+                    .max(output_tokens_estimate as u64);
+            }
+            if input_chars > DECISION_INPUT_CHAR_LIMIT
+                || input_tokens_estimate > DECISION_INPUT_TOKEN_LIMIT
+            {
+                state.metrics.decision_input_over_limit += 1;
+            }
+            if output_over_limit {
+                state.metrics.decision_output_over_limit += 1;
+            }
             state.log.push(DecisionLog {
                 at: Utc::now(),
                 chat_id: chat_id.clone(),
@@ -1083,6 +1708,7 @@ impl RoomDecider {
                 output_tokens_estimate,
             });
         });
+        self.advance_decision_cursor(&chat_id, decision_latest.as_deref());
         tracing::info!(
             chat = %chat_id,
             decision_called,
@@ -1185,32 +1811,30 @@ impl RoomDecider {
         chat: &Chat,
         candidates: &[(String, String, Bot)],
         events: &[RoomEvent],
-    ) -> String {
+    ) -> (String, Option<String>) {
         let title = chat
             .title
             .as_deref()
             .map(str::trim)
             .filter(|title| !title.is_empty())
             .unwrap_or("this room");
-        let summary = chat
+        let entries = self.room_entries(&chat.id);
+        let skip_ids: HashSet<String> = events.iter().map(|event| event.id.clone()).collect();
+        let summary = self.refresh_summary(chat, &entries, &skip_ids);
+        let purpose = chat
             .summary
             .as_deref()
             .map(str::trim)
             .filter(|summary| !summary.is_empty());
         let mut header = format!("Title: {title}");
-        if let Some(summary) = summary {
-            header.push_str(&format!("\nPurpose / recent summary: {summary}"));
+        if let Some(purpose) = purpose {
+            header.push_str(&format!("\nPurpose: {purpose}"));
+        }
+        if !summary.digest.trim().is_empty() {
+            header.push_str(&format!("\nRoom summary:\n{}", summary.digest.trim()));
         }
         let header = truncate_chars(&header, MAX_HEADER_CHARS);
         let mut profiles = String::new();
-        let trigger_id = events.last().map(|event| event.id.as_str()).unwrap_or("");
-        let entries = self
-            .inner
-            .doc_host
-            .open(&chat.id)
-            .ok()
-            .and_then(|handle| handle.doc().read_entries_shared().ok())
-            .unwrap_or_default();
         for (id, name, bot) in candidates {
             let mut line = format!(
                 "- {name} (botId: `{id}`; handle: @{})",
@@ -1249,7 +1873,6 @@ impl RoomDecider {
             profiles.push_str(&truncate_chars(&line, MAX_PROFILE_CHARS));
             profiles.push('\n');
         }
-        let recent = self.recent_context(chat, &entries, trigger_id, MAX_CONTEXT_CHARS);
         let mut trigger = String::new();
         for event in events {
             let sender = if let Some(bot) = event.sender_bot_id.as_deref() {
@@ -1264,7 +1887,39 @@ impl RoomDecider {
             ));
         }
         let trigger = truncate_chars(trigger.trim_end(), MAX_TRIGGER_CHARS);
-        format!(
+        // The decision context is the delta since the room's last decision
+        // (bounded), never the full history; the rolling summary carries what
+        // was folded earlier.
+        let decision_cursor = {
+            let state = lock(&self.inner.state);
+            state
+                .rooms
+                .iter()
+                .find(|room| room.chat_id == chat.id)
+                .and_then(|room| room.decision_cursor.clone())
+        };
+        let fixed_chars =
+            header.chars().count() + profiles.chars().count() + trigger.chars().count() + 1_200; // prompt template + headings
+        let context_budget = MAX_CONTEXT_CHARS
+            .min(DECISION_INPUT_CHAR_LIMIT.saturating_sub(fixed_chars))
+            .max(0);
+        let base = Self::base_after(
+            &entries,
+            decision_cursor.as_deref(),
+            summary.through_entry_id.as_deref(),
+        );
+        let (messages, truncated) =
+            Self::collect_delta(chat, &entries, base, context_budget, 12, &skip_ids, 500);
+        let recent = if messages.is_empty() {
+            "(no earlier messages)".to_string()
+        } else {
+            let mut text = Self::format_context_messages(&messages, 500);
+            if truncated {
+                text.push_str("…(older messages are in the room summary above)\n");
+            }
+            text
+        };
+        let input = format!(
             "You route a shared chat room's messages. Decide which joined participants, if any, \
              should be woken to consider speaking next. A participant may stay silent on its turn. \
              For a bot's message, wake someone only when it clearly needs another participant; \
@@ -1273,9 +1928,16 @@ impl RoomDecider {
              {{\"wake\":[\"botId\"],\"reason\":\"short reason\"}}.\n\n\
              ## Room\n{header}\n\n\
              ## Participants (joined, capped)\n{profiles}\n\
-             ## Recent context (bounded; machinery rows omitted)\n{recent}\n\n\
+             ## Recent context (bounded delta; machinery rows omitted)\n{recent}\n\n\
              ## Trigger\n{trigger}\n"
-        )
+        );
+        let input = if input.chars().count() > DECISION_INPUT_CHAR_LIMIT {
+            truncate_chars(&input, DECISION_INPUT_CHAR_LIMIT)
+        } else {
+            input
+        };
+        let latest = entries.last().map(|entry| entry.id.clone());
+        (input, latest)
     }
 
     fn profile_text(&self, bot: &Bot) -> String {
@@ -1334,146 +1996,52 @@ impl RoomDecider {
         pieces.join("; ")
     }
 
-    fn recent_context(
-        &self,
-        chat: &Chat,
-        entries: &[Arc<zeron_doc::SessionMessageEntry>],
-        trigger_id: &str,
-        budget: usize,
-    ) -> String {
-        let mut lines: Vec<String> = Vec::new();
-        let mut used = 0usize;
-        for entry in entries.iter().rev() {
-            if entry.id == trigger_id || is_machinery_entry(entry) {
-                continue;
-            }
-            let text = entry_text(entry);
-            let text = text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let speaker = match entry.role {
-                MessageRole::User => "The person".to_string(),
-                MessageRole::Assistant => entry
-                    .speaker_bot_id
-                    .as_deref()
-                    .map(|id| {
-                        let name = chat
-                            .effective_participant(id)
-                            .map(|p| {
-                                if p.name.trim().is_empty() {
-                                    id.to_string()
-                                } else {
-                                    p.name.clone()
-                                }
-                            })
-                            .unwrap_or_else(|| id.to_string());
-                        format!("{name} (`{id}`)")
-                    })
-                    .unwrap_or_else(|| "Another bot".to_string()),
-                MessageRole::System => continue,
-            };
-            let line = format!("- {speaker}: {}", truncate_chars(text, 500));
-            let line_chars = line.chars().count() + 1;
-            if used + line_chars > budget {
-                break;
-            }
-            used += line_chars;
-            lines.push(line);
-            if lines.len() >= 12 {
-                break;
-            }
-        }
-        lines.reverse();
-        if lines.is_empty() {
-            "(no earlier messages)".to_string()
-        } else {
-            lines.join("\n")
-        }
-    }
-
     fn wake_body(
         &self,
         chat: &Chat,
+        bot_id: &str,
         candidates: &[(String, String, Bot)],
         events: &[RoomEvent],
         selected: &[String],
     ) -> String {
-        let title = chat
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .unwrap_or("this room");
-        let mut body = format!("You were woken in the room \"{title}\" to consider speaking.\n");
-        if let Some(summary) = chat
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|summary| !summary.is_empty())
-        {
-            body.push_str(&format!("Purpose: {summary}\n"));
-        }
         let names: Vec<String> = candidates
             .iter()
             .filter(|(id, _, _)| selected.iter().any(|chosen| chosen == id))
             .map(|(id, name, _)| format!("{name} (`{id}`)"))
             .collect();
-        if names.len() > 1 {
-            body.push_str(&format!("Also woken in this round: {}\n", names.join(", ")));
-        }
-        body.push_str("\nTrigger:\n");
+        let extra =
+            (names.len() > 1).then(|| format!("Also woken in this round: {}", names.join(", ")));
+        let mut trigger = String::new();
         for event in events {
             let sender = if let Some(bot) = event.sender_bot_id.as_deref() {
                 format!("{} (`{bot}`)", event.sender_name)
             } else {
                 event.sender_name.clone()
             };
-            body.push_str(&format!(
+            trigger.push_str(&format!(
                 "- {} from {sender}: {}\n",
                 event.kind.as_str(),
                 truncate_chars(event.text.trim(), 600)
             ));
         }
-        let entries = self
-            .inner
-            .doc_host
-            .open(&chat.id)
-            .ok()
-            .and_then(|handle| handle.doc().read_entries_shared().ok())
-            .unwrap_or_default();
-        let trigger_id = events.last().map(|e| e.id.as_str()).unwrap_or("");
-        let recent = self.recent_context(chat, &entries, trigger_id, 1_500);
-        body.push_str(&format!("\nRecent room messages:\n{recent}\n\n"));
-        body.push_str(
-            "What you write in this room is your own utterance in its single transcript. \
-             If you have something useful to add, say it briefly with `room_say`; if not, \
-             stay silent and end your turn without posting. Do not repeat another participant's \
-             words verbatim.",
-        );
-        body
+        let skip: HashSet<String> = events.iter().map(|event| event.id.clone()).collect();
+        self.compose_wake_body(chat, bot_id, trigger.trim(), extra.as_deref(), &skip)
     }
 
     fn enqueue_decision_wake(
         &self,
         chat: &Chat,
         bot_id: &str,
-        body: String,
+        candidates: &[(String, String, Bot)],
         events: &[RoomEvent],
+        selected: &[String],
     ) -> Option<String> {
-        // A busy bot has one turn waiting: fold this wake's additional trigger
+        let body = self.wake_body(chat, bot_id, candidates, events, selected);
+        // A busy bot has one turn waiting: fold this wake's additional context
         // into it instead of stacking another turn for the same actor.
         let pending = self.inner.turns.of_chat_bot(&chat.id, bot_id);
         if let Some(existing) = pending.into_iter().find(|turn| turn.claimed_at.is_none()) {
-            let mut add = String::new();
-            for event in events {
-                add.push_str(&format!(
-                    "\nAlso in this batch: {} from {}: {}",
-                    event.kind.as_str(),
-                    event.sender_name,
-                    truncate_chars(event.text.trim(), 300)
-                ));
-            }
+            let add = format!("\n\n{}", body.trim());
             if self.inner.turns.amend(&existing.id, &add) {
                 return Some(existing.id);
             }
@@ -1662,12 +2230,17 @@ impl RoomDecider {
         }
     }
 
-    /// A bot left or was kicked: forget its pending wake meter so a later
-    /// re-invitation is not charged for a turn that never settled.
+    /// A bot left or was kicked: forget its pending wake meter and cursor so a
+    /// later re-invitation starts fresh.
     pub fn clear_actor(&self, chat_id: &str, bot_id: &str) {
         let key = (chat_id.to_string(), bot_id.to_string());
         lock(&self.inner.pending_wakes).remove(&key);
         lock(&self.inner.spoke_since_wake).remove(&key);
+        self.update_state(|state| {
+            if let Some(room) = state.rooms.iter_mut().find(|room| room.chat_id == chat_id) {
+                room.cursors.retain(|cursor| cursor.bot_id != bot_id);
+            }
+        });
     }
 }
 

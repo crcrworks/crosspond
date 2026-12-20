@@ -388,10 +388,13 @@ pub fn prompt(chat: &crate::Chat, bot_id: &str) -> String {
          person and the other bots here. What you say is your own utterance in this \
          room's single transcript and is not copied into another chat.\n\n\
          Other participants:\n{others}\n\n\
-         - Naming a participant with `@handle` wakes that bot here.\n\
+         - Say something briefly with `room_say`; a message naming a participant with \
+           `@handle` wakes that bot here. If you have nothing to add, call `stay_silent` \
+           and end your turn.\n\
+         - `read_room` returns only the room summary and the messages since your last look.\n\
+         - `invite_participant`, `leave_room` and `wake_participant` manage participation here.\n\
          - Start work in a thread with `start_work`; its result wakes you here as a \
-           short work card, without copying the thread's words into the room.\n\
-         - You may invite another bot into the room, or leave it, with the room tools.\n"
+           short work card, without copying the thread's words into the room.\n"
     )
 }
 

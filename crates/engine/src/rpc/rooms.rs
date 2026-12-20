@@ -255,6 +255,9 @@ impl EngineRpc {
             },
             body,
         ));
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.note_participant_invited(&room.id, &target.id);
+        }
         Ok(Some(turn.id))
     }
 
@@ -446,11 +449,20 @@ impl EngineRpc {
                 let label = TurnLabel::Mention {
                     chat: title.clone(),
                 };
-                let body = zeron_proto::room::mention_turn_body(
+                let trigger = zeron_proto::room::mention_turn_body(
                     &text,
                     title.as_deref(),
                     &display_name(&sender),
                 );
+                let body = match self.doc_host.room_decider() {
+                    Some(decider) => decider.wake_body_for(
+                        &room,
+                        &bot.id,
+                        &trigger,
+                        std::slice::from_ref(&message_id),
+                    ),
+                    None => trigger,
+                };
                 let turn =
                     turns.enqueue(NewTurn::plain(bot.id.clone(), room.id.clone(), label, body));
                 sent_mentions.push(json!({
@@ -634,6 +646,114 @@ impl EngineRpc {
             "participant": row,
             "participants": room.participants,
             "invitationTurnId": invitation_turn,
+        }))
+    }
+
+    /// `ReadRoom {chatId?, fromChatId?, botId?, limit?}` → the room header,
+    /// rolling summary and only the bounded delta since this participant's
+    /// cursor (advancing it). Conversation turns read the room through this
+    /// instead of the full transcript.
+    pub(super) fn read_room(&self, params: Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            limit: Option<usize>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let caller = self.room_caller(p.from_chat_id.as_deref())?;
+        let room = self.room_chat(p.chat_id.as_deref(), caller.as_deref())?;
+        let bot =
+            self.bot_for_room_call(&room, caller.as_deref(), non_empty(p.bot_id.as_deref()))?;
+        let Some(decider) = self.doc_host.room_decider() else {
+            return Err(refused("the room decision service is not wired here"));
+        };
+        let view = decider.read_room_context(&room, &bot.id, p.limit);
+        RpcReply::value(&serde_json::to_value(view).map_err(|error| refused(error.to_string()))?)
+    }
+
+    /// `WakeParticipant {chatId?, fromChatId?, bot | botId | name}` → wakes one
+    /// active participant in the room directly (the `wake_participant` tool).
+    /// It carries the same delta/summary header as any room wake and bypasses
+    /// the decision model.
+    pub(super) fn wake_participant(&self, params: Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+            #[serde(default)]
+            bot: Option<String>,
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let caller = self.room_caller(p.from_chat_id.as_deref())?;
+        let room = self.room_chat(p.chat_id.as_deref(), caller.as_deref())?;
+        let inviter =
+            self.bot_for_room_call(&room, caller.as_deref(), non_empty(p.bot_id.as_deref()))?;
+        let target = self.resolve_bot(p.bot.as_deref(), p.bot_id.as_deref(), p.name.as_deref())?;
+        if target.id == inviter.id {
+            return Err(RpcError::BadParams(
+                "wake_participant names another participant, not yourself".into(),
+            ));
+        }
+        if !room.is_active_participant(&target.id) {
+            return Err(refused(format!(
+                "{} is not an active participant of room {}",
+                display_name(&target),
+                room.id
+            )));
+        }
+        if target.is_archived() {
+            return Err(refused(format!(
+                "{} is archived: it cannot be woken",
+                display_name(&target)
+            )));
+        }
+        if target.device_id != self.doc_host.device_id() {
+            return Err(refused(format!(
+                "{} runs on {} — it cannot be woken from this device",
+                display_name(&target),
+                target.device_id
+            )));
+        }
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(refused("the turn queue is not wired here"));
+        };
+        let title = non_empty(room.title.as_deref()).map(str::to_owned);
+        let trigger = format!(
+            "{} asked you to consider speaking in the room.",
+            display_name(&inviter)
+        );
+        let body = match self.doc_host.room_decider() {
+            Some(decider) => decider.wake_body_for(&room, &target.id, &trigger, &[]),
+            None => trigger,
+        };
+        let turn = turns.enqueue(NewTurn::plain(
+            target.id.clone(),
+            room.id.clone(),
+            TurnLabel::Mention { chat: title },
+            body,
+        ));
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.note_explicit_wake(&room.id, &display_name(&inviter), &target.id, &turn.id);
+        }
+        RpcReply::value(&json!({
+            "chatId": room.id,
+            "botId": target.id,
+            "botName": display_name(&target),
+            "turnId": turn.id,
         }))
     }
 

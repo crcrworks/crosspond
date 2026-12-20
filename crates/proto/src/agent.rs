@@ -936,6 +936,17 @@ impl McpServer {
     /// so the tools that only make sense there are offered exactly there.
     pub const COLLABORATION_ENV: &'static str = "ZERON_COLLABORATION";
 
+    /// Whether this is Crosspond's server for a room conversation turn (§4.4).
+    pub fn room_conversation(&self) -> bool {
+        self.env
+            .get(Self::CHAT_ID_ENV)
+            .is_some_and(|id| !id.is_empty())
+            && self
+                .env
+                .get(Self::ROOM_CONVERSATION_ENV)
+                .is_some_and(|value| value == "1")
+    }
+
     /// Set to `1` on Crosspond's own server for a chat a bot works in: its own
     /// conversation, and a thread it started (a thread row carries the bot's
     /// id). Only a task's workflow is offered there — `workflow_state`,
@@ -945,6 +956,12 @@ impl McpServer {
     /// [`Self::BOT_ID_ENV`], which a thread never gets
     /// ([ADR 0008](../adr/0008-bot-to-bot-mail.md)).
     pub const BOT_WORKSPACE_ENV: &'static str = "ZERON_BOT_WORKSPACE";
+
+    /// Set to `1` on Crosspond's own server for a room conversation turn
+    /// (docs/design/chat-centric-rooms.md §4.4): the run gets the light
+    /// conversation profile — room tools plus `start_work`, not the work-turn
+    /// tool surface (commands, workflow, memory, bots admin, …).
+    pub const ROOM_CONVERSATION_ENV: &'static str = "ZERON_ROOM_CONVERSATION";
 
     /// Set to the workflow run's id on a chat that is the run's reviewer thread
     /// (ADR 0046 §8, issue #240).

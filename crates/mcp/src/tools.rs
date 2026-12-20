@@ -33,6 +33,7 @@ mod commitments;
 mod commands;
 mod desktop;
 mod memory;
+mod rooms;
 mod delegation;
 mod mcp_servers;
 mod plugins;
@@ -56,6 +57,9 @@ use bots_admin::{
     SET_BOT_MODEL_DEFAULT_TOOL, SET_ROLE_BINDING, UNLINK_BOT_PROJECT,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
+use rooms::{
+    INVITE_PARTICIPANT, LEAVE_ROOM, READ_ROOM, ROOM_SAY, STAY_SILENT, WAKE_PARTICIPANT,
+};
 use tasks::{
     START_TASK, TASKS, UPDATE_TASK, StartTaskArgs, TasksArgs, UpdateTaskArgs,
 };
@@ -258,7 +262,20 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     declarations::adapt(&mut tools, origin.harness, delegation);
     let mut tools: Vec<ToolDef> = tools
         .into_iter()
-        .filter(|tool| match tool.name {
+        .filter(|tool| {
+            if origin.room_conversation {
+                return matches!(
+                    tool.name,
+                    ROOM_SAY
+                        | STAY_SILENT
+                        | READ_ROOM
+                        | INVITE_PARTICIPANT
+                        | LEAVE_ROOM
+                        | WAKE_PARTICIPANT
+                        | START_WORK
+                );
+            }
+            match tool.name {
             // The waits under a mail a bot sent are that bot's business: its
             // own conversation reads, declines and cancels them, and the engine
             // scopes every call to that conversation. In a collaboration thread
@@ -363,7 +380,10 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             | DUPLICATE_PRESET | DELETE_PRESET | PREVIEW_PRESET_APPLY | APPLY_PRESET => {
                 own == Some(zeron_proto::SETTINGS_BOT_ID)
             }
+            ROOM_SAY | STAY_SILENT | READ_ROOM | INVITE_PARTICIPANT | LEAVE_ROOM
+            | WAKE_PARTICIPANT => origin.room_conversation,
             _ => true,
+            }
         })
         .collect();
     // The harness sheds declarations until the whole surface fits its budget
@@ -411,6 +431,9 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | NEW_BOT_CONVERSATION | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS
         | COMMITMENT | COMMITMENTS => IN_BOT_CONVERSATION,
         COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
+        ROOM_SAY | STAY_SILENT | READ_ROOM | INVITE_PARTICIPANT | LEAVE_ROOM | WAKE_PARTICIPANT => {
+            IN_ROOM_CONVERSATION
+        }
         COLLABORATIONS | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
             IN_BOT_OR_COLLABORATION
         }
@@ -447,6 +470,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
 }
 
 const IN_BOT_CONVERSATION: &str = "in a bot's own conversation with its person — not a thread it started, not a collaboration thread, and not a plain chat";
+const IN_ROOM_CONVERSATION: &str = "in a room conversation turn — the room's light profile, not a bot's own conversation and not a work thread";
 const IN_COLLABORATION: &str = "inside a collaboration thread, for the member whose turn it is — it is not in your own conversation's list, and that is not a missing tool; `start_collaboration` opens one from your own conversation";
 const IN_BOT_OR_COLLABORATION: &str = "in a bot's own conversation, and in a collaboration thread when the question was put there";
 const IN_LAUNCHED_CHAT: &str = "in a chat Crosspond launched (this server speaks for no chat to show into)";
@@ -1553,6 +1577,7 @@ fn catalog() -> Vec<ToolDef> {
             "required": ["task_ids"]
         }),
     });
+    tools.extend(rooms::catalog());
     tools.extend(plugins::catalog());
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
@@ -2689,6 +2714,12 @@ impl Tools {
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
+            ROOM_SAY => Box::pin(self.room_say(parse(args)?)).await,
+            STAY_SILENT => self.stay_silent(parse(args)?).await,
+            READ_ROOM => Box::pin(self.read_room(parse(args)?)).await,
+            INVITE_PARTICIPANT => Box::pin(self.invite_participant(parse(args)?)).await,
+            LEAVE_ROOM => Box::pin(self.leave_room(parse(args)?)).await,
+            WAKE_PARTICIPANT => Box::pin(self.wake_participant(parse(args)?)).await,
             plugins::CREATE_PLUGIN => return self.create_plugin(args).await,
             plugins::LIST_PLUGINS => return self.list_plugins().await,
             plugins::DESCRIBE_ELEMENTS => return self.describe_elements().await,
