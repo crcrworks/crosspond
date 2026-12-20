@@ -1147,9 +1147,10 @@ async fn a_passthrough_close_is_the_answer_and_runs_no_host_turn() {
     );
     assert_eq!(posted.role, zeron_doc::MessageRole::Assistant);
     assert_eq!(posted.status, Some(zeron_doc::MessageStatus::Complete));
-    assert!(
-        posted.speaker_bot_id.is_none(),
-        "in the host's own conversation the entry names no bot, exactly as its runs write"
+    assert_eq!(
+        posted.speaker_bot_id.as_deref(),
+        Some("ada"),
+        "the host's own utterance carries its speakerBotId on every bot row (issue #917)"
     );
     let text = words(&posted);
     assert!(

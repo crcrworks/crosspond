@@ -281,7 +281,7 @@ impl EngineRpc {
     /// second is what keeps two members of one shared chat apart — the chat
     /// id alone cannot.
     fn caller_bot(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
-        if let Some(bot) = self.doc_host.collaboration_speaker(chat_id) {
+        if let Some(bot) = self.doc_host.run_speaker(chat_id) {
             return Ok(bot);
         }
         let id = self.bot_conversation(chat_id)?;

@@ -779,6 +779,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
             title_auto: None,
             bot_chat_number: None,
             created_by_chat_id: None,
+            participants: Vec::new(),
             })
             .unwrap();
         legacy

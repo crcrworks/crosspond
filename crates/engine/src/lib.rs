@@ -683,6 +683,7 @@ impl EngineCore {
                         .push_engine_message(
                             settings_bot::NO_AGENT_GUIDANCE_KEY,
                             settings_bot::NO_AGENT_GUIDANCE,
+                            Some(&settings.id),
                         )
                         .map_err(|error| EngineError::Other(error.to_string()))
                 }) {

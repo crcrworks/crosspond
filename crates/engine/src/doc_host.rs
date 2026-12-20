@@ -458,6 +458,10 @@ struct DocHostInner {
     /// were invited into, read by the run's identity and by addressing
     /// (issue #159).
     collaborations: OnceLock<crate::collaborations::CollaborationStore>,
+    /// Whose turn a room's current run is (issue #917): set before the turn
+    /// queue hands a room's turn over, read while the run assembles its
+    /// identity and writes its utterance's `speakerBotId`.
+    room_speakers: Mutex<HashMap<String, String>>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
     /// The parent's durable remote spawn intents (ADR 0084 §3).
     spawn_intents: OnceLock<crate::bot_thread_intents::SpawnIntents>,
@@ -1575,7 +1579,12 @@ impl ChatDocHandle {
     /// collaboration is the person-facing answer, so it is written here as the
     /// host's own closing words and no run follows it. Idempotent by `key`: one
     /// closing, one message.
-    pub(crate) fn push_engine_message(&self, key: &str, text: &str) -> Result<bool, DocError> {
+    pub(crate) fn push_engine_message(
+        &self,
+        key: &str,
+        text: &str,
+        speaker: Option<&str>,
+    ) -> Result<bool, DocError> {
         if self
             .doc
             .read_entries_shared()?
@@ -1586,7 +1595,7 @@ impl ChatDocHandle {
         }
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
-            speaker_bot_id: None,
+            speaker_bot_id: speaker.map(str::to_owned),
             reply_to: None,
             id: key.to_string(),
             role: MessageRole::Assistant,
@@ -1636,7 +1645,7 @@ impl ChatDocHandle {
         }
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
-            speaker_bot_id: None,
+            speaker_bot_id: Some(bot_id.to_owned()),
             reply_to: None,
             id: key.to_string(),
             role: MessageRole::System,
@@ -1845,6 +1854,7 @@ impl DocHost {
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
                 collaborations: OnceLock::new(),
+                room_speakers: Mutex::new(HashMap::new()),
                 bot_threads: OnceLock::new(),
                 spawn_intents: OnceLock::new(),
                 spawns: OnceLock::new(),
@@ -2723,6 +2733,68 @@ impl DocHost {
         workspace.bot(&bot_id).ok().flatten()
     }
 
+    /// Record whose turn is currently running in a room (issue #917): the turn
+    /// queue stamps it before delivery, so the run assembles that bot's
+    /// identity and its assistant entries carry `speakerBotId`.
+    pub(crate) fn set_room_speaker(&self, chat_id: &str, bot_id: &str) {
+        lock(&self.inner.room_speakers).insert(chat_id.to_owned(), bot_id.to_owned());
+    }
+
+    /// Drop a room's active speaker when its turn ends, so a later run in the
+    /// same room (a person's message, or another bot's turn) never inherits a
+    /// stale speaker.
+    pub(crate) fn clear_room_speaker(&self, chat_id: &str) {
+        lock(&self.inner.room_speakers).remove(chat_id);
+    }
+
+    /// Drop a room's active speaker when that bot leaves or is kicked.
+    pub(crate) fn clear_room_speaker_if(&self, chat_id: &str, bot_id: &str) {
+        let mut speakers = lock(&self.inner.room_speakers);
+        if speakers.get(chat_id).is_some_and(|id| id == bot_id) {
+            speakers.remove(chat_id);
+        }
+    }
+
+    /// The bot a room turn currently speaks as, while it is still an active
+    /// participant of the room.
+    pub(crate) fn room_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let bot_id = lock(&self.inner.room_speakers).get(chat_id)?.clone();
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        if !chat.is_active_participant(&bot_id) {
+            return None;
+        }
+        workspace.bot(&bot_id).ok().flatten()
+    }
+
+    /// The bot a run of `chat_id` speaks as when it is not a collaboration
+    /// member: a room's active speaker, else the chat's legacy `bot_id`.
+    pub(crate) fn run_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        self.collaboration_speaker(chat_id)
+            .or_else(|| self.room_speaker(chat_id))
+    }
+
+    /// The id stamped on a bot utterance written in `chat_id`: the turn's
+    /// speaker in a collaboration or room, else the chat's owning `bot_id`.
+    pub(crate) fn speaker_bot_id(&self, chat_id: &str) -> Option<String> {
+        if let Some(row) = self
+            .inner
+            .collaborations
+            .get()
+            .and_then(|store| store.by_chat(chat_id))
+            .filter(zeron_proto::Collaboration::is_open)
+            && let Some(speaker) = row.speaker_bot_id
+        {
+            return Some(speaker);
+        }
+        if let Some(speaker) = lock(&self.inner.room_speakers).get(chat_id) {
+            return Some(speaker.clone());
+        }
+        self.workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+            .and_then(|chat| chat.bot_id)
+    }
+
     /// The identity a run of `chat_id` actually uses (ADR 0046, issue #239): the
     /// bot itself when the chat names no subbot or names its `worker`, and the
     /// subbot otherwise, as [`crate::subbots::effective_bot`] spells it.
@@ -2887,7 +2959,7 @@ impl DocHost {
         note: &str,
     ) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
-        let speaker = self.collaboration_speaker(chat_id).map(|bot| bot.id);
+        let speaker = self.speaker_bot_id(chat_id);
         handle.push_turn_failure_note(key, note, speaker.as_deref())?;
         Ok(())
     }
@@ -2963,7 +3035,11 @@ impl DocHost {
             match self.open(&row.host_chat_id) {
                 Ok(handle) => {
                     let message_id = format!("collab-outcome-{}", row.id);
-                    match handle.push_engine_message(&message_id, &outcome) {
+                    match handle.push_engine_message(
+                        &message_id,
+                        &outcome,
+                        Some(&row.host_bot_id),
+                    ) {
                         Ok(_) => {
                             store.mark_host_told(&row.id);
                             tracing::info!(collaboration = %row.id, chat = %row.host_chat_id,
@@ -3092,15 +3168,18 @@ impl DocHost {
             .get()
             .and_then(|store| store.by_chat(chat_id))
             .filter(zeron_proto::Collaboration::is_open);
-        let (bot_id, collaboration) = match collaboration {
-            Some(row) => (row.speaker_bot_id.clone()?, Some(row)),
-            None => (chat.bot_id.clone()?, None),
+        let room_speaker = self.room_speaker(chat_id);
+        let in_room = collaboration.is_none() && room_speaker.is_some();
+        let (bot_id, collaboration) = match (collaboration, room_speaker) {
+            (Some(row), _) => (row.speaker_bot_id.clone()?, Some(row)),
+            (None, Some(bot)) => (bot.id, None),
+            (None, None) => (chat.bot_id.clone()?, None),
         };
         // A thread that runs as a subbot speaks as that subbot (ADR 0046): its
         // own name, instructions and memory, under the capability its parent
         // bot allows. The worker is the bot itself, so a chat that names no
         // subbot reads exactly as it did before the entity existed.
-        let bot = match collaboration.is_some() {
+        let bot = match collaboration.is_some() || in_room {
             true => workspace.bot(&bot_id).ok().flatten()?,
             false => self.run_bot(chat_id)?,
         };
@@ -3112,8 +3191,9 @@ impl DocHost {
         // (create_thread, mail) stay out. Every user-facing chat of the bot is
         // one (issue #180): the person talks to it there, so those runs get
         // the same instructions.
-        let main_conversation =
-            collaboration.is_none() && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
+        let main_conversation = collaboration.is_none()
+            && !in_room
+            && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
         // row is gone costs its line, not the prompt.
@@ -3277,6 +3357,10 @@ impl DocHost {
             Some(row) => format!(
                 "{prompt}\n\n{}",
                 zeron_proto::collaboration::prompt(&row, &bot_id)
+            ),
+            None if in_room => format!(
+                "{prompt}\n\n{}",
+                zeron_proto::room::prompt(&chat, &bot_id)
             ),
             None => prompt,
         })
@@ -8465,7 +8549,7 @@ impl DocHost {
     /// conversation resolves them — never the host's, which is what the shared
     /// chat row holds.
     fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
-        if let Some(bot) = self.collaboration_speaker(chat_id) {
+        if let Some(bot) = self.run_speaker(chat_id) {
             let binding = crate::bots::effective_binding(&bot.backend, None);
             let config = crate::bots::conversation_config(&binding);
             request.harness = Some(config.harness);

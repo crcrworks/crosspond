@@ -75,6 +75,7 @@ mod presets;
 mod usage;
 mod input_requests;
 mod reply_expectations;
+mod rooms;
 mod rows;
 mod settings_bot;
 mod spawn;
@@ -5541,6 +5542,10 @@ impl RpcService for EngineRpc {
             methods::DECLINE_COLLABORATION => self.decline_collaboration(params),
             methods::CLOSE_COLLABORATION => self.close_collaboration(params),
             methods::LIST_COLLABORATIONS => self.list_collaborations(params),
+            methods::ROOM_SAY => self.room_say(params),
+            methods::INVITE_PARTICIPANT => self.invite_participant(params),
+            methods::LEAVE_ROOM => self.leave_room(params),
+            methods::KICK_PARTICIPANT => self.kick_participant(params),
             methods::LIST_REPLY_EXPECTATIONS => self.list_reply_expectations(params),
             methods::DECLINE_REPLY => self.decline_reply(params),
             methods::CANCEL_REPLY => self.cancel_reply(params),

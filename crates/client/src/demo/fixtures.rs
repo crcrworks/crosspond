@@ -841,6 +841,7 @@ pub(crate) fn seed(
             title_auto: None,
             bot_chat_number: None,
             created_by_chat_id: None,
+            participants: Vec::new(),
         };
         doc.upsert_chat(&chat)?;
         if let Some(status) = demo.status {

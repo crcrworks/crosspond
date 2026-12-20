@@ -1581,7 +1581,7 @@ impl SessionsEngine {
         if let Some(bot) = self
             .inner
             .doc_host()
-            .and_then(|host| host.collaboration_speaker(&chat_id))
+            .and_then(|host| host.run_speaker(&chat_id))
         {
             request.cwd = crate::bots::BotStore::home_cwd(&bot.id);
         } else if let Some(cwd) = self
@@ -3913,6 +3913,14 @@ impl Inner {
         {
             host.tell_host_of_closed_collaboration(&row.id);
         }
+        // A room speaker lives only for the turn it was stamped for: once the
+        // turn settles, a later run in the same room must not be attributed to
+        // the last mentioned bot (issue #917 review).
+        if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
+            && let Some(host) = self.doc_host()
+        {
+            host.clear_room_speaker(chat_id);
+        }
     }
 
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
@@ -4335,7 +4343,14 @@ impl Inner {
         // the collaboration so the tools that need a bot's own conversation
         // are not offered.
         let collaboration = self.collaboration_of(chat_id);
-        let speaker = collaboration.as_ref().and_then(|row| row.speaker_bot_id.clone());
+        let speaker = collaboration
+            .as_ref()
+            .and_then(|row| row.speaker_bot_id.clone())
+            .or_else(|| {
+                self.doc_host()
+                    .and_then(|host| host.room_speaker(chat_id))
+                    .map(|bot| bot.id)
+            });
         // Issue #240: a run's review thread runs as the bot's subbot, so its
         // chat carries the bot's id — but it is not a bot workspace. It is a
         // review context: offered the run's read side and the verdict, and none
@@ -4687,7 +4702,7 @@ impl Inner {
     pub(super) fn capability_bot(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
         if let Some(bot) = self
             .doc_host()
-            .and_then(|host| host.collaboration_speaker(chat_id))
+            .and_then(|host| host.run_speaker(chat_id))
         {
             return Some(bot);
         }
@@ -6145,16 +6160,13 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
         .collect()
 }
 
-/// The member a collaboration thread's current turn is for (issue #159): the
-/// ledger's speaker, which is whose words the run's entries are. `None` in a
-/// chat that is not an open collaboration (its speaker is the chat's bot).
-fn collaboration_speaker(inner: &Inner, chat_id: &str) -> Option<String> {
+/// Whose words this run's entries are (issue #159, issue #917): the
+/// collaboration's ledger speaker, a room's active speaker, or the chat's own
+/// `botId` for its conversation or thread.
+fn entry_speaker(inner: &Inner, chat_id: &str) -> Option<String> {
     lock(&inner.doc_host)
         .as_ref()
-        .and_then(|host| host.collaborations())
-        .and_then(|store| store.by_chat(chat_id))
-        .filter(zeron_proto::Collaboration::is_open)
-        .and_then(|row| row.speaker_bot_id)
+        .and_then(|host| host.speaker_bot_id(chat_id))
 }
 
 /// The persisted assistant text of a folded segment (workspace preview source).
@@ -6810,9 +6822,10 @@ async fn drive_run(
     // every assistant entry the run writes, so a bot's answer can name the reply
     // it came from (a steer boundary starts a new entry, still this turn's).
     let mut answers = Answers::new(resume_state.user_message_id.clone());
-    // Whose words the segments are, when this chat is a collaboration thread
-    // (issue #159): the member it addressed, stamped on each entry it writes.
-    let speaker = collaboration_speaker(&inner, &chat_id);
+    // Whose words the segments are: the addressed collaboration member, the
+    // room's active speaker, or the chat's own bot, stamped on every bot
+    // utterance it writes (issue #159, issue #917).
+    let speaker = entry_speaker(&inner, &chat_id);
     // A Cloud session machine's own setup (started or woke, cloning,
     // checked out) opens its first answer after it boots, as tool chips
     // under the message that brought it up, updated live while the clone

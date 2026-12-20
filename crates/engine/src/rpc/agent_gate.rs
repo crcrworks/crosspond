@@ -218,6 +218,10 @@ impl EngineRpc {
         methods::DECLINE_COLLABORATION,
         methods::CLOSE_COLLABORATION,
         methods::LIST_COLLABORATIONS,
+        methods::ROOM_SAY,
+        methods::INVITE_PARTICIPANT,
+        methods::LEAVE_ROOM,
+        methods::KICK_PARTICIPANT,
         methods::START_WORKFLOW,
         methods::GET_WORKFLOW_STATE,
         methods::WORKFLOW_WAIT,
@@ -419,10 +423,14 @@ impl EngineRpc {
                 | methods::COLLABORATION_SAY
                 | methods::DECLINE_COLLABORATION
                 | methods::CLOSE_COLLABORATION
+                | methods::ROOM_SAY
+                | methods::INVITE_PARTICIPANT
+                | methods::LEAVE_ROOM
+                | methods::KICK_PARTICIPANT
         ) {
             let Some(chat) = chat else {
                 return Err(refused(
-                    "Only an agent running in a crosspond chat opens or speaks in a collaboration",
+                    "Only an agent running in a crosspond chat speaks in or manages a room",
                 ));
             };
             params["fromChatId"] = json!(chat);

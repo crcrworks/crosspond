@@ -708,6 +708,7 @@ impl Client {
             title_auto: None,
             bot_chat_number: None,
             created_by_chat_id: None,
+        participants: Vec::new(),
         };
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
         Ok(chat_id)
