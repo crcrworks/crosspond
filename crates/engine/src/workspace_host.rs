@@ -4152,6 +4152,7 @@ mod tests {
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
             threads: Default::default(),
+            decision_model: None,
             send_mode: None,
             tool_profile: Default::default(),
             created_at: chrono::Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap(),
