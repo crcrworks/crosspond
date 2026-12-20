@@ -467,6 +467,13 @@ impl TitleGenerator {
                     if let Some(candidate) = parse_title_output(&raw) {
                         return Some(candidate);
                     }
+                    if looks_like_error_notice(&raw) {
+                        tracing::warn!(
+                            attempt = attempt + 1,
+                            "title model returned an error notice; trying next candidate"
+                        );
+                        break;
+                    }
                 }
                 Err(err) => {
                     tracing::warn!(attempt = attempt + 1, error = %err,
@@ -833,6 +840,9 @@ fn parse_title_output(raw: &str) -> Option<TitleOutput> {
     if raw.trim_start().starts_with("```") || raw.contains('{') {
         return None;
     }
+    if looks_like_error_notice(raw) {
+        return None;
+    }
     let title = clean_title(raw);
     (!title.is_empty()).then_some(TitleOutput {
         title,
@@ -847,14 +857,16 @@ fn parse_title_json(raw: &str) -> Option<TitleOutput> {
         return None;
     }
     let value: serde_json::Value = serde_json::from_str(&raw[start..=end]).ok()?;
-    let title = value
-        .get("title")
-        .and_then(serde_json::Value::as_str)
-        .map(clean_title)
-        .unwrap_or_default();
-    let summary = value
-        .get("summary")
-        .and_then(serde_json::Value::as_str)
+    let title = value.get("title").and_then(serde_json::Value::as_str);
+    let summary = value.get("summary").and_then(serde_json::Value::as_str);
+    // A model that answered with a provider warning/error instead of a title
+    // may put it in either field; reject the whole reply so the candidate
+    // ladder tries another harness or the caller keeps/falls back.
+    if title.is_some_and(looks_like_error_notice) || summary.is_some_and(looks_like_error_notice) {
+        return None;
+    }
+    let title = title.map(clean_title).unwrap_or_default();
+    let summary = summary
         .map(clean_summary)
         .filter(|summary| !summary.is_empty());
     if title.is_empty() && summary.is_none() {
@@ -863,9 +875,132 @@ fn parse_title_json(raw: &str) -> Option<TitleOutput> {
     Some(TitleOutput { title, summary })
 }
 
+/// Whether `text` reads like a provider warning/error notice rather than a
+/// title or summary. Title runs sometimes receive these as ordinary text (for
+/// example Antigravity's "⚠ Individual quota reached…" warning), and they must
+/// not reach the chat row. A bare topic word like "quota" is not enough:
+/// legitimate titles such as "Fix quota bug" or "Quota dashboard" stay valid.
+fn looks_like_error_notice(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Warning/error glyphs that agents prepend to provider notices.
+    if trimmed.starts_with(['⚠', '❌', '🚫', '⛔', '🛑', '❗', '⁉', '✖', '✗']) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const ERROR_PREFIXES: &[&str] = &[
+        "error:",
+        "error -",
+        "error –",
+        "error —",
+        "warning:",
+        "warning -",
+        "warning –",
+        "warning —",
+        "failed:",
+        "failure:",
+        "something went wrong",
+        "an error occurred",
+        "internal server error",
+        "service unavailable",
+        "request failed",
+        "connection failed",
+        "i'm sorry",
+        "sorry,",
+        "i cannot",
+        "i can't",
+        "エラー:",
+        "エラー：",
+        "警告:",
+        "警告：",
+        "失敗:",
+        "失敗：",
+    ];
+    if ERROR_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
+    const ERROR_PHRASES: &[&str] = &[
+        "something went wrong",
+        "an error occurred",
+        "internal server error",
+        "service unavailable",
+        "is overloaded",
+        "try again later",
+        "try again shortly",
+        "please try again",
+        "上限に達しました",
+        "制限に達しました",
+        "エラーが発生しました",
+        "サインインしてください",
+        "ログインしてください",
+    ];
+    if ERROR_PHRASES.iter().any(|phrase| lower.contains(phrase)) {
+        return true;
+    }
+    // The shared provider-error classifier knows quota/limit/auth wording,
+    // but its plain "quota" (and "rate limit") needles also occur in valid
+    // topic titles. Require an error/action cue alongside the classifier hit.
+    if zeron_proto::run_errors::provider_problem(trimmed).is_some() {
+        const NOTICE_CUES: &[&str] = &[
+            "reached",
+            "exceeded",
+            "exhausted",
+            "expired",
+            "blocked",
+            "denied",
+            "refused",
+            "failed",
+            "invalid",
+            "unauthorized",
+            "forbidden",
+            "unavailable",
+            "overloaded",
+            "too many",
+            "try again",
+            "please",
+            "sign in",
+            "signed in",
+            "sign-in",
+            "log in",
+            "logged in",
+            "logged out",
+            "not signed",
+            "not logged",
+            "reset",
+            "upgrade",
+            "you've hit your",
+            "you have hit your",
+            "hit your",
+            "authentication",
+            "refresh token",
+            "oauth",
+            "api key",
+        ];
+        if NOTICE_CUES.iter().any(|cue| lower.contains(cue)) {
+            return true;
+        }
+        // Bare HTTP-status notices ("HTTP 401", "429 ...") have no prose cue.
+        if matches!(
+            lower.split_whitespace().next().unwrap_or(""),
+            "http" | "status" | "401" | "429"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 /// First line, stripped of quote/heading dressing, capped at
 /// [`MAX_TITLE_CHARS`].
 fn clean_title(raw: &str) -> String {
+    if looks_like_error_notice(raw) {
+        return String::new();
+    }
     let first = raw.trim().lines().next().unwrap_or("");
     first
         .trim_start_matches(['"', '\'', '#', ' ', '\t'])
@@ -953,6 +1088,7 @@ async fn collect_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use zeron_proto::Model;
 
     fn model(id: &str, label: &str) -> Model {
@@ -1166,6 +1302,108 @@ mod tests {
         }
     }
 
+    struct ScriptedTitleHarness {
+        id: HarnessId,
+        text: &'static str,
+        calls: AtomicUsize,
+    }
+
+    impl ScriptedTitleHarness {
+        fn new(id: HarnessId, text: &'static str) -> Self {
+            Self {
+                id,
+                text,
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for ScriptedTitleHarness {
+        fn id(&self) -> HarnessId {
+            self.id
+        }
+        fn display_name(&self) -> &str {
+            "Scripted title"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<Model>, zeron_harness::HarnessError> {
+            Ok(vec![model("small-title-model", "Small title")])
+        }
+        async fn run(
+            &self,
+            _: RunRequest,
+            _: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            panic!("title generation must never call the coding entry point")
+        }
+        async fn run_title(
+            &self,
+            _: RunRequest,
+            _: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(futures::stream::iter(vec![
+                Ok(AgentEvent::TextDelta {
+                    text: self.text.into(),
+                }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }),
+            ])
+            .boxed())
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_warning_is_skipped_for_the_next_title_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let warning = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "⚠ Individual quota reached. Please try again later.",
+        ));
+        let good = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        registry.register(warning.clone());
+        registry.register(good.clone());
+        let core =
+            crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Antigravity, None)
+                .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        let output = generator
+            .run_title_model(
+                HarnessId::Antigravity,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Fix Login Flow");
+        assert_eq!(warning.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(good.calls.load(Ordering::SeqCst), 1);
+        core.shutdown().await;
+    }
+
     #[tokio::test]
     async fn configured_title_harness_and_model_run_outside_the_project() {
         let dir = tempfile::tempdir().unwrap();
@@ -1279,6 +1517,73 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(capped.summary.as_deref().unwrap().chars().count(), MAX_SUMMARY_CHARS);
+    }
+
+    #[test]
+    fn error_text_output_is_rejected_as_a_title() {
+        for warning in [
+            "⚠ Individual quota reached. Please try again later.",
+            "Individual quota reached. Please try again later.",
+            "Claude usage limit reached — try again after the limit resets.",
+            "Authentication failed — sign in to Claude again.",
+            "Not logged in · Please run /login",
+            "Error: the provider is unavailable",
+            "429 Too Many Requests",
+            "エラー: クォータの上限に達しました",
+        ] {
+            assert!(
+                parse_title_output(warning).is_none(),
+                "an error notice must not become a title: {warning:?}"
+            );
+            let json = serde_json::json!({"title": warning}).to_string();
+            assert!(
+                parse_title_output(&json).is_none(),
+                "an error notice in JSON title must not be adopted: {warning:?}"
+            );
+            let json = serde_json::json!({"title": "Fix Login Flow", "summary": warning}).to_string();
+            assert!(
+                parse_title_output(&json).is_none(),
+                "an error notice in JSON summary must not be adopted: {warning:?}"
+            );
+        }
+        // A quota warning inside a JSON reply with both fields is rejected too.
+        let quota = "⚠ Individual quota reached. Please try again later.";
+        let json = serde_json::json!({"title": quota, "summary": quota}).to_string();
+        assert!(parse_title_output(&json).is_none());
+    }
+
+    #[test]
+    fn legitimate_titles_mentioning_quota_are_kept() {
+        for title in [
+            "Fix quota bug",
+            "Quota dashboard",
+            "Rate limit handling",
+            "Usage limit settings",
+            "請求書を顧客別に整理する",
+            "クォータ管理の修正",
+        ] {
+            let parsed = parse_title_output(title).unwrap_or_else(|| panic!("kept: {title}"));
+            assert_eq!(parsed.title, clean_title(title));
+            assert_eq!(parsed.summary, None);
+        }
+        let parsed = parse_title_output(
+            r#"{"title":"Quota dashboard","summary":"Fixes quota handling and adds retry logic."}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "Quota dashboard");
+        assert_eq!(
+            parsed.summary.as_deref(),
+            Some("Fixes quota handling and adds retry logic.")
+        );
+    }
+
+    #[test]
+    fn clean_title_drops_error_notice_text() {
+        assert_eq!(
+            clean_title("⚠ Individual quota reached. Please try again later."),
+            ""
+        );
+        assert_eq!(clean_title("Fix quota bug"), "Fix quota bug");
     }
 
     #[test]

@@ -1420,6 +1420,98 @@ async fn ai_title_updates_on_topic_change_and_protects_manual_renames() {
     core.shutdown().await;
 }
 
+/// A provider quota/error notice returned as ordinary title-model text must
+/// not overwrite an existing engine title or summary, nor a manual title.
+#[tokio::test]
+async fn error_notice_output_does_not_overwrite_existing_title_or_summary() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let (harness, core) = assemble_with_title_harness(&data, HarnessId::Mock);
+    harness.title_for(
+        "please fix the login flow",
+        r#"{"title":"Fix Login Flow","summary":"Fixes the login flow and adds a regression test."}"#,
+    );
+    let warning = "⚠ Individual quota reached. Please try again later.";
+    harness.title_for("now plan the weekend trip", warning);
+    harness.title_for("manual topic", warning);
+    let chat_id = "chat-title-error-notice";
+    core.workspace
+        .create_chat(
+            chat_id,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("please fix the login flow", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    wait_for("first AI title", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("Fix Login Flow"))
+    })
+    .await;
+    wait_idle(&core, chat_id).await;
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("now plan the weekend trip", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch topic change");
+    wait_idle(&core, chat_id).await;
+    let chat = core.workspace.chat(chat_id).expect("chat").expect("row");
+    assert_eq!(
+        chat.title.as_deref(),
+        Some("Fix Login Flow"),
+        "a quota warning must not overwrite an engine-written title"
+    );
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Fixes the login flow and adds a regression test."),
+        "a quota warning must not overwrite the existing summary"
+    );
+
+    core.workspace
+        .rename_chat(chat_id, "My Custom Name")
+        .expect("manual rename");
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("manual topic", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch after manual rename");
+    wait_idle(&core, chat_id).await;
+    let chat = core.workspace.chat(chat_id).expect("chat").expect("row");
+    assert_eq!(chat.title.as_deref(), Some("My Custom Name"));
+    assert_eq!(chat.title_auto, Some(false));
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Fixes the login flow and adds a regression test."),
+        "a quota warning must not become the summary of a manually named chat"
+    );
+    core.shutdown().await;
+}
+
 /// Issue #898: a bot's `new_bot_conversation` with an explicit title writes it
 /// with `titleAuto=true` (an engine-created title, not a manual rename), so a
 /// later turn on a new topic can replace it. A person's `RenameChat` still
