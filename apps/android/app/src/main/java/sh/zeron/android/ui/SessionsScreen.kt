@@ -190,7 +190,6 @@ fun SessionsScreen(
     val scope = rememberCoroutineScope()
     var newSection by remember { mutableStateOf<String?>(null) }
     var renameSection by remember { mutableStateOf<uniffi.zeron_core.SectionView?>(null) }
-    var deleting by remember { mutableStateOf<SessionRow?>(null) }
     var reorder by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     val pull = rememberPullToRefreshState()
@@ -213,7 +212,6 @@ fun SessionsScreen(
             model = model,
             onOpen = onOpen,
             archive = { row -> model.archive(row.id) },
-            delete = { row -> deleting = row },
             sections = userSections.orEmpty().map { it.id to it.name },
             newSection = { chatId -> newSection = chatId ?: "" },
             selected = selected,
@@ -404,27 +402,6 @@ fun SessionsScreen(
         }
     }
     if (reorder && ws != null) ReorderPinsSheet(model, ws.front.pinned) { reorder = false }
-    DeleteSessionDialog(deleting, onDismiss = { deleting = null }, onDelete = { model.delete(it.id) })
-}
-
-/** "Delete session?" — permanent, matching the desktop and the chat screen. */
-@Composable
-fun DeleteSessionDialog(row: SessionRow?, onDismiss: () -> Unit, onDelete: (SessionRow) -> Unit) {
-    val target = row ?: return
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Delete session?") },
-        text = { Text("\u201C${target.title}\u201D will be permanently deleted. This can\u2019t be undone.") },
-        confirmButton = {
-            TextButton(onClick = {
-                onDismiss()
-                onDelete(target)
-            }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
 }
 
 /** What a session row can do, shared by every group on the page. */
@@ -432,8 +409,6 @@ class RowActions(
     val model: AppModel,
     val onOpen: (String) -> Unit,
     val archive: (SessionRow) -> Unit,
-    /** Delete the row for good, after asking once. */
-    val delete: (SessionRow) -> Unit,
     /** User sections a row can move to (id, name). */
     val sections: List<Pair<String, String>>,
     /** Prompt for a new section, filing `chatId` into it (null: just create). */
@@ -592,7 +567,6 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
                 MenuAction("Move to section…", ZIcons.Folder) { moving = true },
                 MenuAction("Rename…", ZIcons.Rename) { renaming = true },
                 MenuAction("Archive", ZIcons.Archive, destructive = true) { actions.archive(row) },
-                MenuAction("Delete", ZIcons.Delete, destructive = true) { actions.delete(row) },
             ),
         )
         ChoiceMenu(
