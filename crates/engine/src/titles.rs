@@ -879,9 +879,10 @@ fn parse_title_json(raw: &str) -> Option<TitleOutput> {
 /// title or summary. Title runs sometimes receive these as ordinary text (for
 /// example Antigravity's "⚠ Individual quota reached…" warning, or an ACP
 /// provider's "API Error: 429 rate_limit_error"), and they must not reach the
-/// chat row. This is deliberately notice-shaped: a topic that happens to
-/// mention "quota", "retry", or "login" ("Fix quota exceeded handling",
-/// "Quota resets at midnight") is not an error notice.
+/// chat row. Detection is notice-shaped: it looks for a direct notice opening
+/// (a warning glyph, error heading, second-person limit/auth statement, status
+/// code, or a provider notice phrase at the start), not for topic words that
+/// merely describe such an error in a title.
 fn looks_like_error_notice(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -910,6 +911,39 @@ fn looks_like_error_notice(text: &str) -> bool {
         "status error:",
         "failed:",
         "failure:",
+        "request failed",
+        "connection failed",
+        "request timed out",
+        "connection timed out",
+        "failed to",
+        "something went wrong",
+        "an error occurred",
+        "internal server error",
+        "service unavailable",
+        "i'm sorry",
+        "sorry,",
+        "i cannot",
+        "i can't",
+        "please retry",
+        "please try again",
+        "please sign in",
+        "please log in",
+        "please wait",
+        "please check",
+        "log in again",
+        "sign in again",
+        "not logged in",
+        "not signed in",
+        "isn't signed in",
+        "is not signed in",
+        "logged out",
+        "authentication failed",
+        "authentication_error",
+        "invalid api key",
+        "invalid x-api-key",
+        "you've hit your",
+        "you have hit your",
+        "hit your limit",
         "エラー:",
         "エラー：",
         "警告:",
@@ -924,38 +958,37 @@ fn looks_like_error_notice(text: &str) -> bool {
         return true;
     }
 
-    // Task/topic openings describe work or a conversation, not a notice:
-    // "Fix quota exceeded handling", "Handle quota exceeded errors",
-    // "Fixes login so users can sign in again.", "Retries requests that
-    // failed with HTTP 429." all stay valid.
-    if starts_like_topic(&lower) {
-        return false;
+    // Second-person limit/quota/auth statements: "You exceeded your current
+    // quota", "You've reached your usage limit", "Your quota has been exceeded".
+    if starts_like_user_notice(&lower) {
+        return true;
     }
-
-    // Structured provider error identifiers ("rate_limit_error").
-    if lower
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|token| token.len() > "_error".len() && token.ends_with("_error"))
-    {
+    if starts_with_retry_delay(&lower) {
+        return true;
+    }
+    // "HTTP 429 rate limit", "429 Too Many Requests", "401 Unauthorized".
+    if starts_with_status_notice(&lower) {
         return true;
     }
 
-    // Japanese provider notices (for example Antigravity's quota warning
-    // without an emoji): "クォータの上限に達したため、しばらくお待ちください".
+    // Japanese provider notices. Match only completed/notice forms so topic
+    // titles such as "上限に達したときの通知を追加" are not rejected.
     const JAPANESE_NOTICE_PHRASES: &[&str] = &[
-        "上限に達した",
         "上限に達しました",
-        "上限を超え",
-        "上限を超過",
-        "制限に達した",
+        "上限に達したため",
+        "上限に達したので",
+        "上限を超えました",
+        "上限を超過しました",
         "制限に達しました",
-        "クォータの上限",
+        "制限に達したため",
+        "制限に達したので",
+        "クォータを超えました",
         "しばらくお待ちください",
         "お待ちください",
         "もう一度お試しください",
         "サインインしてください",
         "ログインしてください",
-        "エラーが発生",
+        "エラーが発生しました",
     ];
     if JAPANESE_NOTICE_PHRASES
         .iter()
@@ -964,253 +997,360 @@ fn looks_like_error_notice(text: &str) -> bool {
         return true;
     }
 
-    const NOTICE_OPENERS: &[&str] = &[
-        "you've hit your",
-        "you have hit your",
-        "hit your limit",
-        "please run /login",
-        "run `claude login`",
-        "run codex login",
-        "please sign in",
-        "please log in",
-        "please try again",
-    ];
-    if NOTICE_OPENERS.iter().any(|prefix| lower.starts_with(prefix)) {
-        return true;
-    }
-
-    const NOTICE_PHRASES: &[&str] = &[
-        "something went wrong",
-        "an error occurred",
-        "internal server error",
-        "service unavailable",
-        "is overloaded",
-        "try again later",
-        "try again shortly",
-        "please try again",
-        "limit exceeded",
-        "limit reached",
-        "limit exhausted",
-        "too many requests",
-        "too many attempts",
-        "quota reached",
-        "quota exceeded",
-        "quota exhausted",
-        "rate limit reached",
-        "rate limit exceeded",
-        "usage limit reached",
-        "usage limit exceeded",
-        "not signed in",
-        "isn't signed in",
-        "is not signed in",
-        "not logged in",
-        "logged out",
-        "authentication failed",
-        "authentication_error",
-        "invalid api key",
-        "invalid x-api-key",
-        "token expired",
-        "token has expired",
-        "oauth token has expired",
-        "please run /login",
-        "unauthorized",
-        "forbidden",
-        "http 401",
-        "http 429",
-        "status 401",
-        "status 429",
-    ];
-    NOTICE_PHRASES
-        .iter()
-        .any(|phrase| notice_phrase_at_boundary(&lower, phrase))
-}
-
-/// A title/summary opening that names a task or describes the conversation
-/// (rather than announcing a failed run).
-fn starts_like_topic(lower: &str) -> bool {
-    let mut words = lower.split_whitespace();
-    let mut first = words
-        .next()
-        .unwrap_or("")
-        .trim_matches(|c: char| !c.is_alphanumeric());
-    if matches!(first, "a" | "an" | "the" | "this" | "that" | "it") {
-        first = words
-            .next()
-            .unwrap_or("")
-            .trim_matches(|c: char| !c.is_alphanumeric());
-    }
-    const TOPIC_OPENERS: &[&str] = &[
-        "fix",
-        "fixes",
-        "fixing",
-        "fixed",
-        "handle",
-        "handles",
-        "handling",
-        "add",
-        "adds",
-        "adding",
-        "implement",
-        "implements",
-        "implementing",
-        "update",
-        "updates",
-        "updating",
-        "support",
-        "supports",
-        "supporting",
-        "improve",
-        "improves",
-        "improving",
-        "investigate",
-        "investigates",
-        "debug",
-        "debugs",
-        "debugging",
-        "remove",
-        "removes",
-        "refactor",
-        "refactors",
-        "test",
-        "tests",
-        "testing",
-        "plan",
-        "plans",
-        "planning",
-        "create",
-        "creates",
-        "build",
-        "builds",
-        "write",
-        "writes",
-        "review",
-        "reviews",
-        "explain",
-        "explains",
-        "document",
-        "documents",
-        "configure",
-        "configures",
-        "enable",
-        "enables",
-        "disable",
-        "disables",
-        "migrate",
-        "migrates",
-        "resolve",
-        "resolves",
-        "resolving",
-        "show",
-        "shows",
-        "showing",
-        "retry",
-        "retries",
-        "retrying",
-        "refresh",
-        "refreshes",
-        "refreshing",
-        "track",
-        "tracks",
-        "use",
-        "uses",
-        "avoid",
-        "avoids",
-        "prevent",
-        "prevents",
-        "allow",
-        "allows",
-        "stop",
-        "stops",
-        "make",
-        "makes",
-        "keep",
-        "keeps",
-        "display",
-        "displays",
-        "surface",
-        "surfaces",
-        "log",
-        "logs",
-        "return",
-        "returns",
-        "send",
-        "sends",
-        "limit",
-        "limits",
-        "reduce",
-        "reduces",
-        "catch",
-        "catches",
-        "check",
-        "checks",
-        "report",
-        "reports",
-        "detect",
-        "detects",
-        "warn",
-        "warns",
-    ];
-    TOPIC_OPENERS.contains(&first)
-}
-
-/// Whether `phrase` occurs as a standalone notice: at the end of the text, or
-/// followed by punctuation or a continuation of the complaint ("quota reached
-/// for …"), rather than by a topic noun ("quota exceeded handling").
-fn notice_phrase_at_boundary(lower: &str, phrase: &str) -> bool {
-    const NOTICE_CONTINUATIONS: &[&str] = &[
-        "please",
-        "try",
-        "for",
-        "until",
-        "on",
-        "in",
-        "at",
-        "after",
-        "before",
-        "when",
-        "while",
-        "will",
-        "has",
-        "have",
-        "is",
-        "are",
-        "was",
-        "were",
-        "your",
-        "you",
-        "upgrade",
-        "retry",
-        "wait",
-        "to",
-        "with",
-    ];
-    let mut search = lower;
-    while let Some(pos) = search.find(phrase) {
-        let before = search[..pos].chars().next_back();
-        let left_ok = before.is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        let after = &search[pos + phrase.len()..];
-        let right_ok = after
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        if left_ok && right_ok {
-            let tail = after.trim_start();
-            let first = tail
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_matches(|c: char| !c.is_alphanumeric())
-                .to_ascii_lowercase();
-            let ends_or_punctuates = tail.is_empty()
-                || !tail.chars().next().is_some_and(|c| c.is_alphanumeric());
-            if ends_or_punctuates || NOTICE_CONTINUATIONS.contains(&first.as_str()) {
-                return true;
-            }
+    // A provider notice phrase at the start (optionally after the provider's
+    // name): "Claude usage limit reached — …", "Quota exceeded. …". The tail
+    // decides whether it is a notice or a topic title such as "Quota exceeded
+    // handling" or "Rate limit exceeded in worker pool".
+    let phrase_text = strip_provider_brand(&lower);
+    let phrase_text = strip_limit_qualifier(phrase_text);
+    if let Some(tail) = leading_notice_tail(phrase_text) {
+        if notice_tail_is_notice(tail) {
+            return true;
         }
-        search = &search[pos + phrase.len()..];
+    }
+
+    // Structured provider error identifiers ("rate_limit_error") in a
+    // status/error reply.
+    if lower.contains("error:")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| token.len() > "_error".len() && token.ends_with("_error"))
+    {
+        return true;
     }
     false
 }
+
+fn starts_like_user_notice(lower: &str) -> bool {
+    if !(lower.starts_with("you ")
+        || lower.starts_with("you've ")
+        || lower.starts_with("your "))
+    {
+        return false;
+    }
+    const SUBJECTS: &[&str] = &[
+        "quota",
+        "usage limit",
+        "rate limit",
+        "limit",
+        "token",
+        "login",
+        "sign in",
+        "billing",
+        "credit",
+        "access",
+        "account",
+        "authorization",
+    ];
+    const PROBLEM_VERBS: &[&str] = &[
+        "exceeded",
+        "exceed",
+        "exceeds",
+        "reached",
+        "reach",
+        "hit",
+        "exhausted",
+        "expired",
+        "blocked",
+        "denied",
+        "refused",
+        "failed",
+        "over the limit",
+        "over your limit",
+        "over your quota",
+        "over quota",
+        "rate limited",
+        "throttled",
+        "signed out",
+        "too many",
+    ];
+    SUBJECTS.iter().any(|word| lower.contains(word))
+        && PROBLEM_VERBS.iter().any(|word| lower.contains(word))
+}
+
+fn starts_with_retry_delay(lower: &str) -> bool {
+    let Some(rest) = lower
+        .strip_prefix("retry after ")
+        .or_else(|| lower.strip_prefix("retry in "))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        || ["a ", "an ", "some ", "few "]
+            .iter()
+            .any(|prefix| rest.starts_with(prefix))
+        || ["second", "minute", "hour"]
+            .iter()
+            .any(|unit| rest.contains(unit))
+}
+
+fn starts_with_status_notice(lower: &str) -> bool {
+    let rest = lower
+        .strip_prefix("http ")
+        .or_else(|| lower.strip_prefix("status "))
+        .unwrap_or(lower);
+    let code_end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if code_end != 3 || !rest.as_bytes().first().is_some_and(|b| matches!(b, b'4' | b'5')) {
+        return false;
+    }
+    let after = &rest[code_end..];
+    let tail = after.trim_start_matches([':', '-', '—', '–', ' ', '\t']);
+    if tail.is_empty() || tail.starts_with(['.', '!', '…']) {
+        return true;
+    }
+    let tail = tail.to_ascii_lowercase();
+    const TOPIC_TAILS: &[&str] = &[
+        "handling",
+        "errors",
+        "error page",
+        "fix",
+        "bug",
+        "issue",
+        "redirect",
+        "page",
+    ];
+    if TOPIC_TAILS.iter().any(|topic| {
+        tail == *topic
+            || tail.starts_with(&format!("{topic} "))
+            || tail.ends_with(&format!(" {topic}"))
+            || tail.contains(&format!(" {topic} "))
+    }) {
+        return false;
+    }
+    const STATUS_NOTICE_STARTS: &[&str] = &[
+        "rate limit",
+        "rate-limit",
+        "too many",
+        "unauthorized",
+        "forbidden",
+        "bad request",
+        "internal server",
+        "service unavailable",
+        "error",
+        "please",
+        "try",
+        "retry",
+        "quota",
+        "limit",
+        "exceeded",
+        "reached",
+        "invalid",
+        "not found",
+        "unavailable",
+        "overloaded",
+        "timeout",
+        "timed out",
+    ];
+    STATUS_NOTICE_STARTS
+        .iter()
+        .any(|word| tail.starts_with(word))
+}
+
+fn strip_provider_brand(lower: &str) -> &str {
+    const BRANDS: &[&str] = &[
+        "claude code ",
+        "claude ",
+        "codex ",
+        "chatgpt ",
+        "antigravity ",
+        "gemini ",
+        "openai ",
+        "anthropic ",
+        "cursor ",
+        "muse ",
+        "devin ",
+        "grok ",
+        "hermes ",
+        "google ",
+    ];
+    BRANDS
+        .iter()
+        .find_map(|brand| lower.strip_prefix(brand))
+        .unwrap_or(lower)
+}
+
+fn strip_limit_qualifier(lower: &str) -> &str {
+    let end = lower.find(char::is_whitespace).unwrap_or(lower.len());
+    let first = &lower[..end];
+    let qualified = matches!(first, "daily" | "weekly" | "monthly" | "hourly")
+        || first.ends_with("-hour")
+        || first.ends_with("-hours")
+        || first.ends_with("-day")
+        || first.ends_with("-days")
+        || first.ends_with("-week")
+        || first.ends_with("-weeks")
+        || first.ends_with("-minute")
+        || first.ends_with("-minutes");
+    if qualified && end < lower.len() {
+        lower[end..].trim_start()
+    } else {
+        lower
+    }
+}
+
+fn leading_notice_tail(lower: &str) -> Option<&str> {
+    const PHRASES: &[&str] = &[
+        "individual quota reached",
+        "individual quota exceeded",
+        "individual quota exhausted",
+        "quota limit reached",
+        "quota limit exceeded",
+        "quota has been exceeded",
+        "quota has been reached",
+        "quota has been exhausted",
+        "quota reached",
+        "quota exceeded",
+        "quota exhausted",
+        "quota hit",
+        "quota is exhausted",
+        "usage limit has been reached",
+        "usage limit reached",
+        "usage limit exceeded",
+        "usage limit exhausted",
+        "usage limit hit",
+        "rate limit has been exceeded",
+        "rate limit reached",
+        "rate limit exceeded",
+        "rate limit exhausted",
+        "rate limit hit",
+        "rate limited",
+        "throttled",
+        "limit reached",
+        "limit exceeded",
+        "limit exhausted",
+        "limit hit",
+        "too many requests",
+        "too many attempts",
+        "token expired",
+        "refresh token expired",
+        "refresh token has expired",
+        "token has expired",
+        "oauth token expired",
+        "oauth token has expired",
+        "access token expired",
+        "access token has expired",
+        "session expired",
+        "session has expired",
+        "request timed out",
+        "connection timed out",
+        "sign-in required",
+        "login required",
+        "authentication required",
+        "unauthorized",
+        "forbidden",
+        "invalid api key",
+        "invalid x-api-key",
+        "authentication failed",
+        "authentication_error",
+        "not logged in",
+        "not signed in",
+        "logged out",
+        "is overloaded",
+        "service unavailable",
+        "internal server error",
+        "something went wrong",
+        "an error occurred",
+    ];
+    PHRASES.iter().find_map(|phrase| {
+        lower.strip_prefix(phrase).filter(|tail| {
+            tail.is_empty()
+                || tail
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_alphanumeric() && c != '_')
+        })
+    })
+}
+
+fn notice_tail_is_notice(tail: &str) -> bool {
+    let tail = tail.trim_start();
+    if tail.is_empty() {
+        return true;
+    }
+    let first_char = tail.chars().next().unwrap();
+    if first_char == ':' {
+        let rest = tail[1..].trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+        let first = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase();
+        return NOTICE_CONTINUATIONS.contains(&first.as_str());
+    }
+    if !first_char.is_alphanumeric() {
+        return true;
+    }
+    let first = tail
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    if NOTICE_CONTINUATIONS.contains(&first.as_str()) {
+        return true;
+    }
+    // "Rate limit exceeded in 60 seconds" is a notice; "in worker pool" is a
+    // topic title describing where the limit applies.
+    if first == "in" {
+        if let Some(next) = tail.split_whitespace().nth(1) {
+            let next = next
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase();
+            if next.chars().next().is_some_and(|c| c.is_ascii_digit())
+                || [
+                    "a",
+                    "an",
+                    "one",
+                    "two",
+                    "few",
+                    "several",
+                    "some",
+                    "second",
+                    "seconds",
+                    "minute",
+                    "minutes",
+                    "hour",
+                    "hours",
+                ]
+                .contains(&next.as_str())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+const NOTICE_CONTINUATIONS: &[&str] = &[
+    "please",
+    "try",
+    "retry",
+    "wait",
+    "upgrade",
+    "check",
+    "contact",
+    "sign",
+    "log",
+    "login",
+    "signin",
+    "to",
+    "until",
+    "for",
+    "after",
+    "before",
+    "because",
+    "due",
+    "again",
+    "your",
+    "you",
+];
 
 /// First line, stripped of quote/heading dressing, capped at
 /// [`MAX_TITLE_CHARS`].
@@ -1748,6 +1888,20 @@ mod tests {
             "API Error: 429 rate_limit_error",
             "429 Too Many Requests",
             "Quota exceeded",
+            "You exceeded your current quota, please check your plan and billing details.",
+            "You have exceeded your current quota",
+            "You've reached your usage limit",
+            "Please retry after 60 seconds",
+            "Retry after 60 seconds",
+            "Refresh token expired. Please sign in again.",
+            "Log in again to continue",
+            "HTTP 429 rate limit",
+            "HTTP 429 Too Many Requests",
+            "Request failed with 429",
+            "Claude 5-hour limit reached — the turn was blocked. Try again after it resets.",
+            "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+            "Invalid API key · Please run /login",
+            "Your quota has been exceeded. Please upgrade.",
             "エラー: クォータの上限に達しました",
             "クォータの上限に達したため、しばらくお待ちください",
         ] {
@@ -1787,8 +1941,19 @@ mod tests {
             "Fix token expired bug",
             "Rate limit handling",
             "Usage limit settings",
+            "Billing page shows quota exceeded",
+            "Users see quota exceeded after upgrade",
+            "Token expired: users see blank page",
+            "Unauthorized: redirect loop",
+            "Rate limit exceeded in worker pool",
+            "Login token expired",
+            "HTTP 429 error handling",
+            "Session expired handling",
+            "Login required flow",
             "請求書を顧客別に整理する",
             "クォータ管理の修正",
+            "クォータの上限に達したときの表示を修正",
+            "上限に達したときの通知を追加",
         ] {
             let parsed = parse_title_output(title).unwrap_or_else(|| panic!("kept: {title}"));
             assert_eq!(parsed.title, clean_title(title));
