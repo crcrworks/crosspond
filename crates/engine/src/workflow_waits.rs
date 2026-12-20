@@ -49,13 +49,19 @@ struct Inner {
     revision: AtomicU64,
     cancel: CancellationToken,
     started: AtomicBool,
+    /// Builds the RPC service that finishes an engine-managed publish retry
+    /// (issue #911). Absent on a bare host; the watcher then leaves the wait
+    /// open for the next boot / manual advance rather than waking blind.
+    publish_retry_rpc: Mutex<Option<Arc<dyn Fn() -> Arc<crate::rpc::EngineRpc> + Send + Sync>>>,
 }
 
 /// One spawned watcher task, keyed by wait id in the supervisor.
 struct Active {
     token: CancellationToken,
     handle: tokio::task::JoinHandle<()>,
-    revision: u64,
+    /// The change-request revision this watch was armed for; `None` for a
+    /// one-shot publish-retry task that a service swap must not cancel.
+    revision: Option<u64>,
 }
 
 struct CancelOnDrop(CancellationToken);
@@ -91,8 +97,32 @@ impl WorkflowWaits {
                 revision: AtomicU64::new(0),
                 cancel: CancellationToken::new(),
                 started: AtomicBool::new(false),
+                publish_retry_rpc: Mutex::new(None),
             }),
         }
+    }
+
+    /// Wire the factory that builds the RPC service which retries a
+    /// rate-limited publication when its durable wait is due (issue #911).
+    pub fn set_publish_retry_rpc(
+        &self,
+        factory: Arc<dyn Fn() -> Arc<crate::rpc::EngineRpc> + Send + Sync>,
+    ) {
+        *self
+            .inner
+            .publish_retry_rpc
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(factory);
+    }
+
+    fn publish_retry_rpc(&self) -> Option<Arc<crate::rpc::EngineRpc>> {
+        let factory = self
+            .inner
+            .publish_retry_rpc
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        factory.map(|factory| factory())
     }
 
     /// Swap the change-request watch service (tests install a scripted lookup
@@ -209,7 +239,9 @@ impl WorkflowWaits {
         let stale: Vec<String> = active
             .iter()
             .filter(|(id, task)| {
-                !open_ids.contains(*id) || task.handle.is_finished() || task.revision != revision
+                !open_ids.contains(*id)
+                    || task.handle.is_finished()
+                    || task.revision.is_some_and(|armed| armed != revision)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -228,6 +260,63 @@ impl WorkflowWaits {
         for (run, wait) in open {
             if let Some(chat) = &run.chat_id {
                 open_chats.insert(chat.clone());
+            }
+            if wait.kind == WaitKind::PublishRetry {
+                if let Some(expires_at) = wait.expires_at {
+                    if expires_at <= now {
+                        let last = self
+                            .observation(&wait.id)
+                            .or_else(|| wait.last_observed.clone());
+                        let evidence = timeout_evidence(&wait, last.as_deref());
+                        self.close_and_wake(
+                            workflows,
+                            &run.id,
+                            &wait.id,
+                            WaitStatus::TimedOut,
+                            &evidence,
+                        );
+                        continue;
+                    }
+                    next = Some(next.map_or(expires_at, |have| have.min(expires_at)));
+                }
+                match wait.subject.time {
+                    Some(at) if at <= now => {
+                        if !active.contains_key(&wait.id) {
+                            let token = self.inner.cancel.child_token();
+                            let this = self.clone();
+                            let run_id = run.id.clone();
+                            let wait_id = wait.id.clone();
+                            let task_token = token.clone();
+                            let handle = tokio::spawn(async move {
+                                let Some(rpc) = this.publish_retry_rpc() else {
+                                    tracing::warn!(run = %run_id, wait = %wait_id,
+                                        "a publish retry wait is due but no RPC factory is wired");
+                                    return;
+                                };
+                                tokio::select! {
+                                    _ = task_token.cancelled() => {}
+                                    result = rpc.retry_publish_wait(&run_id, &wait_id) => {
+                                        if let Err(error) = result {
+                                            tracing::warn!(run = %run_id, wait = %wait_id,
+                                                %error, "a publish retry wait did not run");
+                                        }
+                                    }
+                                }
+                            });
+                            active.insert(
+                                wait.id.clone(),
+                                Active {
+                                    token,
+                                    handle,
+                                    revision: None,
+                                },
+                            );
+                        }
+                    }
+                    Some(at) => next = Some(next.map_or(at, |have| have.min(at))),
+                    None => {}
+                }
+                continue;
             }
             if wait.kind == WaitKind::At {
                 match wait.subject.time {
@@ -283,7 +372,7 @@ impl WorkflowWaits {
                     Active {
                         token,
                         handle,
-                        revision,
+                        revision: Some(revision),
                     },
                 );
             }
@@ -751,14 +840,24 @@ fn wait_brief(run: &WorkflowRun, wait: &WorkflowWait) -> String {
             "The condition you declared has been met: read `workflow_state`, then continue the \
              procedure from where you parked — do not poll for it again."
         }
-        WaitStatus::Failed => {
-            "This is a failure wake, not a pass: the condition contradicted what you waited for. \
-             Read the evidence and the run, then fix the cause (for a failed CI run, loop back to \
-             `fix` after a fix, or re-declare the wait on the new head)."
+        WaitStatus::TimedOut if wait.publish_retry.is_some() => {
+            "The rate-limit window outlasted the automatic retry deadline, so the engine stopped \
+             retrying. The run stays in this stage with its failed publication row; retry the \
+             gate with `advance` once the forge accepts writes, or fix what the refusal names."
+        }
+        WaitStatus::Failed if wait.publish_retry.is_some() => {
+            "The automatic publish retry did not land: the refusal is recorded on the run and \
+             its failed publication row names why. Fix the cause, then retry the gate with \
+             `advance`."
         }
         WaitStatus::TimedOut => {
             "The wait timed out without the condition being met. Read the last observation, then \
              choose: re-declare with a fresh deadline, escalate, or ask the person what to do."
+        }
+        WaitStatus::Failed => {
+            "This is a failure wake, not a pass: the condition contradicted what you waited for. \
+             Read the evidence and the run, then fix the cause (for a failed CI run, loop back to \
+             `fix` after a fix, or re-declare the wait on the new head)."
         }
         WaitStatus::Superseded => {
             "The wait was superseded before it resolved (the pinned head moved). Inspect the \
@@ -826,6 +925,7 @@ mod tests {
             last_observed: None,
             cancelled_reason: None,
             superseded_by: None,
+            publish_retry: None,
         }
     }
 

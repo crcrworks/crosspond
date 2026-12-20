@@ -2905,6 +2905,10 @@ pub enum WaitKind {
     Event,
     /// Only a person or agent message / cancel clears it.
     Manual,
+    /// An engine-managed retry of a rate-limited `publish-pr` (issue #911):
+    /// the wait is declared by the gate itself, carries the move it gates and
+    /// retries automatically when its window passes. Not declared by an agent.
+    PublishRetry,
 }
 
 impl WaitKind {
@@ -2915,6 +2919,7 @@ impl WaitKind {
             Self::At => "at",
             Self::Event => "event",
             Self::Manual => "manual",
+            Self::PublishRetry => "publishRetry",
         }
     }
 
@@ -3001,6 +3006,33 @@ pub struct WaitSubject {
     pub filters: Vec<crate::automation::EventFilter>,
 }
 
+/// The move an engine-managed `publishRetry` wait gates (issue #911): what
+/// the gate was trying to publish, and the transition it will take once the
+/// rate-limit window has passed. Kept on the wait row so a restart re-arms the
+/// retry and finishes the same move without asking the agent or the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishRetry {
+    /// The declared step the gate is retrying (`publish-pr`).
+    pub step: PublishStep,
+    /// The trigger the gate move was taken on.
+    pub on: TransitionOn,
+    /// The stage the move lands on once the publication succeeds.
+    pub to: String,
+    /// The counted edge the move crosses, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<String>,
+    /// The history note the gate would have recorded on the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Which automatic retry this wait is about to make (1-based).
+    pub attempt: u32,
+    /// The chat/context the original gate ran for, carried into the
+    /// publication row when the engine retries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
 /// One durable, agent-declared wait on a workflow run (issue #845).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3042,6 +3074,10 @@ pub struct WorkflowWait {
     /// Why a head-change supersede closed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
+    /// The gate move a `publishRetry` wait will finish once the forge accepts
+    /// the write (issue #911); `None` for every agent-declared wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_retry: Option<PublishRetry>,
 }
 
 impl WorkflowWait {
@@ -3455,6 +3491,7 @@ mod tests {
             last_observed: None,
             cancelled_reason: None,
             superseded_by: None,
+            publish_retry: None,
         };
         let value = serde_json::to_value(&wait).unwrap();
         let rendered = value.to_string().to_ascii_lowercase();

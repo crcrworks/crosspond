@@ -12,7 +12,7 @@
 //! - **A failure is a refusal here, never a retry.** An ambiguous failure is
 //!   reported with what was known, as `GitHubCli::post_comment` does; the
 //!   workflow gate decides whether a transient `publish-pr` failure is worth a
-//!   bounded retry.
+//!   bounded retry, and a rate limit is parked on a durable wait (issue #911).
 //! - **Nothing is inferred from a checkout's spelling.** The repository, the
 //!   branch and the default branch come from Git and `gh`, and a detached or
 //!   repository-less checkout is refused by name.
@@ -127,6 +127,10 @@ impl GitHubForge {
                      to publish to"
                         .into(),
                 ),
+                ChangeRequestError::RateLimited => PublishFailure::RateLimited {
+                    reason: format!("the pull request could not be looked up: {error}"),
+                    retry_after: None,
+                },
                 error => PublishFailure::Failed(format!(
                     "the pull request could not be looked up: {error}"
                 )),
@@ -186,10 +190,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the pull request: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the pull request"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| {
             format!(
@@ -306,10 +310,12 @@ impl GitHubForge {
                 .await
                 .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
             if !output.success {
-                return Err(PublishFailure::Failed(format!(
-                    "`{endpoint}` could not read the issue this run names (`{adopted_from}`): {}",
-                    classify_github_failure(&output.stderr)
-                )));
+                return Err(refusal_failure(
+                    format!(
+                        "`{endpoint}` could not read the issue this run names (`{adopted_from}`)"
+                    ),
+                    &output.stderr,
+                ));
             }
             let value: serde_json::Value =
                 serde_json::from_slice(&output.stdout).map_err(|_| {
@@ -361,10 +367,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the issue: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the issue"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not an issue"))?;
@@ -428,10 +434,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the review: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the review"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not a review"))?;
@@ -453,6 +459,23 @@ impl GitHubForge {
     }
 
 
+}
+
+/// A `gh api` refusal as a classified publication failure: a rate limit keeps
+/// its structured kind and whatever window its stderr named (`Retry-After` /
+/// `x-ratelimit-reset`) so the gate can wait for it (issue #911).
+fn refusal_failure(context: String, stderr: &[u8]) -> PublishFailure {
+    let reason = format!("{context}: {}", classify_github_failure(stderr));
+    let failed = PublishFailure::Failed(reason.clone());
+    if let Some(retry_after) =
+        crate::workflow_publish::rate_limit_retry_after(&failed, chrono::Utc::now())
+    {
+        return PublishFailure::RateLimited {
+            reason,
+            retry_after,
+        };
+    }
+    failed
 }
 
 /// The GitHub repository a checkout publishes to, or why there is none.

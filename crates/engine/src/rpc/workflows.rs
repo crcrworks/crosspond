@@ -32,19 +32,37 @@ use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
 use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, JoinRule, MERGE_RECEIPT, PublicationStep, PublishAvailability,
-    PublishDeclaration, PublishStep, REVIEWER_ROLE, WaitKind, WaitSubject, Verdict, WorkflowChild,
-    WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore, WorkflowTemplate,
-    WorkflowThread, WorkflowWait,
+    PublishDeclaration, PublishRetry, PublishStep, REVIEWER_ROLE, WaitKind, WaitSubject, Verdict,
+    WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore,
+    WorkflowTemplate, WorkflowThread, WorkflowWait,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
-use crate::workflow_publish::PublishRequest;
+use crate::workflow_publish::{
+    PublishFailure, PublishReceipt, PublishRequest, PublishRetryPolicy,
+};
 
 use crate::workflows::{
     self, NewChildSlot, NewRun, NewWait, TemplateLibrary, TransitionOn, WorkflowStore,
 };
 
 use super::EngineRpc;
+
+/// What leaving a stage's publication gate did (issue #911): either every
+/// declared step landed and the caller may move the run, or a rate-limited
+/// `publish-pr` parked a durable retry wait and the move must wait for it.
+enum PublishGate {
+    Cleared,
+    Parked { wait: WorkflowWait },
+}
+
+/// What parking a rate-limited publication did: either a retry wait was
+/// recorded/rescheduled, or the failure stays an immediate refusal with its
+/// ledger row handed back for the caller to record.
+enum ParkOutcome {
+    Parked { wait: WorkflowWait },
+    NotParked(WorkflowPublication),
+}
 
 impl EngineRpc {
     /// `StartWorkflow {task?, chatId?, workflow?, criteria?, note?}` → the run.
@@ -309,12 +327,20 @@ impl EngineRpc {
                             "changeRequestCi (ci), changeRequestState, at, event or manual"
                         ))
                     })?;
+                if kind == WaitKind::PublishRetry {
+                    return Err(RpcError::BadParams(
+                        "`publishRetry` is engine-managed: the publish gate declares it when a \
+                         rate-limited `publish-pr` parks, and retries it automatically"
+                            .into(),
+                    ));
+                }
                 let default_expect = match kind {
                     WaitKind::ChangeRequestCi => "ci-passed",
                     WaitKind::ChangeRequestState => "merged",
                     WaitKind::At => "due",
                     WaitKind::Event => "event",
                     WaitKind::Manual => "manual",
+                    WaitKind::PublishRetry => "published",
                 };
                 let expect = p
                     .expect
@@ -327,7 +353,7 @@ impl EngineRpc {
                     WaitKind::ChangeRequestCi => &["ci-passed", "ci-terminal", "ci-failed"],
                     WaitKind::ChangeRequestState => &["merged", "closed"],
                     WaitKind::At => &["due"],
-                    WaitKind::Event | WaitKind::Manual => &[],
+                    WaitKind::Event | WaitKind::Manual | WaitKind::PublishRetry => &[],
                 };
                 if !allowed.is_empty() && !allowed.contains(&expect.as_str()) {
                     return Err(RpcError::BadParams(format!(
@@ -466,6 +492,10 @@ impl EngineRpc {
                         cwd: cwd.clone(),
                         ..Default::default()
                     },
+                    WaitKind::PublishRetry => WaitSubject {
+                        cwd: cwd.clone(),
+                        ..Default::default()
+                    },
                 };
                 let wait_id = format!("wait-{}", crate::new_id());
                 let created_by = super::bot_threads::calling_chat().or_else(|| run.chat_id.clone());
@@ -480,6 +510,7 @@ impl EngineRpc {
                             expect,
                             created_by,
                             expires_at,
+                            publish_retry: None,
                         },
                         now,
                     )
@@ -678,7 +709,31 @@ impl EngineRpc {
                 return Err(RpcError::Failed(refusal));
                 }
             };
-        Box::pin(self.publish_stage(&store, &planned, trigger, &p.stage)).await?;
+        match Box::pin(self.publish_stage(
+            &store,
+            &planned,
+            trigger,
+            &p.stage,
+            p.edge.as_deref(),
+            p.note.as_deref(),
+        ))
+        .await?
+        {
+            PublishGate::Cleared => {}
+            PublishGate::Parked { wait } => {
+                let parked = store.get(&run.id).unwrap_or(planned);
+                self.settle_task(&parked);
+                return RpcReply::value(&json!({
+                    "run": self.workflow_view(&parked),
+                    "wait": self.wait_view(&wait),
+                    "note": format!(
+                        "`publish-pr` hit a forge rate limit; the engine parked durable wait {} \
+                         and will retry automatically when the window passes — no `advance` is needed.",
+                        wait.id
+                    ),
+                }));
+            }
+        }
         let advanced = store
             .advance(
                 &run.id,
@@ -791,6 +846,8 @@ impl EngineRpc {
             "transition": driven.view(),
             "note": if driven.acted() {
                 "The engine took the step this deliverable completed: read the run for the stage it is in now."
+            } else if driven.wait_id.is_some() {
+                "Recorded. `publish-pr` hit a forge rate limit; the engine parked a durable retry wait and will finish the move automatically — no advance needed."
             } else if driven.waiting.is_some() {
                 "Recorded. The engine could not take the next step and woke this run's chat about it."
             } else {
@@ -986,6 +1043,8 @@ impl EngineRpc {
             "transition": driven.view(),
             "note": if driven.acted() {
                 "Recorded the engine-verified merge receipt, and the engine took the merge stage's step: read the run for the stage it is in now."
+            } else if driven.wait_id.is_some() {
+                "Recorded. The next publication hit a forge rate limit; the engine parked a durable retry wait and will finish the move automatically — no advance needed."
             } else if driven.waiting.is_some() {
                 "Recorded, but the engine could not take the next step and woke this run's chat about it."
             } else {
@@ -1827,13 +1886,29 @@ impl EngineRpc {
             && store
                 .awaiting_person(&run.id, &step.to, step.edge.as_deref())
                 .unwrap_or(false);
-        if (planned.is_ok() || awaiting_person)
-            && let Err(refusal) =
-                Box::pin(self.publish_stage(store, run, gate_on, &step.to)).await
-        {
-            let from = run.clone();
-            self.attention(store, &from, &refusal.to_string(), false, driven);
-            return;
+        if planned.is_ok() || awaiting_person {
+            match Box::pin(self.publish_stage(
+                store,
+                run,
+                gate_on,
+                &step.to,
+                step.edge.as_deref(),
+                Some(&note),
+            ))
+            .await
+            {
+                Ok(PublishGate::Cleared) => {}
+                Ok(PublishGate::Parked { wait }) => {
+                    driven.waiting = Some(wait.reason.clone());
+                    driven.wait_id = Some(wait.id.clone());
+                    return;
+                }
+                Err(refusal) => {
+                    let from = run.clone();
+                    self.attention(store, &from, &refusal.to_string(), false, driven);
+                    return;
+                }
+            }
         }
         match store.advance(
             &run.id,
@@ -3821,7 +3896,9 @@ impl EngineRpc {
         run: &WorkflowRun,
         on: TransitionOn,
         to: &str,
-    ) -> Result<(), RpcError> {
+        edge: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<PublishGate, RpcError> {
         let template = crate::workflows::template_of(run);
         // A start-time step is the run's to file, not the stage's to leave
         // (issue #362): `StartWorkflow` already ran it, and running it again at
@@ -3836,7 +3913,7 @@ impl EngineRpc {
             })
             .collect();
         if declarations.is_empty() {
-            return Ok(());
+            return Ok(PublishGate::Cleared);
         }
         let visit = run.visit_of(&run.stage);
         let by = super::bot_threads::calling_chat();
@@ -3870,7 +3947,7 @@ impl EngineRpc {
                 Err(failure) => Err(failure),
             };
             let now = Utc::now();
-            let (row, failure) = match outcome {
+            let (row, failure) = match &outcome {
                 Ok(receipt) => {
                     // The published pull request is the chat's own checkout
                     // source now: stamping it here puts the branch watch on the
@@ -3894,18 +3971,18 @@ impl EngineRpc {
                             visit,
                             published: true,
                             skipped: false,
-                            url: Some(receipt.url),
-                            head_oid: receipt.head_oid,
+                            url: Some(receipt.url.clone()),
+                            head_oid: receipt.head_oid.clone(),
                             number: receipt.number,
-                            detail: receipt.detail,
+                            detail: receipt.detail.clone(),
                             by: by.clone(),
-                            verdict,
+                            verdict: verdict.clone(),
                             at: now,
                         },
                         None,
                     )
                 }
-                Err(crate::workflow_publish::PublishFailure::Unavailable(reason))
+                Err(PublishFailure::Unavailable(reason))
                     if declared.on_unavailable == PublishAvailability::Skip =>
                 {
                     // No forge to write to and the template says that is not a
@@ -3923,7 +4000,7 @@ impl EngineRpc {
                             number: None,
                             detail: format!("skipped/no-repo: {reason}"),
                             by: by.clone(),
-                            verdict,
+                            verdict: verdict.clone(),
                             at: now,
                         },
                         None,
@@ -3943,12 +4020,49 @@ impl EngineRpc {
                             number: None,
                             detail: error.clone(),
                             by: by.clone(),
-                            verdict,
+                            verdict: verdict.clone(),
                             at: now,
                         },
                         Some(error),
                     )
                 }
+            };
+            let row = if step == PublishStep::PullRequest
+                && let Err(failure) = &outcome
+            {
+                let existing = current
+                    .open_waits()
+                    .find(|wait| {
+                        wait.kind == WaitKind::PublishRetry
+                            && wait.stage.eq_ignore_ascii_case(&current.stage)
+                            && wait.visit == visit
+                            && wait
+                                .publish_retry
+                                .as_ref()
+                                .is_some_and(|retry| retry.step == step)
+                    })
+                    .cloned();
+                match self.park_publish_failure(
+                    store,
+                    &current,
+                    step,
+                    visit,
+                    failure,
+                    row,
+                    on,
+                    to,
+                    edge,
+                    note,
+                    now,
+                    existing.as_ref(),
+                )? {
+                    ParkOutcome::Parked { wait, .. } => {
+                        return Ok(PublishGate::Parked { wait });
+                    }
+                    ParkOutcome::NotParked(row) => row,
+                }
+            } else {
+                row
             };
             let recorded = store
                 .record_publication(&current.id, row, now)
@@ -3966,39 +4080,457 @@ impl EngineRpc {
                 )));
             }
         }
-        Ok(())
+        Ok(PublishGate::Cleared)
     }
 
-    /// Publish one step, retrying a transient `publish-pr` failure a bounded
-    /// number of times (issue review): a 5xx/timeout/rate-limit on the forge's
-    /// edge is not a refusal of the work, and a `publish-pr` that fails there
-    /// would otherwise leave the run in `implement` until a person or bot moves
-    /// it by hand, stalling the merge. Push + open/adopt is idempotent at the
-    /// forge, so retrying `publish-pr` opens/updates one pull request rather
-    /// than duplicating anything; other steps and permanent refusals fail fast
-    /// on the first answer.
+    /// The injectable retry policy for a rate-limited `publish-pr` (issue #911).
+    fn publish_retry_policy(&self) -> PublishRetryPolicy {
+        *self
+            .publish_retry_policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Park one rate-limited `publish-pr` failure on a durable `publishRetry`
+    /// wait, or hand the failed publication row back when no wait is warranted
+    /// (not a rate limit, budget exhausted, or the window outlasts the
+    /// deadline). One helper serves both the first failure and a scheduled
+    /// retry's later failures (issue #911).
+    #[allow(clippy::too_many_arguments)]
+    fn park_publish_failure(
+        &self,
+        store: &WorkflowStore,
+        run: &WorkflowRun,
+        step: PublishStep,
+        _visit: u32,
+        failure: &PublishFailure,
+        row: WorkflowPublication,
+        on: TransitionOn,
+        to: &str,
+        edge: Option<&str>,
+        note: Option<&str>,
+        now: chrono::DateTime<Utc>,
+        existing: Option<&WorkflowWait>,
+    ) -> Result<ParkOutcome, RpcError> {
+        let Some(retry_after) = crate::workflow_publish::rate_limit_retry_after(failure, now)
+        else {
+            if let Some(wait) = existing {
+                let evidence = format!(
+                    "the automatic publish retry hit a non-rate-limit refusal: {}",
+                    failure.reason()
+                );
+                let _ = store.close_wait(
+                    &run.id,
+                    &wait.id,
+                    crate::workflows::WaitStatus::Failed,
+                    &evidence,
+                    now,
+                );
+            }
+            return Ok(ParkOutcome::NotParked(row));
+        };
+        let policy = self.publish_retry_policy();
+        let max_wait = chrono::Duration::from_std(policy.max_wait)
+            .unwrap_or_else(|_| chrono::Duration::hours(1));
+        let (attempt, deadline) = match existing {
+            Some(wait) => (
+                wait.publish_retry
+                    .as_ref()
+                    .map(|retry| retry.attempt.saturating_add(1))
+                    .unwrap_or(1),
+                wait.expires_at.unwrap_or(now + max_wait),
+            ),
+            None => (1, now + max_wait),
+        };
+        let remaining = deadline
+            .signed_duration_since(now)
+            .to_std()
+            .unwrap_or(Duration::ZERO);
+        let error = failure.to_string();
+        let Some(delay) = policy.durable_delay(retry_after, attempt, remaining) else {
+            if let Some(wait) = existing {
+                let status = if attempt > policy.max_attempts {
+                    crate::workflows::WaitStatus::Failed
+                } else {
+                    crate::workflows::WaitStatus::TimedOut
+                };
+                let evidence = format!(
+                    "automatic publish retry stopped before attempt {attempt}: the rate-limit \
+                     window {} ({}); the run stays in `{}` for a manual advance",
+                    if attempt > policy.max_attempts {
+                        "exhausted the retry budget".to_string()
+                    } else {
+                        format!("outlasts the wait deadline {}", deadline.to_rfc3339())
+                    },
+                    failure.reason(),
+                    run.stage
+                );
+                let _ = store.close_wait(&run.id, &wait.id, status, &evidence, now);
+            }
+            return Ok(ParkOutcome::NotParked(row));
+        };
+        let retry_delay =
+            chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::seconds(1));
+        let retry_at = now + retry_delay;
+        let reason = format!(
+            "`{}` on `{}` hit a forge rate limit; automatic retry {} of {} scheduled for {} ({})",
+            step.as_str(),
+            run.stage,
+            attempt,
+            policy.max_attempts,
+            retry_at.to_rfc3339(),
+            error
+        );
+        let observed = format!(
+            "rate-limited: {error}; automatic retry {}/{} due {}",
+            attempt,
+            policy.max_attempts,
+            retry_at.to_rfc3339()
+        );
+        if let Some(wait) = existing {
+            let recorded = store
+                .record_publication(&run.id, row, now)
+                .map_err(RpcError::Failed)?;
+            let updated = store
+                .reschedule_publish_wait(
+                    &recorded.id,
+                    &wait.id,
+                    retry_at,
+                    attempt,
+                    &reason,
+                    &observed,
+                    now,
+                )
+                .map_err(RpcError::Failed)?;
+            if let Some(chat_id) = updated.chat_id.as_deref() {
+                self.sessions.refresh_workflow_wait(chat_id);
+            }
+            let wait = updated
+                .wait_by_id(&wait.id)
+                .cloned()
+                .unwrap_or_else(|| wait.clone());
+            self.settle_task(&updated);
+            return Ok(ParkOutcome::Parked { wait });
+        }
+        let id = format!("wait-{}", crate::new_id());
+        let new = NewWait {
+            id,
+            kind: WaitKind::PublishRetry,
+            reason,
+            expect: "published".into(),
+            subject: WaitSubject {
+                cwd: run.cwd.clone(),
+                time: Some(retry_at),
+                ..Default::default()
+            },
+            created_by: row.by.clone(),
+            expires_at: Some(deadline),
+            publish_retry: Some(PublishRetry {
+                step,
+                on,
+                to: to.to_string(),
+                edge: edge.map(str::to_string),
+                note: note.map(str::to_string),
+                attempt,
+                by: row.by.clone(),
+            }),
+        };
+        let (updated, wait) = store
+            .record_publication_and_start_wait(&run.id, row, new, now)
+            .map_err(RpcError::Failed)?;
+        let _ = store.observe_wait(&updated.id, &wait.id, &observed, now);
+        let updated = store.get(&updated.id).unwrap_or(updated);
+        let wait = updated.wait_by_id(&wait.id).cloned().unwrap_or(wait);
+        if let Some(chat_id) = updated.chat_id.as_deref() {
+            self.sessions.refresh_workflow_wait(chat_id);
+        }
+        self.settle_task(&updated);
+        Ok(ParkOutcome::Parked { wait })
+    }
+
+    /// Retry a rate-limited `publish-pr` when its durable wait comes due
+    /// (issue #911): publish again; on success record the receipt, finish the
+    /// gated move atomically with closing the wait, and wake the next stage;
+    /// on another rate limit reschedule the same wait inside its deadline; on
+    /// a permanent/exhausted failure close it and wake the chat with the
+    /// refusal so a manual `advance` remains the fallback.
+    pub(crate) async fn retry_publish_wait(
+        &self,
+        run_id: &str,
+        wait_id: &str,
+    ) -> Result<(), String> {
+        let store = self.workflow_store().map_err(|error| error.to_string())?;
+        let Some(run) = store.get(run_id) else {
+            return Ok(());
+        };
+        let Some(wait) = run.wait_by_id(wait_id).cloned() else {
+            return Ok(());
+        };
+        if !wait.status.is_open() || wait.kind != WaitKind::PublishRetry {
+            return Ok(());
+        }
+        let Some(meta) = wait.publish_retry.clone() else {
+            let _ = store.close_wait(
+                &run.id,
+                &wait.id,
+                crate::workflows::WaitStatus::Failed,
+                "publishRetry wait carries no gated move; it cannot be retried",
+                Utc::now(),
+            );
+            return Ok(());
+        };
+        let visit = run.visit_of(&run.stage);
+        if !run.stage.eq_ignore_ascii_case(&wait.stage) || visit != wait.visit {
+            let _ = store.close_wait(
+                &run.id,
+                &wait.id,
+                crate::workflows::WaitStatus::Superseded,
+                "the run moved or re-entered the stage before the retry ran",
+                Utc::now(),
+            );
+            return Ok(());
+        }
+        if run
+            .publication(&wait.stage, wait.visit, PublicationStep::from(meta.step))
+            .is_some()
+        {
+            let evidence = format!(
+                "`{}` was already published for `{}` visit {}; finishing the move after the wait",
+                meta.step.as_str(),
+                wait.stage,
+                visit
+            );
+            return self
+                .resume_publish_retry(&store, &run, &wait, &meta, &evidence)
+                .await;
+        }
+        let template = crate::workflows::template_of(&run);
+        let now = Utc::now();
+        let outcome = match self.publish_request(&run, &template, meta.step, visit) {
+            Ok(request) => self.publish_with_retry(meta.step, request).await,
+            Err(failure) => Err(failure),
+        };
+        match &outcome {
+            Ok(receipt) => {
+                if meta.step == PublishStep::PullRequest
+                    && let (Some(chat_id), Some(cwd)) = (
+                        run.chat_id.as_deref(),
+                        run.cwd
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|cwd| !cwd.is_empty()),
+                    )
+                {
+                    self.doc_host.stamp_source_context(chat_id, cwd).await;
+                }
+                let verdict = run
+                    .published_verdict(&run.stage)
+                    .map(|verdict| verdict.id.clone());
+                let row = WorkflowPublication {
+                    step: PublicationStep::from(meta.step),
+                    stage: run.stage.clone(),
+                    visit,
+                    published: true,
+                    skipped: false,
+                    url: Some(receipt.url.clone()),
+                    head_oid: receipt.head_oid.clone(),
+                    number: receipt.number,
+                    detail: receipt.detail.clone(),
+                    by: meta.by.clone(),
+                    verdict,
+                    at: now,
+                };
+                let recorded = store
+                    .record_publication(&run.id, row, now)
+                    .map_err(|error| error.to_string())?;
+                let evidence = format!(
+                    "rate-limit window passed: `{}` published {} on automatic retry {}",
+                    meta.step.as_str(),
+                    receipt.url,
+                    meta.attempt
+                );
+                tracing::info!(run = %run.id, wait = %wait.id, stage = %run.stage,
+                    step = meta.step.as_str(), attempt = meta.attempt,
+                    "a rate-limited publish retry landed");
+                self.resume_publish_retry(&store, &recorded, &wait, &meta, &evidence)
+                    .await
+            }
+            Err(failure) => {
+                let error = failure.to_string();
+                let verdict = run
+                    .published_verdict(&run.stage)
+                    .map(|verdict| verdict.id.clone());
+                let row = WorkflowPublication {
+                    step: PublicationStep::from(meta.step),
+                    stage: run.stage.clone(),
+                    visit,
+                    published: false,
+                    skipped: false,
+                    url: None,
+                    head_oid: None,
+                    number: None,
+                    detail: error.clone(),
+                    by: meta.by.clone(),
+                    verdict,
+                    at: now,
+                };
+                match self
+                    .park_publish_failure(
+                        &store,
+                        &run,
+                        meta.step,
+                        visit,
+                        failure,
+                        row,
+                        meta.on,
+                        &meta.to,
+                        meta.edge.as_deref(),
+                        meta.note.as_deref(),
+                        now,
+                        Some(&wait),
+                    )
+                    .map_err(|error| error.to_string())?
+                {
+                    ParkOutcome::Parked { .. } => Ok(()),
+                    ParkOutcome::NotParked(row) => {
+                        let recorded = store
+                            .record_publication(&run.id, row, now)
+                            .map_err(|error| error.to_string())?;
+                        let reason = format!(
+                            "`{}` on stage `{}` was not published: {error} — the rate-limit \
+                             retry is exhausted and the run stays in `{}`; fix the cause and \
+                             move it with `advance` when the forge accepts writes",
+                            meta.step.as_str(),
+                            run.stage,
+                            run.stage
+                        );
+                        let mut driven = Driven::default();
+                        self.attention(&store, &recorded, &reason, false, &mut driven);
+                        Ok(())
+                    }
+                }
+            }
+        }
+    }
+
+    /// After a retried `publish-pr` succeeded, run any remaining declared
+    /// steps of the same gate and then take the gated move, closing the
+    /// `publishRetry` wait as satisfied in the same ledger write (issue #911).
+    async fn resume_publish_retry(
+        &self,
+        store: &WorkflowStore,
+        run: &WorkflowRun,
+        wait: &WorkflowWait,
+        meta: &PublishRetry,
+        evidence: &str,
+    ) -> Result<(), String> {
+        match self
+            .publish_stage(
+                store,
+                run,
+                meta.on,
+                &meta.to,
+                meta.edge.as_deref(),
+                meta.note.as_deref(),
+            )
+            .await
+        {
+            Ok(PublishGate::Cleared) => {}
+            Ok(PublishGate::Parked { .. }) => return Ok(()),
+            Err(refusal) => {
+                let reason = refusal.to_string();
+                let now = Utc::now();
+                let _ = store.close_wait(
+                    &run.id,
+                    &wait.id,
+                    crate::workflows::WaitStatus::Failed,
+                    &reason,
+                    now,
+                );
+                let mut driven = Driven::default();
+                self.attention(store, run, &reason, false, &mut driven);
+                return Ok(());
+            }
+        }
+        let now = Utc::now();
+        match store.advance_after_wait(
+            &run.id,
+            &wait.id,
+            evidence,
+            &meta.to,
+            meta.edge.as_deref(),
+            meta.note.as_deref(),
+            now,
+        ) {
+            Ok((moved, _closed)) => {
+                tracing::info!(run = %moved.id, from = %run.stage, to = %moved.stage,
+                    wait = %wait.id, "a publish retry wait closed and moved the run");
+                let mut driven = Driven::default();
+                self.enter_stage(store, &moved, &run.stage, true, &mut driven);
+                let settled = store.get(&moved.id).unwrap_or(moved);
+                self.settle_task(&settled);
+                Ok(())
+            }
+            Err(refusal) => {
+                let reason = format!(
+                    "`{}` was published, but the gated move to `{}` was refused: {refusal}",
+                    meta.step.as_str(),
+                    meta.to
+                );
+                let _ = store.close_wait(
+                    &run.id,
+                    &wait.id,
+                    crate::workflows::WaitStatus::Failed,
+                    &reason,
+                    now,
+                );
+                let mut driven = Driven::default();
+                self.attention(store, run, &reason, false, &mut driven);
+                Ok(())
+            }
+        }
+    }
+
+    /// Publish one step, retrying a transient 5xx/transport `publish-pr`
+    /// failure with the short bounded budget (issue review), while leaving a
+    /// rate limit to the durable wait (issue #911): a rate-limit window is
+    /// minutes, not the ~450ms short retry. Push + open/adopt is idempotent at
+    /// the forge, so retrying opens/updates one pull request rather than
+    /// duplicating anything; other steps and permanent refusals fail fast.
     async fn publish_with_retry(
         &self,
         step: PublishStep,
         request: PublishRequest,
-    ) -> Result<crate::workflow_publish::PublishReceipt, crate::workflow_publish::PublishFailure> {
-        const ATTEMPTS: usize = 3;
-        const DELAY: Duration = Duration::from_millis(150);
+    ) -> Result<PublishReceipt, PublishFailure> {
+        let policy = self.publish_retry_policy();
         let mut last = self.forge.publish(request.clone()).await;
         if step != PublishStep::PullRequest {
             return last;
         }
-        for attempt in 1..ATTEMPTS {
-            let retry = matches!(
-                &last,
-                Err(crate::workflow_publish::PublishFailure::Failed(reason))
-                    if transient_publish_failure(reason)
-            );
+        for attempt in 1..policy.short_attempts.max(1) {
+            let retry = match &last {
+                Err(failure)
+                    if crate::workflow_publish::rate_limit_retry_after(failure, Utc::now())
+                        .is_none() =>
+                {
+                    matches!(
+                        failure,
+                        PublishFailure::Failed(reason) if transient_publish_failure(reason)
+                    )
+                }
+                _ => false,
+            };
             if !retry {
                 break;
             }
-            tracing::warn!(step = step.as_str(), attempt, "a transient `publish-pr` failure; retrying");
-            tokio::time::sleep(DELAY * attempt as u32).await;
+            tracing::warn!(
+                step = step.as_str(),
+                attempt,
+                "a transient `publish-pr` failure; retrying briefly"
+            );
+            if !policy.short_delay.is_zero() {
+                tokio::time::sleep(policy.short_delay.saturating_mul(attempt as u32)).await;
+            }
             last = self.forge.publish(request.clone()).await;
         }
         last
@@ -4187,16 +4719,21 @@ impl EngineRpc {
                 // already done, record the forge-verified receipt and hand the
                 // stage over to `done`. The person's verdict is the approval
                 // the receipt stands on.
-                if let Err(error) = Box::pin(self.publish_stage(
+                match Box::pin(self.publish_stage(
                     &store,
                     &recorded,
                     TransitionOn::Advance,
                     &pending.to,
+                    pending.edge.as_deref(),
+                    Some("the person merged the pull request; moved into the merge stage to record the receipt"),
                 ))
                 .await
                 {
-                    tracing::warn!(run = %recorded.id, %error,
-                        "the merge stage's publication did not run for a settled run");
+                    Ok(PublishGate::Cleared) | Ok(PublishGate::Parked { .. }) => {}
+                    Err(error) => {
+                        tracing::warn!(run = %recorded.id, %error,
+                            "the merge stage's publication did not run for a settled run");
+                    }
                 }
                 let moved = match store.advance(
                     &recorded.id,
@@ -4747,6 +5284,9 @@ struct Driven {
     woke_person: bool,
     /// Why the engine could not take the step it wanted: the exception.
     waiting: Option<String>,
+    /// The durable wait a rate-limited `publish-pr` parked on (issue #911):
+    /// the move will be taken automatically when it resolves.
+    wait_id: Option<String>,
 }
 
 impl Driven {
@@ -4759,6 +5299,7 @@ impl Driven {
             "wokeChat": self.woke_chat,
             "wokePerson": self.woke_person,
             "waiting": self.waiting,
+            "wait": self.wait_id,
         })
     }
 

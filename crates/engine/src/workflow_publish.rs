@@ -19,6 +19,9 @@
 //! without a forge.
 
 use std::path::PathBuf;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 
 use async_trait::async_trait;
 use zeron_proto::workflow::{
@@ -85,6 +88,14 @@ pub enum PublishFailure {
     Unavailable(String),
     /// The forge was asked and refused, or the call broke.
     Failed(String),
+    /// The forge's rate limit (429 / secondary rate limit): a distinct
+    /// condition from a transient 5xx because its recovery window is minutes,
+    /// not milliseconds (issue #911). `retry_after` is the window the forge
+    /// named (`Retry-After` seconds or `x-ratelimit-reset`), when it named one.
+    RateLimited {
+        reason: String,
+        retry_after: Option<Duration>,
+    },
 }
 
 impl PublishFailure {
@@ -96,9 +107,197 @@ impl PublishFailure {
     /// The reason, without the classification.
     pub fn reason(&self) -> &str {
         match self {
-            PublishFailure::Unavailable(reason) | PublishFailure::Failed(reason) => reason,
+            PublishFailure::Unavailable(reason)
+            | PublishFailure::Failed(reason)
+            | PublishFailure::RateLimited { reason, .. } => reason,
         }
     }
+}
+
+/// How long a rate-limited `publish-pr` waits and how often it retries (issue
+/// #911): injectable so tests exercise the durable wait without waiting
+/// minutes, and bounded so a rate limit can never park a run forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishRetryPolicy {
+    /// Short attempts for a transient 5xx / transport failure (including the
+    /// first one): the old ~450ms budget, now kept separate from rate limits.
+    pub short_attempts: usize,
+    /// Base delay of the short transient retry: attempt N sleeps N * this.
+    pub short_delay: Duration,
+    /// Floor for a durable rate-limit wait, so a zero or tiny Retry-After does
+    /// not spin the supervisor.
+    pub min_wait: Duration,
+    /// Wait used when the forge did not name a Retry-After window; attempt 2
+    /// doubles it, capped by `max_wait`.
+    pub default_wait: Duration,
+    /// Overall upper bound from the first rate-limit failure: the wait expires
+    /// past this and leaves the run in its stage for a manual advance.
+    pub max_wait: Duration,
+    /// The most automatic durable retries before the wait fails and wakes the
+    /// run's chat. `0` disables the durable long wait (manual fallback only).
+    pub max_attempts: u32,
+}
+
+impl Default for PublishRetryPolicy {
+    fn default() -> Self {
+        Self {
+            short_attempts: 3,
+            short_delay: Duration::from_millis(150),
+            min_wait: Duration::from_secs(1),
+            default_wait: Duration::from_secs(60),
+            max_wait: Duration::from_secs(60 * 60),
+            max_attempts: 8,
+        }
+    }
+}
+
+impl PublishRetryPolicy {
+    /// The delay before automatic retry `attempt` (1-based), or `None` when
+    /// the retry budget/deadline means a durable wait would be pointless.
+    pub fn durable_delay(
+        &self,
+        retry_after: Option<Duration>,
+        attempt: u32,
+        remaining: Duration,
+    ) -> Option<Duration> {
+        if self.max_attempts == 0 || attempt == 0 || attempt > self.max_attempts {
+            return None;
+        }
+        let wanted = match retry_after {
+            Some(delay) => delay,
+            None => {
+                let shift = attempt.saturating_sub(1).min(4);
+                self.default_wait.saturating_mul(1u32 << shift)
+            }
+        };
+        let delay = wanted.max(self.min_wait);
+        (delay < remaining).then_some(delay)
+    }
+}
+
+/// Whether `failure` is a forge rate limit, and the window it named when one
+/// is known (issue #911). A scripted/test forge may still answer
+/// `Failed("API rate limit exceeded (Retry-After: 30)")`, so the classification
+/// reads both the structured variant and the reason text.
+pub(crate) fn rate_limit_retry_after(
+    failure: &PublishFailure,
+    now: DateTime<Utc>,
+) -> Option<Option<Duration>> {
+    match failure {
+        PublishFailure::RateLimited {
+            reason,
+            retry_after,
+        } => Some((*retry_after).or_else(|| retry_after_in_text(reason, now))),
+        PublishFailure::Failed(reason) | PublishFailure::Unavailable(reason) => {
+            if !looks_rate_limited(reason) {
+                return None;
+            }
+            Some(retry_after_in_text(reason, now))
+        }
+    }
+}
+
+fn looks_rate_limited(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    let probe = lower.replace("rate limiter", "rate-limit-service");
+    [
+        "rate limit",
+        "secondary rate",
+        "secondary_rate",
+        "too many requests",
+        "abuse detection",
+        "rate-limit-exceeded",
+        "http 429",
+        "status 429",
+        "error 429",
+        "429 too many",
+    ]
+    .iter()
+    .any(|needle| probe.contains(needle))
+        || has_429_token(&lower)
+}
+
+fn has_429_token(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = text[offset..].find("429") {
+        let start = offset + pos;
+        let end = start + 3;
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+/// The Retry-After / x-ratelimit-reset window in a forge error's text, if one
+/// is named. Retry-After wins over the reset header (issue #911).
+fn retry_after_in_text(text: &str, now: DateTime<Utc>) -> Option<Duration> {
+    if let Some(secs) = header_number(text, "retry-after")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && *secs >= 0.0)
+    {
+        return Some(Duration::from_secs_f64(secs));
+    }
+    if let Some(reset) = header_number(text, "x-ratelimit-reset")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && *secs > 0.0)
+    {
+        let reset = reset.floor() as i64;
+        let delta = reset.saturating_sub(now.timestamp());
+        return Some(Duration::from_secs(delta.max(0) as u64));
+    }
+    // Some tools print the bare word, not a header: `rate limit resets at
+    // 1700000000` / `rate limit resets in 120 seconds`.
+    let lower = text.to_ascii_lowercase();
+    if let Some(pos) = lower.find("resets in ") {
+        let rest = &lower[pos + "resets in ".len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(secs) = digits.parse::<u64>() {
+            return Some(Duration::from_secs(secs));
+        }
+    }
+    if let Some(pos) = lower.find("resets at ") {
+        let rest = &lower[pos + "resets at ".len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(reset) = digits.parse::<i64>() {
+            let delta = reset.saturating_sub(now.timestamp());
+            return Some(Duration::from_secs(delta.max(0) as u64));
+        }
+    }
+    None
+}
+
+fn header_number(text: &str, key: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = lower[offset..].find(key) {
+        let mut i = offset + pos + key.len();
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'"' | b'\'') {
+            i += 1;
+        }
+        if i >= bytes.len() || !matches!(bytes[i], b':' | b'=') {
+            offset = offset + pos + key.len();
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'"' | b'\'') {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        if i > start {
+            return Some(text[start..i].to_string());
+        }
+        offset = start.max(offset + pos + 1);
+    }
+    None
 }
 
 impl std::fmt::Display for PublishFailure {
@@ -518,7 +717,11 @@ mod tests {
     #[test]
     fn merge_pr_is_no_longer_a_publish_step() {
         assert_eq!(PublishStep::named("merge-pr"), None);
-        assert!(!PublishStep::all().iter().any(|step| step.as_str() == "merge-pr"));
+        assert!(
+            !PublishStep::all()
+                .iter()
+                .any(|step| step.as_str() == "merge-pr")
+        );
         assert_eq!(
             PublicationStep::Merge.as_str(),
             "merge",
@@ -528,6 +731,75 @@ mod tests {
             serde_json::from_value::<PublicationStep>(serde_json::json!("merge-pr")).unwrap(),
             PublicationStep::Merge,
             "an older ledger row still decodes"
+        );
+    }
+
+    /// Issue #911: rate-limit failures are classified apart from a transient
+    /// 5xx, and Retry-After / x-ratelimit-reset give the wait its window.
+    #[test]
+    fn rate_limit_windows_are_read_from_the_failure() {
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let limited = PublishFailure::Failed(
+            "HTTP 429 Too Many Requests; Retry-After: 120; X-RateLimit-Reset: 1700000600".into(),
+        );
+        assert_eq!(
+            rate_limit_retry_after(&limited, now),
+            Some(Some(Duration::from_secs(120)))
+        );
+        let reset_only =
+            PublishFailure::Failed("API rate limit exceeded; x-ratelimit-reset: 1700000300".into());
+        assert_eq!(
+            rate_limit_retry_after(&reset_only, now),
+            Some(Some(Duration::from_secs(300)))
+        );
+        let no_window = PublishFailure::Failed("GraphQL: API rate limit exceeded".into());
+        assert_eq!(rate_limit_retry_after(&no_window, now), Some(None));
+        let structured = PublishFailure::RateLimited {
+            reason: "secondary rate limit".into(),
+            retry_after: Some(Duration::from_secs(45)),
+        };
+        assert_eq!(
+            rate_limit_retry_after(&structured, now),
+            Some(Some(Duration::from_secs(45)))
+        );
+        let transient = PublishFailure::Failed("HTTP 503 service unavailable".into());
+        assert_eq!(rate_limit_retry_after(&transient, now), None);
+        let permanent = PublishFailure::Failed("the checkout is on a detached HEAD".into());
+        assert_eq!(rate_limit_retry_after(&permanent, now), None);
+    }
+
+    /// Issue #911: the durable wait respects the named window, its deadline
+    /// and its attempt cap, with a floor so a tiny window cannot spin.
+    #[test]
+    fn the_retry_policy_bounds_the_wait() {
+        let policy = PublishRetryPolicy {
+            min_wait: Duration::from_secs(1),
+            default_wait: Duration::from_secs(60),
+            max_wait: Duration::from_secs(600),
+            max_attempts: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.durable_delay(Some(Duration::from_secs(120)), 1, Duration::from_secs(600)),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            policy.durable_delay(Some(Duration::ZERO), 1, Duration::from_secs(600)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            policy.durable_delay(None, 2, Duration::from_secs(600)),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            policy.durable_delay(Some(Duration::from_secs(120)), 4, Duration::from_secs(600)),
+            None,
+            "past max_attempts no wait is scheduled"
+        );
+        assert_eq!(
+            policy.durable_delay(Some(Duration::from_secs(600)), 1, Duration::from_secs(600)),
+            None,
+            "a window outside the deadline fails fast"
         );
     }
 }
