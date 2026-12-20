@@ -24,6 +24,7 @@ local material = require("@ds/material")
 local status = require("@ds/status")
 local sections = require("@app/screens/panel/bot_sections")
 local sessions = require("@account/sessions")
+local rooms = require("@account/rooms")
 local AutomationsStore = require("@account/automations")
 local UsageStore = require("@account/usage")
 local dashboards = require("@account/dashboards")
@@ -414,16 +415,19 @@ end
 -- a bot-opened empty chat counts, issue #894).
 local function visible_chats(b: sessions.Bot): { sessions.Chat }
 	local out: { sessions.Chat } = {}
-	local any: any = sections
-	if type(any.visible_chats_of) == "function" then
-		return any.visible_chats_of(b)
-	end
-	for _, c in sections.chats_of(b) do
-		local chat: any = c
-		if chat.empty ~= true or chat.created_by_chat ~= nil then
+	for _, room in rooms.of_bot(b.id) do
+		local c = room.chat
+		if c.empty ~= true or (c :: any).created_by_chat ~= nil then
 			table.insert(out, c)
 		end
 	end
+	table.sort(out, function(a: sessions.Chat, b2: sessions.Chat): boolean
+		local au, bu = a.updated or 0, b2.updated or 0
+		if au ~= bu then
+			return au > bu
+		end
+		return a.id < b2.id
+	end)
 	return out
 end
 

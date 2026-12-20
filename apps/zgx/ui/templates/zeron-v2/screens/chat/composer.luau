@@ -1487,7 +1487,7 @@ local function Composer(): Node
 		return `{session_id:get() or ""}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
 	end, function(): boolean
 		local name = route.current:get().name
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil or name == "settings" or name == "plugin" or name == "bot"
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or name == "settings" or name == "plugin" or name == "bot" or name == "bots"
 	end, "main")
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
@@ -2028,7 +2028,7 @@ local function Composer(): Node
 		-- nor anything placed round the composer: the page takes the pointer.
 		opacity = function(): number
 			local name = route.current:get().name
-			return if name == "plugin" or name == "bot" then 0 else 1
+			return if name == "plugin" or name == "bot" or name == "bots" then 0 else 1
 		end,
 		on_resize = function(size: { w: number, h: number })
 			-- (Hidden, Settings standing in its place, it has no height: not somewhere to

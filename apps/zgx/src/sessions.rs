@@ -266,6 +266,43 @@ struct RowWith {
     /// The chat's short 1-2 sentence summary, when the auto-titler has written
     /// one (issue #796): shown on the sidebar's hover card.
     summary: Option<String>,
+    /// The room's bot participants (issue #917): normalized for scripts as
+    /// `{ bot, name, status, invitedBy?, leftReason? }`. Empty for a plain
+    /// chat or a legacy single-bot conversation.
+    participants: Json,
+}
+
+/// A chat's participant rows as scripts read them (issue #917): the engine's
+/// camelCase rows flattened to the one shape the desktop UI reads.
+fn participants_of(c: &Json) -> Json {
+    let rows = c["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let mut row = serde_json::Map::new();
+            row.insert(
+                "bot".into(),
+                Json::from(p["botId"].as_str().unwrap_or_default()),
+            );
+            row.insert(
+                "name".into(),
+                Json::from(p["name"].as_str().unwrap_or_default()),
+            );
+            row.insert(
+                "status".into(),
+                Json::from(p["status"].as_str().unwrap_or("member")),
+            );
+            if let Some(v) = p["invitedBy"].as_str().filter(|s| !s.is_empty()) {
+                row.insert("invitedBy".into(), Json::from(v));
+            }
+            if let Some(v) = p["leftReason"].as_str().filter(|s| !s.is_empty()) {
+                row.insert("leftReason".into(), Json::from(v));
+            }
+            Json::Object(row)
+        })
+        .collect();
+    Json::Array(rows)
 }
 
 /// A session row's finished turn, and whether the row is fresh: written in
@@ -819,6 +856,7 @@ fn child_row(
         // conversation lists need `created_by_chat`, issue #894.)
         created_by_chat: None,
         summary: None,
+        participants: Json::Array(Vec::new()),
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -1112,6 +1150,7 @@ fn top_row(
             .map(str::trim)
             .filter(|summary| !summary.is_empty())
             .map(str::to_owned),
+        participants: participants_of(c),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -1130,6 +1169,14 @@ fn top_row(
         (
             "summary",
             with.summary.as_deref().map_or(Value::Nil, Value::from),
+        ),
+        // (The room's bot participants, issue #917: active, invited and
+        // former rows alike, so the room panel can show who is here and the
+        // sidebar their avatars.)
+        (
+            "participants",
+            Value::from_json(&with.participants.to_string())
+                .unwrap_or(Value::List(Vec::new().into())),
         ),
         // (The bot its row is badged with: a chat the person talks to the
         // bot in and a thread it started both carry its id — ADR 0009.)
@@ -1485,6 +1532,43 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
         let answer = engine::get().call("NewBotChat", params).await?;
         Ok(Value::from(answer["chatId"].as_str().unwrap_or_default()))
+    });
+    // A bot's short profile description (issue #917): written through
+    // `SetBotDescription`; the row follows through WatchBots.
+    host.async_action("sessions.set_bot_description", move |args| async move {
+        let params = json!({
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+            "description": args.field("description").map(text).unwrap_or_default(),
+        });
+        let answer = engine::get().call("SetBotDescription", params).await?;
+        Ok(Value::from_json(&answer.to_string()).unwrap_or(Value::Nil))
+    });
+    // Room participation from the desktop (issue #917, Unit 7): invite a bot,
+    // have a bot leave, or kick it. The engine answers the room's whole
+    // participant list; the chat row follows through WatchChats.
+    host.async_action("sessions.invite_participant", move |args| async move {
+        let params = json!({
+            "chatId": args.field("chat").map(text).unwrap_or_default(),
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+        });
+        let answer = engine::get().call("InviteParticipant", params).await?;
+        Ok(Value::from_json(&answer.to_string()).unwrap_or(Value::Nil))
+    });
+    host.async_action("sessions.leave_room", move |args| async move {
+        let params = json!({
+            "chatId": args.field("chat").map(text).unwrap_or_default(),
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+        });
+        let answer = engine::get().call("LeaveRoom", params).await?;
+        Ok(Value::from_json(&answer.to_string()).unwrap_or(Value::Nil))
+    });
+    host.async_action("sessions.kick_participant", move |args| async move {
+        let params = json!({
+            "chatId": args.field("chat").map(text).unwrap_or_default(),
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+        });
+        let answer = engine::get().call("KickParticipant", params).await?;
+        Ok(Value::from_json(&answer.to_string()).unwrap_or(Value::Nil))
     });
     // A bot's own conversation runs the bot's *binding*, not the chat's config
     // (crates/engine/src/bots.rs `conversation_config`), so a model picked in
@@ -2834,6 +2918,15 @@ impl Sessions {
             let row = Value::record([
                 ("id", Value::from(id.as_str())),
                 ("name", Value::from(name.as_str())),
+                // (An optional one-line self-description for directories and
+                // room invitations, issue #917.)
+                (
+                    "description",
+                    b["description"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map_or(Value::Nil, Value::from),
+                ),
                 (
                     "handle",
                     Value::from(zeron_proto::bot_mention::handle_of(&name, &id).as_str()),
@@ -6262,6 +6355,49 @@ mod bench {
         assert_eq!(s.published.get(), before + 1, "a's run shows");
         assert_eq!(*s.shown_live.borrow(), live_states(&live, now));
         CLOCK.with(|c| c.set(None));
+    }
+
+    #[test]
+    fn room_participants_read_as_the_desktop_rows() {
+        let chat = json!({
+            "participants": [
+                {
+                    "botId": "sora",
+                    "name": "Sora",
+                    "status": "member",
+                    "invitedBy": "person",
+                    "invitedAt": "2026-12-20T10:00:00Z"
+                },
+                {
+                    "botId": "umi",
+                    "name": "Umi",
+                    "status": "invited",
+                    "invitedBy": "sora",
+                    "leftReason": "too busy"
+                }
+            ]
+        });
+        assert_eq!(
+            participants_of(&chat),
+            json!([
+                {
+                    "bot": "sora",
+                    "name": "Sora",
+                    "status": "member",
+                    "invitedBy": "person"
+                },
+                {
+                    "bot": "umi",
+                    "name": "Umi",
+                    "status": "invited",
+                    "invitedBy": "sora",
+                    "leftReason": "too busy"
+                }
+            ])
+        );
+        // (A chat written before participants reads as no explicit rows; the
+        // UI falls back to its legacy `bot` member.)
+        assert_eq!(participants_of(&json!({ "botId": "ada" })), json!([]));
     }
 
     /// `cargo test --release -p zeron-zgx bench::per_update -- --ignored --nocapture`

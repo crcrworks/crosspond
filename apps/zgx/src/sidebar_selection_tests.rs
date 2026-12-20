@@ -13,8 +13,8 @@ use zgx::scene::{Color, NodeKind};
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
 /// Umi's two chats: the fixture's first and the second it adds.
-const MAIN: &str = "#bot-chat-bot-umi";
-const CHAT: &str = "#bot-chat-bot-umi-2";
+const MAIN: &str = "#shell-sidebar >> role:button \"Umi's conversation\"";
+const CHAT: &str = "#shell-sidebar >> role:button \"Wiki articles\"";
 
 fn mount() -> TestApp {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");

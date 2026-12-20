@@ -33,9 +33,7 @@ local boundary = require("@app/screens/shell/boundary")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
--- (A bot's chats in the order its branch draws them: the step through the
--- sidebar's chats goes the way the rows stand, issue #479.)
-local ds_bot_row = require("@ds/bot_row")
+local rooms = require("@account/rooms")
 local activity = require("@app/screens/shell/activity")
 
 export type Props = {
@@ -788,29 +786,13 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	-- (Which have sessions listed, and which archived ones.)
 	-- (By group: a repository isn't empty while any clone of it has a session.)
 	local just_group = if just then by[just] else nil
-	-- (Every chat a bot's row carries is that row's, not a chat of its own
-	-- here: one bot, its chats under it — issue #24, and every chat it owns
-	-- since issue #180. A thread it started is under no row of the sidebar at
-	-- all (issue #211), whichever bot owns it.)
-	-- (Every chat a bot owns, by its own row: a bot's chats are its row's,
-	-- whichever of them it is. The bot's legacy `conversation` is read too, so
-	-- a chat whose `bot` marker is missing on this device — a row from before
-	-- the marker existed, or one still syncing — still does not stand twice.)
-	local bot_chats: { [string]: boolean } = {}
-	for _, b in now.bots or {} do
-		if b.conversation then
-			bot_chats[b.conversation] = true
-		end
-	end
-	for _, c in now.chats do
-		if c.bot then
-			bot_chats[c.id] = true
-		end
-	end
+	-- Issue #917: every top-level chat is a room, a bot's included. Only
+	-- threads and side chats stay out of the list (their work is read under
+	-- the room that started them).
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
 		local group = if c.project then by[c.project] else nil
-		if group and not bot_chats[c.id] then
+		if group and rooms.is_room(c) then
 			listed[group] = true
 		end
 	end
@@ -831,7 +813,12 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
-		if bot_chats[c.id] then
+		if not rooms.is_room(c) then
+			continue
+		end
+		-- (A person's empty chat waits for its first message (issue #672); a
+		-- bot-opened one takes a row, issue #894.)
+		if c.empty == true and c.created_by_chat == nil then
 			continue
 		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then
@@ -870,6 +857,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			-- (How many of its messages the person has not read: the engine's
 			-- count on the chat row, issue #161.)
 			unread = c.unread or 0,
+			-- (A room's active bot participants, issue #917: their avatars
+			-- stand beside the room's title.)
+			participants = rooms.active(c),
 		}) :: any)
 	end
 	if #loose.sessions > 0 then
@@ -1361,20 +1351,9 @@ M.tab = ui.state("shell_sidebar_tab", nil :: string?)
 -- `order` with the bots' chats in front of it, as the sidebar draws them (its
 -- section stands above the list's): the chats ⌃Tab and ⌃⇧Tab step through.
 ui.effect(function()
-	local bots = bots:get()
 	local list = M.order:get()
-	local open = shared.expanded:get()
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
-	for _, b in bots do
-		local whole = open[ds_bot_row.more_key(b.id)] == true
-		for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
-			if not seen[c.id] then
-				seen[c.id] = true
-				table.insert(out, c.id)
-			end
-		end
-	end
 	for _, id in list do
 		if not seen[id] then
 			seen[id] = true
@@ -2271,6 +2250,12 @@ M.Sidebar = ui.component(function(props: Props): Node
 		bots = if props.island
 			then nil
 			else bots :: any,
+		on_bots = function()
+			route.open_bots()
+		end,
+		bots_open = function(): boolean
+			return route.current:get().name == "bots"
+		end,
 		tab = if props.island then nil else M.tab,
 		-- (A bot row dragged among the bots, issue #697: the new order goes to
 		-- the shared places preference (issue #798) and keeps a local mirror.

@@ -5396,6 +5396,7 @@ impl RpcService for EngineRpc {
             methods::WATCH_BOTS => Ok(self.watch_bots()),
             methods::CREATE_BOT => Box::pin(self.create_bot(params)).await,
             methods::RENAME_BOT => self.rename_bot(params),
+            methods::SET_BOT_DESCRIPTION => self.set_bot_description(params),
             methods::SET_BOT_ARCHIVED => self.set_bot_archived(params),
             methods::DELETE_BOT => {
                 self.settings_writer()?;

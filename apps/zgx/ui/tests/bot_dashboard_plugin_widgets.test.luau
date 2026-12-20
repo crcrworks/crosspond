@@ -15,7 +15,9 @@ local function open(): any
 	app:command("fixture.bot_work")
 	app:command("widgets")
 	app:frames(30)
-	app:click(`{SIDE} >> role:button "Umi"`)
+	app:click("#sidebar-bots-entry")
+	app:frames(20)
+	app:click("#bot-directory-row-umi")
 	app:frames(30)
 	return app
 end

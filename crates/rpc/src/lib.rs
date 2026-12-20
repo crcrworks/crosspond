@@ -255,6 +255,10 @@ pub mod methods {
     /// refused: the two are bot-shaped folders under one root, so a bot may not
     /// take a subbot's id (`CreateSubbot` refuses the other direction).
     pub const CREATE_BOT: &str = "CreateBot";
+    /// `SetBotDescription {botId, description?}` → the bot row: a short
+    /// one-line profile description for the directory, room invitations and the
+    /// bot home; absent or empty clears it (issue #917).
+    pub const SET_BOT_DESCRIPTION: &str = "SetBotDescription";
     /// `RenameBot {botId, name}`, `SetBotArchived {botId, archived}`,
     /// `DeleteBot {botId}` (the row only — its home and conversation stay).
     /// Archiving means the bot steps aside: its conversation keeps working, but
@@ -2200,6 +2204,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::GET_BOT_MODEL_DEFAULT
             | methods::SET_BOT_MODEL_DEFAULT
             | methods::RENAME_BOT
+            | methods::SET_BOT_DESCRIPTION
             | methods::DELETE_BOT
             // A bot's capability set: which shared skills and which MCP
             // servers its turns hold (ADR 0023). The same work a person does

@@ -2049,7 +2049,9 @@ fn github_s_overview_widget_is_opt_in_and_reads_only_while_added() {
     app.host.run_command("fixture.bot_project");
     app.host.run_command("fixture.bot_work");
     app.frames(30);
-    app.click("#shell-sidebar >> role:button \"Umi\"");
+    app.click("#shell-sidebar >> #sidebar-bots-entry");
+    app.frames(20);
+    app.click("#bot-directory-row-umi");
     app.frames(30);
     // Not in the default layout, and its gh summary is not asked for until
     // the person adds it from the palette.
@@ -2062,6 +2064,8 @@ fn github_s_overview_widget_is_opt_in_and_reads_only_while_added() {
     app.click("#bot-dashboard-widget-add");
     app.frames(10);
     assert!(app.target("#bot-dashboard-widget-palette-plugin-github-overview").is_ok(), "{}", app.tree());
+    app.scroll("#bot-dashboard-body", 400.);
+    app.frames(10);
     app.click("#bot-dashboard-widget-add-plugin-github-overview");
     app.frames(20);
     // Added: its card, inner scroll and body draw; gh resolves the bot's

@@ -4115,7 +4115,8 @@
         "instructions_note": "Where it behaves from: BOTS.md in the bot's home.",
         "model": "Model",
         "effort": "Effort",
-        "name": "Name"
+        "name": "Name",
+        "description": "Description"
       },
       "model": {
         "none": "Not pinned",
@@ -4248,6 +4249,11 @@
         "unresolved": "Not resolved yet",
         "its_subbot": "the subbot's own model",
         "bot_itself": "The bot itself"
+      },
+      "description": {
+        "placeholder": "One or two sentences about what this bot is for",
+        "save": "Save",
+        "failed": "That description could not be saved"
       }
     },
     "bot_browser": {
@@ -4295,6 +4301,29 @@
         "stopped": "Stopped",
         "error": "Could not reach the screen"
       }
+    },
+    "room": {
+      "title": "Room",
+      "participants": "Participants",
+      "participants_empty": "No bots here yet. Invite one to take part.",
+      "invite": "Invite a bot",
+      "invite_title": "Invite to this room",
+      "no_candidates": "Every bot is already in this room.",
+      "leave": "Leave",
+      "kick": "Kick",
+      "open_bot": "Open {name}",
+      "status_invited": "Invited",
+      "status_member": "Member",
+      "status_left": "Left",
+      "status_kicked": "Kicked",
+      "failed": "That change could not be saved",
+      "work": "Room work",
+      "work_empty": "No threads or tasks in this room yet.",
+      "threads": "Threads",
+      "tasks": "Tasks",
+      "all_threads": "All threads",
+      "wake": "Wake",
+      "invite_bot": "Invite {name}"
     }
   },
   "bot_dashboard": {
@@ -4357,8 +4386,8 @@
       "kpi": {
         "threads": "Active threads",
         "threads_sub": "Working {working} · Waiting on you {input}",
-        "chats": "Chats",
-        "chats_unit": "chats",
+        "chats": "Rooms",
+        "chats_unit": "rooms",
         "chats_sub": "Unread {unread} · Updated today {today}",
         "tasks": "Tasks",
         "tasks_unit": "· {open} open",
@@ -4379,7 +4408,19 @@
         "no_cost": "No cost estimate (USD API-equivalent estimate)",
         "model_line": "Top model {model} · {tokens} tokens (excl. cache read)"
       }
-    }
+    },
+    "rooms": "Rooms",
+    "rooms_empty": "No room yet — start one with this bot.",
+    "open_room": "Open {title}",
+    "start_room": "Start a room",
+    "profile": "Profile",
+    "about": "About",
+    "about_empty": "No description yet.",
+    "model_line": "{harness}{model}",
+    "instructions": "Instructions",
+    "instructions_note": "BOTS.md in its home",
+    "memory": "Memory",
+    "memory_note": "MEMORY.md in its home"
   },
   "files": {
     "name_fallback": "Files",
@@ -5032,5 +5073,12 @@
   "ds.backstage.task.input": "{title} asks you",
   "ds.backstage.task.queued": "{title} is queued",
   "ds.backstage.task.running": "{title} is still running",
-  "ds.chat.collaboration_child": "Collaboration thread"
+  "ds.chat.collaboration_child": "Collaboration thread",
+  "bot_directory": {
+    "title": "Bots",
+    "subtitle": "Bots are participants in rooms. Open one to see its home, its rooms and its work.",
+    "empty": "No bots yet",
+    "empty_body": "Add a bot from Settings → Bots, then invite it into a room.",
+    "rooms": "{n} rooms"
+  }
 }

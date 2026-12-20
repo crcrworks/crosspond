@@ -4145,7 +4145,8 @@
         "instructions_note": "行为规则写在这里：机器人主目录的 BOTS.md。",
         "model": "模型",
         "effort": "思考量",
-        "name": "名称"
+        "name": "名称",
+        "description": "说明"
       },
       "model": {
         "none": "未指定",
@@ -4278,6 +4279,11 @@
         "unresolved": "尚未解析",
         "its_subbot": "子机器人自己的模型",
         "bot_itself": "机器人自己"
+      },
+      "description": {
+        "placeholder": "用一两句话说明这个机器人的用途",
+        "save": "保存",
+        "failed": "说明没有保存成功"
       }
     },
     "bot_browser": {
@@ -4325,6 +4331,29 @@
         "stopped": "已停止",
         "error": "无法获取画面"
       }
+    },
+    "room": {
+      "title": "房间",
+      "participants": "参与者",
+      "participants_empty": "这里还没有机器人。邀请一个来参与。",
+      "invite": "邀请机器人",
+      "invite_title": "邀请到这个房间",
+      "no_candidates": "所有机器人都已经在这个房间里了。",
+      "leave": "离开",
+      "kick": "移除",
+      "open_bot": "打开 {name}",
+      "status_invited": "已邀请",
+      "status_member": "成员",
+      "status_left": "已离开",
+      "status_kicked": "已移除",
+      "failed": "这项更改没有保存成功",
+      "work": "房间工作",
+      "work_empty": "这个房间里还没有线程或任务。",
+      "threads": "线程",
+      "tasks": "任务",
+      "all_threads": "所有线程",
+      "wake": "唤醒",
+      "invite_bot": "邀请 {name}"
     }
   },
   "bot_dashboard": {
@@ -4409,7 +4438,19 @@
         "no_cost": "No cost estimate（USD API 换算推定额）",
         "model_line": "主要模型 {model} · {tokens} tokens（不含 cache read）"
       }
-    }
+    },
+    "rooms": "房间",
+    "rooms_empty": "还没有房间——用这个机器人开始一个。",
+    "open_room": "打开 {title}",
+    "start_room": "开始房间",
+    "profile": "资料",
+    "about": "关于",
+    "about_empty": "还没有说明。",
+    "model_line": "{harness}{model}",
+    "instructions": "指令",
+    "instructions_note": "机器人主目录的 BOTS.md",
+    "memory": "记忆",
+    "memory_note": "机器人主目录的 MEMORY.md"
   },
   "files": {
     "name_fallback": "文件",
@@ -5036,5 +5077,12 @@
       "imported_toast": "{count, plural, one {已导入主题} other {已导入 # 个主题}}",
       "imported_body": "它在“你的”中。"
     }
+  },
+  "bot_directory": {
+    "title": "机器人",
+    "subtitle": "机器人是房间里的参与者。打开一个可查看它的主页、房间和工作。",
+    "empty": "还没有机器人",
+    "empty_body": "在「设置 → 机器人」里添加机器人，然后邀请它进入房间。",
+    "rooms": "{n} 个房间"
   }
 }

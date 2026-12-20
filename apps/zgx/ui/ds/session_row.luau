@@ -44,6 +44,7 @@
 -- A row's session (`cur`) is read through a function, so what it shows
 -- follows the session in place and the row keeps its node.
 
+local Avatar = require("@self/avatar")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local AgentMark = require("@self/agent_mark")
@@ -85,6 +86,9 @@ export type Session = {
 	pr: { number: number, state: string?, title: string? }?,
 	-- The bot whose thread it is (ADR 0009): its name, in a pill.
 	bot: string?,
+	-- A room's active bot participants (issue #917): their avatars at the
+	-- row's head, so a room says who is in it at a glance.
+	participants: { { bot: string, name: string? } }?,
 }
 
 function M.line(text: Node, ...: Node?): Node
@@ -366,6 +370,61 @@ function M.bot_badge(name: () -> string?): Node
 			},
 		}
 	)
+end
+
+-- A room's participant avatars (issue #917): up to three faces, overlapping
+-- slightly, keyed by the bot so a participant joining or leaving moves the
+-- stack in place. Invited bots show too, with a quieter ring? (The row's
+-- caller passes the active list; the tooltip names each bot.)
+function M.participants(list: () -> { { bot: string, name: string? } }): Node
+	local shown = ui.computed(function(): { { bot: string, name: string? } }
+		local all = list() or {}
+		local out: { { bot: string, name: string? } } = {}
+		for i = 1, math.min(#all, 3) do
+			table.insert(out, all[i])
+		end
+		return out
+	end)
+	local more = ui.computed(function(): number
+		return math.max(#(list() or {}) - 3, 0)
+	end)
+	return ui.row {
+		class = "session-participants",
+		shrink = 0,
+		items = "center",
+		gap = 0,
+		ui.each(shown, function(p: { bot: string, name: string? }, i: number): Node
+			local label = p.name or p.bot
+			return ui.div {
+				ml = if i > 1 then ui.raw(-6, "participant avatars overlap a little") else nil,
+				rounded = "$radius.full",
+				border = 1,
+				border_color = "$background",
+				label = label,
+				tooltip = label,
+				Avatar { seed = p.bot, size = 16, label = label },
+			}
+		end, {
+			key = function(p: { bot: string, name: string? }): string
+				return p.bot
+			end,
+			direction = "row",
+			gap = 0,
+			items = "center",
+			shrink = 0,
+		}),
+		ui.show(function(): boolean
+			return more:get() > 0
+		end, ui.text {
+			function(): string
+				return `+{more:get()}`
+			end,
+			ml = "$zeron.space.hair",
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		}),
+	}
 end
 
 -- Threads running under it (Crosspond's running_pill.rs): how many, beside

@@ -8052,6 +8052,7 @@ transitions:
         zeron_proto::Bot {
             id: id.into(),
             name: id.into(),
+            description: None,
             device_id: "dev".into(),
             home: None,
             backend: zeron_proto::BotBinding {

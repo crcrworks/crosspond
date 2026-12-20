@@ -2061,6 +2061,7 @@ mod tests {
         Bot {
             id: id.into(),
             name: "Ada".into(),
+            description: None,
             device_id: "dev".into(),
             home: None,
             backend: BotBinding {

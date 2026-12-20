@@ -601,6 +601,7 @@ pub fn ensure(
     let mut bot = Bot {
         id: ID.to_string(),
         name: NAME.to_string(),
+        description: None,
         device_id: device_id.to_string(),
         home: Some(home.to_string_lossy().into_owned()),
         backend: binding.clone(),

@@ -112,6 +112,8 @@ impl EngineRpc {
             #[serde(default)]
             purpose: Option<String>,
             #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
             harness: Option<zeron_proto::HarnessId>,
             #[serde(default)]
             model: Option<String>,
@@ -176,7 +178,15 @@ impl EngineRpc {
                 "could not mint a free bot id; try again".into(),
             ));
         }
-        let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
+        let mut bot = self.new_bot_row(
+            id.clone(),
+            name.to_string(),
+            p.description
+                .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|d| !d.is_empty()),
+            binding.clone(),
+            None,
+        );
         if let Some(preset) = selected.as_ref() {
             if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
                 bot.threads = threads;
