@@ -30,6 +30,7 @@ local Menu = require("@self/menu")
 local glass_of = require("@self/glass")
 local control = require("@self/control")
 local locale = require("@self/locale")
+local LongPress = require("@self/long_press")
 
 -- An entry: an item (a `label`), a `heading` over the items after it, or a
 -- `separator`. An item may have its glyph, its keys ("cmd+shift+c", shown
@@ -868,6 +869,61 @@ return ui.component(function(props: Props): Node
 	end
 	box.relative = true
 	box.ref = self_ref
+	-- Touch screens (and a mouse held still): a primary press held on the
+	-- thing opens the same menu at the press. Press sits on an inner
+	-- contents box and release/motion on the outer one, so neither node has
+	-- both handlers and zgx does not capture the pointer from a drag or
+	-- scroll; the inner box is layout-transparent.
+	local press_token: any = nil
+	local content: { Node } = {}
+	for i = 1, #box do
+		content[i] = box[i]
+		box[i] = nil
+	end
+	local inner: { [any]: any } = { display = "contents" }
+	for i = 1, #content do
+		inner[i] = content[i]
+	end
+	if box.pointer_events ~= "none" and box.pointer_events ~= false then
+		local press = box.on_press
+		box.on_press = nil
+		inner.on_press = function(e: PointerEvent)
+			if press then
+				press(e)
+			end
+			press_token = LongPress.begin(e.x, e.y, function(): boolean?
+				return show({ x = e.x, y = e.y, local_x = e.local_x, local_y = e.local_y }, false)
+			end)
+		end
+		local hover = box.on_hover
+		box.on_hover = nil
+		inner.on_hover = function(inside: boolean)
+			if hover then
+				hover(inside)
+			end
+			if not inside then
+				LongPress.cancel(press_token)
+			end
+		end
+		local release = box.on_release
+		box.on_release = function(e: PointerEvent)
+			if release then
+				release(e)
+			end
+			LongPress.finish()
+		end
+		local move = box.on_pointer_move
+		box.on_pointer_move = function(e: PointerEvent)
+			if move then
+				move(e)
+			end
+			LongPress.move(e.x, e.y)
+		end
+		ui.on_cleanup(function()
+			LongPress.cancel(press_token)
+		end)
+	end
+	table.insert(box, ui.div(inner))
 	box.context_menu = function(e: PointerEvent): { Node }?
 		-- From the keys (the Menu key, Shift+F10), zgx asks at the foot of
 		-- what has focus: on the box's bottom edge, where a pointer is

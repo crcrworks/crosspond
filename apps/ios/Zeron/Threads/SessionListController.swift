@@ -534,6 +534,21 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         if let path = indexPaths.first, case let .header(id) = dataSource.itemIdentifier(for: path), let menu = headerMenu(id) {
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
         }
+        // A bot's chats hang under its row rather than in `sessions`: give
+        // them the same long-press menu (archive, rename, delete) on the
+        // thread they long-pressed.
+        if let path = indexPaths.first, case let .botChild(id) = dataSource.itemIdentifier(for: path) {
+            return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+                guard let self else { return nil }
+                let pinned = self.app.row(id)?.pinned ?? false
+                return UIMenu(children: [
+                    UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(id, !pinned) },
+                    UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in self.rename(id) },
+                    UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self.app.archive(id) },
+                    self.deleteAction(id),
+                ])
+            }
+        }
         guard let path = indexPaths.first, let id = sessionId(path), let vm = sessions[id] else { return nil }
         let archivedRow = isArchivedRow(path)
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
@@ -651,7 +666,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
     private func rename(_ id: String) {
         let alert = UIAlertController(title: "Rename Session", message: nil, preferredStyle: .alert)
-        alert.addTextField { [weak self] in $0.text = self?.sessions[id]?.title }
+        alert.addTextField { [weak self] in
+            guard let self else { return }
+            $0.text = self.sessions[id]?.title ?? self.botChildren[id]?.title
+        }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Rename", style: .default) { [weak self] _ in
             let title = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""

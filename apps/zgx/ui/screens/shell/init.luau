@@ -33,6 +33,7 @@ local activity = require("@app/screens/shell/activity")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
+local LongPress = require("@ds/long_press")
 local view = require("@app/screens/shell/view")
 local Links = require("@ds/links")
 local plugin_links = require("@app/screens/shell/plugin_links")
@@ -476,6 +477,20 @@ return function(): Node
 		-- The mouse's back and forward buttons, anywhere not taken by a
 		-- node with its own (a session's tab, which hands them on).
 		on_aux_click = route.aux_click,
+		-- A drag source that captures the pointer keeps its own moves and
+		-- release; the window root still hears them and ends a pending long
+		-- press before its menu opens.
+		on_pointer_move = function(e)
+			LongPress.move(e.x, e.y)
+		end,
+		on_release = function()
+			LongPress.finish()
+		end,
+		on_hover = function(inside: boolean)
+			if not inside then
+				LongPress.finish()
+			end
+		end,
 		-- The accent chosen (Settings → Appearance, setup's Make it yours), as
 		-- setup's frame wears it, and the interface's text size (ds.look):
 		-- nothing for the theme's own.

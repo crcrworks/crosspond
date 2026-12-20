@@ -4,6 +4,8 @@
 -- tokens. Selection (`selected = true`, or a state or function choosing it)
 -- is its own fill, ring, highlight and lift; hover is a wash.
 
+local LongPress = require("@self/long_press")
+
 local recipe = ui.variants {
 	base = {
 		rounded = "$radius.lg",
@@ -92,5 +94,15 @@ return function(props: Props): Node
 		current = props.current :: any,
 	}
 	p.kind, p.depth, p.interactive, p.selected, p.current = nil, nil, nil, nil, nil
+	-- A click that is really the release after a long press opened the row's
+	-- menu does not also open the row (or fire its button).
+	local click = p.on_click
+	if click then
+		p.on_click = function(e)
+			if not LongPress.clicked() then
+				click(e)
+			end
+		end
+	end
 	return ui.column(p)
 end

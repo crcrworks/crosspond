@@ -17,10 +17,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,10 +48,12 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     var newSection by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<uniffi.zeron_core.SessionRow?>(null) }
     val actions = RowActions(
         model = model,
         onOpen = onOpen,
         archive = { model.archive(it.id) },
+        delete = { deleting = it },
         sections = workspace?.front?.sections.orEmpty().map { it.id to it.name },
         newSection = { newSection = it },
     )
@@ -105,4 +109,5 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
             model.createSection(name)?.let { id -> model.move(chatId, id) }
         }
     }
+    DeleteSessionDialog(deleting, onDismiss = { deleting = null }, onDelete = { model.delete(it.id) })
 }
