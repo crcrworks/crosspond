@@ -350,6 +350,7 @@ mod tests {
         let mut sora = Bot {
             id: "sora".into(),
             name: "Sora".into(),
+            description: None,
             device_id: "mac".into(),
             home: Some(sora_home.to_string_lossy().into_owned()),
             backend: zeron_proto::BotBinding {

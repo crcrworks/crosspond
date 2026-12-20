@@ -348,6 +348,7 @@ mod tests {
         zeron_proto::Bot {
             id: id.to_owned(),
             name: id.to_owned(),
+            description: None,
             device_id: "dev".into(),
             home: None,
             backend: zeron_proto::BotBinding {

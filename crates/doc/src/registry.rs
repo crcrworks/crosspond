@@ -1908,6 +1908,7 @@ impl RegistryDoc {
         let set = fields([
             ("id", json!(bot.id)),
             ("name", json!(bot.name)),
+            ("description", opt_str(bot.description.as_deref())),
             ("deviceId", json!(bot.device_id)),
             ("home", opt_str(bot.home.as_deref())),
             ("backend", serde_json::to_value(&bot.backend)?),
@@ -2094,6 +2095,28 @@ impl RegistryDoc {
             &key,
             OpKind::Update,
             fields([("name", json!(name)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// LWW profile description (issue #917). `None` clears it. `false` when
+    /// no such row.
+    pub fn set_bot_description(
+        &mut self,
+        id: &str,
+        description: Option<&str>,
+    ) -> Result<bool, DocError> {
+        let Some(key) = self.local_bot_row_key(id) else {
+            return Ok(false);
+        };
+        self.write(
+            KIND_BOTS,
+            &key,
+            OpKind::Update,
+            fields([
+                ("description", opt_str(description)),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
         );
         Ok(true)
     }

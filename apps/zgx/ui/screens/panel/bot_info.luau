@@ -615,6 +615,63 @@ local function name_field(id: string): Node
 	end)({})
 end
 
+-- A bot's short profile description (issue #917): the line the bot directory,
+-- room invitations and the bot home's About read. An empty value clears it.
+local function description_field(id: string): Node
+	return ui.component(function(): Node
+		local b = live_bot(id)
+		local current = if b and type((b :: any).description) == "string" then (b :: any).description else ""
+		local typed = ui.use_state(current)
+		local focused = ui.use_state(false)
+		ui.effect(function()
+			local now = live_bot(id)
+			local description = if now and type((now :: any).description) == "string" then (now :: any).description else ""
+			if not focused:peek() and description ~= typed:peek() then
+				typed:set(description)
+			end
+		end)
+		local function trimmed(): string
+			return (string.gsub(typed:get(), "^%s*(.-)%s*$", "%1"))
+		end
+		local function save()
+			sessions.set_bot_description(id, trimmed()):after(function() end, function(err: any)
+				toast.show {
+					title = locale.t("panel.bot_info.description.failed"),
+					body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+					tone = "danger",
+				}
+			end)
+		end
+		return ui.row {
+			w_full = true,
+			gap = "$space.2",
+			items = "end",
+			ui.div {
+				id = "panel-bot-info-description",
+				grow = 1,
+				min_w = 0,
+				ds.TextField {
+					value = typed,
+					label = locale.t("panel.bot_info.field.description"),
+					placeholder = locale.t("panel.bot_info.description.placeholder"),
+					size = "sm",
+					on_focus_change = function(on: boolean)
+						focused:set(on)
+					end,
+					on_commit = save,
+				},
+			},
+			ds.Button {
+				id = "panel-bot-info-description-save",
+				locale.t("panel.bot_info.description.save"),
+				tone = "secondary",
+				size = "sm",
+				on_click = save,
+			},
+		}
+	end)({})
+end
+
 -- A subbot's model configuration as its picker reads it: "" when it follows
 -- its parent (the row's own words say whose model that is).
 local function subbot_model(s: subbots.Subbot?): string
@@ -2405,6 +2462,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 						},
 					},
 					if bot then name_field(bot.id) else nil,
+					if bot then description_field(bot.id) else nil,
 					field(locale.s("panel.bot_info.field.device"), (if bot then (device_name(bot.device) or bot.device) else "")),
 					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
 				}

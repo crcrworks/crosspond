@@ -4115,7 +4115,8 @@
         "instructions_note": "Where it behaves from: BOTS.md in the bot's home.",
         "model": "Model",
         "effort": "Effort",
-        "name": "Name"
+        "name": "Name",
+        "description": "Description"
       },
       "model": {
         "none": "Not pinned",
@@ -4248,6 +4249,11 @@
         "unresolved": "Not resolved yet",
         "its_subbot": "the subbot's own model",
         "bot_itself": "The bot itself"
+      },
+      "description": {
+        "placeholder": "One or two sentences about what this bot is for",
+        "save": "Save",
+        "failed": "That description could not be saved"
       }
     },
     "bot_browser": {

@@ -504,6 +504,19 @@ stub.rename = function(id: string, title: string)
 	end
 	publish()
 end
+-- A bot's profile description (issue #917), as `SetBotDescription` writes it:
+-- the row's description changes, empty clears it.
+stub.set_bot_description = function(bot: string, description: string): any
+	note(`set_bot_description:{bot}:{description}`)
+	for _, b in model.bots or {} do
+		if b.id == bot then
+			local text = (string.gsub(description or "", "^%s*(.-)%s*$", "%1"))
+			b.description = if text ~= "" then text else nil
+		end
+	end
+	publish()
+	return answered(nil)
+end
 -- A bot renamed from its row's menu (issue #224), as the engine's `RenameBot`
 -- answers: the bot's row reads the new name.
 stub.rename_bot = function(bot: string, name: string): any

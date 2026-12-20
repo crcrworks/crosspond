@@ -196,6 +196,9 @@ export type Bot = {
 	id: string,
 	name: string,
 	handle: string,
+	-- A short profile description / specialty (issue #917), for directories,
+	-- room invitations and the bot home's About field.
+	description: string?,
 	-- An optional one-line self-description for the bot directory and room
 	-- invitations (issue #917).
 	description: string?,
@@ -487,6 +490,13 @@ end
 -- through `WatchBots`, as everything of a bot does.
 function M.rename_bot(bot: string, name: string): any
 	return ui.call("sessions.rename_bot", { bot = bot, name = name })
+end
+
+-- A bot's short profile description (issue #917): directory, room invites and
+-- the bot home's About. An empty string clears it; the row comes back through
+-- `WatchBots`.
+function M.set_bot_description(bot: string, description: string): any
+	return ui.call("sessions.set_bot_description", { bot = bot, description = description })
 end
 
 -- Archive a bot or bring it back (`SetBotArchived`): it leaves the Bots list

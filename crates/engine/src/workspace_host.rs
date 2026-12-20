@@ -1276,6 +1276,14 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_bot(bot_id, name))??)
     }
 
+    pub fn set_bot_description(
+        &self,
+        bot_id: &str,
+        description: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_description(bot_id, description))??)
+    }
+
     pub fn set_bot_backend(
         &self,
         bot_id: &str,
@@ -4198,6 +4206,7 @@ mod tests {
         let bot = |id: &str, day: u32| Bot {
             id: id.into(),
             name: id.into(),
+            description: None,
             device_id: "test-device".into(),
             home: None,
             backend: zeron_proto::BotBinding {

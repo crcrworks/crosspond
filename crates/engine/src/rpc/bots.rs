@@ -39,12 +39,14 @@ impl EngineRpc {
         &self,
         id: String,
         name: String,
+        description: Option<String>,
         binding: BotBinding,
         conversation_chat_id: Option<String>,
     ) -> Bot {
         Bot {
             id,
             name,
+            description,
             device_id: self.doc_host.device_id().to_string(),
             home: None,
             backend: binding,
@@ -198,6 +200,8 @@ impl EngineRpc {
             #[serde(default)]
             name: Option<String>,
             #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
             backend: Option<BotBinding>,
             #[serde(default, alias = "presetId")]
             preset: Option<String>,
@@ -206,6 +210,14 @@ impl EngineRpc {
         }
         let p: Params = super::parse_params(params)?;
         if let Some(existing) = self.workspace.bot(&p.bot_id).map_err(failed)? {
+            if let Some(description) = p.description.as_deref() {
+                let description = normalize_bot_description(Some(description.to_string()));
+                self.workspace
+                    .set_bot_description(&existing.id, description.as_deref())
+                    .map_err(failed)?;
+                let updated = self.workspace.bot(&p.bot_id).map_err(failed)?;
+                return RpcReply::value(&updated.unwrap_or(existing));
+            }
             // A retried create still finishes the job: the conversation the
             // retry names is recorded on the bot row (not only on the chat),
             // whether or not that chat exists yet. The bot has one
@@ -270,9 +282,11 @@ impl EngineRpc {
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| p.bot_id.clone());
+        let description = normalize_bot_description(p.description);
         let mut bot = self.new_bot_row(
             p.bot_id.clone(),
             name,
+            description,
             binding,
             p.conversation_chat_id.clone(),
         );
@@ -1169,6 +1183,37 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "chatId": chat_id, "created": created }))
     }
 
+    /// Ensure a bot-created chat carries `bot` as an explicit room member
+    /// (issue #917): a new room never relies on the legacy `bot_id` alone.
+    fn ensure_bot_room_member(&self, chat_id: &str, bot: &Bot) -> Result<(), RpcError> {
+        let Some(chat) = self.workspace.chat(chat_id).map_err(failed)? else {
+            return Ok(());
+        };
+        if chat
+            .participants
+            .iter()
+            .any(|p| p.bot_id == bot.id && p.is_active())
+        {
+            return Ok(());
+        }
+        let now = chrono::Utc::now();
+        let mut participants = chat.participants.clone();
+        participants.push(zeron_proto::RoomParticipant {
+            bot_id: bot.id.clone(),
+            name: display_name(bot),
+            status: zeron_proto::ParticipantStatus::Member,
+            invited_by: Some("person".into()),
+            invited_at: now,
+            joined_at: Some(now),
+            left_at: None,
+            left_reason: None,
+        });
+        self.workspace
+            .set_chat_participants(chat_id, &participants)
+            .map_err(failed)?;
+        Ok(())
+    }
+
     /// Create one more user-facing chat of `bot` (issues #180, #455), or hand
     /// back the one `chat_id` names when it is already such a chat.
     ///
@@ -1202,6 +1247,7 @@ impl EngineRpc {
                     bot.id
                 )));
             }
+            self.ensure_bot_room_member(&chat_id, bot)?;
             return Ok(chat_id);
         }
         if chat_id.starts_with("bot-inbox-") {
@@ -1226,6 +1272,10 @@ impl EngineRpc {
         self.workspace
             .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
             .map_err(failed)?;
+        // Issue #917: a new bot chat is an explicit room with the bot as its
+        // member from the first frame, so the desktop opens the room panel
+        // (participants, invite/leave/kick) rather than a legacy bot pane.
+        self.ensure_bot_room_member(&chat_id, bot)?;
         if let Some(creator) = created_by {
             self.workspace
                 .set_chat_created_by(&chat_id, Some(creator))
@@ -1708,6 +1758,33 @@ impl EngineRpc {
         RpcReply::value(&self.workspace.bot(&p.bot_id).map_err(failed)?)
     }
 
+    /// `SetBotDescription {botId, description?}` → the row as it now reads.
+    /// A short one-line profile description for the directory, room
+    /// invitations and the bot home; absent or empty clears it.
+    pub(super) fn set_bot_description(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            description: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        self.settings_writer()?;
+        let description = normalize_bot_description(p.description);
+        if !self
+            .workspace
+            .set_bot_description(&p.bot_id, description.as_deref())
+            .map_err(failed)?
+        {
+            return Err(RpcError::Failed(format!("no such bot: {}", p.bot_id)));
+        }
+        RpcReply::value(&self.workspace.bot(&p.bot_id).map_err(failed)?)
+    }
+
     /// `SetBotArchived {botId, archived}` → the row as it now reads.
     pub(super) fn set_bot_archived(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
@@ -1897,6 +1974,7 @@ impl EngineRpc {
                 let mut row = serde_json::json!({
                     "id": bot.id,
                     "name": bot.name,
+                    "description": bot.description,
                     "archived": bot.is_archived(),
                     "deviceId": bot.device_id,
                     "local": bot.device_id == self.doc_host.device_id(),
@@ -3032,6 +3110,25 @@ impl EngineRpc {
 
 /// How a bot's own name is spoken of in a label: its name, or its id when it
 /// has none (the same fallback its prompt uses).
+/// A one-line, bounded profile description (issue #917): whitespace is
+/// collapsed to single spaces and an empty result clears the field.
+fn normalize_bot_description(raw: Option<String>) -> Option<String> {
+    let flat = raw?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    const MAX_CHARS: usize = 500;
+    if flat.chars().count() <= MAX_CHARS {
+        return Some(flat);
+    }
+    let mut out: String = flat.chars().take(MAX_CHARS - 1).collect();
+    out.push('…');
+    Some(out)
+}
+
 pub(super) fn display_name(bot: &Bot) -> String {
     let name = bot.name.trim();
     if name.is_empty() {

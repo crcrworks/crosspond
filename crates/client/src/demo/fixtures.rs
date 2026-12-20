@@ -561,6 +561,7 @@ pub(crate) fn bots() -> Vec<Bot> {
                ago: i64| Bot {
         id: id.into(),
         name: name.into(),
+        description: None,
         device_id: device.into(),
         home: Some(format!("/Users/dev/bots/{id}")),
         backend: BotBinding {

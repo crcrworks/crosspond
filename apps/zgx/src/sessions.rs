@@ -1533,6 +1533,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("NewBotChat", params).await?;
         Ok(Value::from(answer["chatId"].as_str().unwrap_or_default()))
     });
+    // A bot's short profile description (issue #917): written through
+    // `SetBotDescription`; the row follows through WatchBots.
+    host.async_action("sessions.set_bot_description", move |args| async move {
+        let params = json!({
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+            "description": args.field("description").map(text).unwrap_or_default(),
+        });
+        let answer = engine::get().call("SetBotDescription", params).await?;
+        Ok(Value::from_json(&answer.to_string()).unwrap_or(Value::Nil))
+    });
     // Room participation from the desktop (issue #917, Unit 7): invite a bot,
     // have a bot leave, or kick it. The engine answers the room's whole
     // participant list; the chat row follows through WatchChats.
