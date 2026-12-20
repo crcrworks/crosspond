@@ -58,8 +58,6 @@ local SessionRow = require("@self/session_row")
 local control = require("@self/control")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
--- A bot's row (the bots' section at its top: ds/bot_row).
-local BotRow = require("@self/bot_row")
 -- The device switcher menu at the foot (issue #812): the app hands it the
 -- paired hosts and their actions (the default ds's own module, inherited).
 local DevicesMenu = require("@self/devices_menu")
@@ -81,6 +79,9 @@ export type Session = {
 	pr: { number: number, state: string?, title: string? }?,
 	-- The bot whose thread it is (ADR 0009): its name, in a pill.
 	bot: string?,
+	-- A room's active bot participants (issue #917): their avatars at the
+	-- row's head.
+	participants: { { bot: string, name: string? } }?,
 	-- When it was made (as `time`), for sorting by it.
 	created: (number | string)?,
 	-- The Activity view's (`activity` on): the shelf it's on ("working",
@@ -228,11 +229,8 @@ export type Props = {
 	-- Written: the sessions its list shows, in its order (those folded away
 	-- left out), what ⌘1–9 go by.
 	order: State<{ string }>?,
-	-- Whether the bots' section is open, kept by the caller as `folded` is:
-	-- folded, the rows under it show nowhere. The shell writes it when its
-	-- title is pressed, so it knows whether they are part of the chats a
-	-- step goes through (issue #479).
-	bots_open: State<boolean>?,
+	-- Whether the Bots directory route is open (issue #917).
+	bots_open: (() -> boolean)?,
 	-- Whether the first nine of those wear their jump's keys (⌘1–⌘9) in
 	-- place of their corner: while ⌘ is held alone (the caller's to say).
 	jump_hints: (() -> boolean)?,
@@ -274,32 +272,10 @@ export type Props = {
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
 	-- A project group's menu, on its header (Rename…, Remove…), by its id.
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
-	-- The bots, as a section of its own at the top (ADR 0009): each a row
-	-- (ds/bot_row) whose state is its conversation's. None, no section.
+	-- The bots (issue #917): a single directory entry, not a bot tree.
 	bots: Live<{ any }>?,
-	on_bot: ((bot: any) -> ())?,
-	bot_selected: ((bot: any) -> boolean)?,
-	-- A bot's row dropped among the bots (issue #697): the new order of bot
-	-- ids. (No chat trees hang under v2's bot rows, so there is nothing to
-	-- hide while one is dragged.)
-	on_bots_reorder: ((ids: { string }) -> ())?,
+	on_bots: (() -> ())?,
 }
-
--- Where a bot drop at `y` lands among the bot rows: the gap before the first
--- row whose middle is below the pointer, else after the last (issue #697).
-local function bot_slot(all: { any }, refs: { [string]: any }, y: number?): number
-	if y == nil then
-		return #all
-	end
-	for i, b in all do
-		local ref = refs[b.id]
-		local box = ref and ref:peek()
-		if box and box.y and box.height and y < box.y + box.height / 2 then
-			return i - 1
-		end
-	end
-	return #all
-end
 
 -- Widths: Crosspond's default, the inset either side, and the leading slot (a
 -- compact row's height); collapsed, the slot and its insets.
@@ -908,6 +884,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- harness hidden). `wide`: full width whatever the sidebar's (a flyout's
 	-- rows).
 	type Row = {
+		id: string?,
 		lead: Node?,
 		words: Node,
 		-- (A function for a name that changes: a section's, renamed.)
@@ -1098,6 +1075,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		local name = r.name
 		return ui.div {
+			id = r.id,
 			class = r.class,
 			provide = r.provide,
 			relative = true,
@@ -1171,6 +1149,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 
 	local pr_badge = SessionRow.pr_badge
 	local bot_badge = SessionRow.bot_badge
+	local participant_row = SessionRow.participants
 	local subagents_pill = SessionRow.subagents
 
 	-- A session's row, as its group (`by`) shows it. In a flyout (`wide`),
@@ -1492,6 +1471,13 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				gap = "$zeron.space.hair",
 				line(
 					title,
+					-- (A room's active bot participants, issue #917.)
+					ui.show(function(): boolean
+						local list = (cur() :: any).participants
+						return type(list) == "table" and #list > 0
+					end, participant_row(function(): { { bot: string, name: string? } }
+						return ((cur() :: any).participants or {}) :: any
+					end)),
 					-- (The bot whose thread it is: its own conversation, or a
 					-- child it started, ADR 0009.)
 					bot_badge(function(): string?
@@ -2221,6 +2207,31 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				return locale.s("ds.sidebar.search")
 			end), hint(ui.shortcut_text("cmd+k"))),
 			on_click = props.on_search,
+		},
+		row {
+			id = "sidebar-bots-entry",
+			class = "sidebar-bots-entry",
+			name = function(): string
+				return locale.s("ds.sidebar.tab_bots")
+			end,
+			lead = Icon { name = "bot", size = 16 },
+			words = line(label(function(): string
+				return locale.s("ds.sidebar.tab_bots")
+			end, nil, "$font.weight.medium"), hint(function(): string
+				local v = control.value(props.bots)
+				local n = if type(v) == "table" then #v else 0
+				return if n > 0 then tostring(n) else ""
+			end)),
+			selected = if props.bots_open
+				then function(): boolean
+					return (props.bots_open :: () -> boolean)()
+				end
+				else nil,
+			on_click = function()
+				if props.on_bots then
+					props.on_bots()
+				end
+			end,
 		},
 		if props.pages
 			-- (Each page's row follows it: a plugin renaming its page or
@@ -5210,236 +5221,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 	}
 	if props.notice then
 		table.insert(body, props.notice)
-	end
-	-- The bots, above the person's sessions (ADR 0009): one row each, its own
-	-- section, a click opening the bot's conversation. (The rail shows none:
-	-- a bot's row is its name, its state and its context.)
-	if props.bots and not is_island then
-		local bots = props.bots
-		local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
-		-- The list itself, as a plain table: read once, here, so that the rows
-		-- below never see the prop's own shape. The shell hands in a computed
-		-- (a state userdata, which a `for … in` over is an error, not a list),
-		-- and the same prop may be a state or a plain list (`control.Live`).
-		local function listed_bots(): { any }
-			local v = control.value(bots)
-			return if type(v) == "table" then v :: { any } else {}
-		end
-		-- (A computed: the rows follow the list as it changes in place.)
-		local bot_list = ui.computed(listed_bots)
-		-- (A bot row being dragged among the bots, issue #697.)
-		local bots_drag = {
-			id = ui.use_state(nil :: string?),
-			-- (Where a held bot would land among the rows, by `bot_slot`
-			-- (issue #758): the gap before that row, `#all` past the last;
-			-- nil off the bots or where it would land back where it was.)
-			slot = ui.use_state(nil :: number?),
-			refs = {} :: { [string]: any },
-		}
-		-- (The slot a held bot would land in now, unless that's where it
-		-- already stands: where the insert line stands while it is dragged
-		-- (issue #758). The drop recomputes it with the same `bot_slot`, so
-		-- the line and the landing never disagree.)
-		local function bot_insert(): number?
-			local dragged = bots_drag.id:get()
-			local slot = bots_drag.slot:get()
-			if dragged == nil or slot == nil then
-				return nil
-			end
-			for j, b in bot_list:get() do
-				if b.id == dragged then
-					local from0 = j - 1
-					local at = if slot > from0 then slot - 1 else slot
-					return if at == from0 then nil else slot
-				end
-			end
-			return nil
-		end
-		local function insert_line(id: string): Node
-			return ui.div {
-				id = id,
-				w_full = true,
-				h = 2,
-				shrink = 0,
-				rounded = "$radius.full",
-				bg = "$accent",
-			}
-		end
-		local function bot_row(b: any): Node
-			local row_ref = ui.ref()
-			bots_drag.refs[b.id] = row_ref
-			local function cur(): any
-				-- (Followed: the row's state moves as the bot's conversation does.
-				-- Read from `bot_list`, the plain table, never the prop itself.)
-				for _, now in bot_list:get() do
-					if now.id == b.id then
-						return now
-					end
-				end
-				return b
-			end
-			local row = BotRow.BotRow {
-				bot = cur,
-				selected = if props.bot_selected
-					then function(): boolean
-						return (props.bot_selected :: any)(cur())
-					end
-					else nil,
-				on_click = if props.on_bot
-					then function()
-						(props.on_bot :: any)(cur())
-					end
-					else nil,
-			}
-			-- (Its row as a drag source among the bots, issue #697: the drag
-			-- lives on the row alone.)
-			if props.on_bots_reorder == nil then
-				return row
-			end
-			-- (The insert line above this row while a held bot would land
-			-- before it (issue #758).)
-			return ui.column {
-				w_full = true,
-				shrink = 0,
-				gap = 0,
-				ui.show(function(): boolean
-					local slot = bot_insert()
-					if slot == nil then
-						return false
-					end
-					for j, now in bot_list:get() do
-						if now.id == b.id then
-							return slot == j - 1
-						end
-					end
-					return false
-				end, insert_line(`bot-insert-{b.id}`)),
-				ui.div {
-				ref = row_ref,
-				w_full = true,
-				shrink = 0,
-				on_drag = function(): any
-					bots_drag.id:set(b.id)
-					bots_drag.slot:set(nil)
-					return { bot = b.id }
-				end,
-				drag_preview = function(): Node
-					local r = row_ref:peek()
-					local w = if r and r.width and r.width > 0 then r.width else 220
-					local now = cur()
-					return ui.row {
-						w = w,
-						h = 30,
-						shrink = 0,
-						items = "center",
-						gap = "$space.2",
-						px = "$space.2",
-						rounded = "$radius.md",
-						bg = "$background",
-						shadow = "$shadow.sm",
-						BotRow.avatar(now.id, now.name),
-						FadeText {
-							text = now.name,
-							grow = 1,
-							text_size = "$font.size.md",
-							color = "$text.primary",
-						},
-					}
-				end,
-				on_drag_end = function(_payload: any, _accepted: boolean)
-					bots_drag.id:set(nil)
-					bots_drag.slot:set(nil)
-				end,
-				opacity = function(): number
-					return if bots_drag.id:get() == b.id then 0.4 else 1
-				end,
-				row,
-				},
-			}
-		end
-		table.insert(body, ui.column {
-			id = "sidebar-bots",
-			w_full = true,
-			shrink = 0,
-			gap = "$zeron.list.gap",
-			ui.show(function(): boolean
-				return #bot_list:get() > 0
-			end, SessionRow.Section {
-				title = locale.t("ds.bot_row.bots"),
-				open = function(): boolean
-					return bots_open:get()
-				end,
-				count = function(): number
-					return #bot_list:get()
-				end,
-				on_toggle = function()
-					bots_open:set(not bots_open:peek())
-				end,
-			}),
-			ui.show(function(): boolean
-				return bots_open:get()
-			end, ui.column {
-				w_full = true,
-				shrink = 0,
-				gap = "$zeron.list.gap",
-				-- (A bot row dropped here changes the order; let go anywhere
-				-- else is refused and leaves the order as it was, issue #697.)
-				drop_when = function(payload: any): boolean
-					return type(payload) == "table" and type(payload.bot) == "string"
-				end,
-				-- (Where the held bot would land, as the pointer moves over
-				-- the bots: the insert line follows it (issue #758).)
-				on_drag_over = function(payload: any, ev: any)
-					if type(payload) == "table" and type(payload.bot) == "string" then
-						bots_drag.slot:set(bot_slot(bot_list:peek(), bots_drag.refs, ev.y))
-					end
-				end,
-				on_drag_leave = function()
-					bots_drag.slot:set(nil)
-				end,
-				on_drop = function(payload: any, ev: any)
-					local from = payload.bot
-					local all = bot_list:peek()
-					local from_i = 0
-					for j, b in all do
-						if b.id == from then
-							from_i = j
-							break
-						end
-					end
-					if from_i > 0 then
-						local from0 = from_i - 1
-						local slot = bot_slot(all, bots_drag.refs, ev.y)
-						local at = if slot > from0 then slot - 1 else slot
-						local reorder = props.on_bots_reorder
-						if at ~= from0 and reorder then
-							local ids: { string } = {}
-							for _, b in all do
-								table.insert(ids, b.id)
-							end
-							table.remove(ids, from_i)
-							table.insert(ids, at + 1, from)
-							reorder(ids)
-						end
-					end
-					bots_drag.id:set(nil)
-					bots_drag.slot:set(nil)
-				end,
-				ui.each(bot_list, bot_row, {
-					key = function(b: any): string
-						return b.id
-						end,
-					w_full = true,
-					gap = "$zeron.list.gap",
-					animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
-				}),
-				-- (Past the last row: the insert line at the foot (issue #758).)
-				ui.show(function(): boolean
-					local slot = bot_insert()
-					return slot ~= nil and slot == #bot_list:get()
-				end, insert_line("bot-insert-end")),
-			}),
-		})
 	end
 	-- (The list's region: what plugins place in the sidebar by, and its
 	-- sessions, in order, under them.)

@@ -199,9 +199,6 @@ export type Bot = {
 	-- A short profile description / specialty (issue #917), for directories,
 	-- room invitations and the bot home's About field.
 	description: string?,
-	-- An optional one-line self-description for the bot directory and room
-	-- invitations (issue #917).
-	description: string?,
 	device: string,
 	here: boolean,
 	conversation: string?,
