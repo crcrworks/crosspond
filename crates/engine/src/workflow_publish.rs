@@ -117,9 +117,11 @@ impl From<&str> for PublishFailure {
 
 /// The seam a workflow's declared forge steps go through.
 ///
-/// `publish` is the only write, because a step is a write and the engine does
-/// not retry it: a failure is a refusal the move reports, not something to
-/// attempt twice — the same rule `GitHubCli::post_comment` keeps for the rest
+/// `publish` is the only write. The forge itself does not retry an ambiguous
+/// write: a failure is a refusal the gate reports. The workflow gate retries a
+/// transient `publish-pr` failure a bounded number of times (push + open/adopt
+/// is idempotent), while every other step and every permanent refusal fails on
+/// the first answer — the same rule `GitHubCli::post_comment` keeps for the rest
 /// of source control. A `merge-pr` step is one such write (issue #377), and it
 /// is idempotent at the forge rather than retried here: a pull request that is
 /// already merged is the receipt, so a gate that races the person's own merge

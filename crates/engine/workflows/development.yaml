@@ -142,6 +142,7 @@ loops:
   - edge: implement-review
   - edge: review-fix
     limit: 3
+    on_exhaust: review-merge
   - edge: fix-review
   - edge: review-merge
   - edge: merge-done
@@ -153,11 +154,13 @@ loops:
   - edge: root-cause-done
   - edge: root-cause-reproduce
     limit: 2
+    on_exhaust: root-cause-fix
   # `perf`
   - edge: baseline-change
   - edge: change-measure
   - edge: measure-change
     limit: 3
+    on_exhaust: measure-merge
   - edge: measure-merge
   - edge: measure-done
   # `why`
@@ -167,9 +170,11 @@ loops:
   - edge: cause-done
   - edge: cause-interrogate
     limit: 2
+    on_exhaust: cause-decide
   - edge: decide-done
   - edge: decide-cause
     limit: 2
+    on_exhaust: decide-done
   # `refactoring`
   - edge: characterize-restructure
   - edge: restructure-review
@@ -181,23 +186,27 @@ loops:
   - edge: prototype-review-done
   - edge: prototype-review-prototype
     limit: 2
+    on_exhaust: prototype-review-done
   # `spec`
   - edge: spec-spec-review
   - edge: spec-review-implement
   - edge: spec-review-spec
     limit: 2
+    on_exhaust: spec-review-implement
   # `eval`
   - edge: eval-eval-review
   - edge: eval-review-implement
   - edge: eval-review-done
   - edge: eval-review-eval
     limit: 2
+    on_exhaust: eval-review-done
   # `visual-parity`
   - edge: implement-parity
   - edge: parity-visual-review
   - edge: visual-review-review
   - edge: visual-review-fix
     limit: 2
+    on_exhaust: visual-review-review
   - edge: fix-parity
 
 # The deliverables are the handover between stages; the judgement is where the

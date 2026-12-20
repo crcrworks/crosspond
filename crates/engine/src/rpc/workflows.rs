@@ -24,6 +24,7 @@
 //! by name. Reading is free.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::json;
@@ -295,9 +296,10 @@ impl EngineRpc {
         // pull request the run published has already been merged (issue #354):
         // then the move is the person's word, already given, and the settlement
         // below records it — the same write `RecordWorkflowVerdict` makes.
-        let planned = match store.preview_advance(&run.id, &p.stage, p.edge.as_deref()) {
-            Ok(planned) => planned,
-            Err(refusal) => {
+        let (planned, trigger) =
+            match store.preview_advance_with_trigger(&run.id, &p.stage, p.edge.as_deref()) {
+                Ok(planned) => planned,
+                Err(refusal) => {
                 let settled = self.settle_merged_pull_request(&store, &run).await;
                 // Only the move the settlement actually made answers here: a
                 // caller that asked for some other stage is owed the refusal it
@@ -319,13 +321,13 @@ impl EngineRpc {
                     }));
                 }
                 return Err(RpcError::Failed(refusal));
-            }
-        };
+                }
+            };
         Box::pin(self.publish_stage(
             &store,
             &planned,
             PublishGate::Move {
-                on: TransitionOn::Advance,
+                on: trigger,
                 to: &p.stage,
             },
         ))
@@ -1165,13 +1167,14 @@ impl EngineRpc {
         store: &WorkflowStore,
         run: &WorkflowRun,
         step: &zeron_proto::workflow::WorkflowTransition,
-        on: TransitionOn,
+        _on: TransitionOn,
         note_override: Option<&str>,
         driven: &mut Driven,
     ) {
+        let gate_on = step.on;
         let note = note_override
             .map(str::to_string)
-            .unwrap_or_else(|| match on {
+            .unwrap_or_else(|| match gate_on {
                 TransitionOn::LoopBack => format!("the engine sent it back to `{}`", step.to),
                 _ => format!("the engine moved it to `{}`", step.to),
             });
@@ -1200,7 +1203,7 @@ impl EngineRpc {
                 if awaiting_person {
                     PublishGate::BeforeTheDecision
                 } else {
-                    PublishGate::Move { on, to: &step.to }
+                    PublishGate::Move { on: gate_on, to: &step.to }
                 },
             ))
             .await
@@ -1218,7 +1221,7 @@ impl EngineRpc {
         ) {
             Ok(moved) => {
                 tracing::info!(run = %moved.id, from = %run.stage, to = %moved.stage,
-                    on = %on.as_str(), "the engine took a declared transition");
+                    on = %gate_on.as_str(), "the engine took a declared transition");
                 driven.from = Some(run.stage.clone());
                 driven.edge = step.edge.clone();
                 driven.stage = Some(moved.stage.clone());
@@ -1516,6 +1519,16 @@ impl EngineRpc {
             let escalated = run
                 .unspent_verdict(&run.stage)
                 .is_some_and(|verdict| !verdict.allows_a_move());
+            let exhausted = template.loops.iter().any(|looped| {
+                looped.limit.is_some_and(|limit| run.loop_count(&looped.edge) >= limit)
+                    && template.transitions.iter().any(|step| {
+                        step.from.eq_ignore_ascii_case(&run.stage)
+                            && step
+                                .edge
+                                .as_deref()
+                                .is_some_and(|edge| edge.eq_ignore_ascii_case(&looped.edge))
+                    })
+            });
             let kind = if escalated {
                 Some(zeron_proto::UserInputKind::WorkflowEscalate)
             } else if template.merge_mode_for(run.path.as_deref())
@@ -1523,6 +1536,8 @@ impl EngineRpc {
                 && reason.contains("`confirm`")
             {
                 Some(zeron_proto::UserInputKind::WorkflowConfirm)
+            } else if exhausted {
+                Some(zeron_proto::UserInputKind::WorkflowForceAdvance)
             } else {
                 None
             };
@@ -1905,27 +1920,45 @@ impl EngineRpc {
              criteria is the standard, so a line no criterion needs is a finding, while style, \
              naming and structure that would need a future change to matter are not this round's.\n",
         );
-        let outcomes = template.outcomes(&run.stage);
+        let declared_outcomes = template.outcomes(&run.stage);
+        let outcomes: Vec<&String> = declared_outcomes
+            .iter()
+            .filter(|outcome| {
+                if template.entry.eq_ignore_ascii_case(&run.stage)
+                    && let Some(frozen) = run.path.as_deref()
+                    && let Some(route) = template.path(outcome.as_str())
+                    && route.entry.eq_ignore_ascii_case(&run.stage)
+                {
+                    route.name.eq_ignore_ascii_case(frozen)
+                } else {
+                    true
+                }
+            })
+            .collect();
         if !outcomes.is_empty() {
             let routes: Vec<String> = outcomes
                 .iter()
                 .map(|outcome| match template.outcome_transition_on_path(
                     &run.stage,
-                    outcome,
+                    outcome.as_str(),
                     run.path.as_deref(),
                 ) {
                     Some(step) => format!("{outcome} → {}", step.to),
-                    None => outcome.clone(),
+                    None => (*outcome).clone(),
                 })
                 .collect();
             let concludes: Vec<String> = outcomes
                 .iter()
                 .filter(|outcome| {
                     template
-                        .outcome_transition_on_path(&run.stage, outcome, run.path.as_deref())
+                        .outcome_transition_on_path(
+                            &run.stage,
+                            outcome.as_str(),
+                            run.path.as_deref(),
+                        )
                         .is_some_and(|step| template.is_finished(&step.to))
                 })
-                .cloned()
+                .map(|outcome| (*outcome).clone())
                 .collect();
             prompt.push_str(&format!(
                 "\nThis stage is judged with one of its declared outcomes (issue #419): {}. \
@@ -2222,6 +2255,40 @@ impl EngineRpc {
         // Where a child that names no checkout runs: the run's own (issue
         // #297), then the work chat's row.
         let run_cwd = run.cwd.clone().or_else(|| parent.cwd.clone());
+        // Two children that write need distinct checkouts (issue #143): a
+        // writable child has to name its own `cwd`, and no two writers may
+        // share one. Refused before a child chat exists so a refused fan-out
+        // leaves nothing behind.
+        let mut writer_cwds: Vec<String> = Vec::new();
+        for child in &p.children {
+            if child.read_only.unwrap_or(true) {
+                continue;
+            }
+            let label = child.label.trim();
+            let Some(cwd) = child
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|cwd| !cwd.is_empty())
+            else {
+                return Err(RpcError::BadParams(format!(
+                    "fan-out child `{label}` writes (`readOnly: false`) and names no `cwd`: give \
+                     each writing child its own checkout (make a worktree and pass its path), \
+                     because two writers in one tree are a race"
+                )));
+            };
+            let normalized = cwd.trim_end_matches('/').to_string();
+            if writer_cwds
+                .iter()
+                .any(|kept| kept.eq_ignore_ascii_case(&normalized))
+            {
+                return Err(RpcError::BadParams(format!(
+                    "fan-out child `{label}` writes in `{cwd}`, which another writing child \
+                     already uses: every writing child of a fan-out needs its own distinct `cwd`"
+                )));
+            }
+            writer_cwds.push(normalized);
+        }
         for child in &p.children {
             // Read-only by default: a child that may edit says so, and even then
             // it inherits the parent's sandbox rather than a wider one.
@@ -2566,10 +2633,11 @@ impl EngineRpc {
         tracing::info!(run = %joined.id, stage = %joined.stage, "a workflow fan-out was joined");
         // A join can be the last thing the stage owes (issue #301): the engine
         // takes the step, and the fan-out's own deliverables were recorded
-        // while the children ran.
-        let driven = self
-            .drive(&store, &joined, TransitionOn::Deliverables)
-            .await;
+        // while the children ran. On a judged stage a verdict recorded while
+        // the children were still running was held back by the live fan-out;
+        // the join is what releases it, so the verdict's route is taken now
+        // instead of leaving the stage dangling.
+        let driven = self.drive_after_join(&store, &joined).await;
         let joined = store.get(&joined.id).unwrap_or(joined);
         RpcReply::value(&json!({
             "fanout": fanout,
@@ -2579,9 +2647,32 @@ impl EngineRpc {
         }))
     }
 
+    /// Drive a stage after its fan-out closed (joined or abandoned). An
+    /// unjudged stage hands over its deliverables; a judged stage whose
+    /// verdict was already recorded while the fan-out was live takes the
+    /// verdict's route now instead of opening another review and dangling.
+    async fn drive_after_join(&self, store: &WorkflowStore, run: &WorkflowRun) -> Driven {
+        let template = workflows::template_of(run);
+        if template.is_judged(&run.stage)
+            && let Some(verdict) = run.unspent_verdict(&run.stage).cloned()
+        {
+            if !verdict.allows_a_move() {
+                return Driven::default();
+            }
+            if let Some(outcome) = verdict.outcome.as_deref() {
+                return self.drive_outcome(store, run, outcome).await;
+            }
+            return match verdict.verdict {
+                Verdict::LoopBack => self.drive(store, run, TransitionOn::LoopBack).await,
+                _ => self.drive(store, run, TransitionOn::Advance).await,
+            };
+        }
+        self.drive(store, run, TransitionOn::Deliverables).await
+    }
+
     /// `AbandonWorkflowFanOut {run? | task?, reason}` → `{fanout, run}`: give up
     /// on the children of the stage the run is in, on the record (issue #89).
-    pub(super) fn abandon_workflow_fanout(
+    pub(super) async fn abandon_workflow_fanout(
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
@@ -2608,8 +2699,11 @@ impl EngineRpc {
             .find(|fanout| fanout.abandoned.is_some())
             .map(fanout_view);
         tracing::info!(run = %abandoned.id, stage = %abandoned.stage, "a workflow fan-out was abandoned");
+        let driven = self.drive_after_join(&store, &abandoned).await;
+        let abandoned = store.get(&abandoned.id).unwrap_or(abandoned);
         RpcReply::value(&json!({
             "fanout": fanout,
+            "transition": driven.view(),
             "run": self.workflow_view(&abandoned),
             "note": "Abandoned on the record: the children still running are cancelled with your reason, and the stage may move on without their work. Say so in the note you advance with — an abandoned fan-out is a decision, not a success.",
         }))
@@ -2753,7 +2847,7 @@ impl EngineRpc {
     /// by the caller, which then records them on it under the same lock. A step
     /// the forge refuses refuses the start, so a person is never told a task is
     /// filed when the forge never took it.
-    async fn publish_start(
+    pub(super) async fn publish_start(
         &self,
         template: &WorkflowTemplate,
         started: &NewRun,
@@ -3022,7 +3116,7 @@ impl EngineRpc {
                 .published_verdict(&current.stage)
                 .map(|verdict| verdict.id.clone());
             let outcome = match self.publish_request(&current, &template, step, visit) {
-                Ok(request) => self.forge.publish(request).await,
+                Ok(request) => self.publish_with_retry(step, request).await,
                 Err(failure) => Err(failure),
             };
             let now = Utc::now();
@@ -3120,6 +3214,41 @@ impl EngineRpc {
             }
         }
         Ok(())
+    }
+
+    /// Publish one step, retrying a transient `publish-pr` failure a bounded
+    /// number of times (issue review): a 5xx/timeout/rate-limit on the forge's
+    /// edge is not a refusal of the work, and a `publish-pr` that fails there
+    /// would otherwise leave the run in `implement` until a person or bot moves
+    /// it by hand, stalling the merge. Push + open/adopt is idempotent at the
+    /// forge, so retrying `publish-pr` opens/updates one pull request rather
+    /// than duplicating anything; other steps and permanent refusals fail fast
+    /// on the first answer.
+    async fn publish_with_retry(
+        &self,
+        step: PublishStep,
+        request: PublishRequest,
+    ) -> Result<crate::workflow_publish::PublishReceipt, crate::workflow_publish::PublishFailure> {
+        const ATTEMPTS: usize = 3;
+        const DELAY: Duration = Duration::from_millis(150);
+        let mut last = self.forge.publish(request.clone()).await;
+        if step != PublishStep::PullRequest {
+            return last;
+        }
+        for attempt in 1..ATTEMPTS {
+            let retry = matches!(
+                &last,
+                Err(crate::workflow_publish::PublishFailure::Failed(reason))
+                    if transient_publish_failure(reason)
+            );
+            if !retry {
+                break;
+            }
+            tracing::warn!(step = step.as_str(), attempt, "a transient `publish-pr` failure; retrying");
+            tokio::time::sleep(DELAY * attempt as u32).await;
+            last = self.forge.publish(request.clone()).await;
+        }
+        last
     }
 
     /// What one declared step asks the forge to write, composed from the run's
@@ -3502,6 +3631,9 @@ impl EngineRpc {
                     "count": count,
                     "limit": looped.limit,
                     "limitReached": looped.limit.is_some_and(|limit| count >= limit),
+                    "onExhaust": looped.on_exhaust.as_ref().map(|exhaust| json!({
+                        "edge": exhaust.edge,
+                    })),
                 }),
             );
         }
@@ -3509,7 +3641,9 @@ impl EngineRpc {
         for (edge, count) in &run.loops {
             loops
                 .entry(edge.clone())
-                .or_insert_with(|| json!({ "count": count, "limit": null, "limitReached": false }));
+                .or_insert_with(|| {
+                    json!({ "count": count, "limit": null, "limitReached": false, "onExhaust": null })
+                });
         }
         object.insert("loopsView".into(), loops.into());
         // Issue #87: what this stage declared it would produce, and which of
@@ -3628,6 +3762,38 @@ impl EngineRpc {
         );
         value
     }
+}
+
+/// Whether a forge failure reads as a transient transport/provider condition
+/// worth a bounded automatic retry for `publish-pr`, rather than a refusal of
+/// the request itself (a detached HEAD, a default branch, a conflict, an auth
+/// error). The classification is deliberately narrow: retrying a permanent
+/// refusal would only delay the failure the caller has to fix.
+fn transient_publish_failure(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "rate limit",
+        "secondary rate",
+        "temporarily unavailable",
+        "temporary failure",
+        "transient",
+        "try again",
+        "502",
+        "503",
+        "504",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "broken pipe",
+        "server error",
+        "bad gateway",
+        "service unavailable",
+        "http 5",
+    ]
+    .iter()
+    .any(|needle| reason.contains(needle))
 }
 
 /// A caller-supplied name, trimmed; `None` for an empty one.
@@ -4083,11 +4249,66 @@ pub(crate) fn workflow_thread_settled(doc_host: &crate::doc_host::DocHost, chat_
     let Some(store) = doc_host.workflows() else {
         return;
     };
+    // The reviewer thread's settle watchdog: a reviewer turn that ends
+    // `completed` without recording its verdict leaves the run waiting on a
+    // judgment nobody is producing. Re-wake that thread once per brief with a
+    // reminder that names the stage and the one call it still owes.
+    if let Some(run) = store.of_review(chat_id) {
+        let template = workflows::template_of(&run);
+        if template.is_finished(&run.stage) || !template.is_judged(&run.stage) {
+            return;
+        }
+        let stage = run.stage.clone();
+        let visit = run.visit_of(&stage);
+        let Some(thread) = run.thread(REVIEWER_ROLE).cloned() else {
+            return;
+        };
+        if thread.chat_id != chat_id
+            || thread.briefed_stage.as_deref() != Some(stage.as_str())
+            || thread.briefed_visit != Some(visit)
+            || run.unspent_verdict(&stage).is_some()
+            || (thread.nudged_stage.as_deref() == Some(stage.as_str())
+                && thread.nudged_visit == Some(visit))
+        {
+            return;
+        }
+        let prompt = review_watchdog_brief(&run, &stage, visit);
+        let Some(request) = doc_host.request_from_chat_row(chat_id, &prompt) else {
+            return;
+        };
+        let message_id = crate::new_id();
+        match doc_host.queue_command(
+            chat_id,
+            super::SessionCommandPayload::Run {
+                request,
+                message_id: message_id.clone(),
+            },
+        ) {
+            Ok(_) => {
+                if let Err(error) =
+                    store.mark_thread_nudged(&run.id, REVIEWER_ROLE, Utc::now())
+                {
+                    tracing::warn!(run = %run.id, error = %error,
+                        "the reviewer watchdog nudge could not be recorded");
+                }
+                if let Some(threads) = doc_host.bot_threads() {
+                    threads.reopen(chat_id, &message_id);
+                }
+                tracing::info!(run = %run.id, stage = %stage, chat = chat_id,
+                    "a settled reviewer thread was re-woken without a verdict");
+            }
+            Err(error) => {
+                tracing::warn!(run = %run.id, chat = chat_id, %error,
+                    "the reviewer watchdog could not wake its thread");
+            }
+        }
+        return;
+    }
     let Some(run) = store.for_thread(chat_id) else {
         return;
     };
-    // Review threads and fan-out children are not the chat that owes a stage's
-    // deliverables; the worker thread is the run's own chat.
+    // Fan-out children are not the chat that owes a stage's deliverables; the
+    // worker thread is the run's own chat.
     if run.chat_id.as_deref() != Some(chat_id) {
         return;
     }
@@ -4177,6 +4398,32 @@ pub(crate) fn workflow_thread_settled(doc_host: &crate::doc_host::DocHost, chat_
                 "the unspent workflow stage could not wake its thread");
         }
     }
+}
+
+/// The reminder a reviewer thread gets when its turn settled `completed`
+/// without recording the verdict the judged stage is waiting on.
+fn review_watchdog_brief(run: &WorkflowRun, stage: &str, visit: u32) -> String {
+    let template = workflows::template_of(run);
+    let outcomes = template.outcomes(stage);
+    format!(
+        "You are the reviewer thread for workflow run {} (`{}` workflow), stage `{stage}` \
+         (visit {visit}). Your turn settled `completed` without recording a verdict for this \
+         stage, so the run is still waiting on its judgment.\n\n\
+         Read the deliverables and the frozen criteria again (the earlier brief has their \
+         paths; `workflow_state` returns them too), then call `workflow_verdict` once with your \
+         `verdict`, `reason`, `inputs` and `scores`{}. Do not edit anything and do not move the \
+         run yourself — the verdict is the one thing this thread writes.",
+        run.id,
+        run.workflow,
+        if outcomes.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", naming one of this stage's declared outcomes ({})",
+                outcomes.join(", ")
+            )
+        }
+    )
 }
 
 /// The brief the conversation that started the work gets when the run has

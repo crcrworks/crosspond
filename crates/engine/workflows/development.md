@@ -395,7 +395,10 @@ stage reads the artifact, and so does the judge.
 **The engine files the issue.** `triage` is the run's entry stage, and
 `development` declares `publish-issue` there, so the engine files the
 task as an issue **when the run starts** — from the frozen criteria, before you
-do any work — and records its URL on the run. You do not run `gh issue create`,
+do any work — and records its URL on the run. This holds for both start paths:
+`workflow_state` `start` and `start_task` run the entry stage's declared steps
+before the run is written, so a task started through `start_task` has its issue
+too. You do not run `gh issue create`,
 and you do not file a second issue for the same task: two issues for one run is
 exactly what the step exists to stop. Read it back from `workflow_state` → `issue`
 (or the first `publications` row, step `publish-issue`). A start the forge
@@ -415,8 +418,12 @@ an issue, the body the engine composes starts with `Closes #<n>`, so merging the
 pull request closes the task's issue — that link is the engine's, composed from
 the ledger row, and not something you add by hand or maintain across fix rounds.
 You do not run `gh pr create` and you do not report the URL as if you had: the
-ledger row is the fact, and it reads back in `workflow_state` → `publications`. A publish the
-forge refuses keeps the run in `implement` — the engine wakes this chat with
+ledger row is the fact, and it reads back in `workflow_state` → `publications`.
+A transient forge failure on `publish-pr` (a timeout, a 5xx, a rate limit) is
+retried automatically a few times before it is recorded as a refusal, so a
+brief forge outage does not stall the merge; a permanent refusal — a detached
+HEAD, the default branch, an auth failure — fails on the first answer. Either
+way the refusal keeps the run in `implement` — the engine wakes this chat with
 the reason, so fix what it names (a branch, a remote, an `gh auth login`) and
 move the run yourself with `advance` to `review` on `implement-review`; the
 retry adopts what is already there rather than opening a second pull request.
@@ -470,6 +477,11 @@ for screenshots on backend-only, test-only or docs-only changes.
   new one. Its memory is the thread's context for this task, not a subbot memory
   carried between tasks. You do not ask for the review and cannot open it twice:
   the engine has already done it.
+- If the reviewer's turn settles without recording a verdict, the engine's
+  settle watchdog wakes that same thread once for the stage visit with a
+  reminder of the stage and the `workflow_verdict` call it still owes (one
+  reminder per brief, recorded on the thread row), so a review that ended in
+  prose instead of its verdict does not strand the run.
 - You cannot give the verdict yourself: this thread is the implementer's, and
   the engine accepts a verdict only from the run's recorded review thread. That
   is identity, not etiquette — do not look for a way around it.
@@ -502,13 +514,35 @@ for screenshots on backend-only, test-only or docs-only changes.
 
 **At most three fix rounds** (`review-fix` traversals). The engine counts them,
 `workflow_state` reports the count and whether the limit is reached, and a fourth
-`review-fix` is **refused** as an exhausted loop rather than counted: the cap this
-file states is a guard the ledger keeps, not advice a restart can quietly forget.
-Two rounds is already a sign the first implementation was thin: in the `note` of
-the third, say plainly what keeps failing and stop guessing — that is a question
-for the person, not a fourth round. Leave the loop by proposing the merge
-(`review-merge`) or, on a genuinely trivial diff, by the reviewer's `trivial`
-outcome into `done` (`review-done`), or stop and ask.
+`loopBack` on `review` does not start a fourth round and is not counted: the
+loop's declared `on_exhaust: review-merge` takes the fallback declaration
+`review → merge-proposal` instead, so the run leaves the exhausted loop for its
+proposal with the history row saying why. The cap this file states is a guard
+the ledger keeps, not advice a restart can quietly forget. Two rounds is already
+a sign the first implementation was thin: in the `note` of the third, say plainly
+what keeps failing and stop guessing. Leave the loop earlier by proposing the
+merge (`standard` → `merge-proposal`) or, on a genuinely trivial diff, by the
+reviewer's `trivial` outcome into `done` (`review-done`), or `escalate` when
+the person has to decide. When a path, stage or `when` condition makes a
+cap's declared fallback ineligible, the refusal is recorded as an exception and
+the engine issues a `workflow_force_advance` approval card for the person (the
+same card shape a cap without a fallback gets): approving it records the
+person's `advance`, and the loop is left without a fourth traversal.
+
+Every capped edge declares where exhaustion goes, and each path's compound
+total is the sum of the capped edges it can reach:
+
+| edge | cap | `on_exhaust` fallback | paths / compound total |
+| --- | --- | --- | --- |
+| `review-fix` | 3 | `review-merge` → `merge-proposal` | `feature`, `bug-fix`, `perf`, `refactoring`, `swarm-race`, `spec`, `eval`, `visual-parity`; 3 review-loop rounds each |
+| `root-cause-reproduce` | 2 | `root-cause-fix` → `fix` | `bug-fix`; 2 re-reproduction rounds + 3 `review-fix` rounds |
+| `measure-change` | 3 | `measure-merge` → `merge-proposal` | `perf`; 3 measurement rounds + 3 `review-fix` rounds |
+| `cause-interrogate` | 2 | `cause-decide` → `decide` | `why`; 2 evidence rounds + 2 decision rounds |
+| `decide-cause` | 2 | `decide-done` → `done` | `why`; part of the same 2 + 2 total |
+| `prototype-review-prototype` | 2 | `prototype-review-done` → `done` | `prototype`; 2 experiment rounds total |
+| `spec-review-spec` | 2 | `spec-review-implement` → `implement` | `spec`; 2 spec rounds + 3 `review-fix` rounds |
+| `eval-review-eval` | 2 | `eval-review-done` → `done` | `eval`; 2 evaluation rounds + 3 `review-fix` rounds |
+| `visual-review-fix` | 2 | `visual-review-review` → `review` | `visual-parity`; 2 visual-review fix rounds + 3 `review-fix` rounds = at most 5 entries to `fix` |
 
 ### When one review is not enough: fan out the stage
 
@@ -551,8 +585,15 @@ stage when the joined deliverable is in. Use it when the work truly splits; a
 stage that needs no splitting just hands over. Two children that write
 need two checkouts: make each worktree yourself (`git worktree add <path>`) and
 name it as that child's `cwd` — the engine honors the path and records it on the
-child, and never makes or removes one. A child without a `cwd` writes in this
-chat's checkout, so two writers without one are a race, not a fan-out.
+child, and never makes or removes one. The engine enforces this: a writable
+child without a `cwd`, or two writable children naming the same one, is refused
+before any child chat is built. Read-only children may share the run's checkout
+because they change nothing.
+
+On a judged stage, a verdict recorded while a fan-out is still open is held on
+the ledger until the fan-out closes; `join` (or `abandon`) then takes the
+verdict's declared route immediately instead of opening another review, so a
+judged fan-out cannot dangle.
 
 ## 4. `fix` — and hand over `fix-report`
 
@@ -748,7 +789,8 @@ the report is the result the person asked for.
   alternatives, the blast radius) and the reviewer passes one of the declared
   outcomes: `defect` sends the run to `fix`, `no-change` ends it in `done` with
   the report as the conclusion, and `escalate` waits for the person. `loopBack`
-  sends it back to `reproduce` for a better reproduction (twice at most).
+  sends it back to `reproduce` for a better reproduction (twice at most; a third
+  takes `on_exhaust: root-cause-fix` to `fix`).
 - **`fix`** and the rest are §4, §3, §5 and §6: the fix is reviewed on the
   `review-fix`/`fix-review` loop with the same three-round cap.
 
@@ -768,7 +810,8 @@ baseline and its failing check is its proof.
   `improved` (→ `merge-proposal`, and the pull request is opened by this stage's
   `publish-pr`), `budget-met` (→ `done`: the number was already inside the
   budget, so the measurement is the result and the change is not proposed),
-  `needs-more-work` (→ `change`, up to three rounds) or `escalate`. A `perf` run
+  `needs-more-work` (→ `change`, up to three rounds; exhausted it takes
+  `on_exhaust: measure-merge` to `merge-proposal`) or `escalate`. A `perf` run
   that ends on `budget-met` has no pull request and merges nothing: the engine
   runs no publish step on a conclusion, because there is no change to propose.
   The path includes `review` and `fix` because the proposal's own rounds use them:
@@ -792,12 +835,13 @@ this" is a legitimate conclusion (issue #248).
   `escalate`. It is `bug-fix`'s `root-cause` in everything but its name and its
   routes: that one sends a defect to `fix`, and this one hands a confirmed cause
   to the decision. `loopBack` sends it back to `interrogate` for more evidence
-  (twice at most).
+  (twice at most; exhausted it takes `on_exhaust: cause-decide` to `decide`).
 - **`decide`** is judged: hand over `decision-report` — change or accept, the
   smallest fix if changing, the risk and how it is watched if accepting, and the
   evidence the decision rests on — and the reviewer passes `conclusion`
   (→ `done`: the decision is the result), `needs-more-evidence` (→ `cause`,
-  twice at most) or `escalate`.
+  twice at most; exhausted it takes `on_exhaust: decide-done` to `done`) or
+  `escalate`.
 
 A `why` run opens no pull request: the issue was filed at `triage`, and the
 subgraph has no edge to `implement` or any publishing stage, so never
@@ -860,7 +904,8 @@ and it concludes without shipping a change or opening a pull request.
   a `publish-pr` — this path has none and nothing is shipped.
 - **`prototype-review`** is judged, with no deliverable of its own. The reviewer
   passes `advance` to conclude the run in `done`, or `loopBack` to run another
-  experiment on `prototype` (at most two `prototype-review-prototype` rounds).
+  experiment on `prototype` (at most two `prototype-review-prototype` rounds;
+  exhausted it takes `on_exhaust: prototype-review-done` to `done`).
   Its `advance` publishes nothing and merges nothing: there is no change to
   propose, so the report is the result.
 - **`done`** is terminal (§6). The path has no `merge-proposal`, and no pull
@@ -878,7 +923,8 @@ and judged before any implementation starts.
   implementation. No implementation is expected yet.
 - **`spec-review`** is judged, with no deliverable of its own. Its `advance`
   approves the plan and moves the run to `implement`; its `loopBack` sends the
-  spec back to `spec` for revision (at most two `spec-review-spec` rounds).
+  spec back to `spec` for revision (at most two `spec-review-spec` rounds;
+  exhausted it takes `on_exhaust: spec-review-implement` to `implement`).
 - **`implement`**, **`review`**, **`fix`**, **`merge-proposal`** and **`done`**
   are §2–§6: the approved spec is implemented, `publish-pr` opens the pull
   request when `implement` is left (the issue was already filed at `triage`),
@@ -897,7 +943,8 @@ decision criteria are recorded before a judgment says whether to build.
 - **`eval-review`** is judged, with no deliverable of its own, and routes one of
   its declared outcomes: `implement` (→ `implement`), `conclude` (→ `done`: the
   evaluation is the result, and no pull request is published), `needs-more-evidence`
-  (→ `eval`, at most two `eval-review-eval` rounds) or `escalate`.
+  (→ `eval`, at most two `eval-review-eval` rounds; exhausted it takes
+  `on_exhaust: eval-review-done` to `done`) or `escalate`.
 - **`implement`**, **`review`**, **`fix`**, **`merge-proposal`** and **`done`**
   are §2–§6 when the review chose `implement`. A `conclude` move runs no publish
   step and opens no pull request, as every conclusion does.
@@ -918,7 +965,8 @@ before the ordinary review and merge gates.
   evidence and any accompanying commits to the same pull request.
 - **`visual-review`** is the judged visual/design review, with no deliverable of
   its own. Its `advance` moves to `review`, and its `loopBack` sends findings to
-  `fix` (at most two `visual-review-fix` rounds). It declares `post-review`, so
+  `fix` (at most two `visual-review-fix` rounds; exhausted it takes
+  `on_exhaust: visual-review-review` to `review`). It declares `post-review`, so
   its verdict is posted to the pull request as a review.
 - **`review`**, **`fix`**, **`merge-proposal`** and **`done`** are §3–§6, with
   one path-qualified exit: on `visual-parity`, leaving `fix` takes `fix-parity`
@@ -934,9 +982,23 @@ before the ordinary review and merge gates.
 - The stage is one the workflow declares; a run in `done` does not move again.
 - The run's path is the set of stages it may occupy: a stage the path excludes is
   refused by name, and a path the workflow does not declare is refused at the
-  start. A run that named no path walks every stage, as before #419.
+  start. A template's declared paths are validated as walks too: every path must
+  include the terminal stage, reach every stage it names from its entry, and let
+  every named stage reach the terminal using only transitions eligible on that
+  path. A run that named no path walks every stage, as before #419.
+- A run frozen on a path at start accepts only that path's triage outcome at the
+  entry gate (or `escalate`): any other outcome whose route would change the
+  path is refused by name, nothing is recorded, and the refusal lists the
+  allowed outcomes; the reviewer brief offers only the compatible ones, so the
+  gate can always recover with a valid verdict.
 - A judged stage's verdict names one of the outcomes it declares when it declares
   any, and an undeclared name is refused with nothing moved or counted.
+- A hand `advance` is bound to the verdict being spent: a named outcome only
+  moves to the stage that outcome's route declares, and a bare `advance` or
+  `loopBack` only along that word's own declared transition. The transition's
+  declared edge is taken and counted even when the caller omits `edge`, so a
+  manual move cannot bypass a cap or its `on_exhaust` fallback; a named
+  conclusion reached by hand still runs no `publish-pr` step.
 - The template declares each transition (`deliverables`, `advance`, `loopBack`),
   and the engine takes the declared step itself. A step the ledger refuses — a
   fix loop past its cap, a `confirm` merge without the person's verdict — is
@@ -953,7 +1015,9 @@ before the ordinary review and merge gates.
 - A stage does not move on an unjoined fan-out: the refusal names the children
   the join is still waiting on, and `workflow_state` → `fanout` shows the same
   debt before you try. One fan-out per stage visit, and asking again returns the
-  same children rather than building them twice.
+  same children rather than building them twice. A verdict recorded while the
+  fan-out is open is held for the join (or abandonment), which then takes that
+  verdict's route; writable children must each name a distinct `cwd`.
 - A fan-out child is a different context by construction: no bot, read-only
   unless asked otherwise, and offered the run's read tools and
   `workflow_child_report` alone. Only the child reports its own success; the
@@ -982,8 +1046,13 @@ before the ordinary review and merge gates.
   `criterion`, neither `pass` nor `score`, a score above 100) is refused by name
   rather than read as agreement.
 - Loop counts only go up, and they survive a restart: a fix round is never
-  silently reset. A capped edge (`review-fix`, at most three) is refused past its
-  cap, so three rounds is the most a run records however long it takes.
+  silently reset. A capped edge (`review-fix`, at most three) cannot be crossed
+  past its cap: the crossing takes the edge's declared `on_exhaust` fallback
+  instead (the development template's table is in §3) and is not counted against
+  the exhausted edge, so each cap and the compound totals per path in that table
+  are the most a run records however long it takes. When no fallback is
+  eligible the exception is the person's and a `workflow_force_advance` card is
+  issued.
 - Frozen criteria are read-only; the refusal is the reminder that the goal was
   agreed before the work started, not after it.
 - A stage that declares `publishes` runs those forge steps when it is left, in

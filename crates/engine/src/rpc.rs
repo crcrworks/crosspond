@@ -5539,7 +5539,9 @@ impl RpcService for EngineRpc {
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
             methods::JOIN_WORKFLOW_FAN_OUT => Box::pin(self.join_workflow_fanout(params)).await,
-            methods::ABANDON_WORKFLOW_FAN_OUT => self.abandon_workflow_fanout(params),
+            methods::ABANDON_WORKFLOW_FAN_OUT => {
+                Box::pin(self.abandon_workflow_fanout(params)).await
+            }
             methods::MENTION_BOTS => Box::pin(self.mention_bots(params)).await,
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),

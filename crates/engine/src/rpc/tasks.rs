@@ -210,41 +210,65 @@ impl EngineRpc {
         // The machine layer, when the task walks a workflow: one run, whose task
         // id is this task's. A failure here releases the held thread row rather
         // than leaving it unsent.
-        let started = (|| -> Result<Option<WorkflowRun>, RpcError> {
-            match prepared.workflow {
-                Some(ref workflow) => {
-                    let workflows = self.doc_host.workflows().ok_or_else(|| {
-                        RpcError::Failed("the workflow ledger is not wired here".into())
-                    })?;
-                    let run = workflows
-                        .start(
-                            NewRun {
-                                task_id: task_id.clone(),
-                                chat_id: Some(thread.child_chat_id.clone()),
-                                // The thread's own folder (issue #297): a task's
-                                // thread is placed where its spawn says, and its
-                                // run works there — the thread row is the only
-                                // place that says where.
-                                cwd: self
-                                    .workspace
-                                    .chat(&thread.child_chat_id)
-                                    .ok()
-                                    .flatten()
-                                    .and_then(|row| row.cwd),
-                                workflow: workflow.clone(),
-                                path: prepared.path.clone(),
-                                template: prepared.template.clone(),
-                                criteria: prepared.criteria.clone(),
-                                note: Some(format!("started as task `{}`", prepared.title)),
-                            },
-                            Utc::now(),
-                        )
-                        .map_err(RpcError::Failed)?;
-                    Ok(Some(run))
+        let started: Result<Option<WorkflowRun>, RpcError> = match prepared.workflow.as_ref() {
+            Some(workflow) => {
+                let workflows = self.doc_host.workflows().ok_or_else(|| {
+                    RpcError::Failed("the workflow ledger is not wired here".into())
+                })?;
+                let template = prepared.template.clone().ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "workflow `{workflow}` has no template to freeze on the run"
+                    ))
+                })?;
+                let note = Some(format!("started as task `{}`", prepared.title));
+                let new_run = NewRun {
+                    task_id: task_id.clone(),
+                    chat_id: Some(thread.child_chat_id.clone()),
+                    // The thread's own folder (issue #297): a task's
+                    // thread is placed where its spawn says, and its
+                    // run works there — the thread row is the only
+                    // place that says where.
+                    cwd: self
+                        .workspace
+                        .chat(&thread.child_chat_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|row| row.cwd),
+                    workflow: workflow.clone(),
+                    path: prepared.path.clone(),
+                    template: Some(template.clone()),
+                    criteria: prepared.criteria.clone(),
+                    note: note.clone(),
+                };
+                // The entry stage's declared forge steps run when the run
+                // starts, exactly as `StartWorkflow` runs them (issue #362):
+                // `triage` declares `publish-issue`, so a task started this way
+                // files or adopts its issue before the run is written. A forge
+                // that refuses refuses the start, and the held thread row is
+                // released below with no run or task left behind.
+                let publications = Box::pin(self.publish_start(
+                    &template,
+                    &new_run,
+                    note.as_deref(),
+                ))
+                .await;
+                match publications {
+                    Ok(rows) => {
+                        let run = workflows.start(new_run, Utc::now()).map_err(RpcError::Failed);
+                        match run {
+                            Ok(run) if rows.is_empty() => Ok(Some(run)),
+                            Ok(run) => workflows
+                                .record_publications(&run.id, rows, Utc::now())
+                                .map(Some)
+                                .map_err(RpcError::Failed),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Err(error) => Err(error),
                 }
-                None => Ok(None),
             }
-        })();
+            None => Ok(None),
+        };
         let run = match started {
             Ok(run) => run,
             Err(error) => {

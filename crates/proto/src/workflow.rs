@@ -2356,6 +2356,13 @@ pub struct WorkflowThread {
     pub briefed_stage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub briefed_visit: Option<u32>,
+    /// The stage visit a settle watchdog has already re-woken this thread for:
+    /// one reminder per brief, so a thread that keeps settling without a
+    /// verdict is not woken in an unbounded loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudged_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudged_visit: Option<u32>,
 }
 
 /// How a fan-out's children are joined (issue #89). The machine only counts

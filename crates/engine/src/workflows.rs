@@ -1351,6 +1351,148 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
             ));
         }
     }
+    // Every declared path is itself walkable: its entry can reach every stage
+    // it names and every stage it names can reach the terminal stage using only
+    // the transitions that are candidates on that path (path modifiers and the
+    // path's own stage set included). A path that names a stage no edge on it
+    // reaches — or a path that leaves the terminal stage out — would load as a
+    // route with no walk, so it is refused by name here. Compatibility
+    // templates that declare no transitions are walked by their bot, so they
+    // keep the shape-only path check above.
+    if !template.transitions.is_empty() {
+        for path in &template.paths {
+            let in_path = |stage: &str| {
+                path.stages
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(stage.trim()))
+            };
+            let canonical = |stage: &str| {
+                template
+                    .stage_name(stage)
+                    .unwrap_or(stage)
+                    .trim()
+                    .to_ascii_lowercase()
+            };
+            if !in_path(&template.terminal) {
+                return Err(format!(
+                    "`{id}` declares path `{}` without its terminal stage `{}`: a run on the path \
+                     could not finish — add `{}` to its stages ({})",
+                    path.name,
+                    template.terminal,
+                    template.terminal,
+                    path.stages.join(", ")
+                ));
+            }
+            let mut adjacency: Vec<(String, String)> = Vec::new();
+            for step in &template.transitions {
+                let candidate = template
+                    .transition_candidates(
+                        &step.from,
+                        step.on,
+                        Some(&path.name),
+                        step.outcome.as_deref(),
+                    )
+                    .iter()
+                    .any(|candidate| std::ptr::eq(*candidate, step));
+                if !candidate || !in_path(&step.from) || !in_path(&step.to) {
+                    continue;
+                }
+                adjacency.push((canonical(&step.from), canonical(&step.to)));
+            }
+            // An exhausted loop's declared fallback is a real edge on the path even
+            // when a path modifier replaces the same trigger's normal transition:
+            // the engine takes the fallback on exhaustion, so reachability includes
+            // it where `on_exhaust` can select it.
+            for looped in &template.loops {
+                let Some(exhaust) = looped.on_exhaust.as_ref() else {
+                    continue;
+                };
+                let origins: Vec<String> = template
+                    .transitions
+                    .iter()
+                    .filter(|step| {
+                        step.edge
+                            .as_deref()
+                            .is_some_and(|edge| edge.eq_ignore_ascii_case(&looped.edge))
+                    })
+                    .map(|step| step.from.clone())
+                    .collect();
+                for origin in origins {
+                    if !in_path(&origin) {
+                        continue;
+                    }
+                    let Some(fallback) = resolve_exhaust_fallback(
+                        &template,
+                        &looped.edge,
+                        exhaust.edge.trim(),
+                        &origin,
+                    ) else {
+                        continue;
+                    };
+                    if !in_path(&fallback.from) || !in_path(&fallback.to) {
+                        continue;
+                    }
+                    if let Some(modifier) = fallback.path.as_deref()
+                        && !modifier.trim().eq_ignore_ascii_case(path.name.trim())
+                    {
+                        continue;
+                    }
+                    adjacency.push((canonical(&fallback.from), canonical(&fallback.to)));
+                }
+            }
+            let entry = canonical(&path.entry);
+            let mut reachable: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let mut queue = vec![entry.clone()];
+            while let Some(stage) = queue.pop() {
+                if !reachable.insert(stage.clone()) {
+                    continue;
+                }
+                for (from, to) in &adjacency {
+                    if *from == stage && !reachable.contains(to) {
+                        queue.push(to.clone());
+                    }
+                }
+            }
+            for stage in &path.stages {
+                let key = canonical(stage);
+                if !reachable.contains(&key) {
+                    return Err(format!(
+                        "`{id}` declares stage `{stage}` in path `{}`, which is not reachable from \
+                         the path's entry `{}` over the transitions eligible on that path",
+                        path.name, path.entry
+                    ));
+                }
+            }
+            let terminal = canonical(&template.terminal);
+            for stage in &path.stages {
+                let start = canonical(stage);
+                let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                let mut queue = vec![start.clone()];
+                let mut reaches = false;
+                while let Some(current) = queue.pop() {
+                    if current == terminal {
+                        reaches = true;
+                        break;
+                    }
+                    if !seen.insert(current.clone()) {
+                        continue;
+                    }
+                    for (from, to) in &adjacency {
+                        if *from == current && !seen.contains(to) {
+                            queue.push(to.clone());
+                        }
+                    }
+                }
+                if !reaches {
+                    return Err(format!(
+                        "`{id}` declares stage `{stage}` in path `{}`, which cannot reach terminal \
+                         stage `{}` over the transitions eligible on that path",
+                        path.name, template.terminal
+                    ));
+                }
+            }
+        }
+    }
     for (index, contract) in template.contracts.iter().enumerate() {
         if contract.stage.is_empty() && contract.produces.is_empty() {
             continue;
@@ -2309,6 +2451,8 @@ impl WorkflowStore {
                     sent_at: Some(now),
                     briefed_stage: Some(entry.clone()),
                     briefed_visit: Some(1),
+                    nudged_stage: None,
+                    nudged_visit: None,
                 }],
                 _ => Vec::new(),
             };
@@ -2706,6 +2850,25 @@ impl WorkflowStore {
                         .find(|known| known.eq_ignore_ascii_case(word))
                         .cloned();
                 } else {
+                    // A person's bare `advance` answering a judged stage whose
+                    // reviewer already named a route outcome takes that route
+                    // (review's `trivial` on a confirm template, or `standard`),
+                    // so the verdict stored and the move taken agree.
+                    let inherited = (verdict == Verdict::Advance && thread.is_none())
+                        .then(|| {
+                            run.published_verdict(&run.stage)
+                                .filter(|verdict| {
+                                    !verdict.is_person() && verdict.allows_a_move()
+                                })
+                                .and_then(|verdict| verdict.outcome.as_deref())
+                                .and_then(|word| {
+                                    declared_outcomes
+                                        .iter()
+                                        .find(|known| known.eq_ignore_ascii_case(word))
+                                })
+                                .cloned()
+                        })
+                        .flatten();
                     // A named outcome is the branch, but a stage may also keep
                     // its own binary trigger (review's `loopBack` to fix, or a
                     // bare `advance` as the default non-trivial route): that
@@ -2721,7 +2884,9 @@ impl WorkflowStore {
                             step.from.eq_ignore_ascii_case(&run.stage) && step.on == on
                         })
                     });
-                    if !has_bare
+                    if let Some(inherited) = inherited {
+                        outcome = Some(inherited);
+                    } else if !has_bare
                         && verdict == Verdict::Advance
                         && thread.is_none()
                         && let Some(default) = run
@@ -2775,10 +2940,28 @@ impl WorkflowStore {
                 && let Some(frozen) = run.path.as_deref()
                 && !route.name.eq_ignore_ascii_case(frozen)
             {
+                let allowed: Vec<&str> = declared_outcomes
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|outcome| {
+                        outcome.eq_ignore_ascii_case("escalate")
+                            || template
+                                .path(outcome)
+                                .is_none_or(|path| path.name.eq_ignore_ascii_case(frozen))
+                    })
+                    .collect();
                 return Err(format!(
                     "`{word}` selects the `{}` route at the `{}` entry, but this run is frozen \
-                     on path `{frozen}`: choose an outcome of that path, or start a run on `{}`",
-                    route.name, template.entry, route.name
+                     on path `{frozen}`: choose an outcome of that path ({}) — or start a run on \
+                     `{}`, and nothing was recorded",
+                    route.name,
+                    template.entry,
+                    if allowed.is_empty() {
+                        "none".to_string()
+                    } else {
+                        allowed.join(", ")
+                    },
+                    route.name
                 ));
             }
             // Identity, not a claim (ADR 0046 §8): a verdict from an agent
@@ -2982,6 +3165,8 @@ impl WorkflowStore {
                 sent_at: None,
                 briefed_stage: Some(stage),
                 briefed_visit: Some(visit),
+                nudged_stage: None,
+                nudged_visit: None,
             });
             run.updated_at = now;
             Ok(run.clone())
@@ -3015,6 +3200,40 @@ impl WorkflowStore {
                 thread.sent_at = Some(now);
                 thread.briefed_stage = Some(stage);
                 thread.briefed_visit = Some(visit);
+                thread.nudged_stage = None;
+                thread.nudged_visit = None;
+            }
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Mark that the settle watchdog re-woke a role's thread for the stage
+    /// visit it was briefed for: one reminder per brief, recorded durably so a
+    /// restart does not repeat it either.
+    pub fn mark_thread_nudged(
+        &self,
+        id: &str,
+        role: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let role = role.trim().to_string();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
+            if let Some(thread) = run
+                .threads
+                .iter_mut()
+                .find(|thread| thread.role.eq_ignore_ascii_case(&role))
+            {
+                thread.nudged_stage = Some(stage);
+                thread.nudged_visit = Some(visit);
             }
             run.updated_at = now;
             Ok(run.clone())
@@ -3090,6 +3309,7 @@ impl WorkflowStore {
             }
             let mut labels: Vec<String> = Vec::new();
             let mut chats: Vec<String> = Vec::new();
+            let mut writer_cwds: Vec<String> = Vec::new();
             for child in &children {
                 let label = child.label.trim();
                 if label.is_empty() {
@@ -3119,6 +3339,37 @@ impl WorkflowStore {
                     return Err(format!(
                         "child `{label}` needs a chat of its own: two children cannot share one"
                     ));
+                }
+                // Two children that write need two checkouts (issue #143): a
+                // writable child without its own `cwd`, or sharing one with
+                // another writer, is a race rather than a fan-out. Read-only
+                // children may share the run's checkout since they change
+                // nothing.
+                if !child.read_only {
+                    let Some(cwd) = child
+                        .cwd
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|cwd| !cwd.is_empty())
+                    else {
+                        return Err(format!(
+                            "child `{label}` writes (`readOnly: false`) and names no `cwd`: give \
+                             each writing child its own checkout (make a worktree and pass its \
+                             path), because two writers in one tree are a race"
+                        ));
+                    };
+                    let normalized = cwd.trim_end_matches('/').to_string();
+                    if writer_cwds
+                        .iter()
+                        .any(|kept| kept.eq_ignore_ascii_case(&normalized))
+                    {
+                        return Err(format!(
+                            "child `{label}` writes in `{cwd}`, which another writing child \
+                             already uses: every writing child of a fan-out needs its own \
+                             distinct `cwd`"
+                        ));
+                    }
+                    writer_cwds.push(normalized);
                 }
                 labels.push(label.to_string());
                 chats.push(child.chat_id.clone());
@@ -3589,12 +3840,6 @@ impl WorkflowStore {
                 run.stage
             ));
         }
-        // A stage the run's path excludes is not entered (issue #419): the
-        // name exists in the template, but a run on `feature` does not walk
-        // `measure`, and a hand `advance` is refused by name rather than
-        // allowed to record a stage the path says the run never occupies.
-        // (`path_includes` on a run that named none is true for every stage —
-        // what it walked before paths existed.)
         if !template.path_includes(run.path.as_deref(), stage) {
             return Err(format!(
                 "`{stage}` is not on the `{}` path this run walks: it may occupy {} — a stage \
@@ -3606,10 +3851,6 @@ impl WorkflowStore {
         // Declared transitions move the run (issue #301, #653): when the
         // template declares them, a hand `advance` may only take a step the
         // template actually declares out of this stage on this run's path.
-        // `transition_targets_on` resolves path modifiers and outcomes the same
-        // way `select_transition` does, so a manual move cannot jump to a stage
-        // the engine itself would never take from here. A template with no
-        // transitions stays the compatibility path the bot walks.
         if !template.transitions.is_empty() {
             let allowed = template.transition_targets_on(&run.stage, run.path.as_deref());
             let declared = allowed
@@ -3619,47 +3860,47 @@ impl WorkflowStore {
             // transition too, even when a path modifier overrides the same
             // trigger's normal target (issue #653): the engine selected it on
             // purpose for this run's exhausted loop, so the gate lets the edge
-            // through.
-            let exhausted_fallback =
-                edge.as_deref()
-                    .map(str::trim)
-                    .filter(|edge| !edge.is_empty())
-                    .is_some_and(|named| {
-                        template.loops.iter().any(|looped| {
-                            let (Some(limit), Some(exhaust)) =
-                                (looped.limit, looped.on_exhaust.as_ref())
-                            else {
-                                return false;
-                            };
-                            if run.loop_count(&looped.edge) < limit {
-                                return false;
+            // through before the full verdict-bound selection below.
+            let exhausted_fallback = edge
+                .as_deref()
+                .map(str::trim)
+                .filter(|edge| !edge.is_empty())
+                .is_some_and(|named| {
+                    template.loops.iter().any(|looped| {
+                        let (Some(limit), Some(exhaust)) =
+                            (looped.limit, looped.on_exhaust.as_ref())
+                        else {
+                            return false;
+                        };
+                        if run.loop_count(&looped.edge) < limit {
+                            return false;
+                        }
+                        let Some(fallback) = resolve_exhaust_fallback(
+                            &template,
+                            &looped.edge,
+                            exhaust.edge.trim(),
+                            &run.stage,
+                        ) else {
+                            return false;
+                        };
+                        fallback.from.eq_ignore_ascii_case(&run.stage)
+                            && fallback.to.eq_ignore_ascii_case(stage)
+                            && fallback
+                                .edge
+                                .as_deref()
+                                .is_some_and(|edge| edge.eq_ignore_ascii_case(named))
+                            && template.path_includes(run.path.as_deref(), &fallback.to)
+                            && match fallback.path.as_deref() {
+                                None => true,
+                                Some(modifier) => run.path.as_deref().is_some_and(|path| {
+                                    path.trim().eq_ignore_ascii_case(modifier.trim())
+                                }),
                             }
-                            let Some(fallback) = resolve_exhaust_fallback(
-                                &template,
-                                &looped.edge,
-                                exhaust.edge.trim(),
-                                &run.stage,
-                            ) else {
-                                return false;
-                            };
-                            fallback.from.eq_ignore_ascii_case(&run.stage)
-                                && fallback.to.eq_ignore_ascii_case(stage)
-                                && fallback
-                                    .edge
-                                    .as_deref()
-                                    .is_some_and(|edge| edge.eq_ignore_ascii_case(named))
-                                && template.path_includes(run.path.as_deref(), &fallback.to)
-                                && match fallback.path.as_deref() {
-                                    None => true,
-                                    Some(modifier) => run.path.as_deref().is_some_and(|path| {
-                                        path.trim().eq_ignore_ascii_case(modifier.trim())
-                                    }),
-                                }
-                                && fallback.when.as_ref().is_none_or(|when| {
-                                    when.evaluate(run, &template).unwrap_or(false)
-                                })
-                        })
-                    });
+                            && fallback.when.as_ref().is_none_or(|when| {
+                                when.evaluate(run, &template).unwrap_or(false)
+                            })
+                    })
+                });
             if !declared && !exhausted_fallback {
                 let on_path = match run.path.as_deref() {
                     Some(path) => format!(" on path `{path}`"),
@@ -3742,6 +3983,7 @@ impl WorkflowStore {
         // only on a verdict recorded for it by a context that is not this
         // run's chat. An `escalate` verdict is a durable wait, not a move.
         let mut verdict_id = None;
+        let mut selected: Option<WorkflowTransition> = None;
         if template.is_judged(&run.stage) {
             let Some(verdict) = run.unspent_verdict(&run.stage).cloned() else {
                 return Err(format!(
@@ -3758,27 +4000,106 @@ impl WorkflowStore {
                     run.stage, verdict.id, verdict.reason
                 ));
             }
-            // A named outcome is routed by the template, not by the hand: the
-            // `to` a caller asks for has to be the one the name's transition
-            // lands on, so a stage cannot be walked somewhere its outcome does
-            // not say (issue #419, extended to path/when edges by issue #653).
-            if let Some(outcome) = verdict.outcome.as_deref() {
-                match select_transition(&template, run, TransitionOn::Outcome, Some(outcome)) {
-                    TransitionSelection::Take(chosen)
-                        if !chosen.step.to.eq_ignore_ascii_case(stage) =>
-                    {
+            // A manual move is bound to the verdict it consumes (issue review):
+            // a named outcome takes its own route, and a bare `advance` or
+            // `loopBack` takes that word's declared transition — never another
+            // trigger's edge out of the same stage. The selected transition is
+            // also what supplies the counted edge and its cap / on_exhaust
+            // fallback, so omitting the edge cannot bypass the cap.
+            if !template.transitions.is_empty() {
+                let (on, outcome) = match verdict.outcome.as_deref() {
+                    Some(outcome) => (TransitionOn::Outcome, Some(outcome)),
+                    None => match verdict.verdict {
+                        Verdict::Advance => (TransitionOn::Advance, None),
+                        Verdict::LoopBack => (TransitionOn::LoopBack, None),
+                        Verdict::Escalate => (TransitionOn::Advance, None),
+                    },
+                };
+                match select_transition(&template, run, on, outcome) {
+                    TransitionSelection::Take(chosen) => {
+                        if !chosen.step.to.eq_ignore_ascii_case(stage) {
+                            if let Some(note) = chosen.note.as_deref() {
+                                return Err(format!(
+                                    "{note}; this move names `{stage}`, which the exhausted \
+                                     edge cannot take — take the declared fallback `{}` instead",
+                                    chosen.step.to
+                                ));
+                            }
+                            return Err(match outcome {
+                                Some(outcome) => format!(
+                                    "the judgment of stage `{}` was `{outcome}` ({}): the {} \
+                                     workflow routes that name to `{}`, and this move names \
+                                     `{stage}` — take the step the declared outcome takes",
+                                    run.stage, verdict.id, template.id, chosen.step.to
+                                ),
+                                None => format!(
+                                    "the judgment of stage `{}` was `{}` ({}): the {} workflow \
+                                     routes that word to `{}`, and this move names `{stage}` — \
+                                     take the step the verdict takes",
+                                    run.stage,
+                                    verdict.word(),
+                                    verdict.id,
+                                    template.id,
+                                    chosen.step.to
+                                ),
+                            });
+                        }
+                        selected = Some(chosen.step);
+                    }
+                    TransitionSelection::None => {
                         return Err(format!(
-                            "the judgment of stage `{}` was `{outcome}` ({}): the {} workflow \
-                             routes that name to `{}`, and this move names `{stage}` — take the \
-                             step the declared outcome takes",
-                            run.stage, verdict.id, template.id, chosen.step.to
+                            "stage `{}` declares no `{}` transition for the verdict {} ({}): \
+                             a manual advance takes the transition the verdict's word routes to",
+                            run.stage,
+                            on.as_str(),
+                            verdict.word(),
+                            verdict.id
                         ));
                     }
-                    TransitionSelection::Take(_) | TransitionSelection::None => {}
                     TransitionSelection::Refused { reason, .. } => return Err(reason),
                 }
             }
             verdict_id = Some(verdict.id);
+        } else if !template.transitions.is_empty() {
+            // An unjudged stage hands over deliverables: find the declared
+            // transition to the requested stage on this path, respecting its
+            // `when` condition, so a manual move still records the declared
+            // edge and cannot skip a cap on it.
+            let mut found = None;
+            for step in &template.transitions {
+                if !step.from.eq_ignore_ascii_case(&run.stage)
+                    || !step.to.eq_ignore_ascii_case(stage)
+                {
+                    continue;
+                }
+                let candidate = template
+                    .transition_candidates(
+                        &run.stage,
+                        step.on,
+                        run.path.as_deref(),
+                        step.outcome.as_deref(),
+                    )
+                    .iter()
+                    .any(|candidate| std::ptr::eq(*candidate, step));
+                if !candidate {
+                    continue;
+                }
+                if let Some(when) = &step.when
+                    && !when.evaluate(run, &template).unwrap_or(false)
+                {
+                    continue;
+                }
+                found = Some(step.clone());
+                break;
+            }
+            let Some(step) = found else {
+                return Err(format!(
+                    "`{stage}` is not an eligible transition out of `{}` on this run's path: \
+                     its `when` condition does not hold for the run's ledger facts",
+                    run.stage
+                ));
+            };
+            selected = Some(step);
         }
         // The edge is resolved to the workflow's own spelling before
         // anything reads or writes it (ADR 0023): a caller's `Review-Fix`
@@ -3786,7 +4107,7 @@ impl WorkflowStore {
         // read the count the limit watches, and be stored under that same
         // key — otherwise a differently-cased edge would invent a key no
         // limit watches, which is exactly what `knows_edge` refuses.
-        let edge = match edge.as_deref() {
+        let named_edge = match edge.as_deref() {
             Some(named) => Some(template.edge_name(named).ok_or_else(|| {
                 format!(
                     "`{named}` is not an edge the {} workflow counts: use {}",
@@ -3796,11 +4117,34 @@ impl WorkflowStore {
             })?),
             None => None,
         };
+        let selected_edge = selected
+            .as_ref()
+            .and_then(|step| step.edge.as_deref())
+            .map(str::to_string);
+        let step_on = selected
+            .as_ref()
+            .map(|step| step.on)
+            .unwrap_or(TransitionOn::Advance);
+        let edge = match (named_edge, selected_edge) {
+            (Some(named), Some(declared)) => {
+                if !named.eq_ignore_ascii_case(&declared) {
+                    return Err(format!(
+                        "the move out of `{}` to `{stage}` is the declared edge `{declared}`, \
+                         not `{named}`",
+                        run.stage
+                    ));
+                }
+                Some(declared)
+            }
+            (Some(named), None) => Some(named.to_string()),
+            (None, Some(declared)) => Some(declared),
+            (None, None) => None,
+        };
         // A cap the workflow declares is a guard, not a note (ADR 0023):
         // the crossing after the limit is refused here, before anything is
         // counted or moved, so `review-fix ×3` is the most a run records
         // however many turns and restarts it takes.
-        if let Some(edge) = edge
+        if let Some(edge) = edge.as_deref()
             && let Some(limit) = template.loop_limit(edge)
             && run.loop_count(edge) >= limit
         {
@@ -3822,7 +4166,8 @@ impl WorkflowStore {
         Ok(PlannedMove {
             from: run.stage.clone(),
             to: stage.to_string(),
-            edge: edge.map(str::to_string),
+            edge,
+            on: step_on,
             verdict: verdict_id,
         })
     }
@@ -3904,7 +4249,10 @@ impl WorkflowStore {
         }
         // Re-check everything else the move requires: with a person's word
         // taken as given, is this move otherwise the one `advance` accepts?
-        let given = person_word(&run, &run.stage, Utc::now());
+        let outcome = run
+            .unspent_verdict(&run.stage)
+            .and_then(|verdict| verdict.outcome.clone());
+        let given = person_word(&run, &run.stage, outcome.as_deref(), Utc::now());
         Ok(Self::check_move(&given, to, clean_edge(edge)).is_ok())
     }
 
@@ -3960,7 +4308,12 @@ impl WorkflowStore {
         if run.unspent_person_verdict(&run.stage).is_some() {
             return Ok(None);
         }
-        let given = person_word(&run, &run.stage, Utc::now());
+        let given = person_word(
+            &run,
+            &run.stage,
+            pending_outcome.as_deref(),
+            Utc::now(),
+        );
         if Self::check_move(&given, &step.to, step.edge.clone()).is_err() {
             return Ok(None);
         }
@@ -4128,6 +4481,20 @@ impl WorkflowStore {
         to: &str,
         edge: Option<&str>,
     ) -> Result<WorkflowRun, String> {
+        self.preview_advance_with_trigger(id, to, edge)
+            .map(|(run, _)| run)
+    }
+
+    /// The same preview, plus the trigger the move is taken on: the manual
+    /// advance's publication gate must read the trigger the verdict bound it
+    /// to, so a conclusion skips `publish-pr` and a `merge-pr` runs only on
+    /// the move the decision allows.
+    pub fn preview_advance_with_trigger(
+        &self,
+        id: &str,
+        to: &str,
+        edge: Option<&str>,
+    ) -> Result<(WorkflowRun, TransitionOn), String> {
         let to = to.trim();
         if to.is_empty() {
             return Err("advance needs the stage to move to".into());
@@ -4135,8 +4502,8 @@ impl WorkflowStore {
         let run = self
             .get(id)
             .ok_or_else(|| format!("no such workflow run: {id}"))?;
-        Self::check_move(&run, to, clean_edge(edge))?;
-        Ok(run)
+        let plan = Self::check_move(&run, to, clean_edge(edge))?;
+        Ok((run, plan.on))
     }
 
     /// Write down one declared forge step's outcome for a stage visit (issue
@@ -4324,10 +4691,14 @@ pub struct PersonMerge {
 
 /// A move `advance` would accept: what the checks settled, before anything is
 /// written (issue #292 — the engine publishes on this plan, then moves).
+#[derive(Debug)]
 struct PlannedMove {
     from: String,
     to: String,
     edge: Option<String>,
+    /// The trigger the move is taken on, as the template declares it: what
+    /// the publication gate reads to tell a conclusion from a proposal.
+    on: TransitionOn,
     /// The judgment the move consumes, when the stage it leaves is judged.
     verdict: Option<String>,
 }
@@ -4335,13 +4706,18 @@ struct PlannedMove {
 /// The run as it would be with the person's `advance` recorded for `stage`: a
 /// copy, so the caller can ask what a move would do after the decision without
 /// writing a verdict nobody made (issue #338).
-fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRun {
+fn person_word(
+    run: &WorkflowRun,
+    stage: &str,
+    outcome: Option<&str>,
+    now: DateTime<Utc>,
+) -> WorkflowRun {
     let mut given = run.clone();
     given.verdicts.push(WorkflowVerdict {
         id: "person-word".into(),
         stage: stage.to_string(),
         verdict: Verdict::Advance,
-        outcome: None,
+        outcome: outcome.map(str::to_string),
         reason: String::new(),
         inputs: Vec::new(),
         scores: Vec::new(),
@@ -4758,7 +5134,8 @@ mod tests {
         assert_eq!(unchanged.loop_count("review-fix"), 3);
         // The entry step, implement → review, and three fix rounds of two moves.
         assert_eq!(unchanged.history.len(), 1 + 1 + 6);
-        // A fourth round now verdict-ed is refused by the cap, not counted.
+        // A fourth LoopBack is not counted: the declared `on_exhaust:
+        // review-merge` fallback moves the run to its proposal instead.
         let judged_again = store
             .record_verdict(
                 &run.id,
@@ -4777,14 +5154,8 @@ mod tests {
         let refused = store
             .advance(&run.id, "fix", Some("review-fix"), None, now)
             .unwrap_err();
-        assert!(
-            refused.contains("may be crossed at most 3 times"),
-            "{refused}"
-        );
         assert!(refused.contains("exhausted"), "{refused}");
-        assert!(refused.contains("workflow_skill"), "{refused}");
-        // The cap stops the loop, not the task: an uncapped edge still moves,
-        // on the verdict that was recorded for this stage.
+        assert!(refused.contains("merge-proposal"), "{refused}");
         let moved = store
             .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
             .unwrap();
@@ -4836,18 +5207,18 @@ mod tests {
         let refused = store
             .advance(&run.id, "fix", Some("REVIEW-FIX"), None, now)
             .unwrap_err();
-        assert!(
-            refused.contains("may be crossed at most 3 times"),
-            "{refused}"
-        );
         assert!(refused.contains("exhausted"), "{refused}");
-        let unchanged = store.get(&run.id).unwrap();
-        assert_eq!(unchanged.stage, "review");
-        assert_eq!(unchanged.loop_count("review-fix"), 3);
+        assert!(refused.contains("merge-proposal"), "{refused}");
+        let moved = store
+            .advance(&run.id, "merge-proposal", Some("REVIEW-MERGE"), None, now)
+            .unwrap();
+        assert_eq!(moved.stage, "merge-proposal");
+        assert_eq!(moved.loop_count("review-fix"), 3);
         // Three canonical keys and nothing else: `implement-review`,
-        // `review-fix`, `fix-review`.
-        assert_eq!(unchanged.loops.len(), 3, "{:?}", unchanged.loops);
-        assert_eq!(unchanged.history.len(), 1 + 1 + 6);
+        // `review-fix`, `fix-review`, plus the proposal edge.
+        assert!(!moved.loops.contains_key("Review-Fix"), "{:?}", moved.loops);
+        assert!(!moved.loops.contains_key("REVIEW-MERGE"), "{:?}", moved.loops);
+        assert_eq!(moved.history.len(), 1 + 1 + 6 + 1);
     }
 
     #[test]
@@ -5186,7 +5557,7 @@ stages: [implement, review, fix, done]
 paths:
   - name: feature
     entry: implement
-    stages: [implement, review, fix, done]
+    stages: [implement, review, done]
   - name: tiny
     entry: implement
     stages: [implement, review, fix, done]
@@ -7205,9 +7576,9 @@ transitions:
         let judged = store
             .record_verdict(
                 &run.id,
-                Verdict::Advance,
+                Verdict::LoopBack,
                 None,
-                "every criterion checked",
+                "one finding to fix",
                 &[],
                 &[],
                 "judge-chat",
@@ -7219,7 +7590,7 @@ transitions:
         let verdict = judged.verdicts.last().unwrap();
         assert_eq!(verdict.stage, "review");
         assert_eq!(verdict.judge, "judge-chat");
-        assert_eq!(verdict.verdict, Verdict::Advance);
+        assert_eq!(verdict.verdict, Verdict::LoopBack);
         assert_eq!(
             verdict.inputs,
             ["implementation-report"],
@@ -7427,7 +7798,7 @@ transitions:
         let accepted = store
             .record_verdict(
                 &run.id,
-                Verdict::Advance,
+                Verdict::LoopBack,
                 None,
                 "read the report",
                 &[],
@@ -8451,10 +8822,274 @@ transitions:
         assert!(refused.contains("two `advance` transitions"), "{refused}");
         assert!(refused.contains("tiny"), "{refused}");
         let mut branched = template.clone();
-        let mut feature_edge = branched.transitions[2].clone();
+        let mut feature_edge = branched.transitions[1].clone();
         feature_edge.path = Some("feature".into());
         branched.transitions.push(feature_edge);
         validate_template(&branched).expect("different path modifiers are distinct keys");
+    }
+
+    /// Every declared path is validated as a walk of its own: its entry must
+    /// reach each named stage and each named stage must reach the terminal
+    /// using only the transitions eligible on that path.
+    #[test]
+    fn every_declared_path_has_to_be_a_walkable_route() {
+        let unreachable = "\
+title: Broken path
+entry: draft
+terminal: done
+stages: [draft, review, dead, done]
+paths:
+  - name: main
+    entry: draft
+    stages: [draft, review, dead, done]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+transitions:
+  - { from: draft, on: deliverables, to: review }
+  - { from: review, on: advance, to: done }
+";
+        let refused = parse_template(unreachable, "broken").expect_err("unreachable path stage");
+        assert!(
+            refused.contains("path `main`") && refused.contains("`dead`"),
+            "{refused}"
+        );
+        let no_terminal = "\
+title: Broken path
+entry: draft
+terminal: done
+stages: [draft, review, done]
+paths:
+  - name: main
+    entry: draft
+    stages: [draft, review]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+transitions:
+  - { from: draft, on: deliverables, to: review }
+  - { from: review, on: advance, to: done }
+";
+        let refused =
+            parse_template(no_terminal, "broken").expect_err("a path without its terminal");
+        assert!(
+            refused.contains("path `main`") && refused.contains("terminal stage `done`"),
+            "{refused}"
+        );
+    }
+
+    /// A manual advance is bound to the verdict's own trigger: an `advance`
+    /// verdict cannot take the `loopBack` edge, and a `loopBack` cannot take
+    /// the `advance` edge, even when both targets are declared from the stage.
+    #[test]
+    fn a_manual_advance_is_bound_to_the_verdict_word() {
+        let template = development_template();
+        let mut run = row_for_template(&template, "review");
+        run.verdicts.push(WorkflowVerdict {
+            id: "v-advance".into(),
+            stage: "review".into(),
+            verdict: Verdict::Advance,
+            outcome: None,
+            reason: "the change is complete".into(),
+            inputs: Vec::new(),
+            scores: Vec::new(),
+            judge: "reviewer".into(),
+            thread: Some("reviewer".into()),
+            subbot: None,
+            at: run.created_at,
+        });
+        let refused = WorkflowStore::check_move(&run, "fix", None).unwrap_err();
+        assert!(
+            refused.contains("routes that word to `merge-proposal`"),
+            "{refused}"
+        );
+        assert!(WorkflowStore::check_move(&run, "merge-proposal", None).is_ok());
+
+        run.verdicts.clear();
+        run.verdicts.push(WorkflowVerdict {
+            id: "v-loop".into(),
+            stage: "review".into(),
+            verdict: Verdict::LoopBack,
+            outcome: None,
+            reason: "one finding".into(),
+            inputs: Vec::new(),
+            scores: Vec::new(),
+            judge: "reviewer".into(),
+            thread: Some("reviewer".into()),
+            subbot: None,
+            at: run.created_at,
+        });
+        let refused = WorkflowStore::check_move(&run, "merge-proposal", None).unwrap_err();
+        assert!(
+            refused.contains("routes that word to `fix`"),
+            "{refused}"
+        );
+        assert!(WorkflowStore::check_move(&run, "fix", None).is_ok());
+    }
+
+    /// The `refactoring` and `swarm-race` paths walk their own entry stages to
+    /// `done` through their declared transitions, with the ordinary review and
+    /// proposal gates at the end.
+    #[test]
+    fn refactoring_and_swarm_race_paths_reach_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        for (path, first, second, first_edge, second_edge) in [
+            (
+                "refactoring",
+                "characterize",
+                "restructure",
+                "characterize-restructure",
+                "restructure-review",
+            ),
+            (
+                "swarm-race",
+                "attempt",
+                "synthesize",
+                "attempt-synthesize",
+                "synthesize-review",
+            ),
+        ] {
+            let mut new = new_run(&format!("chat:{path}"), &format!("chat:{path}"));
+            new.path = Some(path.into());
+            let run = start_routed(&store, new, now).unwrap();
+            assert_eq!(run.stage, first, "{path}");
+            let run = step(&store, &run, second, Some(first_edge), now);
+            let run = step(&store, &run, "review", Some(second_edge), now);
+            let run = step(
+                &store,
+                &run,
+                "merge-proposal",
+                Some("review-merge"),
+                now,
+            );
+            let done = step(&store, &run, "done", Some("merge-done"), now);
+            assert_eq!(done.stage, "done", "{path}");
+            assert!(template_of(&done).is_finished(&done.stage), "{path}");
+        }
+    }
+
+    /// The remaining development paths — `prototype`, `spec`, `eval` and
+    /// `visual-parity` — each walk to `done` through their declared stages, so
+    /// every path in the shipped template has a verified full round.
+    #[test]
+    fn prototype_spec_eval_and_visual_paths_reach_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+
+        // prototype → prototype-review → done.
+        let mut new = new_run("chat:p", "chat:p");
+        new.path = Some("prototype".into());
+        let run = start_routed(&store, new, now).unwrap();
+        let run = step(
+            &store,
+            &run,
+            "prototype-review",
+            Some("prototype-prototype-review"),
+            now,
+        );
+        let run = step(&store, &run, "done", Some("prototype-review-done"), now);
+        assert_eq!(run.stage, "done", "prototype");
+
+        // spec → spec-review → implement → review → merge-proposal → done.
+        let mut new = new_run("chat:s", "chat:s");
+        new.path = Some("spec".into());
+        let run = start_routed(&store, new, now).unwrap();
+        let run = step(&store, &run, "spec-review", Some("spec-spec-review"), now);
+        let run = step(
+            &store,
+            &run,
+            "implement",
+            Some("spec-review-implement"),
+            now,
+        );
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        let run = step(
+            &store,
+            &run,
+            "merge-proposal",
+            Some("review-merge"),
+            now,
+        );
+        let run = step(&store, &run, "done", Some("merge-done"), now);
+        assert_eq!(run.stage, "done", "spec");
+
+        // eval → eval-review → implement → review → merge-proposal → done.
+        let mut new = new_run("chat:e", "chat:e");
+        new.path = Some("eval".into());
+        let run = start_routed(&store, new, now).unwrap();
+        let run = step(&store, &run, "eval-review", Some("eval-eval-review"), now);
+        let run = step(
+            &store,
+            &run,
+            "implement",
+            Some("eval-review-implement"),
+            now,
+        );
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        let run = step(
+            &store,
+            &run,
+            "merge-proposal",
+            Some("review-merge"),
+            now,
+        );
+        let run = step(&store, &run, "done", Some("merge-done"), now);
+        assert_eq!(run.stage, "done", "eval");
+
+        // visual-parity → parity → visual-review → review → merge-proposal →
+        // done, with the person's verdict on the confirm path.
+        let mut new = new_run("chat:v", "chat:v");
+        new.path = Some("visual-parity".into());
+        let run = start_routed(&store, new, now).unwrap();
+        let run = step(&store, &run, "parity", Some("implement-parity"), now);
+        let run = step(
+            &store,
+            &run,
+            "visual-review",
+            Some("parity-visual-review"),
+            now,
+        );
+        let run = step(
+            &store,
+            &run,
+            "review",
+            Some("visual-review-review"),
+            now,
+        );
+        let run = step(
+            &store,
+            &run,
+            "merge-proposal",
+            Some("review-merge"),
+            now,
+        );
+        let run = hand_over(&store, &run, now);
+        let run = reviewed(&store, &run, now);
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                None,
+                "the person approves the visual result",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let done = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done", "visual-parity");
     }
 
     /// Issue #653: a `when` condition is declarative data over ledger facts
