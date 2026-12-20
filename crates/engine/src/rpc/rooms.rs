@@ -855,7 +855,6 @@ impl EngineRpc {
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &target.id);
         }
-        self.doc_host.clear_room_speaker_if(&room.id, &target.id);
         let legacy_owner =
             !room.is_explicit_room() && room.bot_id.as_deref() == Some(target.id.as_str());
         let interrupted = match self
@@ -870,6 +869,7 @@ impl EngineRpc {
                 false
             }
         };
+        self.doc_host.clear_room_speaker_if(&room.id, &target.id);
         let mut note = format!("The person kicked {name} from the room");
         if let Some(reason) = non_empty(p.reason.as_deref()) {
             note.push_str(&format!(" — {reason}"));

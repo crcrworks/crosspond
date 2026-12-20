@@ -804,6 +804,76 @@ async fn kick_interrupts_a_person_started_turn_in_the_plain_chat_slot() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kick_interrupts_a_plain_slot_turn_running_as_the_collaboration_speaker() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Live Collab",
+                "brief": "live room test",
+                "members": [{ "bot": "bo" }],
+            }),
+        )
+        .await
+        .expect("start collaboration");
+    let chat = started["chatId"].as_str().unwrap().to_string();
+    rig.wait_for("the invitation turn settled", |rig| {
+        rig.ran()
+            .iter()
+            .any(|p| p.contains("[invitation from Ada]"))
+            && rig
+                .core
+                .sessions
+                .session_status(&chat)
+                .is_none_or(|s| s.status == SessionStatus::Idle)
+            && rig
+                .core
+                .doc_host
+                .bot_turns()
+                .is_none_or(|turns| turns.pending().is_empty())
+    })
+    .await;
+
+    // The person's message names Bo: the collaboration ledger sets Bo as the
+    // speaker, and the turn runs in the plain chat slot without a bot suffix.
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": chat, "text": "@Bo HOLD_TURN now" }),
+    )
+    .await
+    .expect("person writes in the live collaboration");
+    rig.wait_for("the plain-slot speaker turn started", |rig| {
+        rig.core.sessions.turn_in_flight(&chat)
+            && !rig.core.sessions.turn_in_flight_actor(&chat, "bo")
+            && rig
+                .ran()
+                .iter()
+                .any(|p| p.contains("HOLD_TURN") && p.contains("You are Bo"))
+    })
+    .await;
+
+    let kicked = rig
+        .rpc(
+            methods::KICK_PARTICIPANT,
+            json!({ "chatId": chat, "botId": "bo" }),
+        )
+        .await
+        .expect("kick Bo");
+    assert_eq!(kicked["participant"]["status"], "kicked");
+    assert_eq!(kicked["interrupted"], true, "{kicked}");
+    rig.wait_for("the kicked speaker turn settled", |rig| {
+        !rig.core.sessions.turn_in_flight(&chat)
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_work() {
     let dir = tempfile::tempdir().unwrap();

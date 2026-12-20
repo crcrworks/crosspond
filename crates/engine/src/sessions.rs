@@ -2806,10 +2806,18 @@ impl SessionsEngine {
         // bot must stop it too, not only actor-keyed mention turns.
         let chat = self.inner.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten());
         let explicit_room = chat.as_ref().is_some_and(|chat| chat.is_explicit_room());
+        // A plain-slot turn may be running as the room's current speaker (a
+        // collaboration speaker set by the person's message, or a room
+        // speaker), not only as `chat.botId`.
+        let plain_speaker = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.speaker_bot_id(chat_id));
         let owns_plain = legacy_owner
             || chat
                 .as_ref()
-                .is_some_and(|chat| chat.bot_id.as_deref() == Some(bot_id));
+                .is_some_and(|chat| chat.bot_id.as_deref() == Some(bot_id))
+            || plain_speaker.as_deref() == Some(bot_id);
         let keys: Vec<String> = {
             let runs = lock(&self.inner.runs);
             let mut keys: Vec<String> = runs
