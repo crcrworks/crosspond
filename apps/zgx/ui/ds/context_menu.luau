@@ -207,6 +207,10 @@ local function build_panel(props: PanelProps): Node
 			end
 		end
 	end
+	-- Hover intent: the open submenu's trigger (its place), where the
+	-- pointer last was on that trigger, and a row waiting for the grace to run out (its place, where the
+	-- pointer was, and how to stop the wait).
+	local sub_at = 0
 	-- How many focusable nodes in this level have the focus (its panel or
 	-- one of its rows): focus moving between them is not leaving.
 	local focus_in = 0
@@ -237,10 +241,6 @@ local function build_panel(props: PanelProps): Node
 	local blinking = ui.use_state(0)
 	local blink_on = ui.use_state(true)
 
-	-- Hover intent: the open submenu's trigger (its place), where the
-	-- pointer last was on that trigger, and a row waiting for the grace to run out (its place, where the
-	-- pointer was, and how to stop the wait).
-	local sub_at = 0
 	local origin: { x: number, y: number }? = nil
 	local pending = 0
 	local pending_at: { x: number, y: number }? = nil
