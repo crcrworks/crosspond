@@ -162,3 +162,25 @@ test("room panel: inviting a bot into a bot-less New chat room shows it as a par
 	expect(app:has('#room-participant-sora >> ~"Invited"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("room panel: a persisted home=true from the old home page does not replace the room panel", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 1000)
+	app:frames(30)
+	app:command("fixture.rooms")
+	app:frames(30)
+	app:click(`{SIDE} >> #sidebar >> role:button "Design review"`)
+	app:frames(30)
+	-- (An existing chat whose panel state kept the new-tab home page
+	-- (`state.show_home`: home = true) from before the room panel existed.)
+	app:set_state("panel_sessions", {
+		["chat:room-design"] = { tabs = {}, visited = {}, active = nil, home = true },
+	})
+	app:command("fixture.open_panel")
+	app:frames(30)
+	expect(app:has("#panel-room")).to_be(true)
+	expect(app:has("#panel-room-participants")).to_be(true)
+	expect(app:has("#panel-room-invite")).to_be(true)
+	expect(app:has("#panel-empty")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

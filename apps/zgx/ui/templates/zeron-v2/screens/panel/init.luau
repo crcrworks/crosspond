@@ -1658,6 +1658,23 @@ M.Panel = ui.component(function(props: Props): Node
 	local function closed(): boolean
 		return not showing()
 	end
+	-- (A panel shown on a chat starts on what that chat is — its room pane,
+	-- or a bot's surface — not on a new-tab home asked for earlier: an old
+	-- `panel_sessions` entry may still carry `home = true` from before the
+	-- chat had one. "+" asks for the home again, and leaving or reopening
+	-- the panel starts over on the chat.)
+	local opened_on: string? = nil
+	ui.effect(function()
+		local k = key:get()
+		if not k or not showing() then
+			opened_on = nil
+			return
+		end
+		if opened_on ~= k then
+			state.clear_home(k)
+			opened_on = k
+		end
+	end)
 
 	-- The room's own panel (issue #917): participants and work; its tabs stay
 	-- one click away in the strip.
