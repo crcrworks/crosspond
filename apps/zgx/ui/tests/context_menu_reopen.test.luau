@@ -85,3 +85,81 @@ test("a second right-click on another kind of target opens its own menu there", 
 	)
 	expect(app:error()).to_be(nil)
 end)
+
+test("a second right-click above or below the menu moves it, and a third click moves it again", function()
+	local app = open()
+	-- A project's menu below, then a session row above it.
+	app:right_click(PROJECT)
+	settle(app)
+	local project_menu = box(app, PROJECT_ACTIONS)
+	local build = box(app, BUILD)
+	local build_at = { x = build.x + build.w / 2., y = build.y + build.h / 2. }
+	app:right_click(PROJECT_ACTIONS, { x = build_at.x - project_menu.x, y = build_at.y - project_menu.y })
+	settle(app)
+	expect(drawn(app, "Pin")).to_be(true)
+	local session = box(app, ACTIONS)
+	expect(`session menu {session.x},{session.y} at the click {build_at.x},{build_at.y}`).to_be(
+		`session menu {build_at.x + 1.},{build_at.y} at the click {build_at.x},{build_at.y}`
+	)
+	-- The same row, another point above the menu's first position.
+	app:right_click(ACTIONS, { x = build_at.x - session.x, y = 191 - session.y })
+	settle(app)
+	local same = box(app, ACTIONS)
+	expect(`same target menu {same.x},{same.y} at 191`).to_be(
+		`same target menu {build_at.x + 1.},191 at 191`
+	)
+	-- A third click elsewhere.
+	local docs = box(app, DOCS)
+	local docs_at = { x = docs.x + docs.w / 2., y = docs.y + docs.h / 2. }
+	app:right_click(ACTIONS, { x = docs_at.x - same.x, y = docs_at.y - same.y })
+	settle(app)
+	local third = box(app, ACTIONS)
+	expect(`third menu {third.x},{third.y} at the click {docs_at.x},{docs_at.y}`).to_be(
+		`third menu {docs_at.x + 1.},{docs_at.y} at the click {docs_at.x},{docs_at.y}`
+	)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a second right-click on another link opens that link's menu there", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 700)
+	app:frames(30)
+	app:command("go_s2")
+	app:command("set_links")
+	app:command("link_turn")
+	app:frames(30)
+	local first = 'role:link "the parser"'
+	local second = 'role:link "the docs"'
+	app:right_click(first)
+	settle(app)
+	expect(drawn(app, "Copy path")).to_be(true)
+	local before = box(app, "role:menu")
+	local target = box(app, second)
+	local at = { x = target.x + target.w / 2., y = target.y + target.h / 2. }
+	app:right_click(second)
+	settle(app)
+	expect(drawn(app, "Copy link")).to_be(true)
+	expect(drawn(app, "Copy path")).to_be(false)
+	local after = box(app, "role:menu")
+	expect(`link menu {after.x},{after.y} from {before.x},{before.y} at {at.x},{at.y}`).to_be(
+		`link menu {at.x + 1.},{at.y} from {before.x},{before.y} at {at.x},{at.y}`
+	)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a second right-click in an editor moves the editor menu to the new point", function()
+	local app = mount("editor_menu_fixture.luau")
+	app:resize(600, 500)
+	app:frames(5)
+	local plain = box(app, "#plain")
+	app:right_click("#plain")
+	settle(app)
+	local before = box(app, "role:menu")
+	app:right_click("#plain", { x = 20, y = 20 })
+	settle(app)
+	local after = box(app, "role:menu")
+	expect(`editor menu {after.x},{after.y} from {before.x},{before.y} at {plain.x + 20},{plain.y + 20}`).to_be(
+		`editor menu {plain.x + 21},{plain.y + 20} from {before.x},{before.y} at {plain.x + 20},{plain.y + 20}`
+	)
+	expect(app:error()).to_be(nil)
+end)

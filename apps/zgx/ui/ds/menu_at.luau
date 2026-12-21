@@ -65,6 +65,7 @@ function M.Host(_props: {}?): Node
 			return pending
 		end,
 		hook = opener,
+		layer = true,
 		absolute = true,
 		left = 0,
 		top = 0,

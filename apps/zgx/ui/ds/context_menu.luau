@@ -71,6 +71,10 @@ export type Props = {
 	-- has no box to hang one from (ds/menu_at, a link in a paragraph).
 	-- False back when it didn't open (none to show, or another took it).
 	hook: ((open_at: (x: number, y: number) -> boolean) -> ())?,
+	-- A menu in a non-modal layer of its own, without a focus scope: what
+	-- is under it stays live to the pointer, so a second right-click reaches
+	-- the target under it (ds/menu_at: links, messages, editors).
+	layer: boolean?,
 	[any]: any,
 }
 
@@ -130,6 +134,8 @@ type PanelProps = {
 	report_key: any,
 	-- Whether this level shows now (the root menu open, or its submenu).
 	shown: (() -> boolean)?,
+	-- Focus left this level's subtree (a layer menu closes on it).
+	on_focus_out: (() -> ())?,
 }
 -- The items the keys stop at, in order: each its element (once mounted),
 -- whether it can be chosen, and a submenu's open state.
@@ -193,6 +199,22 @@ local function build_panel(props: PanelProps): Node
 			if r then
 				tell({ x = r.x, y = r.y, w = r.width, h = r.height })
 			end
+		end
+	end
+	-- How many focusable nodes in this level have the focus (its panel or
+	-- one of its rows): focus moving between them is not leaving.
+	local focus_in = 0
+	local function gained_focus()
+		focus_in += 1
+	end
+	local function lost_focus()
+		focus_in -= 1
+		if focus_in <= 0 and props.on_focus_out then
+			ui.after(0, function()
+				if focus_in <= 0 and props.on_focus_out then
+					props.on_focus_out()
+				end
+			end)
 		end
 	end
 	-- The item with the focus (the highlight), by its place in `stops`.
@@ -601,6 +623,7 @@ local function build_panel(props: PanelProps): Node
 			end,
 			on_focus = function()
 				focused:set(i)
+				gained_focus()
 			end,
 			on_blur = function()
 				if focused:peek() == i then
@@ -609,6 +632,7 @@ local function build_panel(props: PanelProps): Node
 				if armed:peek() == i then
 					armed:set(0)
 				end
+				lost_focus()
 			end,
 			on_hover = function(inside: boolean)
 				if inside then
@@ -743,6 +767,8 @@ local function build_panel(props: PanelProps): Node
 		gap = 0,
 		focusable = true,
 		focus = { outline = 0 },
+		on_focus = gained_focus,
+		on_blur = lost_focus,
 		on_key = keys,
 		on_resize = function(_size: any, _el: Element)
 			measure()
@@ -846,6 +872,10 @@ return ui.component(function(props: Props): Node
 	local items = props.items
 	-- Whether this opening came through `show` (its items built for it).
 	local asked = false
+	-- A layer menu's focus before it opened, put back as it closes from the
+	-- keys or a choice; and whether a second opening is swapping its target.
+	local focus_snap: any = nil
+	local reopening = false
 
 	local function show(e: At, from_keys: boolean): boolean
 		if claimed then
@@ -862,6 +892,13 @@ return ui.component(function(props: Props): Node
 		if active and active.token ~= token then
 			active.close()
 		end
+		if props.layer and not open:peek() then
+			local ok, snap = pcall(ui.focus_snapshot)
+			if ok then
+				focus_snap = snap
+			end
+		end
+		reopening = true
 		ui.batch(function()
 			-- Opened again elsewhere: closed first, so it opens anew there.
 			open:set(false)
@@ -874,6 +911,7 @@ return ui.component(function(props: Props): Node
 			ringed:set(from_keys)
 			open:set(true)
 			active = { close = function() open:set(false) end, token = token }
+			reopening = false
 		end)
 		return true
 	end
@@ -894,39 +932,60 @@ return ui.component(function(props: Props): Node
 			if active and active.token == token then
 				active = nil
 			end
+			if not reopening then
+				focus_snap = nil
+			end
 		end
 	end)
 
 	local chain: Chain = {
 		close = function()
 			open:set(false)
+			if focus_snap then
+				local snap = focus_snap
+				focus_snap = nil
+				pcall(function()
+					snap:restore()
+				end)
+			end
 		end,
 	}
 
-	-- The point it hangs from: the pointer's, or under what has focus.
-	local point = ui.div { w = 1, h = 1 }
-	local menu = ui.menu(glass({
-		open = open,
-		anchor = point,
-		label = props.label or locale.t("ds.context_menu.label"),
-		-- To the right of the point, its top at it; short of room on the
-		-- right it flips to the left, and short of room below it moves up
-		-- (as AppKit's context menus do).
-		placement = { side = "right", align = "start", offset = 0 },
-		autofocus = false,
-		w = props.width or WIDTH,
-		build = function()
-			if not asked then
-				-- Opened by the caller (its `open` set, not a click): under
-				-- the box, from its start, its first item lit, as from the keys.
-				local el = self_ref:peek()
-				local h = if el then el.height or 0 else 0
-				local x, y = if el then el.x or 0 else 0, if el then el.y or 0 else 0
-				entries = items({ x = x, y = y + h, local_x = 0, local_y = h }) or {}
-				at:set({ x = 0, y = h })
-				keyed = true
-				ringed:set(true)
+	-- A layer menu (ds/menu_at's): its own non-modal layer, so the thing
+	-- under it stays live to the pointer (a second right-click reaches it).
+	local function layer_menu(): Node
+		local function pos(): { x: number, y: number }
+			local win = ui.window.size:get()
+			local r = panel_boxes:get()[token]
+			local width = if r and r.w > 0 then r.w + 2 else 232
+			local height = if r and r.h > 0 then r.h + 2 else 0
+			local a = at:get()
+			local x = a.x + 1
+			if x + width > win.width and a.x - width >= 0 then
+				x = a.x - width
 			end
+			x = math.clamp(x, 0, math.max(0, win.width - width))
+			local y = math.clamp(a.y, 0, math.max(0, win.height - height))
+			return { x = x, y = y }
+		end
+		local outer = glass({
+			w = props.width or WIDTH,
+			role = "menu",
+			label = props.label or locale.t("ds.context_menu.label"),
+			absolute = true,
+			on_press = function(): boolean
+				return true
+			end,
+			left = function(): number
+				return pos().x
+			end,
+			top = function(): number
+				return pos().y
+			end,
+		})
+		table.insert(outer, ui.show(function(): boolean
+			return open:get()
+		end, function(): Node
 			return Panel {
 				entries = entries,
 				chain = chain,
@@ -935,16 +994,69 @@ return ui.component(function(props: Props): Node
 				shown = function(): boolean
 					return open:get()
 				end,
+				on_focus_out = function()
+					if open:get() and not reopening then
+						open:set(false)
+					end
+				end,
 				keyed = function(): boolean
 					return keyed
 				end,
 			}
-		end,
-	}) :: any)
+		end))
+		return ui.layer {
+			open = open,
+			placement = { x = "start", y = "start" },
+			pointer_events = "none",
+			ui.column(outer),
+		}
+	end
+
+	-- The point it hangs from: the pointer's, or under what has focus.
+	local point = ui.div { w = 1, h = 1 }
+	local menu: Node? = nil
+	if not props.layer then
+		menu = ui.menu(glass({
+			open = open,
+			anchor = point,
+			label = props.label or locale.t("ds.context_menu.label"),
+			-- To the right of the point, its top at it; short of room on the
+			-- right it flips to the left, and short of room below it moves up
+			-- (as AppKit's context menus do).
+			placement = { side = "right", align = "start", offset = 0 },
+			autofocus = false,
+			w = props.width or WIDTH,
+			build = function()
+				if not asked then
+					-- Opened by the caller (its `open` set, not a click): under
+					-- the box, from its start, its first item lit, as from the keys.
+					local el = self_ref:peek()
+					local h = if el then el.height or 0 else 0
+					local x, y = if el then el.x or 0 else 0, if el then el.y or 0 else 0
+					entries = items({ x = x, y = y + h, local_x = 0, local_y = h }) or {}
+					at:set({ x = 0, y = h })
+					keyed = true
+					ringed:set(true)
+				end
+				return Panel {
+					entries = entries,
+					chain = chain,
+					report = report,
+					report_key = token,
+					shown = function(): boolean
+						return open:get()
+					end,
+					keyed = function(): boolean
+						return keyed
+					end,
+				}
+			end,
+		})) :: any
+	end
 
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "items" and k ~= "open" and k ~= "ring" and k ~= "label" and k ~= "width" and k ~= "children" and k ~= "hook" then
+		if k ~= "items" and k ~= "open" and k ~= "ring" and k ~= "label" and k ~= "width" and k ~= "children" and k ~= "hook" and k ~= "layer" then
 			box[k] = v
 		end
 	end
@@ -976,6 +1088,9 @@ return ui.component(function(props: Props): Node
 			pointer_events = "none",
 		}))
 	end
+	if props.layer then
+		table.insert(box, layer_menu())
+	else
 	table.insert(box, ui.div {
 		absolute = true,
 		left = function(): number
@@ -1076,15 +1191,43 @@ return ui.component(function(props: Props): Node
 	-- Round the open panels, strips that catch a press elsewhere: a
 	-- secondary click on another box opens that box's menu there (the
 	-- menu's own overlay would swallow it), a primary click closes it.
+	local function win_w(): number
+		return ui.window.size:get().width
+	end
+	local function win_h(): number
+		return ui.window.size:get().height
+	end
 	table.insert(box, ui.layer {
 		open = open,
 		placement = { x = "start", y = "start" },
-		w_full = true,
-		h_full = true,
-		ui.div { absolute = true, left = 0, top = 0, right = 0, h = edge_top, on_press = shut, context_menu = catches },
-		ui.div { absolute = true, left = 0, right = 0, top = edge_bottom, bottom = 0, on_press = shut, context_menu = catches },
-		ui.div { absolute = true, left = 0, top = edge_top, h = edge_height, w = edge_left, on_press = shut, context_menu = catches },
-		ui.div { absolute = true, left = edge_right, top = edge_top, h = edge_height, right = 0, on_press = shut, context_menu = catches },
+		w = win_w,
+		h = win_h,
+		pointer_events = "none",
+		ui.div { absolute = true, left = 0, top = 0, w = win_w, h = edge_top, on_press = shut, context_menu = catches },
+		ui.div {
+			absolute = true,
+			left = 0,
+			top = edge_bottom,
+			w = win_w,
+			h = function(): number
+				return math.max(0, win_h() - edge_bottom())
+			end,
+			on_press = shut,
+			context_menu = catches,
+		},
+		ui.div { absolute = true, left = 0, top = edge_top, w = edge_left, h = edge_height, on_press = shut, context_menu = catches },
+		ui.div {
+			absolute = true,
+			left = edge_right,
+			top = edge_top,
+			w = function(): number
+				return math.max(0, win_w() - edge_right())
+			end,
+			h = edge_height,
+			on_press = shut,
+			context_menu = catches,
+		},
 	})
+	end
 	return ui.div(box)
 end)
