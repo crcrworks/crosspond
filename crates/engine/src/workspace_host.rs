@@ -1515,6 +1515,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_decision_model(bot_id, model))??)
     }
 
+    /// The harness/model this bot's automatic chat titles use, written whole;
+    /// `None` clears it back to the device's title settings, then Auto.
+    pub fn set_bot_title_model(
+        &self,
+        bot_id: &str,
+        model: Option<&zeron_proto::BotBinding>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_title_model(bot_id, model))??)
+    }
+
     /// Move legacy stored `worker` subbot rows onto their bots' `threads`
     /// settings (issue #639). Runs at open; exposed so tests can exercise the
     /// migration on a workspace already assembled.
@@ -4153,6 +4163,7 @@ mod tests {
             thread_limits: Default::default(),
             threads: Default::default(),
             decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
             created_at: chrono::Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap(),

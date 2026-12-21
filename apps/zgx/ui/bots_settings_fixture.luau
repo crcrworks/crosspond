@@ -104,6 +104,24 @@ ui.command {
 	end,
 }
 
+-- Ada with a per-bot title model override: the settings card's Title Model
+-- group reads it as fixed, and clearing inherits the device/Auto path again.
+ui.command {
+	id = "test.bots_settings_title_model",
+	title = "Ada with a title model",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.titleModel = { harness = "claude-code", model = "sonnet-5", reasoning = "high" }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
 -- Ada bound to a model whose own id holds a `/` (issue #97: a picker's value
 -- is `<agent>/<model>`, and the stored binding is the declared id alone).
 ui.command {

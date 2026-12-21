@@ -2137,6 +2137,7 @@ impl SessionsEngine {
                     titles,
                     chat_id,
                     harness_id,
+                    request.model.as_deref(),
                     &request.prompt,
                     &request.cwd,
                     &user_id,
@@ -8598,6 +8599,7 @@ async fn drive_run(
                 titles.maybe_generate_for(
                     &chat_id,
                     harness_id,
+                    default_usage_model.as_deref(),
                     &user_prompt,
                     &run_cwd,
                     &turn_message_id,

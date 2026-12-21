@@ -610,6 +610,7 @@ pub fn ensure(
         thread_limits: Default::default(),
         threads: Default::default(),
         decision_model: None,
+        title_model: None,
         send_mode: None,
         tool_profile: zeron_proto::BotToolProfile::full(),
         created_at: chrono::Utc::now(),
