@@ -2412,12 +2412,26 @@ pub enum AgentAuthKind {
     ApiKey,
 }
 
+/// A model provider an agent takes an API key for, beyond the built-in list
+/// (`api_key_options`): discovered from the agent's own definitions — for Pi,
+/// its built-in provider catalog, `models.json` and `auth.json` entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentApiKeyProvider {
+    pub harness: HarnessId,
+    pub provider: String,
+    pub label: String,
+}
+
 /// Everything the Accounts settings page renders, rebuilt after every mutation.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAccountsSnapshot {
     pub accounts: Vec<AgentAccount>,
     pub warnings: Vec<AgentAccountWarning>,
+    /// Provider ids an agent's own definitions add to its API-key choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_key_providers: Vec<AgentApiKeyProvider>,
 }
 
 /// A per-harness detection warning (e.g. Keychain denied reading the live login).

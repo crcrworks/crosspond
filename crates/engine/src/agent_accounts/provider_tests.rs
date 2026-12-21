@@ -3458,6 +3458,79 @@ async fn a_refused_or_malformed_key_is_never_stored_echoed_or_sent_on() {
     assert!(!every_file(tmp.path()).contains("WRONG"));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn pi_discovers_its_own_api_key_providers_and_stores_their_keys() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/models") => (200, r#"{"data":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    write(
+        &config.pi_agent_dir.join("models.json"),
+        &serde_json::json!({
+            "providers": {
+                "commandcode": {
+                    "name": "Command Code",
+                    "baseUrl": "https://api.commandcode.ai/provider/v1",
+                    "api": "openai-completions",
+                    "authHeader": true,
+                    "models": [{ "id": "meta/muse-ember-1.1:free" }]
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    // The snapshot carries Pi's own providers: a built-in one (`opencode`)
+    // and the custom one from models.json (`commandcode`).
+    let snapshot = accounts.list(false).await.unwrap();
+    let discovered: Vec<(&str, &str)> = snapshot
+        .api_key_providers
+        .iter()
+        .filter(|p| p.harness == HarnessId::Pi)
+        .map(|p| (p.provider.as_str(), p.label.as_str()))
+        .collect();
+    assert!(
+        discovered.contains(&("opencode", "OpenCode")),
+        "{discovered:?}"
+    );
+    assert!(
+        discovered.contains(&("commandcode", "Command Code")),
+        "{discovered:?}"
+    );
+
+    // A key for the custom provider is checked with its own base URL and
+    // stored in Pi's own auth.json shape, under the models.json label.
+    let (snapshot, log) =
+        logged(accounts.add_api_key(HarnessId::Pi, "commandcode", OR_KEY, None)).await;
+    let snapshot = snapshot.unwrap();
+    assert_eq!(server.hits("GET /models"), 1);
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
+            .unwrap();
+    assert_eq!(live["commandcode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    let key_row = rows(&snapshot, HarnessId::Pi)
+        .into_iter()
+        .find(|a| a.provider.as_deref() == Some("commandcode"))
+        .unwrap();
+    assert_eq!(key_row.plan_label.as_deref(), Some("Command Code"));
+    assert_eq!(key_row.email.as_deref(), Some("API key ···WXYZ"));
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(OR_KEY) && !wire.contains("ZEROTESTkey"), "{wire}");
+    assert!(!log.contains(OR_KEY) && !log.contains("ZEROTESTkey"), "{log}");
+
+    // A built-in provider Pi knows (`opencode`) takes a key the same way.
+    accounts.add_api_key(HarnessId::Pi, "opencode", OR_KEY, None).await.unwrap();
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
+            .unwrap();
+    assert_eq!(live["opencode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    // An unknown provider is still refused.
+    assert!(accounts.add_api_key(HarnessId::Pi, "acme", OR_KEY, None).await.is_err());
+}
+
 #[tokio::test]
 async fn opencode_keys_use_its_shape_and_opencode_2s_own_database_is_left_alone() {
     let server = key_server().await;

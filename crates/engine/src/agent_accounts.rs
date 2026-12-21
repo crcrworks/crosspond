@@ -1324,7 +1324,11 @@ impl AgentAccounts {
         if let Some(login) = antigravity {
             accounts.push(login.account());
         }
-        Ok(AgentAccountsSnapshot { accounts, warnings })
+        Ok(AgentAccountsSnapshot {
+            accounts,
+            warnings,
+            api_key_providers: api_keys::pi_api_key_providers(&self.inner.config.pi_agent_dir),
+        })
     }
 
     // ── swap ────────────────────────────────────────────────────────────────
