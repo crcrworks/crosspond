@@ -801,6 +801,11 @@ pub struct Bot {
     /// `decisionRole` binding still overrides this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_model: Option<BotBinding>,
+    /// The harness/model this bot's automatic chat titles use, when the person
+    /// pins one for the bot. Absent inherits the device's title settings, then
+    /// Auto (the chat's session harness and selected model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_model: Option<BotBinding>,
     /// What a message sent while one of this bot's turns runs does (issue
     /// #428): queue it, or steer it into the live turn. Absent is *not
     /// chosen here* — this device's setting (`GetSendMode`/`SetSendMode`)
@@ -2789,6 +2794,20 @@ pub struct ChatConnectivity {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn an_old_bot_row_without_a_title_model_decodes_as_inherited() {
+        let bot: Bot = serde_json::from_value(serde_json::json!({
+            "id": "ada",
+            "name": "Ada",
+            "deviceId": "mac",
+            "backend": { "harness": "mock" },
+            "createdAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert!(bot.title_model.is_none());
+        assert!(serde_json::to_value(&bot).unwrap().get("titleModel").is_none());
+    }
 
     #[test]
     fn outside_workspace_reads_round_trip_without_breaking_older_reasons() {

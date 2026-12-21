@@ -437,6 +437,7 @@ mod tests {
             thread_limits: Default::default(),
             threads: Default::default(),
             decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
             created_at: Utc::now(),
