@@ -235,6 +235,15 @@ local function build_panel(props: PanelProps): Node
 			end)
 		end
 	end
+	-- Focus a node in this level: zgx skips a row's `on_focus` when the
+	-- focus is asked for from that row's own listener, so count it here.
+	local function focus_element(el: Element)
+		local before = focus_in
+		el:focus()
+		if focus_in < before or (before == 0 and focus_in == 0) then
+			gained_focus()
+		end
+	end
 	-- The item with the focus (the highlight), by its place in `stops`.
 	local focused = ui.use_state(0)
 	-- An item asking once more (its place), and when it began to.
@@ -254,7 +263,7 @@ local function build_panel(props: PanelProps): Node
 	local function focus(i: number)
 		local s = stops[i]
 		if s and s.el then
-			s.el:focus()
+			focus_element(s.el)
 			-- (Set here too: called from a row's own pointer handler, zgx skips
 			-- the row's `on_focus`, its listener being the one running.)
 			focused:set(i)
@@ -263,7 +272,7 @@ local function build_panel(props: PanelProps): Node
 	local function rest()
 		-- (Already resting: nothing lit.)
 		if box and focused:peek() ~= 0 then
-			box:focus()
+			focus_element(box)
 			focused:set(0)
 		end
 	end
@@ -875,7 +884,7 @@ local function build_panel(props: PanelProps): Node
 				if keyed() then
 					edge(true)
 				else
-					el:focus()
+					focus_element(el)
 				end
 			end
 			ui.after(0, settle)
