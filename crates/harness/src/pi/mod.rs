@@ -344,6 +344,24 @@ fn thinking_selected(request: &RunRequest) -> bool {
             .get("pi_thinking")
             .is_some_and(|v| v == "off")
 }
+
+/// The nearest thinking level a model supports for `desired`: the closest
+/// lower level first (so a cheaper effort never becomes a costlier one), then
+/// the nearest higher one when the model has no level at or below it (models
+/// that start at `low` reject `minimal` instead of running without a level).
+fn pick_thinking_level(levels: &[Value], desired: &str) -> Option<String> {
+    const ORDER: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let rank = ORDER
+        .iter()
+        .position(|s| *s == desired)
+        .unwrap_or(ORDER.len() - 1);
+    ORDER[..=rank]
+        .iter()
+        .rev()
+        .chain(ORDER[rank + 1..].iter())
+        .find(|s| levels.iter().any(|v| v == **s))
+        .map(|s| (*s).to_owned())
+}
 fn response_data(frame: Value) -> Result<Value, HarnessError> {
     if frame["success"] == true {
         Ok(frame["data"].clone())
@@ -824,18 +842,9 @@ impl Runner {
                     .unwrap_or("medium")
                     .to_owned()
             };
-            let order = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-            let rank = order
-                .iter()
-                .position(|s| *s == desired)
-                .unwrap_or(order.len() - 1);
-            let effective = order[..=rank]
-                .iter()
-                .rev()
-                .find(|s| levels.iter().any(|v| v == **s))
-                .ok_or_else(|| {
-                    HarnessError::Protocol("Pi returned no supported thinking level".into())
-                })?;
+            let effective = pick_thinking_level(&levels, &desired).ok_or_else(|| {
+                HarnessError::Protocol("Pi returned no supported thinking level".into())
+            })?;
             self.process
                 .query(
                     json!({"type":"set_thinking_level","level":effective}),
@@ -1348,7 +1357,19 @@ pub(crate) async fn load_images_capped(paths: &[String], each: u64, total: u64) 
 
 #[cfg(test)]
 mod tests {
-    use super::{load_images, load_images_capped};
+    use super::{load_images, load_images_capped, pick_thinking_level};
+    use serde_json::json;
+
+    #[test]
+    fn thinking_level_falls_back_to_the_nearest_supported_one() {
+        let levels = vec![json!("off"), json!("low"), json!("medium"), json!("high")];
+        assert_eq!(pick_thinking_level(&levels, "minimal").as_deref(), Some("off"));
+        assert_eq!(pick_thinking_level(&levels, "medium").as_deref(), Some("medium"));
+        assert_eq!(pick_thinking_level(&levels, "max").as_deref(), Some("high"));
+        let low_and_up = vec![json!("low"), json!("medium")];
+        assert_eq!(pick_thinking_level(&low_and_up, "minimal").as_deref(), Some("low"));
+        assert_eq!(pick_thinking_level(&[], "minimal"), None);
+    }
 
     #[tokio::test]
     async fn unsupported_or_missing_attachments_do_not_fail_the_turn() {

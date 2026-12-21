@@ -1512,6 +1512,134 @@ async fn error_notice_output_does_not_overwrite_existing_title_or_summary() {
     core.shutdown().await;
 }
 
+/// An existing auto title that is an error notice from the older titler is
+/// regenerated through the same path (success and fallback), while a manual
+/// rename to that same text stays settled.
+#[tokio::test]
+async fn existing_error_notice_auto_title_is_regenerated_and_manual_rename_stays() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let (harness, core) = assemble_with_title_harness(&data, HarnessId::Mock);
+    let warning = "⚠ Individual quota reached. Please try again later.";
+    harness.title_for(
+        "repair this chat",
+        r#"{"title":"Fix Broken Chat Titles","summary":"Repairs old error-notice titles."}"#,
+    );
+    harness.title_for("sort invoices", warning);
+
+    let successful = "chat-title-replace-success";
+    core.workspace
+        .create_chat(
+            successful,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.workspace
+        .rename_chat_auto(successful, warning)
+        .expect("seed broken auto title");
+    core.sessions
+        .dispatch(
+            successful,
+            HarnessId::Mock,
+            chat_request("repair this chat", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    let chat = wait_for("regenerated title", || {
+        core.workspace
+            .chat(successful)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("Fix Broken Chat Titles"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true), "regenerated title stays auto");
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Repairs old error-notice titles.")
+    );
+    wait_idle(&core, successful).await;
+    let prompts = harness.title_prompts();
+    assert!(
+        !prompts
+            .last()
+            .expect("title prompt")
+            .contains("⚠ Individual quota"),
+        "a notice being replaced must not be offered as the current title to keep"
+    );
+
+    let fallback = "chat-title-replace-fallback";
+    core.workspace
+        .create_chat(
+            fallback,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.workspace
+        .rename_chat_auto(fallback, warning)
+        .expect("seed broken auto title");
+    core.sessions
+        .dispatch(
+            fallback,
+            HarnessId::Mock,
+            chat_request("sort invoices", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch fallback turn");
+    let chat = wait_for("fallback title", || {
+        core.workspace
+            .chat(fallback)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("sort invoices"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true), "fallback title stays auto");
+    wait_idle(&core, fallback).await;
+
+    let manual = "chat-title-replace-manual";
+    core.workspace
+        .create_chat(
+            manual,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.workspace
+        .rename_chat(manual, warning)
+        .expect("manual rename to the same text");
+    core.sessions
+        .dispatch(
+            manual,
+            HarnessId::Mock,
+            chat_request("manual topic", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch manual turn");
+    wait_idle(&core, manual).await;
+    let chat = core.workspace.chat(manual).expect("chat").expect("row");
+    assert_eq!(
+        chat.title.as_deref(),
+        Some(warning),
+        "a person's rename is never rewritten even when it looks like a notice"
+    );
+    assert_eq!(chat.title_auto, Some(false));
+    core.shutdown().await;
+}
+
 /// Auto titling stays on the chat's session harness: a failure never falls
 /// through to another enabled harness (e.g. Antigravity), it falls back to the
 /// first prompt words instead.

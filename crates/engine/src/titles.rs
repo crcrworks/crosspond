@@ -243,7 +243,7 @@ impl TitleGenerator {
         }
         tracing::debug!(target: "first_word", chat = %chat_id, "title: start");
         let current_title = match &target {
-            TitleTarget::Name => None,
+            TitleTarget::Name | TitleTarget::Replace { .. } => None,
             TitleTarget::Rewrite {
                 current,
                 fallback_excerpt,
@@ -295,6 +295,25 @@ impl TitleGenerator {
                 tracing::debug!(chat = %chat_id, "title: kept after failed model run");
                 return Ok(false);
             }
+            (TitleTarget::Replace { .. }, Some(output)) => {
+                let title = if output.title.is_empty() {
+                    fallback_title(prompt)
+                } else {
+                    output.title
+                };
+                if title.is_empty() {
+                    return Ok(false);
+                }
+                (Some(title), false, output.summary)
+            }
+            (TitleTarget::Replace { .. }, None) => {
+                // Never keep an error notice left by an older titler: fall back
+                // to the prompt excerpt so the row is usable even offline.
+                let Some(title) = fallback_name_title(prompt) else {
+                    return Ok(false);
+                };
+                (Some(title), false, None)
+            }
             (TitleTarget::SummaryOnly { .. }, Some(output)) => (None, false, output.summary),
             (TitleTarget::SummaryOnly { .. }, None) => {
                 tracing::debug!(chat = %chat_id, "summary: kept after failed model run");
@@ -318,6 +337,10 @@ impl TitleGenerator {
                 TitleTarget::Rewrite { current: old, .. },
                 Some(TitleTarget::Rewrite { current: new, .. }),
             ) => same_title(old, &new),
+            (
+                TitleTarget::Replace { current: old },
+                Some(TitleTarget::Replace { current: new }),
+            ) => same_title(old, &new),
             (TitleTarget::SummaryOnly { .. }, Some(TitleTarget::SummaryOnly { .. })) => true,
             _ => false,
         };
@@ -328,8 +351,11 @@ impl TitleGenerator {
             .as_deref()
             .is_some_and(|summary| latest.summary.as_deref() != Some(summary));
         if title_to_write.is_none() && !summary_changed {
-            if let TitleTarget::Rewrite { current, .. } = &target {
-                tracing::debug!(chat = %chat_id, title = %current, "title: unchanged");
+            match &target {
+                TitleTarget::Rewrite { current, .. } | TitleTarget::Replace { current } => {
+                    tracing::debug!(chat = %chat_id, title = %current, "title: unchanged");
+                }
+                _ => {}
             }
             return Ok(true);
         }
@@ -623,6 +649,10 @@ enum TitleTarget {
         current: String,
         fallback_excerpt: bool,
     },
+    /// An engine-written title that is itself an error notice left by an older
+    /// titler: name the chat again from its content, never keeping the notice
+    /// (falling back to a prompt excerpt if the model still fails).
+    Replace { current: String },
     /// A person's (or a protected legacy) title: never rename it, but still
     /// refresh the chat's short summary from the conversation (issue #796).
     SummaryOnly { current: Option<String> },
@@ -662,6 +692,11 @@ fn title_target(chat: &Chat, bot: Option<&Bot>) -> Option<TitleTarget> {
         Some(true) => match title {
             None => Some(TitleTarget::Name),
             Some(title) if placeholder(title) => Some(TitleTarget::Name),
+            Some(title) if looks_like_error_notice(title) => {
+                Some(TitleTarget::Replace {
+                    current: title.to_owned(),
+                })
+            }
             Some(title) => Some(TitleTarget::Rewrite {
                 current: title.to_owned(),
                 fallback_excerpt: false,
@@ -1149,6 +1184,27 @@ mod tests {
             &row(Some("Sort the invoices"), Some(true)),
             Some(&bot)
         ));
+        // An error notice left by an older titler is an auto title to replace,
+        // never one to keep.
+        assert_eq!(
+            title_target(
+                &row(Some("⚠ Individual quota reached."), Some(true)),
+                Some(&bot)
+            ),
+            Some(TitleTarget::Replace {
+                current: "⚠ Individual quota reached.".into(),
+            })
+        );
+        // A person's rename to the same text stays settled.
+        assert_eq!(
+            title_target(
+                &row(Some("⚠ Individual quota reached."), Some(false)),
+                Some(&bot)
+            ),
+            Some(TitleTarget::SummaryOnly {
+                current: Some("⚠ Individual quota reached.".into()),
+            })
+        );
         // A legacy row with a real title and no mark stays protected like a
         // manual rename; only the placeholder shape is recognised. Its
         // summary still updates.
