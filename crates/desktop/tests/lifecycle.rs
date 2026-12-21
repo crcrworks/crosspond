@@ -453,7 +453,9 @@ async fn a_machine_without_the_helper_is_refused_by_name() {
         .await
         .unwrap_err()
         .to_string();
+    assert!(err.contains("Reinstall Crosspond"), "{err}");
     assert!(err.contains("scripts/desktop/build-helper.sh"), "{err}");
+    assert!(err.contains("source checkout"), "{err}");
     assert!(
         !fake.calls().contains("machine create") && !fake.calls().contains("machine start"),
         "nothing was booted: {}",
