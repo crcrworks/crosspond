@@ -163,6 +163,39 @@ ui.actions {
 	end,
 }
 
+-- A bot's pinned title model: noted and landed on the bot row as `WatchBots`
+-- would bring it back (clear leaves it nil, inheriting device/Auto).
+ui.actions {
+	["sessions.set_bot_title_model"] = function(arg: any): any
+		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
+		local clear = type(arg) == "table" and arg.clear == "true"
+		local said = {}
+		if clear then
+			table.insert(said, "clear=true")
+		else
+			for _, field in { "harness", "model", "reasoning" } do
+				local value = if type(arg) == "table" then arg[field] else nil
+				if value ~= nil then
+					table.insert(said, `{field}={value}`)
+				end
+			end
+		end
+		note(`title_model:{bot}:{table.concat(said, ":")}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if row.id == bot then
+				row.titleModel = if clear
+					then nil
+					else { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+		return answer(bot)
+	end,
+}
+
 local HOME = "/Users/ada"
 -- The rows `subbots.list { bot = … }` answers with (issue #371): Ada's own
 -- `worker` first, then — nothing else, since the account's list is where the

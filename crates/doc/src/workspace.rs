@@ -952,6 +952,10 @@ pub(crate) struct RawBot {
     /// the existing reviewer/role resolution.
     #[serde(default)]
     decision_model: Option<zeron_proto::BotBinding>,
+    /// This bot's pinned title harness/model. Absent inherits the device's
+    /// title settings, then Auto.
+    #[serde(default)]
+    title_model: Option<zeron_proto::BotBinding>,
     /// How a message sent while this bot's turn runs reaches it (issue #428).
     /// Absent is not chosen here: this device's setting, then the built-in
     /// default (steer). An unknown word from a newer peer is no choice either
@@ -1029,6 +1033,7 @@ impl From<RawBot> for Bot {
             thread_limits: raw.thread_limits,
             threads: raw.threads,
             decision_model: raw.decision_model,
+            title_model: raw.title_model,
             send_mode: raw.send_mode,
             tool_profile: raw.tool_profile,
             created_at: dt(raw.created_at),

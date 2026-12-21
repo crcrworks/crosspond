@@ -11,8 +11,8 @@ use futures::StreamExt;
 use zeron_doc::{MessagePart, MessageRole, SessionMessageEntry, join_continuation_entries};
 use zeron_harness::{CancellationToken, RunControls, SteerMessage};
 use zeron_proto::{
-    AccessMode, AgentEvent, Bot, Chat, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
-    SandboxLevel, UserInputAnswer, UserInputQuestion,
+    AccessMode, AgentEvent, Bot, BotBinding, Chat, DoneStatus, HarnessId, Model, ReasoningLevel,
+    RunRequest, SandboxLevel, UserInputAnswer, UserInputQuestion,
 };
 
 use crate::EngineError;
@@ -251,8 +251,15 @@ impl TitleGenerator {
             TitleTarget::SummaryOnly { current } => current.as_deref(),
         };
         let title_prompt = build_title_prompt(&context, prompt, current_title);
+        let bot_title_model = bot.as_ref().and_then(|bot| bot.title_model.as_ref());
         let generated = self
-            .run_title_model(harness_id, selected_model, &title_prompt, cwd)
+            .run_title_model(
+                harness_id,
+                selected_model,
+                bot_title_model,
+                &title_prompt,
+                cwd,
+            )
             .await;
         let model_succeeded = generated.is_some();
 
@@ -386,20 +393,24 @@ impl TitleGenerator {
         &self,
         harness_id: HarnessId,
         selected_model: Option<&str>,
+        bot_title_model: Option<&BotBinding>,
         title_prompt: &str,
         cwd: &str,
     ) -> Option<TitleOutput> {
         let settings = self.inner.registry.title_settings();
-        let candidates: Vec<(HarnessId, Option<String>)> = if let Some(harness) = settings.harness {
+        let candidates: Vec<(HarnessId, Option<String>)> = if let Some(binding) = bot_title_model {
+            // 1. The bot's own pinned title harness/model wins over everything.
+            vec![(binding.harness, binding.model.clone())]
+        } else if let Some(harness) = settings.harness {
+            // 2. The device's explicit title settings.
             vec![(harness, settings.model)]
         } else {
+            // 3. Auto follows the chat's session harness and selected model
+            // only — never another enabled harness the chat did not choose.
             let model = selected_model
                 .map(str::trim)
                 .filter(|model| !model.is_empty())
                 .map(str::to_owned);
-            // Auto follows the chat's session harness only — never another
-            // enabled harness the chat did not choose (for example Antigravity
-            // when the chat runs on Claude Code).
             if self.inner.registry.is_registered(harness_id)
                 && zeron_harness::supports_titles(harness_id)
             {
@@ -1418,6 +1429,7 @@ mod tests {
             .run_title_model(
                 HarnessId::ClaudeCode,
                 Some("session-model"),
+                None,
                 "Title only",
                 &dir.path().to_string_lossy(),
             )
@@ -1444,6 +1456,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bot_title_model_overrides_device_settings_and_clear_inherits() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let bot_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "Bot Fixed",
+        ));
+        let device_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Codex,
+            "Device Fixed",
+        ));
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Session Title",
+        ));
+        registry.register(bot_fixed.clone());
+        registry.register(device_fixed.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        registry
+            .set_title_settings(crate::registry::TitleSettings {
+                harness: Some(HarnessId::Codex),
+                model: Some("device-model".into()),
+            })
+            .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        let binding = BotBinding {
+            harness: HarnessId::Antigravity,
+            model: Some("bot-model".into()),
+            reasoning: None,
+        };
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                Some(&binding),
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Bot Fixed");
+        assert_eq!(
+            *bot_fixed.models_seen.lock().unwrap(),
+            vec![Some("bot-model".to_owned())]
+        );
+        assert_eq!(device_fixed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+
+        // Clearing the bot override inherits the device's explicit title settings.
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                None,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Device Fixed");
+        assert_eq!(
+            *device_fixed.models_seen.lock().unwrap(),
+            vec![Some("device-model".to_owned())]
+        );
+        assert_eq!(bot_fixed.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exhausted_cached_usage_skips_a_bot_pinned_title_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = depleted_claude_accounts(dir.path());
+        let registry = Arc::new(HarnessRegistry::new());
+        let bot_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Bot Fixed",
+        ));
+        registry.register(bot_fixed.clone());
+        let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
+            .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone())
+            .with_agent_accounts(accounts);
+        let binding = BotBinding {
+            harness: HarnessId::ClaudeCode,
+            model: Some("bot-model".into()),
+            reasoning: None,
+        };
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::Mock,
+                    None,
+                    Some(&binding),
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(bot_fixed.calls.load(Ordering::SeqCst), 0);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn auto_title_failure_does_not_fall_back_to_another_harness() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Arc::new(HarnessRegistry::new());
@@ -1465,6 +1589,7 @@ mod tests {
             generator
                 .run_title_model(
                     HarnessId::Antigravity,
+                    None,
                     None,
                     "Title only",
                     &dir.path().to_string_lossy(),
@@ -1505,6 +1630,7 @@ mod tests {
                 .run_title_model(
                     HarnessId::ClaudeCode,
                     Some("claude-opus-5"),
+                    None,
                     "Title only",
                     &dir.path().to_string_lossy(),
                 )
@@ -1546,6 +1672,7 @@ mod tests {
                 .run_title_model(
                     HarnessId::Mock,
                     Some("session-model"),
+                    None,
                     "Title only",
                     &dir.path().to_string_lossy(),
                 )
@@ -1585,6 +1712,7 @@ mod tests {
                 .run_title_model(
                     HarnessId::Codex,
                     Some("session-model"),
+                    None,
                     &title_prompt,
                     &dir.path().to_string_lossy(),
                 )

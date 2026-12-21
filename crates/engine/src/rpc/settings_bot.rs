@@ -361,6 +361,7 @@ impl EngineRpc {
             "backend": bot.backend,
             "threads": bot.threads,
             "decisionModel": bot.decision_model,
+            "titleModel": bot.title_model,
             "toolProfile": bot.tool_profile,
             "conversationChatId": bot.conversation_chat_id,
             "projects": projects,
