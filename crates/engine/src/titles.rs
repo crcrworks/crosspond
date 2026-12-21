@@ -16,6 +16,7 @@ use zeron_proto::{
 };
 
 use crate::EngineError;
+use crate::agent_accounts::AgentAccounts;
 use crate::doc_host::{DocHost, WeakDocHost};
 use crate::registry::HarnessRegistry;
 use crate::repos::Repos;
@@ -45,6 +46,9 @@ struct Inner {
     // graph alive (the restart-hook retirement test). A gone host just
     // means titling runs without transcript context.
     doc_host: Option<WeakDocHost>,
+    /// Cached provider usage snapshots, used only to skip exhausted title
+    /// candidates — never to trigger a network probe.
+    agent_accounts: Option<AgentAccounts>,
     in_flight: Mutex<HashSet<String>>,
     /// Last user-message id whose title work already completed, so the
     /// first-output and Done-time calls in one turn do not title it twice.
@@ -58,7 +62,7 @@ pub struct TitleGenerator {
 
 impl TitleGenerator {
     pub fn new(workspace: WorkspaceHost, registry: Arc<HarnessRegistry>, repos: Repos) -> Self {
-        Self::build(workspace, registry, repos, None)
+        Self::build(workspace, registry, repos, None, None)
     }
 
     fn build(
@@ -66,6 +70,7 @@ impl TitleGenerator {
         registry: Arc<HarnessRegistry>,
         repos: Repos,
         doc_host: Option<WeakDocHost>,
+        agent_accounts: Option<AgentAccounts>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -73,6 +78,7 @@ impl TitleGenerator {
                 registry,
                 repos,
                 doc_host,
+                agent_accounts,
                 in_flight: Mutex::new(HashSet::new()),
                 last_titled: Mutex::new(HashMap::new()),
             }),
@@ -88,13 +94,27 @@ impl TitleGenerator {
             inner.registry.clone(),
             inner.repos.clone(),
             Some(doc_host.downgrade()),
+            inner.agent_accounts.clone(),
+        )
+    }
+
+    /// Wire the agent accounts so title candidates can consult cached usage
+    /// snapshots (offline only) and skip an exhausted harness.
+    pub(crate) fn with_agent_accounts(self, agent_accounts: AgentAccounts) -> Self {
+        let inner = &self.inner;
+        Self::build(
+            inner.workspace.clone(),
+            inner.registry.clone(),
+            inner.repos.clone(),
+            inner.doc_host.clone(),
+            Some(agent_accounts),
         )
     }
 
     /// Fire-and-forget: title `chat_id` from its content. Called by the run
     /// task after a completed exchange; runs detached so it never delays anything.
     pub fn maybe_generate(&self, chat_id: &str, harness: HarnessId, prompt: &str, cwd: &str) {
-        self.spawn_generate(chat_id, harness, prompt, cwd, None);
+        self.spawn_generate(chat_id, harness, None, prompt, cwd, None);
     }
 
     /// [`Self::maybe_generate`] for one specific user-message turn, so the
@@ -104,17 +124,26 @@ impl TitleGenerator {
         &self,
         chat_id: &str,
         harness: HarnessId,
+        model: Option<&str>,
         prompt: &str,
         cwd: &str,
         message_id: &str,
     ) {
-        self.spawn_generate(chat_id, harness, prompt, cwd, Some(message_id.to_owned()));
+        self.spawn_generate(
+            chat_id,
+            harness,
+            model.map(str::to_owned),
+            prompt,
+            cwd,
+            Some(message_id.to_owned()),
+        );
     }
 
     fn spawn_generate(
         &self,
         chat_id: &str,
         harness: HarnessId,
+        model: Option<String>,
         prompt: &str,
         cwd: &str,
         message_id: Option<String>,
@@ -144,7 +173,10 @@ impl TitleGenerator {
         let prompt = prompt.to_string();
         let cwd = cwd.to_string();
         tokio::spawn(async move {
-            match this.generate(&chat_id, harness, &prompt, &cwd).await {
+            match this
+                .generate(&chat_id, harness, model.as_deref(), &prompt, &cwd)
+                .await
+            {
                 Ok(true) => {
                     if let Some(message_id) = message_id {
                         this.inner
@@ -175,6 +207,7 @@ impl TitleGenerator {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
+        selected_model: Option<&str>,
         prompt: &str,
         cwd: &str,
     ) -> Result<bool, EngineError> {
@@ -218,7 +251,9 @@ impl TitleGenerator {
             TitleTarget::SummaryOnly { current } => current.as_deref(),
         };
         let title_prompt = build_title_prompt(&context, prompt, current_title);
-        let generated = self.run_title_model(harness_id, &title_prompt, cwd).await;
+        let generated = self
+            .run_title_model(harness_id, selected_model, &title_prompt, cwd)
+            .await;
         let model_succeeded = generated.is_some();
 
         // The title to write (None: keep what the row has) and whether this is
@@ -350,35 +385,45 @@ impl TitleGenerator {
     async fn run_title_model(
         &self,
         harness_id: HarnessId,
+        selected_model: Option<&str>,
         title_prompt: &str,
         cwd: &str,
     ) -> Option<TitleOutput> {
         let settings = self.inner.registry.title_settings();
-        let candidates: Vec<HarnessId> = if let Some(harness) = settings.harness {
-            vec![harness]
+        let candidates: Vec<(HarnessId, Option<String>)> = if let Some(harness) = settings.harness {
+            vec![(harness, settings.model)]
         } else {
-            let mut out = Vec::new();
+            let model = selected_model
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned);
+            // Auto follows the chat's session harness only — never another
+            // enabled harness the chat did not choose (for example Antigravity
+            // when the chat runs on Claude Code).
             if self.inner.registry.is_registered(harness_id)
                 && zeron_harness::supports_titles(harness_id)
             {
-                out.push(harness_id);
+                vec![(harness_id, model)]
+            } else {
+                Vec::new()
             }
-            for id in self.inner.registry.enabled_set() {
-                if zeron_harness::supports_titles(id) && !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-            out
         };
-        for harness_id in candidates {
+        for (harness_id, model) in candidates {
             if !zeron_harness::supports_titles(harness_id) {
                 continue;
             }
-            let model = if settings.harness == Some(harness_id) {
-                settings.model.clone()
-            } else {
-                None
-            };
+            if let Some(accounts) = self.inner.agent_accounts.as_ref()
+                && accounts
+                    .cached_harness_depleted(harness_id, model.as_deref())
+                    .await
+            {
+                tracing::debug!(
+                    harness = ?harness_id,
+                    model = ?model,
+                    "title candidate skipped: cached usage exhausted"
+                );
+                continue;
+            }
             if let Some(title) = self
                 .run_title_with_harness(harness_id, model, title_prompt, cwd)
                 .await
@@ -498,6 +543,7 @@ pub(crate) struct TitleAfterFirstOutput {
     titles: TitleGenerator,
     chat_id: String,
     harness: HarnessId,
+    model: Option<String>,
     prompt: String,
     cwd: String,
     message_id: String,
@@ -509,6 +555,7 @@ impl TitleAfterFirstOutput {
         titles: TitleGenerator,
         chat_id: &str,
         harness: HarnessId,
+        model: Option<&str>,
         prompt: &str,
         cwd: &str,
         message_id: &str,
@@ -517,6 +564,7 @@ impl TitleAfterFirstOutput {
             titles,
             chat_id: chat_id.to_owned(),
             harness,
+            model: model.map(str::to_owned),
             prompt: prompt.to_owned(),
             cwd: cwd.to_owned(),
             message_id: message_id.to_owned(),
@@ -537,6 +585,7 @@ impl TitleAfterFirstOutput {
         self.titles.maybe_generate_for(
             &self.chat_id,
             self.harness,
+            self.model.as_deref(),
             &self.prompt,
             &self.cwd,
             &self.message_id,
@@ -1226,6 +1275,8 @@ mod tests {
         id: HarnessId,
         text: &'static str,
         calls: AtomicUsize,
+        models_seen: Mutex<Vec<Option<String>>>,
+        model_queries: AtomicUsize,
     }
 
     impl ScriptedTitleHarness {
@@ -1234,6 +1285,8 @@ mod tests {
                 id,
                 text,
                 calls: AtomicUsize::new(0),
+                models_seen: Mutex::new(Vec::new()),
+                model_queries: AtomicUsize::new(0),
             }
         }
     }
@@ -1256,6 +1309,7 @@ mod tests {
             &[]
         }
         async fn models(&self) -> Result<Vec<Model>, zeron_harness::HarnessError> {
+            self.model_queries.fetch_add(1, Ordering::SeqCst);
             Ok(vec![model("small-title-model", "Small title")])
         }
         async fn run(
@@ -1270,13 +1324,14 @@ mod tests {
         }
         async fn run_title(
             &self,
-            _: RunRequest,
+            request: RunRequest,
             _: RunControls,
         ) -> Result<
             futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
             zeron_harness::HarnessError,
         > {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.models_seen.lock().unwrap().push(request.model.clone());
             Ok(futures::stream::iter(vec![
                 Ok(AgentEvent::TextDelta {
                     text: self.text.into(),
@@ -1292,35 +1347,213 @@ mod tests {
         }
     }
 
+    fn depleted_claude_accounts(root: &std::path::Path) -> AgentAccounts {
+        let accounts_root = root.join("accounts");
+        std::fs::create_dir_all(accounts_root.join("claude")).unwrap();
+        std::fs::write(
+            accounts_root.join("claude.json"),
+            serde_json::json!({
+                "oauthAccount": { "accountUuid": "acct-a", "emailAddress": "a@example.com" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            accounts_root.join("claude/.credentials.json"),
+            serde_json::json!({
+                "claudeAiOauth": { "accessToken": "tok", "refreshToken": "rt", "expiresAt": 1 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cache = accounts_root.join("data/agent-accounts/usage-cache.json");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let now = crate::now_ms();
+        std::fs::write(
+            &cache,
+            serde_json::json!({
+                "entries": {
+                    "claude-code:acct-a": {
+                        "usage": {
+                            "windows": [
+                                { "label": "Session", "usedFraction": 1.0 }
+                            ]
+                        },
+                        "fetchedAt": now,
+                        "checkedAt": now
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        AgentAccounts::new(crate::agent_accounts::AgentAccountsConfig::isolated(
+            &accounts_root,
+        ))
+    }
+
     #[tokio::test]
-    async fn quota_warning_is_skipped_for_the_next_title_candidate() {
+    async fn auto_title_uses_only_the_session_harness_and_its_selected_model() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Arc::new(HarnessRegistry::new());
-        let warning = Arc::new(ScriptedTitleHarness::new(
+        let unselected = Arc::new(ScriptedTitleHarness::new(
             HarnessId::Antigravity,
             "⚠ Individual quota reached. Please try again later.",
         ));
-        let good = Arc::new(ScriptedTitleHarness::new(
+        let session = Arc::new(ScriptedTitleHarness::new(
             HarnessId::ClaudeCode,
             "Fix Login Flow",
         ));
-        registry.register(warning.clone());
-        registry.register(good.clone());
-        let core =
-            crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Antigravity, None)
-                .unwrap();
+        registry.register(unselected.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
         let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
         let output = generator
             .run_title_model(
-                HarnessId::Antigravity,
+                HarnessId::ClaudeCode,
+                Some("session-model"),
                 "Title only",
                 &dir.path().to_string_lossy(),
             )
             .await
             .unwrap();
         assert_eq!(output.title, "Fix Login Flow");
-        assert_eq!(warning.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(good.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            unselected.calls.load(Ordering::SeqCst),
+            0,
+            "an unselected Antigravity is never a title candidate"
+        );
+        assert_eq!(session.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *session.models_seen.lock().unwrap(),
+            vec![Some("session-model".to_owned())],
+            "the chat's selected model is passed to the title run"
+        );
+        assert_eq!(
+            session.model_queries.load(Ordering::SeqCst),
+            0,
+            "cheapest_model discovery is bypassed when a model is selected"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn auto_title_failure_does_not_fall_back_to_another_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "⚠ Individual quota reached. Please try again later.",
+        ));
+        let other = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        registry.register(session.clone());
+        registry.register(other.clone());
+        let core =
+            crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Antigravity, None)
+                .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::Antigravity,
+                    None,
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(session.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            other.calls.load(Ordering::SeqCst),
+            0,
+            "no fallback to an unrelated enabled harness"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exhausted_cached_usage_skips_the_session_harness_without_running_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = depleted_claude_accounts(dir.path());
+        let registry = Arc::new(HarnessRegistry::new());
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone())
+            .with_agent_accounts(accounts);
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::ClaudeCode,
+                    Some("claude-opus-5"),
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            session.calls.load(Ordering::SeqCst),
+            0,
+            "an exhausted cached snapshot skips the run and falls back"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exhausted_cached_usage_skips_an_explicit_title_harness_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = depleted_claude_accounts(dir.path());
+        let registry = Arc::new(HarnessRegistry::new());
+        let chosen = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        let session = Arc::new(ScriptedTitleHarness::new(HarnessId::Mock, "Fix Login Flow"));
+        registry.register(chosen.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
+            .unwrap();
+        registry
+            .set_title_settings(crate::registry::TitleSettings {
+                harness: Some(HarnessId::ClaudeCode),
+                model: Some("chosen-title-model".into()),
+            })
+            .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone())
+            .with_agent_accounts(accounts);
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::Mock,
+                    Some("session-model"),
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(chosen.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
         core.shutdown().await;
     }
 
@@ -1330,6 +1563,11 @@ mod tests {
         let registry = Arc::new(HarnessRegistry::new());
         let recorder = Arc::new(RecordingTitleHarness(Default::default()));
         registry.register(recorder.clone());
+        let other = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "Should Not Run",
+        ));
+        registry.register(other.clone());
         let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
             .unwrap();
         registry
@@ -1344,12 +1582,18 @@ mod tests {
         let title_prompt = build_title_prompt(&context, prompt, None);
         assert_eq!(
             generator
-                .run_title_model(HarnessId::Codex, &title_prompt, &dir.path().to_string_lossy())
+                .run_title_model(
+                    HarnessId::Codex,
+                    Some("session-model"),
+                    &title_prompt,
+                    &dir.path().to_string_lossy(),
+                )
                 .await
                 .map(|output| output.title)
                 .as_deref(),
             Some("Fix Login Flow")
         );
+        assert_eq!(other.calls.load(Ordering::SeqCst), 0);
         {
             let requests = recorder.0.lock().unwrap();
             assert_eq!(requests.len(), 1);
