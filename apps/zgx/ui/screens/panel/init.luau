@@ -223,7 +223,7 @@ local function chat_of_key(k: string?): string?
 	return nil
 end
 
--- The room whose panel `k` shows, when it is an explicit room (issue #917).
+-- The room whose panel `k` shows, when it is a top-level room (issue #917).
 local function room_context(k: string?): RoomInfo.Context?
 	if not k then
 		return nil
@@ -899,14 +899,14 @@ M.Panel = ui.component(function(props: Props): Node
 	local function close_now(k: string, id: string)
 		local tab = state.find(k, id)
 		state.close(k, id)
-		-- Its last tab gone: in a bot's context the pane stays open, on the bot's
-		-- own pinned tab (the bot at work, ADR 0016/0076) — never shut by the
-		-- last ordinary tab's closing. Elsewhere the panel closes for this
-		-- session (as the shipping app's `collapse_surfaces_if_empty`), leaving
-		-- expanded with it, easing shut as the title bar's toggle closes it;
-		-- opened again, it shows its empty page. Settings → General can keep it
-		-- open on its home instead (on by default). Only a person's close comes
-		-- here: switching sessions or tearing the panel down closes no tab.
+		-- Its last tab gone: in a room's context the pane stays open, on the
+		-- room's own pinned tab (ADR 0076/0078) — never shut by the last ordinary
+		-- tab's closing. Elsewhere the panel closes for this session (as the
+		-- shipping app's `collapse_surfaces_if_empty`), leaving expanded with it,
+		-- easing shut as the title bar's toggle closes it; opened again, it
+		-- shows its empty page. Settings → General can keep it open instead (on
+		-- by default). Only a person's close comes here: switching sessions or
+		-- tearing the panel down closes no tab.
 		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
 		if not tab then
 			return
@@ -1438,8 +1438,8 @@ M.Panel = ui.component(function(props: Props): Node
 		pinned_now = needs > room + 0.5
 		return pinned_now
 	end)
-	-- The room whose panel this is (issue #917): explicit rooms get the room
-	-- panel (participants and work) instead of the old bot pane.
+	-- The room whose panel this is (issue #917): every top-level room gets the
+	-- room panel (participants and work).
 	local room = ui.computed(function(): RoomInfo.Context?
 		return room_context(key:get())
 	end)
@@ -1851,7 +1851,7 @@ M.Panel = ui.component(function(props: Props): Node
 		if closed() then
 			return "shut"
 		end
-		-- (An explicit room is the room's own panel — participants and work —
+		-- (A top-level room is the room's own panel — participants and work —
 		-- unless the person asked for the new-tab page with "+".)
 		if room_context(k) and not state.home(k) then
 			return `{k}\0room`

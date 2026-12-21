@@ -51,7 +51,7 @@ end
 -- Its panel open with a file viewer's tab in it.
 local function open_files_tab(app: any)
 	app:click('#titlebar >> role:button "Panel"')
-	expect(app:wait("#panel-open-files", { timeout_ms = 15000 })).to_be(true)
+	expect(app:wait("#panel-room", { timeout_ms = 15000 })).to_be(true)
 	-- (Opened all the way: it eases in.)
 	local last = -1
 	expect(eventually(app, function(): boolean
@@ -61,12 +61,12 @@ local function open_files_tab(app: any)
 		last = w
 		return still
 	end)).to_be(true)
-	app:click("#panel-open-files")
-	expect(app:wait("#panel-strip >> role:tab", { timeout_ms = 15000 })).to_be(true)
+	app:click('#panel-room-actions >> role:button "Files"')
+	expect(app:wait('#panel-strip >> role:tab "Files"', { timeout_ms = 15000 })).to_be(true)
 	app:frames(30)
 end
 
-test("closing a chat's last tab closes its panel, easing shut; other chats keep theirs; reopened, its empty page, a little over the middle", function()
+test("closing a chat's last tab leaves its room pane; other chats keep theirs; + asks for the home", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
 	app:frames(30)
@@ -81,32 +81,30 @@ test("closing a chat's last tab closes its panel, easing shut; other chats keep 
 	expect(panel_open(app, "a2")).to_be(true)
 	local open_w = panel_width(app)
 	expect(open_w > 300).to_be(true)
-	-- Its one tab closed: the panel closes for this chat, easing (part way
-	-- a few frames in, as the toggle's close is).
-	app:click("#panel-strip >> role:tab")
+	-- Its one tab closed: the room's pinned tab stays in front, and the panel
+	-- keeps its width; never the home page.
+	app:click('#panel-strip >> role:tab "Files"')
 	app:key("cmd+w")
 	expect(eventually(app, function(): boolean
-		return not panel_open(app, "a1")
-	end)).to_be(true)
-	app:frames(3)
-	local mid = panel_width(app)
-	expect(mid > 0 and mid < open_w).to_be(true)
-	expect(eventually(app, function(): boolean
 		app:frames(5)
-		return panel_width(app) == 0
+		return app:has("#panel-room") and not app:has("#files-pane") and panel_width(app) == open_w
 	end)).to_be(true)
+	expect(panel_open(app, "a1")).to_be(true)
+	expect(app:has("#panel-empty")).to_be(false)
 	-- The other chat's is as it was: open, its tab there.
 	expect(panel_open(app, "a2")).to_be(true)
 	show_chat(app, "Write the docs")
 	expect(eventually(app, function(): boolean
 		app:frames(5)
-		return panel_width(app) == open_w and app:has("#panel-strip >> role:tab")
+		return panel_width(app) == open_w and app:has('#panel-strip >> role:tab "Files"')
 	end)).to_be(true)
-	-- Back, and opened again: its empty page.
+	-- Back: its room pane, and "+" asks for the home.
 	show_chat(app, "Fix the build")
-	app:click('#titlebar >> role:button "Panel"')
+	expect(app:wait("#panel-room", { timeout_ms = 15000 })).to_be(true)
+	expect(app:has('#panel-strip >> role:tab "Files"')).to_be(false)
+	app:frames(30)
+	app:click('#panel-strip >> role:button "New Tab"')
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
-	expect(app:has("#panel-strip >> role:tab")).to_be(false)
 	-- Its block a little over the page's middle (the composer's lift: as
 	-- a new chat's composer stands, below).
 	expect(eventually(app, function(): boolean
@@ -166,6 +164,9 @@ test("a closed panel leaves nothing to Tab to: its tabs and choices come back as
 	end)).to_be(true)
 	expect(tab_reaches_panel(app, 60)).to_be(false)
 	app:click('#titlebar >> role:button "Panel"')
+	expect(app:wait("#panel-room", { timeout_ms = 15000 })).to_be(true)
+	app:frames(30)
+	app:click('#panel-strip >> role:button "New Tab"')
 	expect(app:wait("#panel-open-files", { timeout_ms = 15000 })).to_be(true)
 	expect(app:has("#panel-strip")).to_be(true)
 	app:frames(60)
@@ -184,7 +185,7 @@ local function home_made(app: any): boolean
 	return app:tree("#shell", { all = true }):find("#panel-home-block", 1, true) ~= nil
 end
 
-test("a shut panel makes no home for the chats switched to; opened, its home is there at once", function()
+test("a shut panel makes no room or home for the chats switched to; opened, its room is there at once, and + the home", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
 	app:frames(30)
@@ -194,15 +195,19 @@ test("a shut panel makes no home for the chats switched to; opened, its home is 
 		app:frames(5)
 		return panel_width(app) == 0
 	end)).to_be(true)
-	-- (Each chat switched to would otherwise make a home nobody sees.)
+	-- (Each chat switched to would otherwise make a pane nobody sees.)
 	expect(home_made(app)).to_be(false)
 	show_chat(app, "Write the docs")
 	expect(home_made(app)).to_be(false)
-	-- Opened: its home, in the frame the panel opens in.
+	-- Opened: its room, in the frame the panel opens in; the home waits for "+".
 	app:click('#titlebar >> role:button "Panel"')
 	app:frames(1)
-	expect(home_made(app)).to_be(true)
+	expect(app:has("#panel-room")).to_be(true)
+	expect(home_made(app)).to_be(false)
+	app:frames(30)
+	app:click('#panel-strip >> role:button "New Tab"')
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	expect(home_made(app)).to_be(true)
 	-- Shut again, once it has eased shut: let go of.
 	app:click('#titlebar >> role:button "Panel"')
 	expect(eventually(app, function(): boolean
@@ -211,33 +216,23 @@ test("a shut panel makes no home for the chats switched to; opened, its home is 
 	end)).to_be(true)
 end)
 
-test("closing a chat's last tab, the panel shuts on what it showed: no frame of its home", function()
+test("closing a chat's last tab leaves its room pane on screen, never a frame of its home", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
 	app:frames(30)
 	show_chat(app, "Fix the build")
 	open_files_tab(app)
 	expect(app:has("#files-pane")).to_be(true)
-	app:click("#panel-strip >> role:tab")
+	app:click('#panel-strip >> role:tab "Files"')
 	app:key("cmd+w")
-	-- Frame by frame as it eases shut: the file tab's view, never the home.
-	local seen = 0
-	for _ = 1, 120 do
+	-- The file tab's view closes onto the room pane, never the home.
+	for _ = 1, 30 do
 		app:frames(1)
-		-- (Shut: the panel itself has no width left, hidden.)
-		local p = box(app, "panel")
-		if not p or p.w == 0 then
-			break
-		end
-		seen += 1
 		expect(app:has("#panel-empty")).to_be(false)
-		expect(app:has("#files-pane")).to_be(true)
 	end
-	expect(seen > 3).to_be(true)
-	-- Opened again: its home, at once.
-	app:click('#titlebar >> role:button "Panel"')
-	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
-	expect(app:has("#panel-strip >> role:tab")).to_be(false)
+	expect(app:wait("#panel-room", { timeout_ms = 15000 })).to_be(true)
+	expect(app:has("#files-pane")).to_be(false)
+	expect(app:has('#panel-strip >> role:tab "Files"')).to_be(false)
 end)
 -- Where node `#id`'s middle stands, down the window.
 local function middle(app: any, id: string): number?

@@ -114,11 +114,6 @@ function M.active(c: sessions.Chat?): { Participant }
 	return out
 end
 
-function M.is_explicit(c: sessions.Chat?): boolean
-	local raw: any = if c then (c :: any).participants else nil
-	return type(raw) == "table" and #raw > 0
-end
-
 -- Whether `c` is a top-level room (not a side chat or a thread).
 function M.is_room(c: sessions.Chat): boolean
 	local anyc: any = c

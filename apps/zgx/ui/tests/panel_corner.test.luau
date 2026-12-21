@@ -106,14 +106,14 @@ local function open_panel(): any
 	app:click('#shell-sidebar >> role:button "Fix the build"')
 	app:frames(20)
 	app:click('#titlebar >> role:button "Panel"')
-	expect(app:wait("#panel-open-files", { timeout_ms = 15000 })).to_be(true)
+	expect(app:wait("#panel-room", { timeout_ms = 15000 })).to_be(true)
 	settled(app)
 	return app
 end
 
 local function open_files(app: any)
-	app:click("#panel-open-files")
-	expect(app:wait("#panel-strip >> role:tab", { timeout_ms = 15000 })).to_be(true)
+	app:click('#panel-room-actions >> role:button "Files"')
+	expect(app:wait('#panel-strip >> role:tab "Files"', { timeout_ms = 15000 })).to_be(true)
 	settled(app)
 end
 

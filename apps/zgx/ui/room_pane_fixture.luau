@@ -129,6 +129,34 @@ tasks.seed("r1", {
 	{ id = "rk1", bot = "sora", chat = "r1", title = "Review the invite flow", status = "inProgress", open = true, criteria = {}, threads = {}, created = at - 400, updated = at - 100, closed = 0 },
 })
 
+local room_id = ui.state("test_room_id", "r1")
+-- (A room made by New chat, with no bot participants: issue #917 follow-up.)
+ui.command {
+	id = "fixture.empty_room",
+	title = "Fixture: a bot-less room made by New chat",
+	run = function()
+		local now = sessions.now:peek()
+		local chats = {}
+		for _, c in now.chats or {} do
+			if c.id ~= "r0" then
+				table.insert(chats, table.clone(c))
+			end
+		end
+		table.insert(chats, 1, {
+			id = "r0",
+			title = "New chat",
+			project = "atlas",
+			device = "mac",
+			updated = at,
+			created = at,
+			agent = "claude",
+			participants = {},
+		})
+		sessions.now:set_key({ "chats" }, chats)
+		room_id:set("r0")
+	end,
+}
+
 sessions.now:set(({
 	state = "ready",
 	here = "mac",
@@ -166,13 +194,13 @@ return ui.column {
 	h_full = true,
 	pt = ui.raw(38, "the title bar's strip, which this fixture has no shell for"),
 	ui.presence(function(): string
-		return "r1"
-	end, function(_id: string): Node
+		return room_id:get()
+	end, function(id: string): Node
 		return Panel.Panel {
 			visible = function(): boolean
 				return true
 			end,
-			session = { id = "r1", device = "mac", title = "Design review", project = "atlas" },
+			session = { id = id, device = "mac", title = if id == "r0" then "New chat" else "Design review", project = "atlas" },
 			project = { id = "atlas", path = "/work/atlas", name = "Atlas" },
 			w = function(): number?
 				return nil
