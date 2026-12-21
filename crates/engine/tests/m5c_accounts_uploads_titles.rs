@@ -1512,6 +1512,71 @@ async fn error_notice_output_does_not_overwrite_existing_title_or_summary() {
     core.shutdown().await;
 }
 
+/// Auto titling stays on the chat's session harness: a failure never falls
+/// through to another enabled harness (e.g. Antigravity), it falls back to the
+/// first prompt words instead.
+#[tokio::test]
+async fn auto_title_failure_does_not_call_an_unselected_harness_and_falls_back() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let session = Arc::new(TitleScriptHarness::new(HarnessId::Mock));
+    let unselected = Arc::new(TitleScriptHarness::new(HarnessId::Antigravity));
+    session.title_for(
+        "name this chat",
+        "⚠ Individual quota reached. Please try again later.",
+    );
+    unselected.title_for(
+        "name this chat",
+        r#"{"title":"Wrong Harness","summary":"Should not run."}"#,
+    );
+    let registry = HarnessRegistry::new();
+    registry.register(session.clone());
+    registry.register(unselected.clone());
+    let core = EngineCore::assemble(&data, Arc::new(registry), HarnessId::Mock, None)
+        .expect("engine assembles");
+    let chat_id = "chat-title-no-fallback";
+    core.workspace
+        .create_chat(
+            chat_id,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("name this chat", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    let chat = wait_for("fallback title", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("name this chat"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true));
+    wait_idle(&core, chat_id).await;
+    assert!(
+        unselected.title_prompts().is_empty(),
+        "unselected Antigravity must never be called: {:?}",
+        unselected.title_prompts()
+    );
+    assert!(
+        !session.title_prompts().is_empty(),
+        "the session harness attempted the title before falling back"
+    );
+    core.shutdown().await;
+}
+
 /// Issue #898: a bot's `new_bot_conversation` with an explicit title writes it
 /// with `titleAuto=true` (an engine-created title, not a manual rename), so a
 /// later turn on a new topic can replace it. A person's `RenameChat` still
