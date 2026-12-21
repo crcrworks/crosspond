@@ -899,6 +899,115 @@ local DecisionModelCard = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
+-- The harness/model this bot's automatic chat titles use. Cleared, titles
+-- inherit the device's Thread naming setting, then Auto (the chat's session
+-- harness and selected model).
+local TitleModelCard = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	local function binding(): sessions.BotBinding?
+		local b = live:get()
+		return if b ~= nil and type(b.titleModel) == "table" then b.titleModel else nil
+	end
+	local function failed(err: any)
+		toast.show {
+			title = locale.s("panel.bot_info.title_model.failed"),
+			body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+			tone = "danger",
+		}
+	end
+	local function write(value: string, reasoning: string?, revert: (() -> ())?)
+		if value == "" then
+			sessions.set_bot_title_model({ bot = props.bot, clear = true }):after(function() end, function(err: any)
+				failed(err)
+				if revert then
+					revert()
+				end
+			end)
+			return
+		end
+		local now = binding()
+		local harness = if now and type(now.harness) == "string" then now.harness else ""
+		local m = catalog_model(value)
+		if m then
+			harness = m.harness or harness
+		else
+			harness = string.match(value, "^([^/]+)/") or harness
+		end
+		local kept: string? = nil
+		for _, level in (if m then m.efforts else nil) or {} do
+			if level.value == reasoning then
+				kept = reasoning
+			end
+		end
+		sessions.set_bot_title_model({
+			bot = props.bot,
+			harness = harness,
+			model = declared_id(harness, value),
+			reasoning = kept,
+		}):after(function() end, function(err: any)
+			failed(err)
+			if revert then
+				revert()
+			end
+		end)
+	end
+	return ui.column {
+		id = "panel-bot-info-title-model",
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.title_model.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.div {
+			w_full = true,
+			py = "$space.1",
+			ds.ModelSetting {
+				id = "panel-bot-info-title-model-picker",
+				model = function(): string
+					return wired(binding())
+				end,
+				effort = function(): string?
+					local level = effort_of(binding())
+					return if level == "" then nil else level
+				end,
+				none = locale.s("panel.bot_info.title_model.none"),
+				label = locale.s("panel.bot_info.title_model.label"),
+				harnesses = function(): { ds.Harness }
+					return (chat_store.catalog:get() :: any).harnesses or {}
+				end,
+				models = function(): { ds.Model }
+					return (chat_store.catalog:get() :: any).models or {}
+				end,
+				loading = function(): boolean
+					return chat_store.catalog:get().state ~= "ready"
+				end,
+				panel_width = 280,
+				on_write = function(value: string, effort: string?, revert: (() -> ()))
+					write(value, effort, revert)
+				end,
+				on_clear = function(revert: (() -> ())?)
+					write("", nil, revert)
+				end,
+			},
+		},
+		ui.show(function(): boolean
+			return binding() == nil
+		end, ui.text {
+			locale.t("panel.bot_info.title_model.fallback"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		}),
+	}
+end)
+
 -- What **threads** run (issues #307, #316, #365, #387 and #639). This is the
 -- bot's own `threads` setting — the model its threads run when they run as the
 -- bot itself, and whether they are read-only — not a subbot entity. It stands
@@ -1844,6 +1953,23 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 					part("panel-bot-info-model-part-roles", locale.s("panel.bot_info.model_part.roles")),
 					BotRoles { bot = bot.id },
 				}
+			end),
+			-- This bot's own automatic title harness/model override. Cleared,
+			-- device title settings then Auto apply; the summary says which one
+			-- is pinned so a folded group already answers where titles run.
+			grouped("title-model", locale.s("panel.bot_info.group.title_model"), function(): string
+				local b = if bot ~= nil then live_bot(bot.id) else nil
+				local model = if b ~= nil and type(b.titleModel) == "table" then wired(b.titleModel) else ""
+				if model ~= "" then
+					local m = catalog_model(model)
+					return if m then m.label else model
+				end
+				return locale.s("panel.bot_info.title_model.fallback_short")
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return TitleModelCard { bot = bot.id }
 			end),
 			-- How much it may fan out (issue #406): each cap its own value or this
 			-- device's default. The summary says the three, so a folded group

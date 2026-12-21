@@ -109,6 +109,7 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
             "sessions.set_bot_binding",
             "sessions.set_bot_threads",
             "sessions.set_bot_decision_model",
+            "sessions.set_bot_title_model",
             "sessions.rename_bot",
             "sessions.set_bot_archived",
             "roles.set",
@@ -921,6 +922,90 @@ fn a_configured_decision_model_shows_and_clears_to_the_reviewer_fallback() {
         calls.borrow()
     );
     let wrote = called(&calls, "sessions.set_bot_decision_model");
+    assert_eq!(wrote[1]["bot"], "Ada");
+    assert_eq!(wrote[1]["clear"], "true");
+    assert!(
+        wrote[1].get("harness").is_none()
+            && wrote[1].get("model").is_none()
+            && wrote[1].get("reasoning").is_none(),
+        "a clear sent a model: {:?}",
+        wrote[1]
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The bot's Title Model override: unset inherits the device's Thread naming
+/// setting (then Auto, the chat's session harness and model); a pick writes
+/// through `SetBotTitleModel`, and clearing removes the override entire.
+#[test]
+fn the_title_model_override_picks_and_clears_through_set_bot_title_model() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#settings-bots-detail-Ada >> #panel-bot-info-group-title-model >> \"Device setting\"")
+            .is_some(),
+        "the unset title model does not say it inherits the device setting: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-title-model");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-title-model >> \"Not set — titles inherit the device's Thread naming setting, then Auto.\"")
+            .is_some(),
+        "the unset inheritance line is missing: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-title-model-picker >> role:button");
+    app.frames(20);
+    if app
+        .find("#panel-bot-info-title-model-picker >> .folded")
+        .is_some()
+    {
+        app.click("#panel-bot-info-title-model-picker >> .folded");
+        app.frames(20);
+    }
+    pick(
+        &mut app,
+        "#panel-bot-info-title-model-picker",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_title_model", 1),
+        "the pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_title_model");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(wrote[0].get("clear").is_none(), "a pick sent a clear: {:?}", wrote[0]);
+    assert!(
+        called(&calls, "sessions.set_bot_binding").is_empty()
+            && called(&calls, "sessions.set_bot_threads").is_empty()
+            && called(&calls, "sessions.set_bot_decision_model").is_empty(),
+        "the title pick touched another model row: {:?}",
+        calls.borrow()
+    );
+
+    // Clearing sends only `clear=true`, no binding.
+    app.click("#panel-bot-info-title-model-picker >> role:button");
+    app.frames(20);
+    if app
+        .find("#panel-bot-info-title-model-picker >> .folded")
+        .is_some()
+    {
+        app.click("#panel-bot-info-title-model-picker >> .folded");
+        app.frames(20);
+    }
+    app.click("#panel-bot-info-title-model-picker-clear");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_title_model", 2),
+        "the clear wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_title_model");
     assert_eq!(wrote[1]["bot"], "Ada");
     assert_eq!(wrote[1]["clear"], "true");
     assert!(

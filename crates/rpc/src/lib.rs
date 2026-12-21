@@ -278,6 +278,10 @@ pub mod methods {
     /// dedicated model a bot's workflow judged stages run on. Omitted/cleared
     /// keeps the existing decision-role → reviewer → bot resolution.
     pub const SET_BOT_DECISION_MODEL: &str = "SetBotDecisionModel";
+    /// `SetBotTitleModel {botId, model?, clearModel?}` → the bot row: the
+    /// harness/model pinned for this bot's automatic chat titles. Cleared it
+    /// inherits the device's title settings, then Auto.
+    pub const SET_BOT_TITLE_MODEL: &str = "SetBotTitleModel";
     /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
     /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
     /// row (ADR 0046): an identity that acts in threads and never talks to the

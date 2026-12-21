@@ -1073,7 +1073,8 @@ impl EngineCore {
         harness_updates.start();
         sessions.set_titles(
             TitleGenerator::new(workspace.clone(), registry.clone(), repos.clone())
-                .with_doc_host(doc_host.clone()),
+                .with_doc_host(doc_host.clone())
+                .with_agent_accounts(agent_accounts.clone()),
         );
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.

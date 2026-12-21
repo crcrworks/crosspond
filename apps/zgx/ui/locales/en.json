@@ -4078,6 +4078,7 @@
       "all_threads": "All threads",
       "group": {
         "decision_model": "Decision Model",
+        "title_model": "Title Model",
         "profile": "Profile",
         "projects": "Projects",
         "model": "Model",
@@ -4135,6 +4136,14 @@
         "fallback": "Not set — judged stages use the reviewer fallback.",
         "fallback_short": "Reviewer fallback",
         "failed": "The decision model wasn't changed"
+      },
+      "title_model": {
+        "note": "The harness and model this bot's automatic chat titles use. Cleared, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "label": "Title Model",
+        "none": "Follow device setting",
+        "fallback": "Not set — titles inherit the device's Thread naming setting, then Auto.",
+        "fallback_short": "Device setting",
+        "failed": "The title model wasn't changed"
       },
       "worker": {
         "summary": "What threads run",

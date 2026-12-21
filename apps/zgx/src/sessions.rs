@@ -1353,6 +1353,31 @@ fn bot_decision_model_params(args: &Value) -> Json {
     params
 }
 
+/// `SetBotTitleModel`'s params from the settings card's Title Model picker:
+/// `clear` removes the bot override (`clearModel`), inheriting the device's
+/// title settings then Auto; a pick names harness/model/effort as a bot binding.
+fn bot_title_model_params(args: &Value) -> Json {
+    let mut params = json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+    });
+    if args.field("clear").map(text).as_deref() == Some("true") {
+        params["clearModel"] = Json::from(true);
+        return params;
+    }
+    let mut model = serde_json::Map::new();
+    model.insert(
+        "harness".into(),
+        Json::from(args.field("harness").map(text).unwrap_or_default()),
+    );
+    for key in ["model", "reasoning"] {
+        if let Some(v) = args.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+            model.insert(key.into(), Json::from(v));
+        }
+    }
+    params["model"] = Json::Object(model);
+    params
+}
+
 /// `SetBotToolProfile`'s params from the pane's args. `profile` and
 /// `categories` pass through as the RPC's two forms; a whole `toolProfile`
 /// object also passes through, and the engine refuses mixing them.
@@ -1630,6 +1655,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("sessions.set_bot_decision_model", move |args| async move {
         let params = bot_decision_model_params(&args);
         let answer = engine::get().call("SetBotDecisionModel", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // The bot's own title harness/model override. A pick pins it; a clear
+    // removes it so the device's title settings then Auto apply.
+    host.async_action("sessions.set_bot_title_model", move |args| async move {
+        let params = bot_title_model_params(&args);
+        let answer = engine::get().call("SetBotTitleModel", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
     // A bot's own thread limits (issue #406, revised by #453), from its
@@ -2862,6 +2894,16 @@ impl Sessions {
                     "decisionModel",
                     if b["decisionModel"].is_object() {
                         Value::from_json(&b["decisionModel"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
+                // This bot's pinned title harness/model: nil inherits the
+                // device's title settings, then Auto.
+                (
+                    "titleModel",
+                    if b["titleModel"].is_object() {
+                        Value::from_json(&b["titleModel"].to_string()).unwrap_or(Value::Nil)
                     } else {
                         Value::Nil
                     },
@@ -4437,6 +4479,9 @@ mod tests {
                     "id": "ada", "name": "Ada", "deviceId": "mac",
                     "decisionModel": {
                         "harness": "claude-code", "model": "sonnet-5", "reasoning": "high"
+                    },
+                    "titleModel": {
+                        "harness": "pi", "model": "plan", "reasoning": "low"
                     }
                 },
                 { "id": "bob", "name": "Bob", "deviceId": "mac" },
@@ -4449,6 +4494,11 @@ mod tests {
         assert_eq!(decision.field("model").map(super::text).as_deref(), Some("sonnet-5"));
         assert_eq!(decision.field("reasoning").map(super::text).as_deref(), Some("high"));
         assert!(matches!(rows[1].field("decisionModel"), Some(Value::Nil)));
+        let title = rows[0].field("titleModel").expect("titleModel");
+        assert_eq!(title.field("harness").map(super::text).as_deref(), Some("pi"));
+        assert_eq!(title.field("model").map(super::text).as_deref(), Some("plan"));
+        assert_eq!(title.field("reasoning").map(super::text).as_deref(), Some("low"));
+        assert!(matches!(rows[1].field("titleModel"), Some(Value::Nil)));
     }
 
     /// The Decision Model picker's host action builds `SetBotDecisionModel`'s
@@ -4482,6 +4532,34 @@ mod tests {
         let clear = Value::from_json(r#"{"bot":"ada","clear":"true"}"#).expect("args");
         assert_eq!(
             super::bot_decision_model_params(&clear),
+            json!({ "botId": "ada", "clearModel": true })
+        );
+    }
+
+    /// The Title Model picker's host action builds `SetBotTitleModel`'s params
+    /// the same way: pick carries harness/model/effort, clear carries no model.
+    #[test]
+    fn bot_title_model_action_builds_the_engine_params() {
+        use serde_json::json;
+
+        let args = Value::from_json(
+            r#"{"bot":"ada","harness":"claude-code","model":"sonnet-5","reasoning":"high"}"#,
+        )
+        .expect("args");
+        assert_eq!(
+            super::bot_title_model_params(&args),
+            json!({
+                "botId": "ada",
+                "model": {
+                    "harness": "claude-code",
+                    "model": "sonnet-5",
+                    "reasoning": "high",
+                },
+            })
+        );
+        let clear = Value::from_json(r#"{"bot":"ada","clear":"true"}"#).expect("args");
+        assert_eq!(
+            super::bot_title_model_params(&clear),
             json!({ "botId": "ada", "clearModel": true })
         );
     }

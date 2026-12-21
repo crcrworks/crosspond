@@ -5397,6 +5397,10 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 Box::pin(self.set_bot_decision_model(params)).await
             }
+            methods::SET_BOT_TITLE_MODEL => {
+                self.settings_writer()?;
+                Box::pin(self.set_bot_title_model(params)).await
+            }
             // A bot's capability set (ADR 0023): the same gate as the binding
             // — the app's settings surface, and the settings bot's own
             // conversation, which is the machine-operable half.

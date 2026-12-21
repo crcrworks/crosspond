@@ -475,6 +475,7 @@ pub fn effective_bot(subbot: Option<&Subbot>, bot: &Bot) -> Result<Bot, EngineEr
         thread_limits: bot.thread_limits,
         threads: bot.threads.clone(),
         decision_model: bot.decision_model.clone(),
+        title_model: bot.title_model.clone(),
         send_mode: bot.send_mode,
         tool_profile: bot.tool_profile.clone(),
         // A subbot binds no roles of its own: roles are the parent bot's
@@ -550,6 +551,7 @@ mod tests {
             thread_limits: Default::default(),
             threads: Default::default(),
             decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
             created_at: Utc::now(),

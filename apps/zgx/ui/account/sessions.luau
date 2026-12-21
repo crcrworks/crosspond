@@ -222,6 +222,10 @@ export type Bot = {
 	-- absent means the stage's decision role, else the reviewer role, else the
 	-- bot itself resolves as before.
 	decisionModel: BotBinding?,
+	-- The harness/model pinned for this bot's automatic chat titles. Absent
+	-- inherits the device's title settings, then Auto (the chat's session
+	-- harness and selected model).
+	titleModel: BotBinding?,
 	-- How a message sent while one of this bot's turns runs reaches it
 	-- (issue #428): "queue" or "steer", absent meaning this device's default
 	-- holds. `@account/send_mode` is where it is read and written; the row
@@ -457,6 +461,26 @@ function M.set_bot_decision_model(req: {
 	reasoning: string?,
 }): any
 	return ui.call("sessions.set_bot_decision_model", {
+		bot = req.bot,
+		clear = if req.clear ~= nil then (if req.clear then "true" else "false") else nil,
+		harness = req.harness,
+		model = req.model,
+		reasoning = req.reasoning,
+	})
+end
+
+-- The harness/model pinned for a bot's automatic chat titles: `{ bot,
+-- harness, model?, reasoning? }` pins it, `{ bot, clear = true }` clears it so
+-- the device's title settings then Auto apply. Written through
+-- `SetBotTitleModel`; the bot's row comes back through `WatchBots`.
+function M.set_bot_title_model(req: {
+	bot: string,
+	clear: boolean?,
+	harness: string?,
+	model: string?,
+	reasoning: string?,
+}): any
+	return ui.call("sessions.set_bot_title_model", {
 		bot = req.bot,
 		clear = if req.clear ~= nil then (if req.clear then "true" else "false") else nil,
 		harness = req.harness,

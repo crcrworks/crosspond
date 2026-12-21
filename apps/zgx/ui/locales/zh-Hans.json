@@ -4108,6 +4108,7 @@
       "all_threads": "所有会话",
       "group": {
         "decision_model": "决策模型",
+        "title_model": "标题模型",
         "profile": "资料",
         "projects": "项目",
         "model": "模型",
@@ -4165,6 +4166,14 @@
         "fallback": "未设置——评审阶段使用 reviewer 回退。",
         "fallback_short": "Reviewer 回退",
         "failed": "决策模型没有改变"
+      },
+      "title_model": {
+        "note": "这个机器人自动生成聊天标题时使用的 harness 和模型。清除后，标题跟随设备的「线程命名」设置，再回退到当前对话的 agent 与所选模型。",
+        "label": "标题模型",
+        "none": "跟随设备设置",
+        "fallback": "未设置——标题继承设备的「线程命名」设置，再回退到 Auto。",
+        "fallback_short": "设备设置",
+        "failed": "标题模型没有改变"
       },
       "worker": {
         "summary": "线程运行的模型",
