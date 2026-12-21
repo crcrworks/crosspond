@@ -3508,6 +3508,7 @@ async fn pi_discovers_its_own_api_key_providers_and_stores_their_keys() {
         discovered.contains(&("commandcode", "Command Code")),
         "{discovered:?}"
     );
+    let has_opencode = discovered.iter().any(|(provider, _)| *provider == "opencode");
 
     // A key for the custom provider is checked with its own base URL and
     // stored in Pi's own auth.json shape, under the models.json label.
@@ -3530,12 +3531,15 @@ async fn pi_discovers_its_own_api_key_providers_and_stores_their_keys() {
     assert!(!wire.contains(OR_KEY) && !wire.contains("ZEROTESTkey"), "{wire}");
     assert!(!log.contains(OR_KEY) && !log.contains("ZEROTESTkey"), "{log}");
 
-    // A built-in provider Pi knows (`opencode`) takes a key the same way.
-    accounts.add_api_key(HarnessId::Pi, "opencode", OR_KEY, None).await.unwrap();
-    let live: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
-            .unwrap();
-    assert_eq!(live["opencode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    // A built-in provider Pi knows (`opencode`) takes a key the same way
+    // (only when Pi's installed catalog is present on this machine).
+    if has_opencode {
+        accounts.add_api_key(HarnessId::Pi, "opencode", OR_KEY, None).await.unwrap();
+        let live: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
+                .unwrap();
+        assert_eq!(live["opencode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    }
     // An unknown provider is still refused.
     assert!(accounts.add_api_key(HarnessId::Pi, "acme", OR_KEY, None).await.is_err());
 }
