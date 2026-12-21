@@ -46,11 +46,16 @@ end
 
 local function open_home(app: any)
 	app:click('#titlebar >> role:button "Panel"')
+	-- (A chat is a room: the panel opens on its room pane; "+" asks for the
+	-- panel's home.)
+	expect(app:wait("#panel-room", { timeout_ms = 15000 })).to_be(true)
+	app:frames(30)
+	app:click('#panel-strip >> role:button "New Tab"')
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
 	app:frames(30)
 end
 
-test("the home's letter keys work from the title bar's Panel button, as the panel opens", function()
+test("the home's letter keys work from + in the panel the title bar opens", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
 	app:frames(30)

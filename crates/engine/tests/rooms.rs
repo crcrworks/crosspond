@@ -775,6 +775,62 @@ async fn new_bot_chat_makes_an_explicit_room_with_the_bot_as_member() {
     );
 }
 
+/// A New chat room with zero bots takes an invitation and a conversation: after
+/// the person invites Ada, mentioning her in the room wakes her there and her
+/// answer lands in the same room transcript (issue #917 follow-up).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_botless_room_takes_an_invite_and_converses_in_that_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let room = "new-chat-room";
+    rig.room(room, "New chat").await;
+    let before = rig.core.workspace.chat(room).unwrap().unwrap();
+    assert!(
+        before.participants.is_empty(),
+        "a plain New chat room starts with no bot participants"
+    );
+
+    let invited = rig.invite(room, "ada").await;
+    assert_eq!(invited["participant"]["botId"], "ada");
+    assert_eq!(invited["participant"]["status"], "invited");
+    assert_eq!(
+        rig.core.workspace.chat(room).unwrap().unwrap().participants.len(),
+        1,
+        "the invited bot is a participant of the room"
+    );
+
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": room, "text": "@ada hello from the new room" }),
+    )
+    .await
+    .expect("the person writes in the room");
+    rig.wait_for("Ada answers in the room", |rig| {
+        rig.entries(room).iter().any(|entry| {
+            entry.role == MessageRole::Assistant
+                && entry.speaker_bot_id.as_deref() == Some("ada")
+                && Rig::text_of(entry) == "noted from Ada"
+        })
+    })
+    .await;
+    let prompts = rig.non_invitation_ran();
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("hello from the new room") && p.contains("You are Ada")),
+        "Ada was woken in the room with the person's message: {prompts:?}"
+    );
+    let chat = rig.core.workspace.chat(room).unwrap().unwrap();
+    let ada = chat.participant("ada").expect("Ada's participant row");
+    assert_eq!(
+        ada.status,
+        ParticipantStatus::Member,
+        "speaking in the room joins Ada as a member"
+    );
+    assert_eq!(rig.occurrences(room, "noted from Ada"), 1);
+}
+
 /// An old bot-owned chat (only `botId`, no participant rows) reads its owner
 /// as a member and takes room posts without migration; inviting another bot
 /// materialises both rows.

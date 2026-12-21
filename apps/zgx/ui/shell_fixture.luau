@@ -3205,6 +3205,85 @@ ui.command {
 		require("@app/screens/shell/view").set_files(true)
 	end,
 }
+-- A New chat room with zero bots (issue #917 follow-up), opened with its
+-- panel: the panel's participants card and Invite entry are the subject.
+local function empty_room(participants: { any }, messages: { any })
+	model.bots = {
+		{ id = "sora", name = "Sora", handle = "sora", description = "Plans releases and keeps the docs honest.", device = "mac", here = true, conversation = "bot-sora", backend = { harness = "claude-code", model = "opus-4.5" } },
+		{ id = "umi", name = "Umi", handle = "umi", description = "Reads the wiki and turns notes into tasks.", device = "mac", here = true, conversation = "bot-umi", backend = { harness = "claude-code", model = "sonnet-5" } },
+		{ id = "wiki", name = "Wiki", handle = "wiki", description = "Keeps the reference pages in order.", device = "mac", here = true },
+	}
+	for i = #model.chats, 1, -1 do
+		if model.chats[i].id == "r0" then
+			table.remove(model.chats, i)
+		end
+	end
+	table.insert(model.chats, 3, {
+		id = "r0",
+		title = "New chat",
+		project = "atlas",
+		device = "mac",
+		updated = NOW,
+		created = NOW,
+		agent = "claude",
+		participants = participants,
+	})
+	publish()
+	fixture_chats:set_key("r0", {
+		session = {
+			id = "r0",
+			state = "ready",
+			title = "New chat",
+			project = "atlas",
+			device = "mac",
+			harness = "claude-code",
+			model = "claude-code/opus-4.5",
+			effort = "medium",
+			access = "supervised",
+			cwd = "/work/atlas",
+			running = false,
+		},
+		messages = messages,
+	})
+	require("@app/screens/shell/route").open_session("r0")
+	-- (Open the panel for r0 directly: route and panel settle in the next frame.)
+	local view = require("@app/screens/shell/view")
+	view.panels:set_key("r0", true)
+	require("@app/screens/shell/fit").panel_opened(false)
+end
+ui.command {
+	id = "fixture.empty_room",
+	title = "Fixture: a bot-less New chat room, its panel open",
+	run = function()
+		empty_room({}, {})
+	end,
+}
+ui.command {
+	id = "fixture.empty_room_conversation",
+	title = "Fixture: a bot-less room after inviting Sora and talking in it",
+	run = function()
+		local at = NOW
+		local said = "@Sora can you pull the release notes together here?"
+		local reply = "On it — I'll draft them in this room."
+		empty_room(
+			{ { bot = "sora", name = "Sora", status = "member" } },
+			{
+				{ id = "m1", role = "user", text = said, at = "9:01 AM", copy = said, ms = at * 1000 - 120000 },
+				{
+					id = "m2",
+					role = "assistant",
+					text = reply,
+					model = "Opus",
+					at = "9:02 AM",
+					copy = reply,
+					ms = at * 1000 - 60000,
+					speaker = { kind = "bot", id = "sora", name = "Sora", handle = "sora" },
+					blocks = { { id = "m2:t", kind = "text", text = reply } },
+				},
+			}
+		)
+	end,
+}
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }
 local shell = require("@app/screens/shell")

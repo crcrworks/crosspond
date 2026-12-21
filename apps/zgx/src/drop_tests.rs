@@ -407,7 +407,7 @@ fn the_panels_strip_never_passes_under_the_title_bars_toggle() {
     app.frames(20);
     app.click("#titlebar >> role:button \"Panel\"");
     app.frames(40);
-    app.click("#panel-open-files");
+    app.click("#panel-room-actions >> role:button \"Files\"");
     app.frames(40);
     let bar = app.bounds("#titlebar >> role:button \"Panel\"");
     let (toggle, foot) = (bar.x, bar.y + bar.height);

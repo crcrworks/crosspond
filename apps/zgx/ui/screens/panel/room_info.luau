@@ -28,8 +28,9 @@ local ROW = 40
 
 export type Context = { chat: sessions.Chat }
 
--- The room `chat` is, when it carries explicit participant rows (the Unit 1+
--- model; boot migration gives legacy bot chats their owner participant).
+-- The room `chat` is, when it is a top-level chat (issue #917): every
+-- top-level chat is a room, including a bot-less New chat with no participant
+-- rows yet. Threads and side chats return nil.
 function M.context(chat: string?): Context?
 	if chat == nil or chat == "" then
 		return nil
@@ -37,7 +38,7 @@ function M.context(chat: string?): Context?
 	local now = sessions.now:get()
 	for _, list in { now.chats or {}, now.archived or {} } do
 		for _, c in list do
-			if c.id == chat and rooms.is_room(c) and rooms.is_explicit(c) then
+			if c.id == chat and rooms.is_room(c) then
 				return { chat = c }
 			end
 		end

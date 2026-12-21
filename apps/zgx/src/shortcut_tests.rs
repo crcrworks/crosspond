@@ -168,7 +168,7 @@ fn the_shortcuts_reach_their_commands_from_any_focus() {
     w.app.click("#titlebar >> role:button \"Panel\"");
     w.app.frames(40);
     // A file viewer's tab (README.md in its tree).
-    w.app.click("#panel-open-files");
+    w.app.click("#panel-room-actions >> role:button \"Files\"");
     w.app.frames(40);
     let session = w.route();
     let mut wrong = Vec::new();
@@ -355,16 +355,16 @@ fn command_w_closes_the_visible_panels_tab_then_the_chats_tab_then_the_window() 
         w.app.frames(20);
         w.app.click("#titlebar >> role:button \"Panel\"");
         w.app.frames(40);
-        w.app.click("#panel-open-files");
+        w.app.click("#panel-room-actions >> role:button \"Files\"");
         w.app.frames(40);
-        assert!(w.app.find("#panel-strip >> role:tab").is_some());
+        assert!(w.app.find("#panel-strip >> role:tab \"Files\"").is_some());
         let session = w.route();
 
         // The visible panel's tab first, wherever the keyboard is.
         focus(&mut w, at);
         assert_eq!(w.press("cmd+w").as_deref(), Some("shell.close"));
         w.app.frames(30);
-        assert!(w.app.find("#panel-strip >> role:tab").is_none(), "{at:?}: tab left open");
+        assert!(w.app.find("#panel-strip >> role:tab \"Files\"").is_none(), "{at:?}: tab left open");
         assert!(!w.closed.get(), "{at:?}: window closed with the tab");
         assert_eq!(w.route(), session, "{at:?}: chat changed");
 
@@ -388,9 +388,9 @@ fn command_w_leaves_a_hidden_panels_tabs_intact() {
     w.app.frames(20);
     w.app.click("#titlebar >> role:button \"Panel\"");
     w.app.frames(40);
-    w.app.click("#panel-open-files");
+    w.app.click("#panel-room-actions >> role:button \"Files\"");
     w.app.frames(40);
-    let tabs = |w: &mut Window| w.app.find("#panel-strip >> role:tab").is_some();
+    let tabs = |w: &mut Window| w.app.find("#panel-strip >> role:tab \"Files\"").is_some();
     assert!(tabs(&mut w), "the panel has a tab");
     focus(&mut w, Focus::Composer);
     assert_eq!(w.press("cmd+r").as_deref(), Some("shell.toggle_files"));

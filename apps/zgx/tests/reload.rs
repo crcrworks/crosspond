@@ -572,13 +572,16 @@ fn a_reload_keeps_the_panel_where_it_was_scrolled() {
     app.frames(60);
     // Enough tabs that the strip runs past its end (each new one shown, at
     // the end: the strip scrolled there).
-    let tabs = |app: &mut TestApp| app.tree().matches(" tab \"").count();
+    // (Shown ordinary tabs: the strip also holds the room's pinned tab.)
+    let tabs = |app: &mut TestApp| app.tree().matches(" tab \"").count().saturating_sub(1);
     for n in 1..=9 {
         if n > 1 {
             app.click("#panel-strip >> role:button \"New Tab\"");
             assert!(frames_until(&mut app, |app| app.find("#panel-open-files").is_some()), "the empty page never came back");
+            app.click("#panel-open-files");
+        } else {
+            app.click("#panel-room-actions >> role:button \"Files\"");
         }
-        app.click("#panel-open-files");
         assert!(frames_until(&mut app, |app| tabs(app) == n), "tab {n} never opened:\n{}", app.tree());
         app.frames(10);
     }
@@ -593,9 +596,13 @@ fn a_reload_keeps_the_panel_where_it_was_scrolled() {
     let tree = first_under(&mut app, "#files-pane", "tree");
     app.scroll(&tree, 1200.);
     app.frames(20);
-    // (A row well down the tree, as it now stands.)
-    let row = app
-        .tree()
+    // (A row well down the tree, as it now stands. The whole pane, at a
+    // budget that doesn't truncate the long list of files.)
+    let pane = app.find("#files-pane").expect("the files pane shows");
+    let options = zgx_script::driver::TreeOptions { budget: 100_000, ..Default::default() };
+    let (lines, hidden) = zgx_script::driver::tree_lines(&app.ui, &app.handle, Some(pane), &options);
+    let shown = zgx_script::driver::tree_lines_text(&lines, hidden);
+    let row = shown
         .lines()
         .filter_map(|l| {
             let t = l.trim_start();
@@ -604,7 +611,7 @@ fn a_reload_keeps_the_panel_where_it_was_scrolled() {
             (t.contains(" treeitem \"") && y > 400. && y < 600.).then_some(name)
         })
         .next()
-        .unwrap_or_else(|| panic!("no row half way down the tree"));
+        .unwrap_or_else(|| panic!("no row half way down the tree:\n{shown}"));
     assert!(row != "file-00.txt", "the tree never scrolled");
     app.click(&format!("role:treeitem \"{row}\""));
     let editor_box = format!("role:textbox \"{row}\"");

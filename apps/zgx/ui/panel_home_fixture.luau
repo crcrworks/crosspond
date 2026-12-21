@@ -345,6 +345,10 @@ ui.command { id = "actions_ok", title = "Actions work", run = function()
 end }
 
 route.open_session("chat-1")
+-- (This fixture is the panel's home itself, which a room reaches with "+".)
+local panel_state = require("@app/screens/panel/state")
+panel_state.show_home("chat:chat-1")
+panel_state.show_home("chat:chat-2")
 
 local session = ui.state("test_home_session", { id = "chat-1", cwd = "/proj" } :: any)
 local generation = ui.state("test_home_generation", 1)

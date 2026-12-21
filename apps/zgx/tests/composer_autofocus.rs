@@ -179,6 +179,9 @@ fn panel_home_letter_shortcuts_still_win_over_auto_focus() {
     app.click(&format!("{SIDE} >> role:button \"Fix the build\""));
     app.frames(20);
     app.click("#titlebar >> role:button \"Panel\"");
+    assert!(app.wait_until(|app| app.find("#panel-room").is_some()), "the room panel shows:\n{}", app.tree());
+    app.frames(20);
+    app.click("#panel-strip >> role:button \"New Tab\"");
     assert!(app.wait_until(|app| app.find("#panel-empty").is_some()), "the panel home shows:\n{}", app.tree());
     app.frames(20);
     away(&mut app);
