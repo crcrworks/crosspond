@@ -83,3 +83,11 @@ opens the same kinds of tabs an ordinary chat's does.
 - The pinned tab is still not in `panel/state` as a tab: `home` is a flag on
   the same session record, not a tab, and every existing walk of
   `state.of(key).tabs` is unaffected.
+- **Amended for rooms (issue #917 follow-up):** a persisted `home = true`
+  no longer hides a chat's own panel when that chat is shown. The panel clears
+  `home` when the shell opens the panel on or switches it to a chat
+  (`state.clear_home` in `screens/panel/init.luau`, its Crosspond v2 copy
+  too), so an old flag left from before the room panel existed starts on the
+  room panel (Participants, Invite a bot). A standalone panel mounted on its
+  home without the shell's open state keeps what it was seeded with. "+" still
+  opens the new-tab page for as long as the panel stays on that chat.

@@ -14,6 +14,7 @@
 --                                 would otherwise show with no tab in front
 --                                 (a bot's pane, whose face the pinned tab is)
 --   state.home(key)               whether that page was asked for
+--   state.clear_home(key)         back to the context's own surface
 --   state.move(key, id, to)       to place `to` (from 1)
 --   state.set_chat(key, id, chat) a desktop tab's owner (the list chose one)
 --
@@ -269,6 +270,21 @@ function M.home(key: string?): boolean
 		return false
 	end
 	return M.of(key).home == true
+end
+
+-- Back to what `key`'s context shows with no tab in front: the panel opening
+-- on a chat (or coming back to it) starts there, not on an old "+" page.
+function M.clear_home(key: string?)
+	if not key then
+		return
+	end
+	local s = peek(key)
+	if not s.home then
+		return
+	end
+	local next = copy(s)
+	next.home = nil
+	write(key, next)
 end
 
 -- The tab with `id` (in `key`), if it's still open.
