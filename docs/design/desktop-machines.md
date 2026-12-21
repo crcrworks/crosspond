@@ -77,7 +77,10 @@ the a11y bus, a browser) and the project publishes it as
 boot. `scripts/desktop/build-image.sh` rebuilds it for a change of the floor;
 `scripts/desktop/build-helper.sh` builds the operation helper, which every
 packaged build ships beside the engine instead (`scripts/package-linux.sh`,
-`scripts/package-zgx-macos.sh`).
+`scripts/package-zgx-macos.sh`). Windows packages deliberately do not carry it:
+Windows has no smolvm runtime for the Linux arm64 helper to run in, so
+`desktop` on Windows refuses with the unsupported-host message before looking
+for a helper.
 
 `build-image.sh` needs no Docker on the machine that runs it: it installs the
 floor with `apk` inside a throwaway smolvm machine, packs that machine's root

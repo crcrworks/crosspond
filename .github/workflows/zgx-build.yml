@@ -334,6 +334,7 @@ jobs:
           foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin", "$dir/zeron-update.json")) {
             if (-not (Test-Path -LiteralPath $path)) { throw "no $path in the package" }
           }
+          if (Test-Path -LiteralPath "$dir/zeron-atspi-helper") { throw 'the Windows package must not carry the Linux arm64 GUI helper' }
           if (Test-Path -LiteralPath "$files/ui/tests") { throw 'the tests are in the package' }
           $feed = (Get-Content -Raw "$dir/zeron-update.json" | ConvertFrom-Json).releases_url
           if ($feed -ne $env:FEED) { throw "the feed is $feed" }

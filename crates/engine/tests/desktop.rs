@@ -916,7 +916,8 @@ async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() 
 async fn the_release_packaging_carries_the_helper() {
     // A package with no helper makes `desktop` refuse on every clean install,
     // so each packaging script must copy it — and say so loudly when the build
-    // did not produce one.
+    // did not produce one. (Windows is deliberately absent: it has no smolvm
+    // runtime for the Linux arm64 helper to run in.)
     for (script, dest) in [
         ("scripts/package-linux.sh", "$STAGE/zeron-atspi-helper"),
         (
@@ -936,6 +937,23 @@ async fn the_release_packaging_carries_the_helper() {
         assert!(text.contains(dest), "{script} installs it to {dest}");
         assert!(text.contains("warning"), "{script} would fail silently");
     }
+}
+
+#[tokio::test]
+async fn the_windows_package_documents_why_it_carries_no_helper() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("the repository root");
+    let text = std::fs::read_to_string(root.join("scripts/package-windows.ps1")).unwrap();
+    assert!(
+        text.contains("zeron-atspi-helper") && text.contains("smolvm"),
+        "package-windows.ps1 does not explain why the Windows package has no helper"
+    );
+    assert!(
+        !text.contains("crates/desktop/helper/dist"),
+        "package-windows.ps1 must not stage the Linux arm64 helper"
+    );
 }
 
 #[tokio::test]
