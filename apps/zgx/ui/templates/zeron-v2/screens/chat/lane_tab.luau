@@ -763,6 +763,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		chat = function(): string?
 			return chat
 		end,
+		bot = function(): string?
+			local s = session:get()
+			local bot = if s then (s :: any).bot else nil
+			return if type(bot) == "string" and bot ~= "" then bot else nil
+		end,
 	}
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
