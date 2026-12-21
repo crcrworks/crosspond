@@ -53,7 +53,7 @@ struct KeyCheck {
     base: String,
     path: String,
     auth: KeyAuth,
-    probe: Option<KeyProbe>,
+    probes: Vec<KeyProbe>,
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +71,7 @@ fn key_check(provider: &str) -> Option<KeyCheck> {
         base: base.to_string(),
         path: path.to_string(),
         auth,
-        probe: None,
+        probes: Vec::new(),
     };
     Some(match provider {
         "openai" | "openai-api" => check(
@@ -130,6 +130,8 @@ struct PiBuiltinJson {
     api_key: bool,
     check_base: Option<String>,
     check_api: Option<String>,
+    #[serde(default)]
+    probe_models: Vec<String>,
 }
 
 static PI_BUILTINS: OnceLock<Mutex<Option<(PathBuf, Vec<PiBuiltinJson>)>>> = OnceLock::new();
@@ -219,7 +221,7 @@ fn pi_builtin_catalog() -> Vec<PiBuiltinJson> {
     let script = r#"
 import { pathToFileURL } from "node:url";
 const { builtinProviders } = await import(pathToFileURL(process.argv[1]).href);
-const preferred = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
+const preferred = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "mistral-conversations"];
 const out = builtinProviders().map((p) => {
   const models = p.getModels?.() ?? [];
   const bases = {};
@@ -227,14 +229,23 @@ const out = builtinProviders().map((p) => {
     if (m && m.baseUrl && m.api && !bases[m.api]) bases[m.api] = m.baseUrl;
   }
   const preferredApi = preferred.find((api) => bases[api]) ?? Object.keys(bases)[0] ?? null;
-  const checkBase = p.baseUrl ?? (preferredApi ? bases[preferredApi] : null);
-  const checkApi = p.baseUrl ? (preferredApi ?? "openai-completions") : preferredApi;
+  const checkBase = (preferredApi ? bases[preferredApi] : null) ?? p.baseUrl ?? null;
+  const checkApi = preferredApi ?? (p.baseUrl ? "openai-completions" : null);
+  const ids = [];
+  for (const m of models) {
+    if ((m.type ?? "chat") !== "chat" || !m.id) continue;
+    if (checkApi && m.api !== checkApi) continue;
+    if (checkBase && m.baseUrl !== checkBase) continue;
+    if (!ids.includes(m.id)) ids.push(m.id);
+  }
+  const probeModels = ids.length > 8 ? [...ids.slice(0, 4), ...ids.slice(-4)] : ids;
   return {
     id: p.id,
     name: p.name ?? null,
     apiKey: Boolean(p.auth?.apiKey),
     checkBase: checkBase ?? null,
     checkApi: checkApi ?? null,
+    probeModels,
   };
 });
 process.stdout.write(JSON.stringify(out));
@@ -298,22 +309,49 @@ fn pi_probe(api: &str, base: &str, model: &str) -> Option<KeyProbe> {
     })
 }
 
-fn pi_api_check(api: &str, base: &str, label: &str, probe_model: Option<&str>) -> KeyCheck {
-    let base = base.trim_end_matches('/').to_string();
+fn pi_empty_check(label: &str) -> KeyCheck {
+    KeyCheck {
+        vendor: label.to_string(),
+        base: String::new(),
+        path: String::new(),
+        auth: KeyAuth::Bearer,
+        probes: Vec::new(),
+    }
+}
+
+fn pi_api_check(api: &str, base: &str, label: &str, probe_models: &[String]) -> KeyCheck {
+    let mut base = base.trim_end_matches('/').to_string();
+    if base.is_empty()
+        || base.contains('{')
+        || !(base.starts_with("https://") || base.starts_with("http://"))
+    {
+        return pi_empty_check(label);
+    }
     let (path, auth) = match api {
         "anthropic-messages" => (
             if base.ends_with("/v1") { "/models" } else { "/v1/models" },
             KeyAuth::Anthropic,
         ),
         "google-generative-ai" => ("/models", KeyAuth::Google),
-        _ => ("/models", KeyAuth::Bearer),
+        "mistral-conversations" => {
+            if !base.ends_with("/v1") {
+                base.push_str("/v1");
+            }
+            ("/models", KeyAuth::Bearer)
+        }
+        "openai-completions" | "openai-responses" => ("/models", KeyAuth::Bearer),
+        _ => return pi_empty_check(label),
     };
+    let probes = probe_models
+        .iter()
+        .filter_map(|model| pi_probe(api, &base, model))
+        .collect();
     KeyCheck {
         vendor: label.to_string(),
-        base: base.clone(),
+        base,
         path: path.to_string(),
         auth,
-        probe: probe_model.and_then(|model| pi_probe(api, &base, model)),
+        probes,
     }
 }
 
@@ -335,15 +373,9 @@ fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
         let base = p.check_base.unwrap_or_default();
         let api = p.check_api.unwrap_or_default();
         let check = if base.is_empty() {
-            KeyCheck {
-                vendor: label.clone(),
-                base: String::new(),
-                path: String::new(),
-                auth: KeyAuth::Bearer,
-                probe: None,
-            }
+            pi_empty_check(&label)
         } else {
-            pi_api_check(&api, &base, &label, None)
+            pi_api_check(&api, &base, &label, &p.probe_models)
         };
         map.insert(
             p.id.clone(),
@@ -370,13 +402,24 @@ fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
                 .or_else(|| first_model.and_then(|m| str_field(m, "api")))
                 .unwrap_or_else(|| "openai-completions".into());
             if let Some(base) = base {
-                let probe_model = first_model.and_then(|m| str_field(m, "id"));
+                let mut probe_models: Vec<String> = cfg
+                    .get("models")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| str_field(m, "id"))
+                    .collect();
+                if probe_models.len() > 8 {
+                    let tail = probe_models.split_off(probe_models.len() - 4);
+                    probe_models.truncate(4);
+                    probe_models.extend(tail);
+                }
                 map.insert(
                     id.clone(),
                     PiProvider {
                         id: id.clone(),
                         label: label.clone(),
-                        check: pi_api_check(&api, &base, &label, probe_model.as_deref()),
+                        check: pi_api_check(&api, &base, &label, &probe_models),
                     },
                 );
             }
@@ -403,13 +446,7 @@ fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
                 PiProvider {
                     id: id.clone(),
                     label: label.clone(),
-                    check: KeyCheck {
-                        vendor: label,
-                        base: String::new(),
-                        path: String::new(),
-                        auth: KeyAuth::Bearer,
-                        probe: None,
-                    },
+                    check: pi_empty_check(&label),
                 },
             );
         }
@@ -436,6 +473,70 @@ fn pi_provider_check(agent_dir: &Path, provider: &str) -> Option<PiProvider> {
     pi_providers(agent_dir)
         .into_iter()
         .find(|p| p.id == provider)
+}
+
+#[cfg(test)]
+mod pi_check_tests {
+    use super::*;
+
+    #[test]
+    fn pi_check_derives_versioned_paths_and_skips_uncheckable_providers() {
+        // Mistral's provider base lacks /v1; its models API is /v1/models.
+        let mistral = pi_api_check("mistral-conversations", "https://api.mistral.ai", "Mistral", &[]);
+        assert_eq!(mistral.base, "https://api.mistral.ai/v1");
+        assert_eq!(mistral.path, "/models");
+        assert!(mistral.probes.is_empty());
+
+        // Fireworks' openai-completions base already carries /v1.
+        let fireworks = pi_api_check(
+            "openai-completions",
+            "https://api.fireworks.ai/inference/v1",
+            "Fireworks",
+            &["m1".to_string(), "m2".to_string()],
+        );
+        assert_eq!(fireworks.base, "https://api.fireworks.ai/inference/v1");
+        assert_eq!(fireworks.path, "/models");
+        assert_eq!(fireworks.probes.len(), 2);
+        assert_eq!(fireworks.probes[0].path, "/chat/completions");
+
+        // Template bases (Cloudflare/Vertex) and unsupported APIs are listed
+        // but saved without a network check.
+        let template = pi_api_check(
+            "openai-completions",
+            "https://gateway.ai.cloudflare.com/v1/{ACCOUNT}/{GW}/compat",
+            "Cloudflare",
+            &[],
+        );
+        assert!(template.base.is_empty());
+        let bedrock = pi_api_check(
+            "bedrock-converse-stream",
+            "https://bedrock-runtime.us-east-1.amazonaws.com",
+            "Amazon Bedrock",
+            &[],
+        );
+        assert!(bedrock.base.is_empty());
+    }
+
+    #[test]
+    fn pi_builtin_catalog_derives_working_checks() {
+        if zeron_harness::PiHarness::new().resolve_executable().is_err() {
+            return;
+        }
+        let providers = pi_providers(Path::new("/nonexistent-pi-agent-dir"));
+        let find = |id: &str| providers.iter().find(|p| p.id == id);
+        let mistral = find("mistral").expect("mistral");
+        assert_eq!(mistral.check.base, "https://api.mistral.ai/v1");
+        assert_eq!(mistral.check.path, "/models");
+        let fireworks = find("fireworks").expect("fireworks");
+        assert_eq!(fireworks.check.base, "https://api.fireworks.ai/inference/v1");
+        assert!(!fireworks.check.probes.is_empty());
+        let huggingface = find("huggingface").expect("huggingface");
+        assert!(!huggingface.check.probes.is_empty());
+        // Template bases and special APIs are listed but not network-checked.
+        assert!(find("amazon-bedrock").expect("bedrock").check.base.is_empty());
+        assert!(find("cloudflare-ai-gateway").expect("cloudflare").check.base.is_empty());
+        assert!(find("google-vertex").expect("vertex").check.base.is_empty());
+    }
 }
 
 /// A key as zeron accepts it: one plain token of 8 to 512 characters from
@@ -763,37 +864,48 @@ impl AgentAccounts {
         if matches!(status.as_u16(), 400 | 401 | 402 | 403 | 429) {
             return Err(key_status_error(vendor, status));
         }
-        let Some(probe) = &check.probe else {
+        if check.probes.is_empty() {
             return if status.is_success() {
                 Ok(())
             } else {
                 Err(key_status_error(vendor, status))
             };
-        };
-        // A provider whose models endpoint is public (commandcode) still
-        // needs an authenticated call to prove the key itself is accepted.
-        let request = self
-            .inner
-            .http
-            .post(format!("{base}{}", probe.path))
-            .header("Accept", "application/json")
-            .json(&probe.body)
-            .timeout(Duration::from_secs(10));
-        let response = key_auth(request, check.auth, key).send().await.map_err(|_| {
-            EngineError::Other(format!(
-                "Couldn't reach {vendor} to check the key — try again."
-            ))
-        })?;
-        let probe_status = response.status();
-        if probe_status.is_success() {
-            return Ok(());
         }
-        if matches!(probe_status.as_u16(), 404 | 405) && status.is_success() {
-            // The provider exposes no such probe endpoint; its models check
-            // already passed with the key attached.
-            return Ok(());
+        // A provider whose models endpoint is public (commandcode, Hugging
+        // Face, NVIDIA) still needs an authenticated call to prove the key
+        // itself is accepted. Try a few of the provider's own models: some
+        // catalogs list retired models that answer 410 before auth.
+        let mut last_status = None;
+        for probe in &check.probes {
+            let request = self
+                .inner
+                .http
+                .post(format!("{base}{}", probe.path))
+                .header("Accept", "application/json")
+                .json(&probe.body)
+                .timeout(Duration::from_secs(10));
+            let response = key_auth(request, check.auth, key).send().await.map_err(|_| {
+                EngineError::Other(format!(
+                    "Couldn't reach {vendor} to check the key — try again."
+                ))
+            })?;
+            let probe_status = response.status();
+            if probe_status.is_success() {
+                return Ok(());
+            }
+            if matches!(probe_status.as_u16(), 401 | 402 | 403 | 429) {
+                return Err(key_status_error(vendor, probe_status));
+            }
+            if matches!(probe_status.as_u16(), 404 | 405) && status.is_success() {
+                // The provider exposes no such probe endpoint; its models
+                // check already passed with the key attached.
+                return Ok(());
+            }
+            last_status = Some(probe_status);
         }
-        Err(key_status_error(vendor, probe_status))
+        Err(last_status
+            .map(|s| key_status_error(vendor, s))
+            .unwrap_or_else(|| key_status_error(vendor, status)))
     }
 
     /// `hermes auth add <provider> --type api-key`, the key written to its
