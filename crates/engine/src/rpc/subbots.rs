@@ -796,30 +796,34 @@ impl EngineRpc {
     fn role_binding_views(&self, bot_id: Option<&str>) -> Vec<serde_json::Value> {
         use std::collections::BTreeMap;
         let bindings = self.workspace.read_role_bindings().unwrap_or_default();
-        // The role name as a template spelled it, and the templates that ask
-        // for it (one per id, in the order the bots are read).
-        let mut named: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        // The role name as a template spelled it, the templates that ask for
+        // it (one per id, in the order the bots are read), and whether it is a
+        // judged stage's decision role.
+        let mut named: BTreeMap<String, (String, Vec<String>, bool)> = BTreeMap::new();
         let bots = self.workspace.read_bots().unwrap_or_default();
         let store = self.bot_store();
         for bot in &bots {
             let library = crate::workflows::TemplateLibrary::for_bot_home(&store.home(&bot.id));
             for entry in library.entries() {
                 for contract in &entry.template.contracts {
-                    let Some(role) = contract.role.as_deref().map(str::trim) else {
-                        continue;
-                    };
-                    if role.is_empty() {
-                        continue;
-                    }
-                    let key = role.to_lowercase();
-                    let (_, templates) = named
-                        .entry(key)
-                        .or_insert_with(|| (role.to_string(), Vec::new()));
-                    if !templates
-                        .iter()
-                        .any(|seen| seen.eq_ignore_ascii_case(&entry.template.id))
-                    {
-                        templates.push(entry.template.id.clone());
+                    for (role, decision) in [
+                        (contract.role.as_deref(), false),
+                        (contract.decision_role.as_deref(), true),
+                    ] {
+                        let Some(role) = role.map(str::trim).filter(|role| !role.is_empty()) else {
+                            continue;
+                        };
+                        let key = role.to_lowercase();
+                        let (_, templates, is_decision) = named
+                            .entry(key)
+                            .or_insert_with(|| (role.to_string(), Vec::new(), false));
+                        *is_decision |= decision;
+                        if !templates
+                            .iter()
+                            .any(|seen| seen.eq_ignore_ascii_case(&entry.template.id))
+                        {
+                            templates.push(entry.template.id.clone());
+                        }
                     }
                 }
             }
@@ -829,9 +833,11 @@ impl EngineRpc {
         let scope_bot = bot_id.and_then(|id| bots.iter().find(|bot| bot.id == id));
         let mut seen: Vec<String> = Vec::new();
         let mut out: Vec<serde_json::Value> = Vec::new();
-        for (key, (role, templates)) in &named {
+        for (key, (role, templates, decision)) in &named {
             seen.push(key.clone());
-            out.push(self.role_binding_view(role, templates, bot_id, scope_bot, &bindings));
+            out.push(self.role_binding_view(
+                role, templates, *decision, bot_id, scope_bot, &bindings,
+            ));
         }
         for binding in &bindings {
             let in_scope = match (bot_id, binding.bot_id.as_deref()) {
@@ -847,7 +853,9 @@ impl EngineRpc {
                 continue;
             }
             seen.push(binding.role.to_lowercase());
-            out.push(self.role_binding_view(&binding.role, &[], bot_id, scope_bot, &bindings));
+            out.push(self.role_binding_view(
+                &binding.role, &[], false, bot_id, scope_bot, &bindings,
+            ));
         }
         out
     }
@@ -858,6 +866,7 @@ impl EngineRpc {
         &self,
         role: &str,
         templates: &[String],
+        is_decision_role: bool,
         bot_id: Option<&str>,
         scope_bot: Option<&zeron_proto::Bot>,
         bindings: &[zeron_proto::RoleBinding],
@@ -888,16 +897,23 @@ impl EngineRpc {
         }
         if let Some(bot) = scope_bot {
             let rows = self.workspace.read_subbots().unwrap_or_default();
-            match subs::resolve_role(&rows, bindings, bot, role, None) {
-                Ok(resolved) => {
+            let resolved = if is_decision_role {
+                subs::resolve_decision_role(&rows, bindings, bot, role)
+            } else {
+                subs::resolve_role(&rows, bindings, bot, role, None)
+                    .map(|resolved| (role.to_string(), resolved))
+            };
+            match resolved {
+                Ok((answered, resolved)) => {
                     out["resolved"] = serde_json::json!({
+                        "role": answered,
                         "layer": resolved.layer,
                         "subbotId": resolved.subbot.as_ref().map(|subbot| subbot.id.clone()),
                         "actorId": resolved.actor_id(bot),
                         "harness": resolved.binding.harness,
                         "model": resolved.binding.model,
                         "reasoning": resolved.binding.reasoning,
-                        "explanation": resolved.explanation(role),
+                        "explanation": resolved.explanation(&answered),
                     });
                 }
                 Err(error) => {

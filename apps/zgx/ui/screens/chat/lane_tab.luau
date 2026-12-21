@@ -299,7 +299,6 @@ local ThreadFooter = ui.component(function(props: {
 				end, size = 12 },
 				FadeText { location, text_size = "$font.size.sm", color = "$text.tertiary", shrink = 1, fade = 16 },
 			},
-			ui.slot("zeron.thread.pr", { shrink = 0 }),
 			ui.row {
 				id = `thread-footer-model-{props.chat}`,
 				h = 24,

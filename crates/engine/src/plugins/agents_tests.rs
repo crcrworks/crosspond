@@ -264,6 +264,7 @@ impl Fixture {
         *lock(&host.snapshot) = AgentAccountsSnapshot {
             accounts: vec![account("a1", true, 0.5), account("a2", false, 0.1)],
             warnings: vec![],
+            api_key_providers: vec![],
         };
         *lock(&host.chats) = vec![chat("c1", "opus")];
         let sink = Arc::new(FakeSink::default());

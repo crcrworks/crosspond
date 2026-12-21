@@ -19,18 +19,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
@@ -57,6 +61,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -210,8 +215,6 @@ private fun MainNav(model: AppModel) {
             model,
             id,
             onBack = onBack,
-            onOpenVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
-            onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
             onOpenSideChat = { side -> if (beside) shell.push(id, InspectorPage.SideChat(side)) else nav.navigate(Routes.chat(side)) },
             // On the phone the sender's chat goes over this one, so Back returns
             // here; beside the sidebar it takes the main column (as on iPad).
@@ -507,7 +510,48 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
         Routes.WELCOME -> 120.dp
         else -> 16.dp
     }
-    SnackbarHost(host, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset))
+    SnackbarHost(host, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset)) { data ->
+        val actionLabel = data.visuals.actionLabel
+        val action: (@Composable () -> Unit)? = if (actionLabel != null) {
+            @Composable {
+                TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+                    onClick = { data.performAction() },
+                    content = { Text(actionLabel) },
+                )
+            }
+        } else {
+            null
+        }
+        val dismissAction: (@Composable () -> Unit)? = if (data.visuals.withDismissAction) {
+            @Composable {
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                    tooltip = { PlainTooltip { Text("Dismiss") } },
+                    state = rememberTooltipState(),
+                ) {
+                    IconButton(onClick = { data.dismiss() }) {
+                        ZIcon(ZIcons.Close, "Dismiss")
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        Snackbar(
+            modifier = Modifier.padding(12.dp),
+            action = action,
+            dismissAction = dismissAction,
+            content = {
+                Text(
+                    data.visuals.message,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+        )
+    }
 }
 
 /**

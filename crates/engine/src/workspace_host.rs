@@ -24,7 +24,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
 use zeron_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
@@ -353,6 +353,17 @@ fn merge_replica_rows<T>(
     }
     rows.sort_by_key(&id);
     Ok(rows)
+}
+
+/// Bots keep the registry read's order — creation time, then id — after a
+/// replica merge, which sorts every kind by id alone. Bots not named in the
+/// shared manual order fall back in this order on every client.
+fn sort_bots_by_creation(bots: &mut [Bot]) {
+    bots.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 /// The registry replica a store holds: its whole snapshot plus the row
@@ -1132,6 +1143,12 @@ impl WorkspaceHost {
         f(&lock(&self.inner.reg))
     }
 
+    /// Whether local writes fold into the authoritative snapshot immediately
+    /// (no room will ack them), for honest "applied vs queued" logging.
+    pub fn writes_are_local_only(&self) -> bool {
+        self.read(|doc| doc.is_local_only())
+    }
+
     /// The chat row as currently known (overlay view), from this device or a
     /// paired peer's read-only replica.
     pub fn chat(&self, chat_id: &str) -> Result<Option<Chat>, EngineError> {
@@ -1204,13 +1221,19 @@ impl WorkspaceHost {
     /// the list; each device sees only its own.
     pub fn read_bots(&self) -> Result<Vec<Bot>, EngineError> {
         let local = self.read(|doc| doc.read_bots())?;
-        self.merge_peer_rows(local, |bot| bot.id.clone(), |doc| {
-            Ok(doc
-                .read_bots()?
-                .into_iter()
-                .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
-                .collect())
-        })
+        let mut bots = self.merge_peer_rows(
+            local,
+            |bot| bot.id.clone(),
+            |doc| {
+                Ok(doc
+                    .read_bots()?
+                    .into_iter()
+                    .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
+                    .collect())
+            },
+        )?;
+        sort_bots_by_creation(&mut bots);
+        Ok(bots)
     }
 
     /// One bot row as currently known (overlay view), or a peer's row. Another
@@ -1480,6 +1503,26 @@ impl WorkspaceHost {
         threads: &zeron_proto::BotThreads,
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_bot_threads(bot_id, threads))??)
+    }
+
+    /// The dedicated model for this bot's workflow judged stages, written
+    /// whole; `None` clears it back to the reviewer/role resolution.
+    pub fn set_bot_decision_model(
+        &self,
+        bot_id: &str,
+        model: Option<&zeron_proto::BotBinding>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_decision_model(bot_id, model))??)
+    }
+
+    /// The harness/model this bot's automatic chat titles use, written whole;
+    /// `None` clears it back to the device's title settings, then Auto.
+    pub fn set_bot_title_model(
+        &self,
+        bot_id: &str,
+        model: Option<&zeron_proto::BotBinding>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_title_model(bot_id, model))??)
     }
 
     /// Move legacy stored `worker` subbot rows onto their bots' `threads`
@@ -1802,17 +1845,63 @@ impl WorkspaceHost {
 
     // ── host-side row writes ────────────────────────────────────────────────
 
+    /// Stamp the row's `lastMessageAt` (and preview when given) at an explicit
+    /// time. Claims the row first so a pre-workspace chat gains one.
+    fn stamp_chat_message(
+        &self,
+        chat_id: &str,
+        preview: Option<String>,
+        at: DateTime<Utc>,
+    ) -> Result<bool, EngineError> {
+        self.claim_chat(chat_id, None)?;
+        self.mutate(|doc| match preview {
+            Some(preview) => doc.set_chat_last_message(chat_id, &preview, at),
+            None => doc.set_chat_activity(chat_id, Some(at.timestamp_millis()), None),
+        })
+        .and_then(|r| r.map_err(EngineError::from))
+    }
+
+    /// Stamp a chat row from a message's text and time (or activity only when
+    /// `text` is None). Preview text is annotation-display and capped at 120.
+    pub(crate) fn backfill_chat_message(
+        &self,
+        chat_id: &str,
+        text: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<bool, EngineError> {
+        let preview = text.map(|text| {
+            let text = zeron_proto::annotation::annotation_display(text);
+            text.chars().take(120).collect::<String>()
+        });
+        self.stamp_chat_message(chat_id, preview, at)
+    }
+
+    /// A wake or other machinery message that is something the chat received
+    /// but not something to show as its preview (issue #863): stamps the row's
+    /// `lastMessageAt` alone, keeping the chat out of `empty` and preserving
+    /// its existing preview. Claims the row first, as `note_message` does.
+    pub fn note_activity(&self, chat_id: &str) {
+        if let Err(err) = self.backfill_chat_message(chat_id, None, Utc::now()) {
+            tracing::warn!(chat = %chat_id, error = %err, "registry activity write failed");
+        }
+    }
+
+    /// Like [`Self::note_activity`], at an explicit time.
+    pub fn note_activity_at(&self, chat_id: &str, at: DateTime<Utc>) {
+        if let Err(err) = self.backfill_chat_message(chat_id, None, at) {
+            tracing::warn!(chat = %chat_id, error = %err, "registry activity write failed");
+        }
+    }
+
     /// Sidebar freshness on message persist: preview = first 120 chars of the last
     /// message's text. Claims the row first so a pre-workspace chat gains one.
     pub fn note_message(&self, chat_id: &str, text: &str) {
-        // Annotation tokens carry their element as hex; previews read the label.
-        let text = zeron_proto::annotation::annotation_display(text);
-        let preview: String = text.chars().take(120).collect();
-        let result = self.claim_chat(chat_id, None).and_then(|_| {
-            self.mutate(|doc| doc.set_chat_last_message(chat_id, &preview, Utc::now()))
-                .map_err(EngineError::from)
-        });
-        if let Err(err) = result {
+        self.note_message_at(chat_id, text, Utc::now());
+    }
+
+    /// Like [`Self::note_message`], at an explicit time.
+    pub fn note_message_at(&self, chat_id: &str, text: &str, at: DateTime<Utc>) {
+        if let Err(err) = self.backfill_chat_message(chat_id, Some(text), at) {
             tracing::warn!(chat = %chat_id, error = %err, "registry last-message write failed");
         }
     }
@@ -2004,6 +2093,7 @@ impl WorkspaceHost {
                 id: chat_id.to_string(),
                 device_id: host_device.clone(),
                 title: None,
+                summary: None,
                 archived: false,
                 cwd: Some(cwd),
                 branch: None,
@@ -2366,6 +2456,17 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))??)
     }
 
+    /// Record the auto-titler's short chat summary (issue #796), separately
+    /// from the title so it still updates when a person has renamed the chat.
+    /// `None` clears it.
+    pub fn set_chat_summary(
+        &self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_summary(chat_id, summary))??)
+    }
+
     /// Record which chat's bot opened a chat for itself (issue #455):
     /// engine-stamped provenance. `false` when no such row.
     pub fn set_chat_created_by(
@@ -2697,13 +2798,20 @@ impl WorkspaceHostInner {
         });
         let bots = changed(|v| v.bots).then(|| {
             let local = doc.read_bots()?;
-            merge_replica_rows(local, &replicas, |bot| bot.id.clone(), |doc| {
-                Ok(doc
-                    .read_bots()?
-                    .into_iter()
-                    .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
-                    .collect())
-            })
+            let mut bots = merge_replica_rows(
+                local,
+                &replicas,
+                |bot| bot.id.clone(),
+                |doc| {
+                    Ok(doc
+                        .read_bots()?
+                        .into_iter()
+                        .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
+                        .collect())
+                },
+            )?;
+            sort_bots_by_creation(&mut bots);
+            Ok::<_, EngineError>(bots)
         });
         // Pins reconcile against the chats as they read now: just read, or
         // (unchanged) as last published.
@@ -4015,6 +4123,74 @@ mod tests {
             host.watch_spaces().borrow()[0].name.as_deref(),
             Some("Renamed")
         );
+    }
+
+    #[tokio::test]
+    async fn bots_read_and_publish_in_creation_order_with_id_tiebreak() {
+        use super::*;
+        use chrono::TimeZone;
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = WorkspaceHost::open(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: false,
+                local_workspace: false,
+            },
+        )
+        .unwrap();
+        let mut watched = host.watch_bots();
+        let bot = |id: &str, day: u32| Bot {
+            id: id.into(),
+            name: id.into(),
+            device_id: "test-device".into(),
+            home: None,
+            backend: zeron_proto::BotBinding {
+                harness: HarnessId::Mock,
+                model: None,
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            threads: Default::default(),
+            decision_model: None,
+            title_model: None,
+            send_mode: None,
+            tool_profile: Default::default(),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap(),
+            updated_at: None,
+            archived_at: None,
+        };
+        // Id order (a-late, a-early, m-mid, z-early) differs from creation
+        // order; a-early and z-early share a day so the id tiebreak shows.
+        for (id, day) in [("a-late", 3), ("z-early", 1), ("m-mid", 2), ("a-early", 1)] {
+            host.upsert_bot(&bot(id, day)).unwrap();
+        }
+
+        let read: Vec<String> = host
+            .read_bots()
+            .unwrap()
+            .into_iter()
+            .map(|bot| bot.id)
+            .collect();
+        assert_eq!(read, ["a-early", "z-early", "m-mid", "a-late"]);
+
+        host.inner.publish();
+        let published: Vec<String> = watched
+            .borrow_and_update()
+            .iter()
+            .map(|bot| bot.id.clone())
+            .collect();
+        assert_eq!(published, read, "WatchBots and read_bots agree");
     }
 
     #[tokio::test]

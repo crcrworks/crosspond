@@ -2961,6 +2961,29 @@
       "description": "The procedures a task can follow: templates and the roles their stages name. A workflow owns neither subbots nor models — each bot binds those in its own settings.",
       "terms": "workflow workflows template templates roles procedure stages",
       "ownership": "Templates and role names only. A subbot is a tool, bound on each bot; a model is set on each bot too.",
+      "updates": {
+        "section": "Updates",
+        "terms": "updates update locally modified bundled workflow",
+        "description": "Locally edited seeded workflows with a newer bundled copy. Nothing is overwritten until you choose Update.",
+        "notice_title": "{name} has a workflow update",
+        "notice_body": "A locally edited workflow has a newer bundled version.",
+        "title": "{name} · {bot}",
+        "body": "Your saved copy is different from the newer bundled workflow. Review the changes, then update to the bundled copy or keep yours.",
+        "review": "Review",
+        "update": "Update",
+        "keep": "Keep mine",
+        "kept_body": "Keeping your local copy until the bundled workflow or your copy changes again.",
+        "modified_body": "Your local copy is edited; the bundled version has not changed.",
+        "badge": "Locally modified",
+        "file_locally_modified": "Your edited copy",
+        "file_update_available": "Bundled change",
+        "file_diff": "+{added} −{removed}",
+        "more_lines": "{count} more changed lines",
+        "updated": "Updated {name} for {bot}",
+        "update_failed": "Couldn't update {name}",
+        "kept": "Kept your {name} copy for {bot}",
+        "keep_failed": "Couldn't keep {name}"
+      },
       "templates": {
         "title": "Templates",
         "description": "What stages a task walks and what each stage hands over. Templates come from the engine or a bot home.",
@@ -2970,6 +2993,7 @@
         "roles": "Roles: {roles}",
         "no_roles": "No roles named",
         "bundled": "Built in",
+        "locally_modified": "Locally modified",
         "rejected_title": "Files that could not be loaded"
       },
       "roles": {
@@ -4053,6 +4077,8 @@
       "automations_empty": "No automations yet.",
       "all_threads": "All threads",
       "group": {
+        "decision_model": "Decision Model",
+        "title_model": "Title Model",
         "profile": "Profile",
         "projects": "Projects",
         "model": "Model",
@@ -4101,6 +4127,22 @@
         "bot": "Conversation",
         "worker": "Threads",
         "roles": "Workflow roles"
+      },
+      "decision_model": {
+        "note": "The model every judged workflow stage decides with. Cleared, the stage uses its decision role or the reviewer fallback as before.",
+        "label": "Decision Model",
+        "none": "Reviewer fallback",
+        "fallback": "Not set — judged stages use the reviewer fallback.",
+        "fallback_short": "Reviewer fallback",
+        "failed": "The decision model wasn't changed"
+      },
+      "title_model": {
+        "note": "The harness and model this bot's automatic chat titles use. Cleared, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "label": "Title Model",
+        "none": "Follow device setting",
+        "fallback": "Not set — titles inherit the device's Thread naming setting, then Auto.",
+        "fallback_short": "Device setting",
+        "failed": "The title model wasn't changed"
       },
       "worker": {
         "summary": "What threads run",
