@@ -29,12 +29,22 @@
 //! only over this device's own IPC (`zeron_rpc::local_only`), and a request
 //! naming another device is refused rather than forwarded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use zeron_proto::providers::api_key_option;
 use zeron_proto::AgentApiKeyProvider;
 
 use super::*;
+
+/// A small authenticated request used to check a custom provider whose
+/// models endpoint is public (it proves the key is accepted by the API).
+#[derive(Clone)]
+struct KeyProbe {
+    path: String,
+    body: serde_json::Value,
+}
 
 /// How a provider's key is checked: the cheapest authenticated call it has.
 #[derive(Clone)]
@@ -43,6 +53,7 @@ struct KeyCheck {
     base: String,
     path: String,
     auth: KeyAuth,
+    probe: Option<KeyProbe>,
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +71,7 @@ fn key_check(provider: &str) -> Option<KeyCheck> {
         base: base.to_string(),
         path: path.to_string(),
         auth,
+        probe: None,
     };
     Some(match provider {
         "openai" | "openai-api" => check(
@@ -109,47 +121,140 @@ fn key_check(provider: &str) -> Option<KeyCheck> {
     })
 }
 
-/// Pi's built-in providers that take an API key, in Pi's own order, as
-/// Crosspond needs them for the key dialog and the check call. The six
-/// fixed vendors (`api_key_options`) stay in proto and are skipped here.
-struct PiBuiltinProvider {
-    id: &'static str,
-    label: &'static str,
-    base: &'static str,
-    path: &'static str,
-    auth: KeyAuth,
+/// One built-in provider as Pi's own `builtinProviders()` reports it.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PiBuiltinJson {
+    id: String,
+    name: Option<String>,
+    api_key: bool,
+    check_base: Option<String>,
+    check_api: Option<String>,
 }
 
-const PI_BUILTIN_PROVIDERS: &[PiBuiltinProvider] = &[
-    PiBuiltinProvider { id: "opencode", label: "OpenCode", base: "https://opencode.ai/inference/openai/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "opencode-go", label: "OpenCode Go", base: "https://opencode.ai/inference/go/openai/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "groq", label: "Groq", base: "https://api.groq.com/openai/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "cerebras", label: "Cerebras", base: "https://api.cerebras.ai/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "mistral", label: "Mistral", base: "https://api.mistral.ai", path: "/v1/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "fireworks", label: "Fireworks", base: "https://api.fireworks.ai/inference/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "meta", label: "Meta", base: "https://api.meta.ai/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "huggingface", label: "Hugging Face", base: "https://router.huggingface.co/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "kimi-coding", label: "Kimi For Coding", base: "https://api.kimi.com/coding/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "minimax", label: "MiniMax", base: "https://api.minimax.io/anthropic", path: "/v1/models", auth: KeyAuth::Anthropic },
-    PiBuiltinProvider { id: "minimax-cn", label: "MiniMax CN", base: "https://api.minimaxi.com/anthropic", path: "/v1/models", auth: KeyAuth::Anthropic },
-    PiBuiltinProvider { id: "moonshotai", label: "Moonshot AI", base: "https://api.moonshot.ai/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "moonshotai-cn", label: "Moonshot AI CN", base: "https://api.moonshot.cn/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "nvidia", label: "NVIDIA", base: "https://integrate.api.nvidia.com/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "together", label: "Together", base: "https://api.together.ai/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "vercel-ai-gateway", label: "Vercel AI Gateway", base: "https://ai-gateway.vercel.sh", path: "/v1/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "zai", label: "Z.AI", base: "https://api.z.ai/api/coding/paas/v4", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "zai-coding-cn", label: "Z.AI Coding CN", base: "https://open.bigmodel.cn/api/coding/paas/v4", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "baseten", label: "Baseten", base: "https://inference.baseten.co/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "ant-ling", label: "Ant Ling", base: "https://api.ant-ling.com/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "xiaomi", label: "Xiaomi", base: "https://api.xiaomimimo.com/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "xiaomi-token-plan-ams", label: "Xiaomi Token Plan AMS", base: "https://token-plan-ams.xiaomimimo.com/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "xiaomi-token-plan-cn", label: "Xiaomi Token Plan CN", base: "https://token-plan-cn.xiaomimimo.com/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "xiaomi-token-plan-sgp", label: "Xiaomi Token Plan SGP", base: "https://token-plan-sgp.xiaomimimo.com/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "qwen-token-plan", label: "Qwen Token Plan", base: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "qwen-token-plan-cn", label: "Qwen Token Plan CN", base: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "qwen-token-plan-individual", label: "Qwen Token Plan Individual", base: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", path: "/models", auth: KeyAuth::Bearer },
-    PiBuiltinProvider { id: "qwen-token-plan-individual-cn", label: "Qwen Token Plan Individual CN", base: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", path: "/models", auth: KeyAuth::Bearer },
-];
+static PI_BUILTINS: OnceLock<Mutex<Option<(PathBuf, Vec<PiBuiltinJson>)>>> = OnceLock::new();
+
+/// Locates Pi's `@earendil-works/pi-ai/dist/providers/all.js` from the
+/// installed Pi executable (npm / mise layouts), or `PI_AI_MODULE` in tests.
+fn find_pi_ai_module() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PI_AI_MODULE") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let exe = zeron_harness::PiHarness::new().resolve_executable().ok()?;
+    let mut candidates = vec![std::fs::canonicalize(&exe).unwrap_or(exe.clone()), exe.clone()];
+    // A bin shim (aube/mise) names its real target in a `target=` line.
+    if let Ok(text) = std::fs::read_to_string(&exe) {
+        for line in text.lines() {
+            if let Some(target) = line.trim().strip_prefix("target=") {
+                let target = target.trim();
+                let path = if Path::new(target).is_absolute() {
+                    PathBuf::from(target)
+                } else {
+                    exe.parent().unwrap_or(Path::new(".")).join(target)
+                };
+                candidates.push(path);
+            }
+        }
+    }
+    for candidate in candidates {
+        if let Some(found) = find_pi_ai_near(&candidate) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_pi_ai_near(path: &Path) -> Option<PathBuf> {
+    let mut current = Some(path);
+    let mut depth = 0;
+    while let Some(p) = current {
+        let dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+        for rel in [
+            "node_modules/@earendil-works/pi-ai/dist/providers/all.js",
+            "@earendil-works/pi-ai/dist/providers/all.js",
+            "../pi-ai/dist/providers/all.js",
+            "pi-ai/dist/providers/all.js",
+        ] {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+            }
+        }
+        for mise in [dir.join("node_modules/.mise"), dir.join(".mise")] {
+            if let Ok(entries) = std::fs::read_dir(&mise) {
+                for entry in entries.flatten() {
+                    let candidate = entry
+                        .path()
+                        .join("node_modules/@earendil-works/pi-ai/dist/providers/all.js");
+                    if candidate.is_file() {
+                        return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+                    }
+                }
+            }
+        }
+        current = dir.parent();
+        depth += 1;
+        if depth > 10 {
+            break;
+        }
+    }
+    None
+}
+
+/// Pi's built-in provider catalog, read from Pi itself (cached by module path).
+fn pi_builtin_catalog() -> Vec<PiBuiltinJson> {
+    let Some(module) = find_pi_ai_module() else {
+        return Vec::new();
+    };
+    let cache = PI_BUILTINS.get_or_init(|| Mutex::new(None));
+    if let Ok(cache) = cache.lock()
+        && let Some((path, list)) = cache.as_ref()
+        && path == &module
+    {
+        return list.clone();
+    }
+    let script = r#"
+import { pathToFileURL } from "node:url";
+const { builtinProviders } = await import(pathToFileURL(process.argv[1]).href);
+const preferred = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
+const out = builtinProviders().map((p) => {
+  const models = p.getModels?.() ?? [];
+  const bases = {};
+  for (const m of models) {
+    if (m && m.baseUrl && m.api && !bases[m.api]) bases[m.api] = m.baseUrl;
+  }
+  const preferredApi = preferred.find((api) => bases[api]) ?? Object.keys(bases)[0] ?? null;
+  const checkBase = p.baseUrl ?? (preferredApi ? bases[preferredApi] : null);
+  const checkApi = p.baseUrl ? (preferredApi ?? "openai-completions") : preferredApi;
+  return {
+    id: p.id,
+    name: p.name ?? null,
+    apiKey: Boolean(p.auth?.apiKey),
+    checkBase: checkBase ?? null,
+    checkApi: checkApi ?? null,
+  };
+});
+process.stdout.write(JSON.stringify(out));
+"#;
+    let output = std::process::Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&module)
+        .output()
+        .ok();
+    let list = output
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<Vec<PiBuiltinJson>>(&o.stdout).ok())
+        .unwrap_or_default();
+    if let Ok(mut cache) = cache.lock() {
+        *cache = Some((module, list.clone()));
+    }
+    list
+}
 
 #[derive(Clone)]
 struct PiProvider {
@@ -162,7 +267,38 @@ fn pi_title(id: &str) -> String {
     zeron_proto::providers::account_group_label(HarnessId::Pi, id)
 }
 
-fn pi_api_check(api: &str, base: &str, label: &str) -> KeyCheck {
+fn pi_probe(api: &str, base: &str, model: &str) -> Option<KeyProbe> {
+    let (path, body) = match api {
+        "openai-completions" => (
+            "/chat/completions",
+            serde_json::json!({
+                "model": model,
+                "messages": [{ "role": "user", "content": "ping" }],
+                "max_tokens": 1,
+                "stream": false,
+            }),
+        ),
+        "openai-responses" => (
+            "/responses",
+            serde_json::json!({ "model": model, "input": "ping", "max_output_tokens": 1 }),
+        ),
+        "anthropic-messages" => (
+            if base.ends_with("/v1") { "/messages" } else { "/v1/messages" },
+            serde_json::json!({
+                "model": model,
+                "max_tokens": 1,
+                "messages": [{ "role": "user", "content": "ping" }],
+            }),
+        ),
+        _ => return None,
+    };
+    Some(KeyProbe {
+        path: path.to_string(),
+        body,
+    })
+}
+
+fn pi_api_check(api: &str, base: &str, label: &str, probe_model: Option<&str>) -> KeyCheck {
     let base = base.trim_end_matches('/').to_string();
     let (path, auth) = match api {
         "anthropic-messages" => (
@@ -174,31 +310,47 @@ fn pi_api_check(api: &str, base: &str, label: &str) -> KeyCheck {
     };
     KeyCheck {
         vendor: label.to_string(),
-        base,
+        base: base.clone(),
         path: path.to_string(),
         auth,
+        probe: probe_model.and_then(|model| pi_probe(api, &base, model)),
     }
 }
 
-/// Pi's API-key providers beyond the fixed list: its built-in catalog, then
+/// Pi's API-key providers beyond the fixed list: its built-in catalog (read
+/// from Pi's installed `pi-ai` provider definitions), then
 /// `$PI_CODING_AGENT_DIR/models.json` (custom providers and overrides), then
-/// any extra provider id present in `auth.json` that has a definition here.
-/// Only definitions and display labels leave this function — never a key,
-/// header or other configured value.
+/// any extra API-key credential in `auth.json` (never OAuth logins). Only
+/// definitions and display labels leave this function — never a key, header
+/// or other configured value.
 fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
     let mut map: BTreeMap<String, PiProvider> = BTreeMap::new();
-    for p in PI_BUILTIN_PROVIDERS {
+    let mut non_key_builtins: BTreeSet<String> = BTreeSet::new();
+    for p in pi_builtin_catalog() {
+        if !p.api_key {
+            non_key_builtins.insert(p.id);
+            continue;
+        }
+        let label = p.name.unwrap_or_else(|| pi_title(&p.id));
+        let base = p.check_base.unwrap_or_default();
+        let api = p.check_api.unwrap_or_default();
+        let check = if base.is_empty() {
+            KeyCheck {
+                vendor: label.clone(),
+                base: String::new(),
+                path: String::new(),
+                auth: KeyAuth::Bearer,
+                probe: None,
+            }
+        } else {
+            pi_api_check(&api, &base, &label, None)
+        };
         map.insert(
-            p.id.to_string(),
+            p.id.clone(),
             PiProvider {
-                id: p.id.to_string(),
-                label: p.label.to_string(),
-                check: KeyCheck {
-                    vendor: p.label.to_string(),
-                    base: p.base.to_string(),
-                    path: p.path.to_string(),
-                    auth: p.auth,
-                },
+                id: p.id,
+                label,
+                check,
             },
         );
     }
@@ -218,12 +370,13 @@ fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
                 .or_else(|| first_model.and_then(|m| str_field(m, "api")))
                 .unwrap_or_else(|| "openai-completions".into());
             if let Some(base) = base {
+                let probe_model = first_model.and_then(|m| str_field(m, "id"));
                 map.insert(
                     id.clone(),
                     PiProvider {
                         id: id.clone(),
                         label: label.clone(),
-                        check: pi_api_check(&api, &base, &label),
+                        check: pi_api_check(&api, &base, &label, probe_model.as_deref()),
                     },
                 );
             }
@@ -232,13 +385,18 @@ fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
     if let Some(auth) = read_json(&agent_dir.join("auth.json"))
         && let Some(entries) = auth.as_object()
     {
-        for id in entries.keys() {
-            if map.contains_key(id) || api_key_option(HarnessId::Pi, id).is_some() {
+        for (id, entry) in entries {
+            if map.contains_key(id)
+                || api_key_option(HarnessId::Pi, id).is_some()
+                || non_key_builtins.contains(id)
+            {
                 continue;
             }
-            // A credential for a provider with no definition Crosspond can
-            // read (an extension's): still list it, with no check endpoint.
-            // (No fixed provider reaches here.)
+            // Only stored API-key entries are key providers. An OAuth login
+            // (`openai-codex`, Claude, Copilot) is a sign-in, not a key.
+            if entry.get("type").and_then(serde_json::Value::as_str) != Some("api_key") {
+                continue;
+            }
             let label = pi_title(id);
             map.insert(
                 id.clone(),
@@ -250,6 +408,7 @@ fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
                         base: String::new(),
                         path: String::new(),
                         auth: KeyAuth::Bearer,
+                        probe: None,
                     },
                 },
             );
@@ -271,8 +430,8 @@ pub(super) fn pi_api_key_providers(agent_dir: &Path) -> Vec<AgentApiKeyProvider>
         .collect()
 }
 
-/// One dynamic Pi provider's label and key check (an auth-only provider has
-/// no check endpoint: its key is kept without a network check).
+/// One dynamic Pi provider's label and key check (a provider with no check
+/// endpoint keeps its key without a network check).
 fn pi_provider_check(agent_dir: &Path, provider: &str) -> Option<PiProvider> {
     pi_providers(agent_dir)
         .into_iter()
@@ -457,6 +616,30 @@ fn without(text: &str, key: &str) -> String {
     text.replace(key, "[key]")
 }
 
+fn key_auth(
+    request: reqwest::RequestBuilder,
+    auth: KeyAuth,
+    key: &str,
+) -> reqwest::RequestBuilder {
+    match auth {
+        KeyAuth::Bearer => request.bearer_auth(key),
+        KeyAuth::Anthropic => request
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01"),
+        KeyAuth::Google => request.header("x-goog-api-key", key),
+    }
+}
+
+/// Never the body: some providers echo what they were sent.
+fn key_status_error(vendor: &str, status: reqwest::StatusCode) -> EngineError {
+    EngineError::Other(match status.as_u16() {
+        400 | 401 | 403 => format!("{vendor} didn't accept that key — check it and try again."),
+        402 => format!("{vendor} accepted the key, but its account has no credit."),
+        429 => format!("{vendor} is rate limiting right now — try the key again in a minute."),
+        _ => format!("{vendor} couldn't check the key ({status}) — try again."),
+    })
+}
+
 impl AgentAccounts {
     /// Add `key` for `provider` of `harness` (an `api_key_options` pair),
     /// checked with the provider first. Pi / OpenCode: written to the
@@ -563,37 +746,54 @@ impl AgentAccounts {
             .as_deref()
             .unwrap_or(&check.base)
             .trim_end_matches('/');
+        let vendor = check.vendor.as_str();
         let request = self
             .inner
             .http
             .get(format!("{base}{}", check.path))
             .header("Accept", "application/json")
             .timeout(Duration::from_secs(10));
-        let request = match check.auth {
-            KeyAuth::Bearer => request.bearer_auth(key),
-            KeyAuth::Anthropic => request
-                .header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01"),
-            KeyAuth::Google => request.header("x-goog-api-key", key),
-        };
-        let vendor = check.vendor.as_str();
         // (The error is reqwest's, which names the url, never a header.)
-        let response = request.send().await.map_err(|_| {
+        let response = key_auth(request, check.auth, key).send().await.map_err(|_| {
             EngineError::Other(format!(
                 "Couldn't reach {vendor} to check the key — try again."
             ))
         })?;
         let status = response.status();
-        if status.is_success() {
+        if matches!(status.as_u16(), 400 | 401 | 402 | 403 | 429) {
+            return Err(key_status_error(vendor, status));
+        }
+        let Some(probe) = &check.probe else {
+            return if status.is_success() {
+                Ok(())
+            } else {
+                Err(key_status_error(vendor, status))
+            };
+        };
+        // A provider whose models endpoint is public (commandcode) still
+        // needs an authenticated call to prove the key itself is accepted.
+        let request = self
+            .inner
+            .http
+            .post(format!("{base}{}", probe.path))
+            .header("Accept", "application/json")
+            .json(&probe.body)
+            .timeout(Duration::from_secs(10));
+        let response = key_auth(request, check.auth, key).send().await.map_err(|_| {
+            EngineError::Other(format!(
+                "Couldn't reach {vendor} to check the key — try again."
+            ))
+        })?;
+        let probe_status = response.status();
+        if probe_status.is_success() {
             return Ok(());
         }
-        // Never the body: some providers echo what they were sent.
-        Err(EngineError::Other(match status.as_u16() {
-            400 | 401 | 403 => format!("{vendor} didn't accept that key — check it and try again."),
-            402 => format!("{vendor} accepted the key, but its account has no credit."),
-            429 => format!("{vendor} is rate limiting right now — try the key again in a minute."),
-            _ => format!("{vendor} couldn't check the key ({status}) — try again."),
-        }))
+        if matches!(probe_status.as_u16(), 404 | 405) && status.is_success() {
+            // The provider exposes no such probe endpoint; its models check
+            // already passed with the key attached.
+            return Ok(());
+        }
+        Err(key_status_error(vendor, probe_status))
     }
 
     /// `hermes auth add <provider> --type api-key`, the key written to its
