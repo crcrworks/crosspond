@@ -90,6 +90,12 @@ local TYPEAHEAD = 750
 local ARM_GUARD = 300
 -- A choice blinks before the menu closes, as AppKit's do: off, then on.
 local BLINK = 50
+-- Keys for the open panel boxes a menu reports (string keys: state tables).
+local next_key = 0
+local function new_key(): string
+	next_key += 1
+	return tostring(next_key)
+end
 
 -- Rules between groups (edge to edge, the groups inset themselves) and a
 -- group's title: the menus' own (`Menu.Rule`, `Menu.Heading`).
@@ -118,6 +124,12 @@ type PanelProps = {
 	-- Drawn in place, not opened (the gallery's specimen): its submenus'
 	-- rows only, nothing focused as it shows.
 	still: boolean?,
+	-- Its laid-out box in the window, told as it resizes (the root panel
+	-- and its submenus, for the strips round them).
+	report: ((key: any, r: { x: number, y: number, w: number, h: number }?) -> ())?,
+	report_key: any,
+	-- Whether this level shows now (the root menu open, or its submenu).
+	shown: (() -> boolean)?,
 }
 -- The items the keys stop at, in order: each its element (once mounted),
 -- whether it can be chosen, and a submenu's open state.
@@ -170,6 +182,19 @@ local function build_panel(props: PanelProps): Node
 	local entries, chain, back, keyed = plain(props.entries), props.chain, props.back, props.keyed
 	local stops: { Stop } = {}
 	local box: Element? = nil
+	local function tell(r: { x: number, y: number, w: number, h: number }?)
+		if props.report then
+			props.report(props.report_key, if props.shown == nil or props.shown() then r else nil)
+		end
+	end
+	local function measure()
+		if box and props.report then
+			local r = ui.window_rect(box)
+			if r then
+				tell({ x = r.x, y = r.y, w = r.width, h = r.height })
+			end
+		end
+	end
 	-- The item with the focus (the highlight), by its place in `stops`.
 	local focused = ui.use_state(0)
 	-- An item asking once more (its place), and when it began to.
@@ -620,6 +645,7 @@ local function build_panel(props: PanelProps): Node
 			local open = ui.use_state(false)
 			stop.open = open
 			local sub_entries = e.submenu
+			local sub_key = new_key()
 			look.bg = function()
 				if lit() or open:get() then
 					return "$hover"
@@ -645,6 +671,11 @@ local function build_panel(props: PanelProps): Node
 				Panel {
 					entries = sub_entries,
 					chain = chain,
+					report = props.report,
+					report_key = sub_key,
+					shown = function(): boolean
+						return open:get()
+					end,
 					keyed = function(): boolean
 						return false
 					end,
@@ -697,6 +728,15 @@ local function build_panel(props: PanelProps): Node
 		table.insert(group, row)
 	end
 	flush()
+	if props.report and props.shown then
+		ui.effect(function()
+			if props.shown() then
+				ui.after(0, measure)
+			else
+				tell(nil)
+			end
+		end)
+	end
 
 	return ui.column {
 		w_full = true,
@@ -704,6 +744,9 @@ local function build_panel(props: PanelProps): Node
 		focusable = true,
 		focus = { outline = 0 },
 		on_key = keys,
+		on_resize = function(_size: any, _el: Element)
+			measure()
+		end,
 		on_hover = function(inside: boolean)
 			if inside and props.entered then
 				props.entered()
@@ -711,6 +754,9 @@ local function build_panel(props: PanelProps): Node
 		end,
 		on_mount = function(el: Element)
 			box = el
+			if props.report then
+				ui.after(0, measure)
+			end
 			if props.placed then
 				props.placed(el)
 			end
@@ -746,6 +792,11 @@ panel_component = ui.component(build_panel)
 -- the window in one go when each returns none, so the first to open one
 -- says so until the next turn.
 local claimed = false
+-- Every mounted ContextMenu box, for a secondary click caught by an open
+-- menu's strips to open the box under it.
+local boxes: { { ref: any, open_at: (x: number, y: number) -> boolean } } = {}
+-- The menu showing now (one at a time), so another opening closes it.
+local active: { close: () -> (), token: any }? = nil
 
 return ui.component(function(props: Props): Node
 	if props.still then
@@ -766,6 +817,25 @@ return ui.component(function(props: Props): Node
 	end
 	local open = props.open or ui.use_state(false)
 	local at = ui.use_state({ x = 0, y = 0 })
+	local token = new_key()
+	-- The open menu panels (the root and its submenus), by their boxes, for
+	-- the strips round all of them.
+	local panel_boxes = ui.use_state({} :: { [any]: { x: number, y: number, w: number, h: number } })
+	local function report(key: any, r: { x: number, y: number, w: number, h: number }?)
+		local now = panel_boxes:peek()
+		local was = now[key]
+		if r == nil then
+			if was then
+				local next = table.clone(now)
+				next[key] = nil
+				panel_boxes:set(next)
+			end
+		elseif not was or was.x ~= r.x or was.y ~= r.y or was.w ~= r.w or was.h ~= r.h then
+			local next = table.clone(now)
+			next[key] = r
+			panel_boxes:set(next)
+		end
+	end
 	-- What it shows, built as it opens (plain: entries hold functions,
 	-- which a state cannot).
 	local entries: { Entry } = {}
@@ -789,6 +859,9 @@ return ui.component(function(props: Props): Node
 		ui.after(0, function()
 			claimed = false
 		end)
+		if active and active.token ~= token then
+			active.close()
+		end
 		ui.batch(function()
 			-- Opened again elsewhere: closed first, so it opens anew there.
 			open:set(false)
@@ -800,6 +873,7 @@ return ui.component(function(props: Props): Node
 			keyed = from_keys
 			ringed:set(from_keys)
 			open:set(true)
+			active = { close = function() open:set(false) end, token = token }
 		end)
 		return true
 	end
@@ -817,6 +891,9 @@ return ui.component(function(props: Props): Node
 			keyed = false
 			asked = false
 			ringed:set(false)
+			if active and active.token == token then
+				active = nil
+			end
 		end
 	end)
 
@@ -853,6 +930,11 @@ return ui.component(function(props: Props): Node
 			return Panel {
 				entries = entries,
 				chain = chain,
+				report = report,
+				report_key = token,
+				shown = function(): boolean
+					return open:get()
+				end,
 				keyed = function(): boolean
 					return keyed
 				end,
@@ -906,6 +988,103 @@ return ui.component(function(props: Props): Node
 		h = 1,
 		pointer_events = "none",
 		menu,
+	})
+	-- The box in the registry: a secondary click caught elsewhere opens its
+	-- menu there, with its own items.
+	local entry = {
+		ref = self_ref,
+		open_at = function(x: number, y: number): boolean
+			local el = self_ref:peek()
+			local r = if el then ui.window_rect(el) else nil
+			if not r then
+				return false
+			end
+			local sx = if el and (el.width or 0) > 0 then r.width / (el.width :: number) else 1
+			local sy = if el and (el.height or 0) > 0 then r.height / (el.height :: number) else 1
+			return show({ x = x, y = y, local_x = (x - r.x) / sx, local_y = (y - r.y) / sy }, false)
+		end,
+	}
+	table.insert(boxes, entry)
+	ui.on_cleanup(function()
+		local i = table.find(boxes, entry)
+		if i then
+			table.remove(boxes, i)
+		end
+	end)
+	local function box_at(x: number, y: number): any?
+		local best, area = nil, math.huge
+		for _, b in boxes do
+			local el = b.ref:peek()
+			local r = if el then ui.window_rect(el) else nil
+			if r and r.width > 0 and r.height > 0 and x >= r.x and x < r.x + r.width and y >= r.y and y < r.y + r.height then
+				local a = r.width * r.height
+				if a < area then
+					best, area = b, a
+				end
+			end
+		end
+		return best
+	end
+	-- The box round every open panel (the root and its submenus), with the
+	-- glass's 1-point border.
+	local function outer(): { x: number, y: number, r: number, b: number }?
+		local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+		for _, r in panel_boxes:get() do
+			if r.w > 0 and r.h > 0 then
+				left = math.min(left, r.x - 1)
+				top = math.min(top, r.y - 1)
+				right = math.max(right, r.x + r.w + 1)
+				bottom = math.max(bottom, r.y + r.h + 1)
+			end
+		end
+		if left == math.huge then
+			return nil
+		end
+		return { x = left, y = top, r = right, b = bottom }
+	end
+	local function catches(e: PointerEvent): { Node }?
+		local hit = box_at(e.x, e.y)
+		if hit then
+			hit.open_at(e.x, e.y)
+		end
+		return nil
+	end
+	local function shut(): boolean
+		open:set(false)
+		return true
+	end
+	local function edge_top(): number
+		local o = outer()
+		return if o then math.max(0, o.y) else 0
+	end
+	local function edge_bottom(): number
+		local o = outer()
+		return if o then o.b else 0
+	end
+	local function edge_left(): number
+		local o = outer()
+		return if o then math.max(0, o.x) else 0
+	end
+	local function edge_right(): number
+		local o = outer()
+		return if o then o.r else 0
+	end
+	local function edge_height(): number
+		local o = outer()
+		return if o then math.max(0, o.b - o.y) else 0
+	end
+	-- Round the open panels, strips that catch a press elsewhere: a
+	-- secondary click on another box opens that box's menu there (the
+	-- menu's own overlay would swallow it), a primary click closes it.
+	table.insert(box, ui.layer {
+		open = open,
+		placement = { x = "start", y = "start" },
+		w_full = true,
+		h_full = true,
+		ui.div { absolute = true, left = 0, top = 0, right = 0, h = edge_top, on_press = shut, context_menu = catches },
+		ui.div { absolute = true, left = 0, right = 0, top = edge_bottom, bottom = 0, on_press = shut, context_menu = catches },
+		ui.div { absolute = true, left = 0, top = edge_top, h = edge_height, w = edge_left, on_press = shut, context_menu = catches },
+		ui.div { absolute = true, left = edge_right, top = edge_top, h = edge_height, right = 0, on_press = shut, context_menu = catches },
 	})
 	return ui.div(box)
 end)
