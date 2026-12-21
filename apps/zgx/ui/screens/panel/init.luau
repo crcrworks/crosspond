@@ -98,7 +98,6 @@ local ThreadsView = require("@app/screens/panel/bot_threads")
 -- shows who it is, what its threads are doing, its automations, the way
 -- into its archive, and (behind the gear) its settings — not the panel's
 -- home, and with no tabs in front of them.
-local BotInfo = require("@app/screens/panel/bot_info")
 local RoomInfo = require("@app/screens/panel/room_info")
 local FilePaths = require("@app/screens/files/paths")
 -- The shell's layout (whether a session's panel is expanded), if it's there
@@ -222,15 +221,6 @@ local function chat_of_key(k: string?): string?
 		return string.sub(k, 6)
 	end
 	return nil
-end
-
--- The bot whose surface `k` shows, if it is one's: its conversation, or a
--- thread a bot started (ADR 0016).
-local function bot_context(k: string?): BotInfo.Context?
-	if not k then
-		return nil
-	end
-	return BotInfo.context(chat_of_key(k))
 end
 
 -- The room whose panel `k` shows, when it is an explicit room (issue #917).
@@ -921,7 +911,7 @@ M.Panel = ui.component(function(props: Props): Node
 		if not tab then
 			return
 		end
-		if close_with_last and #state.of(k).tabs == 0 and bot_context(k) == nil then
+		if close_with_last and #state.of(k).tabs == 0 and room_context(k) == nil then
 			local shell_files = if shell_view then shell_view.files else nil
 			local was_open = shell_files ~= nil and shell_files:peek() == true
 			local on_last = props.on_last_closed
@@ -1448,33 +1438,24 @@ M.Panel = ui.component(function(props: Props): Node
 		pinned_now = needs > room + 0.5
 		return pinned_now
 	end)
-	-- The bot whose pane this is, if it is one's (ADR 0016): its pinned tab
-	-- stands first in the strip (ADR 0076), and the pane falls back to it.
-	local bot = ui.computed(function(): BotInfo.Context?
-		return bot_context(key:get())
-	end)
 	-- The room whose panel this is (issue #917): explicit rooms get the room
 	-- panel (participants and work) instead of the old bot pane.
 	local room = ui.computed(function(): RoomInfo.Context?
 		return room_context(key:get())
 	end)
 
-	-- The bot's own tab, first in the strip and never closed: its face alone,
+	-- The room's tab, first in the strip and never closed: its face alone,
 	-- a small square at the strip's start, in front (on the chosen wash) while
-	-- the pane shows the bot itself. A click comes back to it; it has no ×, no
+	-- the pane shows the room itself. A click comes back to it; it has no ×, no
 	-- menu's Close, and ⌘W leaves it be.
 	local pinned_hover = ui.use_state(false)
 	local function pinned_chip(): Node
-		-- (In front while the pane shows the bot itself: the empty page asked
-		-- for with "+" is not the bot, it is the panel's own, as on any chat.)
+		-- (In front while the pane shows the room itself: the empty page asked
+		-- for with "+" is not the room, it is the panel's own, as on any chat.)
 		local function front(): boolean
 			return active() == nil and not state.home(key:peek())
 		end
 		local function name(): string
-			local c = bot:get()
-			if c then
-				return c.bot.name
-			end
 			local r = room:get()
 			return if r then r.chat.title else ""
 		end
@@ -1510,10 +1491,6 @@ M.Panel = ui.component(function(props: Props): Node
 				end
 			end,
 			ui.presence(function(): string
-				local c = bot:get()
-				if c then
-					return c.bot.id
-				end
 				local r = room:get()
 				return if r then r.chat.id else ""
 			end, function(seed: string): Node
@@ -1543,7 +1520,7 @@ M.Panel = ui.component(function(props: Props): Node
 		-- press.)
 		-- A bot's own tab, pinned before the scroll so it never scrolls away.
 		ui.show(function(): boolean
-			return bot:get() ~= nil or room:get() ~= nil
+			return room:get() ~= nil
 		end, pinned_chip()),
 		strip.Frame(ui.scroll_x {
 			ref = strip_ref,
@@ -1578,7 +1555,7 @@ M.Panel = ui.component(function(props: Props): Node
 					-- (A bot's pane keeps it with nothing open too: its pinned tab
 					-- stands where a tab would, so the strip is never bare there,
 					-- and the empty page is the only way in it to a new tab.)
-					return (#tabs() > 0 or bot_context(key:get()) ~= nil or room_context(key:get()) ~= nil) and not new_pinned:get()
+					return (#tabs() > 0 or room_context(key:get()) ~= nil) and not new_pinned:get()
 				end, new_tab_button()),
 				ui.row { hook = "panel.strip", items = "center", gap = "$space.1" },
 			},
@@ -1837,28 +1814,6 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 	end)
 
-	-- A bot's pane: who it is, its threads, its automations, its archive, and
-	-- (behind the gear) its settings. Its rows open the child's chat as the
-	-- archive's do; the archive row shows this panel's archive, and its own
-	-- tools open tabs here.
-	local function bot_pane(k: string, visible: () -> boolean): Node
-		return BotInfo.Pane {
-			chat = function(): string?
-				local now = key:get()
-				return if now then chat_of_key(now) else nil
-			end,
-			showing = visible,
-			opening = function(child: string, title: string)
-				local sid = chat_of_key(k)
-				if sid then
-					M.open_lane_tab(sid, { kind = "subagent", id = child, title = title, data = { parent = sid } })
-				end
-			end,
-			open_kind = function(kind: string)
-				open_kind(kind :: state.Kind)
-			end,
-		}
-	end
 	-- The room's own panel (issue #917): participants and work; its tabs
 	-- (files, browser, terminal, desktop) stay one click away in the strip.
 	local function room_pane(k: string, visible: () -> boolean): Node
@@ -1901,11 +1856,6 @@ M.Panel = ui.component(function(props: Props): Node
 		if room_context(k) and not state.home(k) then
 			return `{k}\0room`
 		end
-		-- (A bot's conversation is the bot's surface, not the home's — unless
-		-- the person asked for the new-tab page with "+" (state.show_home).)
-		if bot_context(k) and not state.home(k) then
-			return `{k}\0bot`
-		end
 		return `{k}\0empty`
 	end, function(which: string): Node
 		local k = key:peek()
@@ -1930,10 +1880,6 @@ M.Panel = ui.component(function(props: Props): Node
 		if not tab then
 			if which == `{k}\0room` then
 				return room_pane(k, showing)
-			end
-			-- (A bot's conversation, its own threads: the bot's pane.)
-			if which == `{k}\0bot` then
-				return bot_pane(k, showing)
 			end
 			return empty_page(k, showing)
 		end

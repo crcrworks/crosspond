@@ -1,6 +1,7 @@
 # 0033 — The phone lists bots above the chats
 
 - Status: accepted
+- Superseded by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — the phone lists rooms (Unit 8), with bots as a directory/profile entry.
 - Date: 2026-12-01
 - Issue: #137
 - Builds on: 0030 (bots from the registry, ledgers from the host), 0009 (the

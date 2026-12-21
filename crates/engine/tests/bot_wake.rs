@@ -458,9 +458,11 @@ async fn each_label_reaches_the_bot_as_its_own_line() {
     }
     let prompts = rig.ran();
     assert_eq!(prompts.len(), labels.len(), "{prompts:?}");
+    // The first wake carries the bot's identity prompt (a resumed provider
+    // session keeps it from the session it already sent, issue #509).
+    assert!(prompts[0].starts_with("You are Ada, a Crosspond bot."), "{}", prompts[0]);
+    assert!(prompts[0].contains("## Waking up"), "the prompt teaches labels: {}", prompts[0]);
     for (prompt, (_, line)) in prompts.iter().zip(labels.iter()) {
-        assert!(prompt.starts_with("You are Ada, a Crosspond bot."), "{prompt}");
-        assert!(prompt.contains("## Waking up"), "the prompt teaches labels: {prompt}");
         assert!(
             prompt.ends_with(&format!("{line}\n\nwhat is going on")),
             "{line} is the turn's own label: {prompt}"
@@ -729,14 +731,14 @@ async fn the_prompt_teaches_mail_only_where_it_can_be_sent() {
     let prompt = rig.ran().last().cloned().unwrap();
     assert!(prompt.contains("## Other bots"), "{prompt}");
     assert!(prompt.contains("message_bot"), "{prompt}");
-    // Issue #470: handing work to one bot is a chat of that bot's, and a
-    // collaboration thread is kept for several bots or the person.
+    // A one-to-one message lands in the direct room holding both bots;
+    // multi-party conversation happens in a room.
     assert!(
-        prompt.contains("work to one bot is a chat of that bot's"),
+        prompt.contains("direct room holding both of you"),
         "{prompt}"
     );
     assert!(
-        prompt.contains("several bots or the person following along"),
+        prompt.contains("Multi-party conversation happens in a room"),
         "{prompt}"
     );
     assert!(prompt.contains("Do not wait for an answer") || prompt.contains("Do not wait"), "{prompt}");

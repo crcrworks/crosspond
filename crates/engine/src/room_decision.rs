@@ -4,19 +4,22 @@
 //!
 //! The room keeps one transcript. A strong cue (`@handle`, a reply to a bot,
 //! an invitation, a thread result) bypasses the decision and wakes its target
-//! directly. Everything else is batched (debounce 2.5 s, at most 6 s), and one
+//! directly. Everything else is batched (debounce 2.0 s, at most 5 s), and one
 //! call to a replaceable decision model reads a bounded text template — room
 //! header, short participant profiles, recent context, trigger — and answers
 //! strict JSON `{"wake":["botId", …],"reason":"…"}`. The engine validates the
 //! ids, clamps the count, wakes the selected bots in the room's own turn queue,
 //! and falls back deterministically if the model is unset, fails or answers
-//! nonsense.
+//! nonsense. When the room's verbosity allows no wake for the event kind
+//! (quiet human messages, normal/quiet unaddressed bot messages), the model
+//! is not called at all.
 //!
 //! The process also enforces the room loop limit (6 consecutive bot messages
 //! without the person), suppresses verbatim duplicate bot posts within 10
 //! minutes, resets on a person's message, and records the measurement log the
 //! design asks for (decision calls, candidates/wakes, speech/silence,
-//! duplicate suppressions, input/output size).
+//! duplicate suppressions, input/output size). The Unit 9 measurement record
+//! and tuned bounds live in docs/design/chat-centric-rooms.md §3.6.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,9 +41,9 @@ use crate::sessions::SessionsEngine;
 use crate::workspace_host::WorkspaceHost;
 
 /// The default debounce after the latest event in a batch.
-pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(2_500);
+pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(2_000);
 /// The default cap from the first event in a batch to the decision call.
-pub const DEFAULT_MAX_WAIT: Duration = Duration::from_millis(6_000);
+pub const DEFAULT_MAX_WAIT: Duration = Duration::from_millis(5_000);
 /// Verbatim duplicate bot utterances within this window are suppressed.
 pub const DEFAULT_DUPLICATE_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// How long one decision model call may take before the fallback applies.
@@ -114,11 +117,12 @@ impl RoomVerbosity {
     }
 
     /// The maximum number of participants a decision may wake for a bot's
-    /// unaddressed message (default bias is zero/nobody).
+    /// unaddressed message. Normal and quiet keep bot-to-bot chatter at zero
+    /// (strong cues still bypass the decision); a lively room allows one.
     pub fn max_bot_wakes(self) -> usize {
         match self {
-            Self::Quiet => 0,
-            Self::Normal | Self::Lively => 1,
+            Self::Quiet | Self::Normal => 0,
+            Self::Lively => 1,
         }
     }
 }
@@ -1588,6 +1592,40 @@ impl RoomDecider {
         } else {
             verbosity.max_bot_wakes()
         };
+        if max_wakes == 0 {
+            // Nothing this event kind may wake without a strong cue: do not
+            // spend a decision-model call on an answer that would be clamped
+            // to nobody. Keep the room summary/cursor moving for the next
+            // real decision.
+            let (_, decision_latest, _) = self.build_input(&chat, &candidates, &events);
+            self.advance_decision_cursor(&chat_id, decision_latest.as_deref());
+            self.update_state(|state| {
+                state.metrics.candidate_total += candidates.len() as u64;
+                state.log.push(DecisionLog {
+                    at: Utc::now(),
+                    chat_id: chat_id.clone(),
+                    trigger_id: first.id.clone(),
+                    kind,
+                    sender: first.sender_name.clone(),
+                    decision_called: false,
+                    strong_cue: false,
+                    fallback: false,
+                    candidates: candidates.len(),
+                    selected: Vec::new(),
+                    woken: Vec::new(),
+                    reason: format!(
+                        "verbosity {} allows no unaddressed wake for a {}",
+                        verbosity.as_str(),
+                        kind.as_str()
+                    ),
+                    input_chars: 0,
+                    input_tokens_estimate: 0,
+                    output_chars: 0,
+                    output_tokens_estimate: 0,
+                });
+            });
+            return;
+        }
         let candidate_ids: HashSet<String> =
             candidates.iter().map(|(id, _, _)| id.clone()).collect();
         let model = self
@@ -2281,7 +2319,8 @@ mod tests {
         assert_eq!(RoomVerbosity::Normal.max_human_wakes(), 1);
         assert_eq!(RoomVerbosity::Lively.max_human_wakes(), 2);
         assert_eq!(RoomVerbosity::Quiet.max_human_wakes(), 0);
-        assert_eq!(RoomVerbosity::Normal.max_bot_wakes(), 1);
+        assert_eq!(RoomVerbosity::Normal.max_bot_wakes(), 0);
+        assert_eq!(RoomVerbosity::Lively.max_bot_wakes(), 1);
         assert_eq!(RoomVerbosity::Quiet.max_bot_wakes(), 0);
     }
 

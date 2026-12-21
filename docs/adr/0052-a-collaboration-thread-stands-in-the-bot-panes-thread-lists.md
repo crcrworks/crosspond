@@ -1,6 +1,7 @@
 # 0052 — A collaboration thread stands in the bot pane's thread lists
 
 - Status: accepted
+- Superseded by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — the bot-only pane and collaboration thread rows are removed.
 - Date: 2026-12-03
 - Issue: #253
 - Builds on: [ADR 0016](0016-a-bot-conversation-owns-the-right-sidebar.md)

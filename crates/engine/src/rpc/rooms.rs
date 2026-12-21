@@ -234,7 +234,7 @@ impl EngineRpc {
     /// Wake an invited bot once, in the room itself (issue #917, Unit 3): the
     /// invitation carries title, purpose, participants and recent context; it
     /// opens no reply expectation and silence is never followed up.
-    fn wake_invited(
+    pub(super) fn wake_invited(
         &self,
         room: &Chat,
         target: &Bot,
@@ -310,12 +310,6 @@ impl EngineRpc {
             self.workspace
                 .set_chat_participants(&room.id, &room.participants)
                 .map_err(failed)?;
-            if let Some(store) = self.doc_host.collaborations()
-                && !store.is_migrated_chat(&room.id)
-                && let Some(row) = store.by_chat(&room.id)
-            {
-                store.accept(&row.id, &sender.id);
-            }
         }
 
         let message_id = non_empty(p.message_id.as_deref())
@@ -629,12 +623,6 @@ impl EngineRpc {
         let mut invitation_turn = None;
         if changed {
             let inviter_display = self.actor_display(invited_by.as_deref().unwrap_or("person"));
-            if let Some(store) = self.doc_host.collaborations()
-                && !store.is_migrated_chat(&room.id)
-                && let Some(legacy) = store.by_chat(&room.id)
-            {
-                store.set_member_invited(&legacy.id, &target.id, &target_name);
-            }
             self.room_audit(
                 &room.id,
                 &format!("{inviter_display} invited {target_name}"),
@@ -803,12 +791,6 @@ impl EngineRpc {
         self.workspace
             .set_chat_participants(&room.id, &participants)
             .map_err(failed)?;
-        if let Some(store) = self.doc_host.collaborations()
-            && !store.is_migrated_chat(&room.id)
-            && let Some(legacy) = store.by_chat(&room.id)
-        {
-            store.set_member_declined(&legacy.id, &bot.id);
-        }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &bot.id);
         }
@@ -877,12 +859,6 @@ impl EngineRpc {
         self.workspace
             .set_chat_participants(&room.id, &participants)
             .map_err(failed)?;
-        if let Some(store) = self.doc_host.collaborations()
-            && !store.is_migrated_chat(&room.id)
-            && let Some(legacy) = store.by_chat(&room.id)
-        {
-            store.set_member_declined(&legacy.id, &bot.id);
-        }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &bot.id);
         }
@@ -946,12 +922,6 @@ impl EngineRpc {
             self.workspace
                 .set_chat_participants(&room.id, &participants)
                 .map_err(failed)?;
-            if let Some(store) = self.doc_host.collaborations()
-                && !store.is_migrated_chat(&room.id)
-                && let Some(legacy) = store.by_chat(&room.id)
-            {
-                store.accept(&legacy.id, &bot.id);
-            }
             self.room_audit(&room.id, &format!("{name} joined the room"));
         }
         room.participants = participants;
@@ -1025,12 +995,6 @@ impl EngineRpc {
         self.workspace
             .set_chat_participants(&room.id, &participants)
             .map_err(failed)?;
-        if let Some(store) = self.doc_host.collaborations()
-            && !store.is_migrated_chat(&room.id)
-            && let Some(legacy) = store.by_chat(&room.id)
-        {
-            store.set_member_declined(&legacy.id, &target.id);
-        }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &target.id);
         }

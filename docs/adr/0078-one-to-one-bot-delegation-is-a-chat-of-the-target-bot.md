@@ -1,6 +1,7 @@
 # 0078 — One-to-one bot delegation is a chat of the target bot, not a collaboration thread
 
 - Status: Accepted (implemented: `MessageBot`'s `chat`/`chatId`/`createChat`
+- Amended by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — one-to-one contact is a direct room holding both bots; the old collaboration thread concept is retired.
   in `crates/engine/src/rpc/bots.rs`, the `message_bot` schema and
   descriptions in `crates/mcp/src/tools.rs`, and the bot prompt in
   `crates/engine/src/bots.rs`)

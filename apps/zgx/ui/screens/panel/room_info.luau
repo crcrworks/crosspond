@@ -29,8 +29,7 @@ local ROW = 40
 export type Context = { chat: sessions.Chat }
 
 -- The room `chat` is, when it carries explicit participant rows (the Unit 1+
--- model). A legacy bot conversation (no participants yet) keeps the bot's pane
--- until the engine's migration lands its rows (`BotInfo.context`).
+-- model; boot migration gives legacy bot chats their owner participant).
 function M.context(chat: string?): Context?
 	if chat == nil or chat == "" then
 		return nil

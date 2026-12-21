@@ -639,12 +639,13 @@ async fn selection_is_validated_and_clamped_by_event_kind_and_verbosity() {
     let log = rig.core.room_decider.log();
     assert!(log[2].selected.is_empty(), "{:?}", log[2]);
 
-    // A bot's message defaults to nobody (empty wake); a model may pick at
-    // most one participant for it.
+    // A bot's unaddressed message wakes nobody under normal verbosity, and
+    // the decision model is not even called for it (Unit 9 measurement).
     rig.core
         .room_decider
         .set_verbosity(room, RoomVerbosity::Normal);
-    model.set_reply(|_| Ok(r#"{"wake":[],"reason":"no need"}"#.to_string()));
+    let calls_before = model.calls();
+    model.set_reply(|_| Ok(r#"{"wake":["bo","cy"],"reason":"one is enough"}"#.to_string()));
     rig.as_agent(
         &ada_chat,
         methods::ROOM_SAY,
@@ -658,12 +659,18 @@ async fn selection_is_validated_and_clamped_by_event_kind_and_verbosity() {
         "{:?}",
         rig.core.room_decider.log()[3]
     );
+    assert!(!rig.core.room_decider.log()[3].decision_called);
+    assert_eq!(model.calls(), calls_before, "no model call when max_wakes is 0");
     assert!(
         rig.core.room_decider.log()[3].kind
             == zeron_engine::room_decision::RoomEventKind::BotMessage
     );
 
-    model.set_reply(|_| Ok(r#"{"wake":["bo","cy"],"reason":"one is enough"}"#.to_string()));
+    // A lively room allows one for a bot's message; the model's two are
+    // clamped to one.
+    rig.core
+        .room_decider
+        .set_verbosity(room, RoomVerbosity::Lively);
     rig.as_agent(
         &ada_chat,
         methods::ROOM_SAY,
@@ -1012,6 +1019,10 @@ async fn decision_failure_and_missing_model_fall_back_deterministically() {
     assert!(rig.core.room_decider.metrics().decision_failures >= 1);
 
     // A bot message whose decision fails wakes nobody (silence over noise).
+    // Use a lively room so the decision model is actually called for it.
+    rig.core
+        .room_decider
+        .set_verbosity(room, RoomVerbosity::Lively);
     let bo_runs_before = rig.ran_for("Bo").len();
     rig.as_agent(
         &ada_chat,

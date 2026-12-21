@@ -1,6 +1,7 @@
 # 0043 — The sidebar's tree is chats; a thread is never a row
 
 - Status: accepted
+- Superseded by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — the desktop sidebar lists rooms, and the bot tree is gone.
 - Date: 2026-12-03
 - Issue: #211
 - Revises: [ADR 0037](0037-a-bot-is-an-identity-a-chat-is-a-conversation-work.md)

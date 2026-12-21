@@ -515,59 +515,6 @@ fn github_task_row_aggregates_its_issue_and_pull_request() {
     );
 }
 
-/// Issue #861: the Task detail in a bot's pane renders the task's linked issue
-/// (open state) and its thread's pull request with CI state, from the same
-/// `zeron.task.links` slot the Task rows use.
-#[test]
-fn github_task_detail_shows_its_issue_and_pull_request() {
-    let items = vec![builtin("github")];
-    let rollup = |state: &str| json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": state } } }] });
-    let pr = branch_pr(1264, "OPEN", json!({
-        "headRefName": "zeron/task-thread",
-        "title": "Task thread pull request",
-        "commits": rollup("SUCCESS"),
-    }));
-    let github = world(json!({
-        "viewer": "ada", "repository": "zeronsh/zgx",
-        "branches": { "zeron/task-thread": pr },
-        "issues": { "zeronsh/zgx#861": {
-            "number": 861, "title": "Link issues and PRs to tasks",
-            "url": "https://github.com/zeronsh/zgx/issues/861", "state": "OPEN"
-        } },
-    }));
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/bot_pane_fixture.luau");
-    let (mut app, _heard) = app_with(items.clone(), github.clone(), path);
-    // The thread chat k9 works on a branch of its own (as the engine's child
-    // session records carry it).
-    let shared = app.host.shared("sessions", zgx_script::Value::Nil);
-    let mut sessions = value_json(&shared.signal().with_untracked(zgx_script::Value::clone));
-    sessions["children"] = json!({
-        "z1": [{
-            "id": "k9", "parent": "z1", "title": "Audit the parser", "device": "mac",
-            "project": "p1", "branch": "zeron/task-thread",
-            "source_branch": "zeron/task-thread",
-            "cwd": "/work/pond/.worktrees/task-thread",
-            "status": "working", "updated": 1700000000, "created": 1699999000
-        }]
-    });
-    shared.set(json_value(&sessions));
-    publish_records(&app, &items);
-    app.frames(20);
-    app.click("role:button \"Open task Fix the invoice import\"");
-    app.frames(30);
-    assert!(
-        watch_until(&mut app, |app| app.find("#panel-bot-info-task-links >> .github-issue-chip-open >> \"#861\"").is_some()),
-        "no issue chip in the task detail: {}",
-        app.tree()
-    );
-    assert!(
-        watch_until(&mut app, |app| app.find("#panel-bot-info-task-links >> .github-pr-chip >> .github-pr-chip-passing").is_some()),
-        "no PR/CI chip in the task detail: {}",
-        app.tree()
-    );
-    assert_eq!(app.error(), None);
-}
-
 #[test]
 fn github_shows_each_session_s_pull_request_beside_its_title() {
     let items = vec![builtin("github")];

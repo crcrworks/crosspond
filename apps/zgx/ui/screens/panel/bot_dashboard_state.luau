@@ -13,9 +13,7 @@
 --   state.board               whether tasks show as a Kanban board (one
 --                             choice for every bot, kept across launches)
 --
--- The views are the pane's own words (`screens/panel/bot_view`), so a bot
--- turned to its settings in the Dashboard and then opened in the sidebar
--- finds the same view, and a reload of the scripts keeps it.
+-- A reload of the scripts keeps the Dashboard's view where it was.
 
 local M = {}
 

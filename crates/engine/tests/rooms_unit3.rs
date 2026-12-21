@@ -905,7 +905,7 @@ async fn kick_interrupts_only_the_target_turn_not_a_concurrent_plain_slot_turn()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn kick_interrupts_a_plain_slot_turn_running_as_the_collaboration_speaker() {
+async fn kick_interrupts_a_plain_slot_turn_running_as_the_room_host() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let ada_chat = rig.bot("ada", "Ada").await;
@@ -941,47 +941,46 @@ async fn kick_interrupts_a_plain_slot_turn_running_as_the_collaboration_speaker(
     })
     .await;
 
-    // The person's message names Bo: the collaboration ledger sets Bo as the
-    // speaker, and the turn runs in the plain chat slot without a bot suffix.
+    // The person's message runs in the plain chat slot as the room's host bot
+    // (no actor suffix); a mention does not move the person's own turn.
     rig.rpc(
         methods::QUEUE_MESSAGE,
         json!({ "chatId": chat, "text": "@Bo HOLD_TURN now" }),
     )
     .await
-    .expect("person writes in the live collaboration");
-    rig.wait_for("the plain-slot speaker turn started", |rig| {
+    .expect("person writes in the room");
+    rig.wait_for("the plain-slot host turn started", |rig| {
         rig.core.sessions.turn_in_flight(&chat)
-            && !rig.core.sessions.turn_in_flight_actor(&chat, "bo")
+            && !rig.core.sessions.turn_in_flight_actor(&chat, "ada")
             && rig
                 .ran()
                 .iter()
-                .any(|p| p.contains("HOLD_TURN") && p.contains("You are Bo"))
+                .any(|p| p.contains("HOLD_TURN") && p.contains("You are Ada"))
     })
     .await;
 
-    // Kicking the host (chat.botId, but not the running plain-slot speaker) must
-    // not interrupt Bo's stamped turn.
-    let kicked_ada = rig
-        .rpc(
-            methods::KICK_PARTICIPANT,
-            json!({ "chatId": chat, "botId": "ada" }),
-        )
-        .await
-        .expect("kick Ada");
-    assert_eq!(kicked_ada["participant"]["status"], "kicked");
-    assert_eq!(kicked_ada["interrupted"], false, "{kicked_ada}");
-    assert!(
-        rig.core.sessions.turn_in_flight(&chat),
-        "kicking the host must not kill Bo's plain-slot turn"
-    );
-
-    let kicked = rig
+    // Kicking another participant must not interrupt the host's plain-slot turn.
+    let kicked_bo = rig
         .rpc(
             methods::KICK_PARTICIPANT,
             json!({ "chatId": chat, "botId": "bo" }),
         )
         .await
         .expect("kick Bo");
+    assert_eq!(kicked_bo["participant"]["status"], "kicked");
+    assert_eq!(kicked_bo["interrupted"], false, "{kicked_bo}");
+    assert!(
+        rig.core.sessions.turn_in_flight(&chat),
+        "kicking another bot must not kill the host's plain-slot turn"
+    );
+
+    let kicked = rig
+        .rpc(
+            methods::KICK_PARTICIPANT,
+            json!({ "chatId": chat, "botId": "ada" }),
+        )
+        .await
+        .expect("kick Ada");
     assert_eq!(kicked["participant"]["status"], "kicked");
     assert_eq!(kicked["interrupted"], true, "{kicked}");
     rig.wait_for("the kicked speaker turn settled", |rig| {
@@ -1027,9 +1026,7 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
     })
     .await;
     // Make it look like a pre-Unit-2 collaboration row: no participants, and
-    // one member declined in the ledger.
-    let store = rig.core.doc_host.collaborations().expect("ledger");
-    store.decline(&collab_id, "cy").expect("decline cy");
+    // one member declined in the legacy ledger file (read once at boot).
     rig.core
         .workspace
         .set_chat_participants(&chat_id, &[])
@@ -1076,22 +1073,58 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
                 .is_some_and(|participant| participant.status == ParticipantStatus::Member)
     })
     .await;
-    store
-        .close(
-            &closed_id,
-            chrono::Utc::now(),
-            Some("ada"),
-            "settled before migration",
-        )
-        .expect("close legacy row");
-    // This fixture models a row that was already closed before migration, not
-    // one whose pre-migration outcome delivery is pending: mark it told so the
-    // first boot's supervisor cannot race the forced shutdown with a host turn.
-    store.mark_host_told(&closed_id);
+    let now = chrono::Utc::now();
     rig.core
         .workspace
         .set_chat_participants(&closed_chat, &[])
         .expect("clear closed participants");
+    // Write the legacy collaboration ledger file the pre-rooms engine kept.
+    // Unit 9 reads it once at boot; it is never written again.
+    let legacy_path = dir.path().join("orgs").join("dev-org").join("dev-user").join("collaborations.json");
+    std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    let legacy = json!({
+        "collaborations": [
+            {
+                "id": collab_id,
+                "chatId": chat_id,
+                "hostBotId": "ada",
+                "hostChatId": ada_chat,
+                "title": "Legacy Collab",
+                "brief": "old purpose",
+                "members": [
+                    { "botId": "ada", "name": "Ada", "status": "member", "invitedAt": now, "joinedAt": now },
+                    { "botId": "bo", "name": "Bo", "status": "invited", "invitedAt": now },
+                    { "botId": "cy", "name": "Cy", "status": "declined", "invitedAt": now }
+                ],
+                "status": "open",
+                "createdAt": now,
+                "turnBudget": 12,
+                "outcomeMode": "input"
+            },
+            {
+                "id": closed_id,
+                "chatId": closed_chat,
+                "hostBotId": "ada",
+                "hostChatId": ada_chat,
+                "title": "Closed Legacy Collab",
+                "brief": "finished purpose",
+                "members": [
+                    { "botId": "ada", "name": "Ada", "status": "member", "invitedAt": now, "joinedAt": now },
+                    { "botId": "bo", "name": "Bo", "status": "invited", "invitedAt": now }
+                ],
+                "status": "closed",
+                "createdAt": now,
+                "closedAt": now,
+                "closedBy": "ada",
+                "closeReason": "settled before migration",
+                "hostTold": true,
+                "turnBudget": 12,
+                "outcomeMode": "input"
+            }
+        ]
+    });
+    let legacy_bytes = serde_json::to_vec_pretty(&legacy).unwrap();
+    std::fs::write(&legacy_path, &legacy_bytes).unwrap();
 
     handle
         .doc()
@@ -1143,27 +1176,8 @@ async fn existing_collaborations_migrate_to_rooms_idempotently_and_old_aliases_w
         1,
         "the transcript is preserved"
     );
-    assert!(
-        migrated
-            .core
-            .doc_host
-            .collaborations()
-            .unwrap()
-            .is_migrated_chat(&chat_id)
-    );
-    // The ledger row itself is kept as history, not rewritten.
-    assert_eq!(
-        migrated
-            .core
-            .doc_host
-            .collaborations()
-            .unwrap()
-            .get(&collab_id)
-            .unwrap()
-            .members[1]
-            .status,
-        zeron_proto::collaboration::MemberStatus::Invited
-    );
+    // The legacy ledger file is read-only history: migration never rewrites it.
+    assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes);
     let closed = migrated
         .core
         .workspace

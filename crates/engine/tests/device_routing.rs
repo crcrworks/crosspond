@@ -3140,22 +3140,50 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
             result_turn_id: None,
             mention_id: None,
         });
+    // A room with explicit participants on B; ListCollaborations reads rooms
+    // back in the old row shape.
+    let dev_b = core_b.device_id.clone();
     core_b
-        .doc_host
-        .collaborations()
-        .expect("collaborations")
-        .open_thread(
-            "collab-b-1",
-            zeron_engine::collaborations::NewCollaboration {
-                chat_id: "collab-chat-b".into(),
-                host_bot_id: "bot-b".into(),
-                host_chat_id: "chat-remote".into(),
-                title: "Collab on B".into(),
-                brief: String::new(),
-                invited: vec![],
-                outcome_mode: zeron_proto::OutcomeMode::Input,
-            },
-        );
+        .workspace
+        .create_chat_hosted(
+            "collab-chat-b",
+            None,
+            Some(&dev_b),
+            Some(&dev_b),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    core_b
+        .workspace
+        .rename_chat("collab-chat-b", "Collab on B")
+        .unwrap();
+    core_b
+        .workspace
+        .set_chat_participants(
+            "collab-chat-b",
+            &[
+                zeron_proto::RoomParticipant {
+                    bot_id: "bot-b".into(),
+                    name: "Bot B".into(),
+                    status: zeron_proto::ParticipantStatus::Member,
+                    invited_by: None,
+                    invited_at: now,
+                    joined_at: Some(now),
+                    left_at: None,
+                    left_reason: None,
+                },
+                zeron_proto::RoomParticipant::invited(
+                    "bot-c",
+                    "Bot C",
+                    Some("bot-b".into()),
+                    now,
+                ),
+            ],
+        )
+        .unwrap();
     let workflows = core_b.doc_host.workflows().expect("workflows");
     let template = zeron_engine::workflows::TemplateLibrary::bundled()
         .get("development")
@@ -3265,7 +3293,14 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
         )
         .await
         .expect("remote ListCollaborations");
-    assert_eq!(remote_collabs["collaborations"][0]["id"], "collab-b-1");
+    assert_eq!(
+        remote_collabs["collaborations"][0]["chatId"],
+        "collab-chat-b"
+    );
+    assert_eq!(
+        remote_collabs["collaborations"][0]["hostBotId"],
+        "bot-b"
+    );
     assert_eq!(
         remote_collabs["collaborations"].as_array().map(Vec::len),
         Some(1)

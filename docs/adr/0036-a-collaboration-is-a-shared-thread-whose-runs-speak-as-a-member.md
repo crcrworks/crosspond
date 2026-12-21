@@ -1,6 +1,7 @@
 # ADR 0036 — A bot invites another bot into a collaboration thread, and identity follows the bot
 
 - Status: accepted
+- Superseded by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — every top-level chat is a room; the collaboration ledger is read-only migration input and old RPCs alias rooms.
 - Date: 2026-12-02
 - Issue: #159
 - Builds on: 0005 (the turn queue), 0006 (a bot's threads), 0008 (bot-to-bot
