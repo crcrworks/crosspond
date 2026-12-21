@@ -34,7 +34,6 @@ use zeron_proto::{
     InputRequestMetadata, RunRequest, Session, SessionStatus, UserInputAnswer,
     UserInputQuestion,
 };
-use zeron_proto::collaboration::TurnFailureKind;
 
 use crate::doc_host::{ChatDocHandle, DocHost};
 
@@ -2791,9 +2790,6 @@ impl SessionsEngine {
         self.note_user_stop(chat_id);
         // A turn to stop is what a Stop stops: pressed on an idle thread, it
         // leaves the thread's row saying what it said before.
-        if self.turn_in_flight(chat_id) {
-            self.note_collaboration_stop(chat_id);
-        }
         self.terminate(chat_id).await
     }
 
@@ -2883,18 +2879,6 @@ impl SessionsEngine {
         }
     }
 
-    /// The person's Stop on `chat_id`: the collaboration thread it speaks in
-    /// learns its turn ended without a hand-off, written down now — before a
-    /// settle that can itself hang — so a stopped thread never keeps reading
-    /// as running (issue #269). Elsewhere, nothing.
-    fn note_collaboration_stop(&self, chat_id: &str) {
-        self.note_collaboration_turn_failure(
-            chat_id,
-            TurnFailureKind::Stopped,
-            "the person stopped the turn",
-        );
-    }
-
     /// End the in-flight turn so another prompt can take its place ("send
     /// now"), keeping the runtime and its background work. Its streaming
     /// entry is stamped `aborted`; this waits (bounded) for that settlement
@@ -2909,9 +2893,6 @@ impl SessionsEngine {
     pub async fn stop_turn(&self, chat_id: &str) -> Result<bool, EngineError> {
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         self.note_user_stop(chat_id);
-        if self.turn_in_flight(chat_id) {
-            self.note_collaboration_stop(chat_id);
-        }
         let target = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| {
@@ -3349,20 +3330,6 @@ impl SessionsEngine {
                 ),
                 Pickup::Skip => "Run interrupted by engine restart".to_owned(),
             };
-            // A thread whose turn was cut off here learns it, so its row says
-            // what became of it instead of reading as running (issue #269).
-            // A turn being resumed is still running: it keeps its own row. A
-            // turn that had already finished keeps its own too: the journal
-            // outlived its Done, the turn did not fail (the entry note below
-            // reads the same signal).
-            if pickup != Pickup::Resume && !finished_turn {
-                let kind = if stopped {
-                    TurnFailureKind::Stopped
-                } else {
-                    TurnFailureKind::Failed
-                };
-                self.note_collaboration_turn_failure(&chat_id, kind, &note);
-            }
             if crashed {
                 let done = AgentEvent::Done {
                     status: DoneStatus::Interrupted,
@@ -4199,19 +4166,6 @@ impl Inner {
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
         }
-        // A collaboration thread closed by the run that just ended has only now
-        // said how it ended: the host's own conversation is handed the outcome
-        // (issue #185). Deferred from the close itself, because the words to
-        // carry are this turn's last ones.
-        if status != SessionStatus::Working
-            && let Some(host) = self.doc_host()
-            && let Some(store) = host.collaborations()
-            && !store.is_migrated_chat(chat_id)
-            && let Some(row) = store.by_chat(chat_id)
-            && !row.is_open()
-        {
-            host.tell_host_of_closed_collaboration(&row.id);
-        }
         // A room invitation is accepted by speaking: once an invited bot's
         // turn settles with words in the room (and it did not leave or decline
         // meanwhile), its participant row becomes a member (issue #917,
@@ -4219,10 +4173,14 @@ impl Inner {
         if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
             && let Some(actor) = actor.as_deref()
             && let Some(host) = self.doc_host()
-            && let Err(error) = host.settle_room_join_from_speech(chat_id, actor)
         {
-            tracing::warn!(chat = %chat_id, bot = %actor, %error,
-                "room participant join from speech could not be settled");
+            if let Err(error) = host.settle_room_join_from_speech(chat_id, actor) {
+                tracing::warn!(chat = %chat_id, bot = %actor, %error,
+                    "room participant join from speech could not be settled");
+            }
+            if let Some(decider) = host.room_decider() {
+                decider.note_actor_turn_settled(chat_id, actor);
+            }
         }
         // A room speaker lives only for the turn it was stamped for: once the
         // turn settles, a later run in the same room must not be attributed to
@@ -4636,21 +4594,6 @@ impl Inner {
     /// 0023). [`zeron_mcp::offered`] turns the same origin into the tool
     /// surface the session is handed, which is what `run_once` records and
     /// compares (issue #99).
-    /// The open collaboration thread this chat is, if it is one (issue #159):
-    /// its ledger row says who hosts it and whose turn it is.
-    fn collaboration_of(&self, chat_id: &str) -> Option<zeron_proto::Collaboration> {
-        self.doc_host()
-            .and_then(|host| host.collaborations())
-            .and_then(|store| {
-                if store.is_migrated_chat(chat_id) {
-                    return None;
-                }
-                store
-                    .by_chat(chat_id)
-                    .filter(zeron_proto::Collaboration::is_open)
-            })
-    }
-
     fn mcp_origin(
         &self,
         chat_id: &str,
@@ -4659,22 +4602,10 @@ impl Inner {
         waits: bool,
         harness: HarnessId,
     ) -> zeron_mcp::Origin {
-        // A collaboration thread's run speaks for the member whose turn it is
-        // (issue #159): identity follows the bot, not the chat, so the chat's
-        // own `botId` (its host) is not what stamps `ZERON_BOT_ID` here. The
-        // thread grants a voice, not a bot's own authority: the origin carries
-        // the collaboration so the tools that need a bot's own conversation
-        // are not offered.
-        let collaboration = self.collaboration_of(chat_id);
-        let speaker = collaboration
-            .as_ref()
-            .and_then(|row| row.speaker_bot_id.clone())
-            .or_else(|| {
-                actor
-                    .map(str::trim)
-                    .filter(|bot| !bot.is_empty())
-                    .map(str::to_owned)
-            })
+        let speaker = actor
+            .map(str::trim)
+            .filter(|bot| !bot.is_empty())
+            .map(str::to_owned)
             .or_else(|| {
                 self.doc_host()
                     .and_then(|host| host.room_speaker(chat_id))
@@ -4702,6 +4633,12 @@ impl Inner {
                  keeping the run's bot identity"
             );
         }
+        let room_conversation = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| {
+                chat.is_room_conversation(speaker.as_deref())
+            });
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
@@ -4712,14 +4649,13 @@ impl Inner {
                 .clone()
                 .or(conversation_bot)
                 .or(own_conversation),
-            collaboration: collaboration.as_ref().map(|row| row.id.clone()),
-            bot_workspace: collaboration.is_none()
-                && review.is_none()
+            bot_workspace: review.is_none()
                 && self.bot_id_of_chat(chat_id).is_some(),
             workflow_review: review,
             workflow_child: self.workflow_child_of(chat_id),
             harness: Some(harness),
             tool_profile: self.tool_profile_for_chat(chat_id, speaker.as_deref()),
+            room_conversation,
         }
     }
 
@@ -4821,19 +4757,6 @@ impl Inner {
                 bot.clone(),
             );
         }
-        // A collaboration thread marks itself (issue #159): the shared chat's
-        // id, so the session is offered its addressing tools, and `1` so the
-        // tools that are not the thread's are filtered out.
-        if let Some(collaboration) = origin.collaboration.as_deref() {
-            env.insert(
-                zeron_proto::McpServer::COLLABORATION_ID_ENV.to_owned(),
-                collaboration.to_owned(),
-            );
-            env.insert(
-                zeron_proto::McpServer::COLLABORATION_ENV.to_owned(),
-                "1".to_owned(),
-            );
-        }
         // Where a bot's work happens — its own conversation and the threads it
         // started (ADR 0020: threads own the work) — a task's workflow is
         // offered. The marker says only that: a thread keeps sending as
@@ -4841,6 +4764,12 @@ impl Inner {
         if origin.bot_workspace {
             env.insert(
                 zeron_proto::McpServer::BOT_WORKSPACE_ENV.to_owned(),
+                "1".to_owned(),
+            );
+        }
+        if origin.room_conversation {
+            env.insert(
+                zeron_proto::McpServer::ROOM_CONVERSATION_ENV.to_owned(),
                 "1".to_owned(),
             );
         }
@@ -6613,6 +6542,17 @@ fn finish_segment<'a>(
     inner: &Inner,
 ) -> Result<(), DocError> {
     let rendered = render_parts(folded);
+    // A bot turn that produced words in a room counts as speech once for the
+    // loop limit and §3.6 metrics (issue #917, Unit 4).
+    if status == MessageStatus::Complete
+        && let Some(speaker) = speaker
+        && let Some(decider) = inner.doc_host().and_then(|host| host.room_decider())
+    {
+        let said = folded_text(folded);
+        if !said.trim().is_empty() {
+            decider.note_bot_turn_speech(chat_id, speaker, answers.message_id(), &said);
+        }
+    }
     match writer {
         Some(w) => {
             w.finish(&rendered, status)?;
@@ -7297,20 +7237,7 @@ async fn drive_run(
                 // a changed prompt on the session being resumed. Memory and
                 // instructions are read every turn, so an edit is a changed
                 // prompt and does reach the session.
-                let in_collaboration = inner
-                    .doc_host()
-                    .and_then(|host| host.collaborations())
-                    .and_then(|store| {
-                        if store.is_migrated_chat(&chat_id) {
-                            return None;
-                        }
-                        store.by_chat(&chat_id)
-                    })
-                    .is_some_and(|row| row.is_open());
-                let prompt_key = (
-                    if in_collaboration { chat_id.clone() } else { slot.clone() },
-                    harness_id,
-                );
+                let prompt_key = (slot.clone(), harness_id);
                 if let Some(prompt) = bot_prompt.as_deref() {
                     let fingerprint = bot_prompt_fingerprint(prompt);
                     let sent = lock(&inner.bot_prompts).get(&prompt_key).copied();
@@ -10450,23 +10377,6 @@ mod tests {
                 .unwrap();
         let chat = "chat-zombie-turn";
         let handle = core.doc_host.open(chat).unwrap();
-        let store = core
-            .doc_host
-            .collaborations()
-            .expect("the engine hosts threads");
-        let thread = store.open_thread(
-            &store.next_id(),
-            crate::collaborations::NewCollaboration {
-                chat_id: chat.into(),
-                host_bot_id: "ada".into(),
-                host_chat_id: "ada-chat".into(),
-                title: "Fix the pond".into(),
-                brief: String::new(),
-                invited: vec![],
-                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
-            },
-        );
-        store.set_speaker(&thread.id, "ada");
         core.sessions
             .dispatch(chat, HarnessId::Mock, request(), None)
             .await
@@ -10487,19 +10397,6 @@ mod tests {
             core.sessions.session_status(chat).map(|s| s.status),
             Some(SessionStatus::Errored)
         );
-        // ... its thread says what became of the turn, ...
-        let failure = store
-            .by_chat(chat)
-            .unwrap()
-            .last_turn_failure
-            .expect("the thread records it");
-        assert_eq!(
-            failure.kind,
-            zeron_proto::collaboration::TurnFailureKind::Failed
-        );
-        assert_eq!(failure.bot_id, "ada");
-        assert!(failure.reason.contains("no sign of life"), "{failure:?}");
-        // ... and the transcript carries the reason the person reads.
         let transcript = serde_json::to_string(&handle.doc().read_entries().unwrap()).unwrap();
         assert!(transcript.contains("no sign of life"), "{transcript}");
         // A second pass has nothing left to settle.
@@ -10523,20 +10420,6 @@ mod tests {
         .unwrap();
         let chat = "chat-stuck-loading";
         core.doc_host.open(chat).unwrap();
-        let store = core.doc_host.collaborations().unwrap();
-        let thread = store.open_thread(
-            &store.next_id(),
-            crate::collaborations::NewCollaboration {
-                chat_id: chat.into(),
-                host_bot_id: "ada".into(),
-                host_chat_id: "ada-chat".into(),
-                title: "Fix the pond".into(),
-                brief: String::new(),
-                invited: vec![],
-                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
-            },
-        );
-        store.set_speaker(&thread.id, "ada");
         // The production shape: the chat reads as working and no run backs it
         // (its run died without ever settling).
         core.sessions.inner.set_status(chat, SessionStatus::Working, true);
@@ -10547,16 +10430,6 @@ mod tests {
             core.sessions.session_status(chat).map(|s| s.status),
             Some(SessionStatus::Idle)
         );
-        let failure = store
-            .by_chat(chat)
-            .unwrap()
-            .last_turn_failure
-            .expect("the thread records it");
-        assert_eq!(
-            failure.kind,
-            zeron_proto::collaboration::TurnFailureKind::Stopped
-        );
-        assert_eq!(failure.bot_id, "ada");
         core.sessions.shutdown().await;
     }
 
@@ -10577,20 +10450,6 @@ mod tests {
                 .unwrap();
         let chat = "chat-dead-agent";
         let handle = core.doc_host.open(chat).unwrap();
-        let store = core.doc_host.collaborations().unwrap();
-        let thread = store.open_thread(
-            &store.next_id(),
-            crate::collaborations::NewCollaboration {
-                chat_id: chat.into(),
-                host_bot_id: "ada".into(),
-                host_chat_id: "ada-chat".into(),
-                title: "Fix the pond".into(),
-                brief: String::new(),
-                invited: vec![],
-                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
-            },
-        );
-        store.set_speaker(&thread.id, "ada");
         core.sessions
             .dispatch(chat, HarnessId::Mock, request(), None)
             .await
@@ -10615,15 +10474,6 @@ mod tests {
             core.sessions.session_status(chat).map(|s| s.status),
             Some(SessionStatus::Errored)
         );
-        let failure = store
-            .by_chat(chat)
-            .unwrap()
-            .last_turn_failure
-            .expect("the thread records it");
-        assert!(
-            failure.reason.contains("is gone"),
-            "the process table settled it: {failure:?}"
-        );
         let transcript = serde_json::to_string(&handle.doc().read_entries().unwrap()).unwrap();
         assert!(transcript.contains("is gone"), "{transcript}");
         core.sessions.shutdown().await;
@@ -10645,20 +10495,6 @@ mod tests {
         .unwrap();
         let chat = "chat-orphan-row";
         let handle = core.doc_host.open(chat).unwrap();
-        let store = core.doc_host.collaborations().unwrap();
-        let thread = store.open_thread(
-            &store.next_id(),
-            crate::collaborations::NewCollaboration {
-                chat_id: chat.into(),
-                host_bot_id: "ada".into(),
-                host_chat_id: "ada-chat".into(),
-                title: "Fix the pond".into(),
-                brief: String::new(),
-                invited: vec![],
-                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
-            },
-        );
-        store.set_speaker(&thread.id, "ada");
         handle
             .write_user_message("row-1", "Fix the pond", now_ms())
             .unwrap();
@@ -10676,19 +10512,6 @@ mod tests {
         assert_eq!(
             core.sessions.session_status(chat).map(|s| s.status),
             Some(SessionStatus::Errored)
-        );
-        let failure = store
-            .by_chat(chat)
-            .unwrap()
-            .last_turn_failure
-            .expect("the thread records it");
-        assert_eq!(
-            failure.kind,
-            zeron_proto::collaboration::TurnFailureKind::Failed
-        );
-        assert!(
-            failure.reason.contains("nothing is running it"),
-            "{failure:?}"
         );
         let transcript = serde_json::to_string(&handle.doc().read_entries().unwrap()).unwrap();
         assert!(transcript.contains("nothing is running it"), "{transcript}");
@@ -10718,20 +10541,6 @@ mod tests {
         handle
             .write_user_message("row-1", "Fix the pond", now_ms())
             .unwrap();
-        let store = core.doc_host.collaborations().unwrap();
-        let thread = store.open_thread(
-            &store.next_id(),
-            crate::collaborations::NewCollaboration {
-                chat_id: chat.into(),
-                host_bot_id: "ada".into(),
-                host_chat_id: "ada-chat".into(),
-                title: "Fix the pond".into(),
-                brief: String::new(),
-                invited: vec![],
-                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
-            },
-        );
-        store.set_speaker(&thread.id, "ada");
         for event in [
             AgentEvent::Done {
                 status: DoneStatus::Completed,
@@ -10750,13 +10559,6 @@ mod tests {
             core.sessions.inner.journal.append(chat, &event).unwrap();
         }
         core.sessions.recover_stale().unwrap();
-        let row = store.by_chat(chat).unwrap();
-        assert!(
-            row.last_turn_failure.is_none(),
-            "a finished turn is not a failed one: {:?}",
-            row.last_turn_failure
-        );
-        assert!(row.is_open(), "the thread keeps its place: {row:?}");
         core.sessions.shutdown().await;
     }
 

@@ -458,9 +458,11 @@ async fn each_label_reaches_the_bot_as_its_own_line() {
     }
     let prompts = rig.ran();
     assert_eq!(prompts.len(), labels.len(), "{prompts:?}");
+    // The first wake carries the bot's identity prompt (a resumed provider
+    // session keeps it from the session it already sent, issue #509).
+    assert!(prompts[0].starts_with("You are Ada, a Crosspond bot."), "{}", prompts[0]);
+    assert!(prompts[0].contains("## Waking up"), "the prompt teaches labels: {}", prompts[0]);
     for (prompt, (_, line)) in prompts.iter().zip(labels.iter()) {
-        assert!(prompt.starts_with("You are Ada, a Crosspond bot."), "{prompt}");
-        assert!(prompt.contains("## Waking up"), "the prompt teaches labels: {prompt}");
         assert!(
             prompt.ends_with(&format!("{line}\n\nwhat is going on")),
             "{line} is the turn's own label: {prompt}"
@@ -729,14 +731,14 @@ async fn the_prompt_teaches_mail_only_where_it_can_be_sent() {
     let prompt = rig.ran().last().cloned().unwrap();
     assert!(prompt.contains("## Other bots"), "{prompt}");
     assert!(prompt.contains("message_bot"), "{prompt}");
-    // Issue #470: handing work to one bot is a chat of that bot's, and a
-    // collaboration thread is kept for several bots or the person.
+    // A one-to-one message lands in the direct room holding both bots;
+    // multi-party conversation happens in a room.
     assert!(
-        prompt.contains("work to one bot is a chat of that bot's"),
+        prompt.contains("direct room holding both of you"),
         "{prompt}"
     );
     assert!(
-        prompt.contains("several bots or the person following along"),
+        prompt.contains("Multi-party conversation happens in a room"),
         "{prompt}"
     );
     assert!(prompt.contains("Do not wait for an answer") || prompt.contains("Do not wait"), "{prompt}");
@@ -814,7 +816,7 @@ async fn one_to_one_delegation_works_in_a_chat_of_the_target_bot() {
     let prompt = rig.ran().last().cloned().unwrap();
     assert!(prompt.contains("[message from Ada]"), "{prompt}");
 
-    // Bo answers in the chat it was asked in: the reply goes back to Ada.
+    // Bo answers in the room it was asked in: the reply stays in that room.
     let answered = send_as(
         &rig,
         "bo-audit-chat",
@@ -822,7 +824,7 @@ async fn one_to_one_delegation_works_in_a_chat_of_the_target_bot() {
     )
     .await
     .expect("the answer");
-    assert_eq!(answered["chatId"], ada_chat, "the answer returns to Ada's chat");
+    assert_eq!(answered["chatId"], "bo-audit-chat", "the answer stays in the pair's room");
     rig.wait_for("Ada hears back", |rig| {
         rig.ran().iter().any(|prompt| prompt.contains("[reply from Bo]"))
     })
@@ -856,8 +858,8 @@ async fn one_to_one_delegation_works_in_a_chat_of_the_target_bot() {
     rig.core.shutdown().await;
 }
 
-/// Issue #699: with no `chat` named, a follow-up opens a new user-facing chat
-/// of the target; callers continue in the original chat by naming its id.
+/// Issue #917 Unit 6: with no `chat` named, a follow-up reuses the direct room
+/// that already holds the pair rather than opening a second chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_follow_up_without_a_chat_opens_a_new_chat() {
     let dir = tempfile::tempdir().unwrap();
@@ -884,15 +886,15 @@ async fn a_follow_up_without_a_chat_opens_a_new_chat() {
         json!({ "bot": "bo", "text": "how far did you get?" }),
     )
     .await
-    .expect("the unnamed follow-up opens a new chat");
+    .expect("the unnamed follow-up finds the pair's room");
     let fresh = follow_up["chatId"].as_str().expect("a chat id");
-    assert_ne!(fresh, "bo-audit-chat", "no-chat default opens a new chat");
+    assert_eq!(fresh, "bo-audit-chat", "the pair's direct room is reused");
     let made = rig
         .core
         .workspace
         .chat(fresh)
         .unwrap()
-        .expect("the new chat exists");
+        .expect("the room exists");
     assert_eq!(made.bot_id.as_deref(), Some("bo"));
     assert_eq!(made.bot_chat_kind, Some(zeron_proto::BotChatKind::Chat));
     rig.core.shutdown().await;
@@ -977,10 +979,11 @@ async fn a_reply_routes_back_even_when_the_delegating_bot_has_many_chats() {
     .await
     .expect("the report-back is routed, not refused");
     assert_eq!(
-        answered["chatId"], ada_second,
-        "the reply returns to the chat the delegation came from"
+        answered["chatId"], "bo-audit",
+        "the reply stays in the pair's direct room"
     );
     assert_ne!(answered["chatId"], ada_main, "not Ada's main conversation");
+    let _ = ada_second;
     rig.core.shutdown().await;
 }
 
@@ -1026,8 +1029,8 @@ async fn a_delegation_names_a_chat_of_the_target_bot_or_is_refused() {
     rig.core.shutdown().await;
 }
 
-/// Issue #699: every non-reply call with no `chat` opens a new chat of the
-/// target — no single-chat fallback, no pair chat reuse, no ambiguity refusal.
+/// Issue #917 Unit 6: an unnamed non-reply message finds or makes the pair's
+/// direct room; the next unnamed message reuses it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_without_a_chat_always_opens_a_new_chat() {
     let dir = tempfile::tempdir().unwrap();
@@ -1043,9 +1046,9 @@ async fn a_message_without_a_chat_always_opens_a_new_chat() {
 
     let second = send_as(&rig, &ada_chat, json!({ "bot": "bo", "text": "again" }))
         .await
-        .expect("a second unnamed message opens another chat");
+        .expect("a second unnamed message reuses the pair's room");
     let second_chat = second["chatId"].as_str().expect("a chat id");
-    assert_ne!(second_chat, first_chat);
+    assert_eq!(second_chat, first_chat, "the direct room is reused");
     rig.core.shutdown().await;
 }
 
@@ -1090,8 +1093,10 @@ async fn a_deleted_pair_chat_does_not_strand_the_reply() {
     .await
     .expect("the reply routes to a chat that still exists");
     assert_eq!(
-        answered["chatId"], ada_main,
-        "it falls through to Ada's surviving chat, not the deleted one"
+        answered["chatId"], "bo-audit",
+        "the pair's room survives, not the deleted asking chat"
     );
+    assert_ne!(answered["chatId"], ada_second, "not the deleted chat");
+    let _ = ada_main;
     rig.core.shutdown().await;
 }

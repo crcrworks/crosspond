@@ -504,6 +504,19 @@ stub.rename = function(id: string, title: string)
 	end
 	publish()
 end
+-- A bot's profile description (issue #917), as `SetBotDescription` writes it:
+-- the row's description changes, empty clears it.
+stub.set_bot_description = function(bot: string, description: string): any
+	note(`set_bot_description:{bot}:{description}`)
+	for _, b in model.bots or {} do
+		if b.id == bot then
+			local text = (string.gsub(description or "", "^%s*(.-)%s*$", "%1"))
+			b.description = if text ~= "" then text else nil
+		end
+	end
+	publish()
+	return answered(nil)
+end
 -- A bot renamed from its row's menu (issue #224), as the engine's `RenameBot`
 -- answers: the bot's row reads the new name.
 stub.rename_bot = function(bot: string, name: string): any
@@ -609,6 +622,73 @@ end
 stub.create = function(): any
 	return ui.call("sessions.create", {})
 end
+-- Room participants (issue #917): invite, leave and kick land on the chat row
+-- as WatchChats brings them back, and the call is noted for the tests.
+local function room_participant_name(bot: string): string
+	for _, b in model.bots or {} do
+		if b.id == bot then
+			return b.name or bot
+		end
+	end
+	return bot
+end
+local function room_row(chat: string): any
+	return find(chat)
+end
+stub.invite_participant = function(chat: string, bot: string): any
+	note(`invite:{chat}:{bot}`)
+	local c = room_row(chat)
+	if c then
+		local list = c.participants
+		if type(list) ~= "table" or #list == 0 then
+			list = {}
+			if c.bot then
+				table.insert(list, { bot = c.bot, name = room_participant_name(c.bot), status = "member" })
+			end
+		end
+		local found = false
+		for _, p in list do
+			if p.bot == bot then
+				p.status = "invited"
+				p.name = room_participant_name(bot)
+				found = true
+			end
+		end
+		if not found then
+			table.insert(list, { bot = bot, name = room_participant_name(bot), status = "invited" })
+		end
+		c.participants = list
+		publish()
+	end
+	return answered(nil)
+end
+stub.leave_room = function(chat: string, bot: string): any
+	note(`leave:{chat}:{bot}`)
+	local c = room_row(chat)
+	if c and type(c.participants) == "table" then
+		for _, p in c.participants do
+			if p.bot == bot then
+				p.status = "left"
+			end
+		end
+		publish()
+	end
+	return answered(nil)
+end
+stub.kick_participant = function(chat: string, bot: string): any
+	note(`kick:{chat}:{bot}`)
+	local c = room_row(chat)
+	if c and type(c.participants) == "table" then
+		for _, p in c.participants do
+			if p.bot == bot then
+				p.status = "kicked"
+			end
+		end
+		publish()
+	end
+	return answered(nil)
+end
+
 -- One more chat with a bot, as `NewBotChat` makes it (issue #180): the
 -- sidebar's `+`. The chat is the bot's own — its identity, its device — and
 -- its id comes back for the shell to open.
@@ -635,6 +715,8 @@ stub.new_bot_chat = function(bot: string, title: string?): any
 		agent = "claude",
 		bot = bot,
 		bot_kind = "chat",
+		-- (Issue #917: a new room starts with the bot as its member.)
+		participants = { { bot = bot, name = name, status = "member" } },
 		-- (Nothing said in it yet, as the host reads it off a chat row with
 		-- no `lastMessageAt` (issue #212): a `+` pressed again opens this one.)
 		empty = true,
@@ -695,8 +777,8 @@ ui.command {
 			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora", projects = { { spaceId = "atlas", linkedAt = "2026-01-02T03:04:05Z" } } },
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
-		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude", bot = "sora", bot_kind = "chat" })
-		table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", status = "input", updated = NOW, created = NOW, agent = "claude", bot = "umi", bot_kind = "chat" })
+		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude", bot = "sora", bot_kind = "chat", participants = { { bot = "sora", name = "Sora", status = "member" } } })
+		table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", status = "input", updated = NOW, created = NOW, agent = "claude", bot = "umi", bot_kind = "chat", participants = { { bot = "umi", name = "Umi", status = "member" } } })
 		publish()
 	end,
 }
@@ -772,13 +854,13 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working", running_subagents = 1 },
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working", running_subagents = 1, participants = { { bot = "sora", name = "Sora", status = "member" } } },
 			-- (A chat the person talks to Umi in: its own transcript, and no
-			-- "main" mark — the row is the bot, the chats hang under it.)
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
-			-- (A second chat the person talks to Umi in: its own transcript,
-			-- its own unread count, without being Sora's or the list's.)
-			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
+			-- "main" mark — it is a room Umi takes part in.)
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input", participants = { { bot = "umi", name = "Umi", status = "member" } } },
+			-- (A second room Umi takes part in: its own transcript, its own
+			-- unread count.)
+			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2, participants = { { bot = "umi", name = "Umi", status = "member" } } },
 		}
 		for _, c in chats do
 			if not find(c.id) then
@@ -810,6 +892,45 @@ ui.command {
 			["bot-sora"] = { threads[1] },
 			["bot-umi-2"] = { threads[2] },
 		}
+		publish()
+	end,
+}
+-- Rooms for the room-centric desktop (issue #917): bots with descriptions,
+-- and rooms with explicit participants (a member, an invited bot, two bots
+-- together). The old bot tree is gone, so the sidebar lists these as rooms
+-- and the bot directory lists the bots.
+ui.command {
+	id = "fixture.rooms",
+	title = "Fixture: rooms with bot participants and a bot directory",
+	run = function()
+		model.bots = {
+			{ id = "sora", name = "Sora", handle = "sora", description = "Plans releases and keeps the docs honest.", device = "mac", here = true, conversation = "bot-sora", projects = { { spaceId = "atlas", linkedAt = "2026-01-02T03:04:05Z" } }, backend = { harness = "claude-code", model = "opus-4.5" } },
+			{ id = "umi", name = "Umi", handle = "umi", description = "Reads the wiki and turns notes into tasks.", device = "mac", here = true, conversation = "bot-umi", backend = { harness = "claude-code", model = "sonnet-5" } },
+			{ id = "wiki", name = "Wiki", handle = "wiki", description = "Keeps the reference pages in order.", device = "box", here = false },
+		}
+		local chats = {
+			{ id = "room-design", title = "Design review", summary = "Settle the room panels and invite flow.", bot_kind = "chat", status = "input", unread = 2, updated = NOW - 30, created = NOW - 2 * HOUR, agent = "claude", participants = { { bot = "sora", name = "Sora", status = "member" }, { bot = "umi", name = "Umi", status = "member" } } },
+			{ id = "room-release", title = "Release planning", bot_kind = "chat", status = "working", updated = NOW - 120, created = NOW - 4 * HOUR, agent = "claude", participants = { { bot = "sora", name = "Sora", status = "member" }, { bot = "umi", name = "Umi", status = "invited" } } },
+			{ id = "room-wiki", title = "Wiki research", bot_kind = "chat", updated = NOW - 10 * 60, created = NOW - HOUR, agent = "openai", unread = 1, participants = { { bot = "umi", name = "Umi", status = "member" } } },
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working", updated = NOW - 20, created = NOW - 2 * HOUR, agent = "claude", participants = { { bot = "sora", name = "Sora", status = "member" } } },
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input", updated = NOW - 40, created = NOW - 3 * HOUR, agent = "claude", participants = { { bot = "umi", name = "Umi", status = "member" } } },
+		}
+		for _, c in chats do
+			local old = find(c.id)
+			if old then
+				for k, v in c do
+					old[k] = v
+				end
+			else
+				c.project = "atlas"
+				c.device = "mac"
+				if c.updated == nil then
+					c.updated = NOW
+					c.created = NOW
+				end
+				table.insert(model.chats, c)
+			end
+		end
 		publish()
 	end,
 }
@@ -919,7 +1040,7 @@ local function dashboard_ready_tree(): any
 		wrap = false,
 		children = {
 			{ k = "text", p = "0.0", spans = { { t = "Umi, at a glance" } }, size = "lg", weight = "semibold", mono = false, italic = false, align = "start", truncate = false },
-			{ k = "text", p = "0.1", spans = { { t = "2 chats" } }, size = "body", weight = "regular", mono = false, italic = false, align = "start", truncate = false },
+			{ k = "text", p = "0.1", spans = { { t = "2 rooms" } }, size = "body", weight = "regular", mono = false, italic = false, align = "start", truncate = false },
 			{ k = "text", p = "0.2", spans = { { t = "Read the wiki" } }, size = "body", weight = "regular", mono = false, italic = false, align = "start", truncate = false },
 			{ k = "text", p = "0.3", spans = { { t = "open" } }, size = "body", weight = "regular", mono = false, italic = false, align = "start", truncate = false },
 			{ k = "button", p = "0.4", label = "Open a chat", click = 0, primary = false },
@@ -1025,42 +1146,6 @@ ui.command {
 		publish()
 	end,
 }
--- A bot with no chat this device knows (issue #212): its conversation lives
--- elsewhere and has not arrived, so the sidebar has its row and nothing under
--- it — no branch, no line, no empty state. Beside it, a bot whose only chat
--- is its main conversation (the row itself, issue #220) and one with several
--- additional chats, so the rows' grid can be read at every depth.
-ui.command {
-	id = "fixture.bot_tree_shapes",
-	title = "Fixture: bots with no chat, one chat and several",
-	run = function()
-		model.bots = {
-			{ id = "nova", name = "Nova", handle = "nova", device = "box", here = false, conversation = "bot-nova" },
-			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora" },
-			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
-		}
-		local chats = {
-			-- (A chat the person talks to the bot in: issue #425's Phase 3
-			-- lists every one of them under the bot's row — there is no main
-			-- conversation for the row itself to stand for.)
-			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working" },
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
-			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
-			{ id = "bot-umi-3", title = "Changelog draft", bot = "umi", bot_kind = "chat", status = "input" },
-		}
-		for _, c in chats do
-			if not find(c.id) then
-				c.project = "atlas"
-				c.device = "mac"
-				c.updated = NOW
-				c.created = NOW
-				c.agent = "claude"
-				table.insert(model.chats, c)
-			end
-		end
-		publish()
-	end,
-}
 -- A bot's chats in the order the engine lists them (issue #259): made one
 -- after another, so the list arrives oldest first — what the sidebar kept
 -- before it read the branch newest first. Two of them moved at the same
@@ -1081,11 +1166,11 @@ ui.command {
 			-- (The id-smallest chat is the oldest and idle with unread
 			-- messages; the newest asks. A bot row copying `row.chats[1]`
 			-- would say the old chat's state and count — issue #575.)
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "working", unread = 7 },
-			{ id = "bot-umi-1", title = "Q&A 2", bot = "umi", bot_kind = "chat", updated = NOW - 3 * HOUR, created = NOW - 3 * HOUR },
-			{ id = "bot-umi-2", title = "Q&A 3", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 2 * HOUR },
-			{ id = "bot-umi-3", title = "Q&A 6", bot = "umi", bot_kind = "chat", updated = NOW - HOUR, created = NOW - HOUR, status = "input", unread = 3 },
-			{ id = "bot-umi-4", title = "Q&A 9", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 4 * HOUR },
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "working", unread = 7, participants = { { bot = "umi", name = "Umi", status = "member" } } },
+			{ id = "bot-umi-1", title = "Q&A 2", bot = "umi", bot_kind = "chat", updated = NOW - 3 * HOUR, created = NOW - 3 * HOUR, participants = { { bot = "umi", name = "Umi", status = "member" } } },
+			{ id = "bot-umi-2", title = "Q&A 3", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 2 * HOUR, participants = { { bot = "umi", name = "Umi", status = "member" } } },
+			{ id = "bot-umi-3", title = "Q&A 6", bot = "umi", bot_kind = "chat", updated = NOW - HOUR, created = NOW - HOUR, status = "input", unread = 3, participants = { { bot = "umi", name = "Umi", status = "member" } } },
+			{ id = "bot-umi-4", title = "Q&A 9", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 4 * HOUR, participants = { { bot = "umi", name = "Umi", status = "member" } } },
 		}
 		for _, c in chats do
 			if not find(c.id) then
@@ -1121,6 +1206,7 @@ ui.command {
 			c.title = if i == 0 then "Umi's conversation" else `Umi chat {i}`
 			c.bot = "umi"
 			c.bot_kind = "chat"
+			c.participants = { { bot = "umi", name = "Umi", status = "member" } }
 			c.updated = NOW - i * 60
 			c.created = NOW - i * 60
 		end
@@ -1179,6 +1265,7 @@ ui.command {
 			agent = "claude",
 			bot = "umi",
 			bot_kind = "chat",
+			participants = { { bot = "umi", name = "Umi", status = "member" } },
 			empty = true,
 		})
 		publish()
@@ -1203,6 +1290,7 @@ ui.command {
 				agent = "claude",
 				bot = "umi",
 				bot_kind = "chat",
+				participants = { { bot = "umi", name = "Umi", status = "member" } },
 				empty = true,
 				created_by_chat = "bot-umi",
 			})
@@ -1269,6 +1357,7 @@ ui.command {
 			agent = "claude",
 			bot = "umi",
 			bot_kind = "chat",
+			participants = { { bot = "umi", name = "Umi", status = "member" } },
 			empty = true,
 		})
 		publish()
@@ -1291,6 +1380,7 @@ ui.command {
 			agent = "claude",
 			bot = "umi",
 			bot_kind = "chat",
+			participants = { { bot = "umi", name = "Umi", status = "member" } },
 			empty = true,
 		})
 		publish()
@@ -1317,6 +1407,7 @@ ui.command {
 				agent = "claude",
 				bot = "umi",
 				bot_kind = "chat",
+				participants = { { bot = "umi", name = "Umi", status = "member" } },
 			})
 		end
 		local threads = require("@account/bot_threads")
@@ -3107,6 +3198,13 @@ ui.effect(function()
 	end
 end)
 -- The theme, for captures (as ui/chat_fixture.luau's).
+ui.command {
+	id = "fixture.open_panel",
+	title = "Fixture: open the session's right panel",
+	run = function()
+		require("@app/screens/shell/view").set_files(true)
+	end,
+}
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }
 local shell = require("@app/screens/shell")

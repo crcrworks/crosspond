@@ -47,6 +47,7 @@ fn ordinary(id: &str, device: &str) -> Bot {
     Bot {
         id: id.into(),
         name: id.into(),
+        description: None,
         device_id: device.into(),
         home: Some(format!("/tmp/{id}")),
         backend: BotBinding {

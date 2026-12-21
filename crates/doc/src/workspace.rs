@@ -627,6 +627,7 @@ impl WorkspaceDoc {
         let row = self.row("bots", &bot.id)?;
         row.insert("id", bot.id.as_str())?;
         row.insert("name", bot.name.as_str())?;
+        set_opt_str(&row, "description", bot.description.as_deref())?;
         row.insert("deviceId", bot.device_id.as_str())?;
         set_opt_str(&row, "home", bot.home.as_deref())?;
         row.insert(
@@ -963,6 +964,10 @@ pub(crate) struct RawBot {
     id: String,
     #[serde(default)]
     name: Option<String>,
+    /// A short profile description (issue #917). Absent reads as no
+    /// description.
+    #[serde(default)]
+    description: Option<String>,
     #[serde(default)]
     device_id: Option<String>,
     #[serde(default)]
@@ -1067,6 +1072,7 @@ impl From<RawBot> for Bot {
         Bot {
             id: raw.id,
             name: raw.name.unwrap_or_default(),
+            description: raw.description.filter(|text| !text.trim().is_empty()),
             device_id: raw.device_id.unwrap_or_default(),
             home: raw.home,
             backend: raw.backend,

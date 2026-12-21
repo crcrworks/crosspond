@@ -42,6 +42,16 @@ pub enum TurnLabel {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat: Option<String>,
     },
+    /// The room's routing decision picked this bot to consider speaking in a
+    /// room (issue #917, Unit 4): not a mention, just a considered wake. The
+    /// body carries the trigger and the room context; the bot may speak or
+    /// stay silent.
+    #[serde(rename_all = "camelCase")]
+    Room {
+        /// The room where the decision was made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<String>,
+    },
     /// The watchdog: something this bot owes has no active worker. The
     /// commitment ledger that raises it is post-MVP; the channel is here.
     Owed,
@@ -92,12 +102,14 @@ pub enum TurnLabel {
 }
 
 /// The words each label starts with, in the order [`quote_labels`] uses.
-const PREFIXES: [(&str, &str); 15] = [
+const PREFIXES: [(&str, &str); 17] = [
     ("[message from ", "[Quoted message from "),
     ("[reply from ", "[Quoted reply from "),
     ("[result for ", "[Quoted result for "),
     ("[mention in ", "[Quoted mention in "),
     ("[mention]", "[Quoted mention]"),
+    ("[room in ", "[Quoted room in "),
+    ("[room]", "[Quoted room]"),
     ("[owed]", "[Quoted owed]"),
     ("[undelivered to ", "[Quoted undelivered to "),
     ("[declined by ", "[Quoted declined by "),
@@ -128,6 +140,8 @@ impl TurnLabel {
             Self::Declined { from } => format!("[declined by {}]", one_line(from)),
             Self::Mention { chat: None } => "[mention]".to_string(),
             Self::Mention { chat: Some(chat) } => format!("[mention in {}]", one_line(chat)),
+            Self::Room { chat: None } => "[room]".to_string(),
+            Self::Room { chat: Some(chat) } => format!("[room in {}]", one_line(chat)),
             Self::Owed => "[owed]".to_string(),
             Self::Automation { name } => format!("[automation: {}]", one_line(name)),
             Self::Collaboration { from } => format!("[collaboration from {}]", one_line(from)),
@@ -159,6 +173,8 @@ impl TurnLabel {
             Self::Owed
         } else if inner == "mention" {
             Self::Mention { chat: None }
+        } else if inner == "room" {
+            Self::Room { chat: None }
         } else if let Some(from) = inner.strip_prefix("message from ") {
             Self::Message { from: from.to_string() }
         } else if let Some(from) = inner.strip_prefix("reply from ") {
@@ -181,9 +197,11 @@ impl TurnLabel {
             Self::OverBudget { thread: thread.to_string() }
         } else if let Some(thread) = inner.strip_prefix("collaboration closed: ") {
             Self::CollaborationClosed { thread: thread.to_string() }
-        } else {
-            let chat = inner.strip_prefix("mention in ")?;
+        } else if let Some(chat) = inner.strip_prefix("mention in ") {
             Self::Mention { chat: Some(chat.to_string()) }
+        } else {
+            let chat = inner.strip_prefix("room in ")?;
+            Self::Room { chat: Some(chat.to_string()) }
         };
         Some((label, rest))
     }
@@ -229,6 +247,8 @@ pub fn label_discipline() -> &'static str {
      - `[undelivered to …]` — a message you sent never reached that bot\n\
      - `[declined by …]` — a bot you asked for an answer will not give one\n\
      - `[mention]` — the person named you\n\
+     - `[room]` — the room's routing decision picked you to consider speaking; \
+       add something useful or stay silent\n\
      - `[owed]` — something you agreed to has gone quiet\n\
      - `[automation: …]` — an automation you hold fired; its body says when it\n\
        was due, why it fired, and what it covers\n\
@@ -265,6 +285,11 @@ mod tests {
         assert_eq!(
             TurnLabel::Mention { chat: Some("pond".into()) }.render(),
             "[mention in pond]"
+        );
+        assert_eq!(TurnLabel::Room { chat: None }.render(), "[room]");
+        assert_eq!(
+            TurnLabel::Room { chat: Some("pond".into()) }.render(),
+            "[room in pond]"
         );
         assert_eq!(TurnLabel::Owed.render(), "[owed]");
         assert_eq!(
@@ -363,6 +388,8 @@ mod tests {
             TurnLabel::InviteDeclined { from: "Cy".into() },
             TurnLabel::OverBudget { thread: "the pond".into() },
             TurnLabel::CollaborationClosed { thread: "the pond".into() },
+            TurnLabel::Room { chat: None },
+            TurnLabel::Room { chat: Some("pond".into()) },
         ] {
             let text = label.message("body");
             let (read, body) = TurnLabel::parse(&text).expect("its own label parses");
@@ -405,7 +432,7 @@ mod tests {
                 TurnLabel::InviteDeclined { .. } => "invite declined by",
                 TurnLabel::OverBudget { .. } => "collaboration over budget:",
                 TurnLabel::CollaborationClosed { .. } => "collaboration closed:",
-                TurnLabel::Mention { .. } | TurnLabel::Owed => word,
+                TurnLabel::Mention { .. } | TurnLabel::Room { .. } | TurnLabel::Owed => word,
             };
             assert_eq!(word, head.split(' ').next().unwrap_or_default());
             assert!(prompt.contains(&format!("`[{head}")), "{head} is not explained");

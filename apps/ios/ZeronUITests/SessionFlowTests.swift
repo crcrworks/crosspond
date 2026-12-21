@@ -450,20 +450,34 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.cells["session-chat-deploy"].waitForExistence(timeout: 5), "unarchived session returns")
     }
 
-    /// A bot's chat under its home row opens the same long-press menu, and
-    /// Archive acts on the pressed chat alone; the other chats stay.
-    func testBotChatLongPressMenuArchivesOnlyThatChat() {
+    /// A legacy bot chat is a room in the one room list now (issue #917,
+    /// Unit 8): its long-press menu archives only that room; another room
+    /// stays listed.
+    func testRoomLongPressMenuArchivesOnlyThatRoom() {
         let app = launch()
-        let chat = app.cells["bot-chat-chat-atlas-sweep"]
+        let chat = app.cells["session-chat-atlas-sweep"]
         let list = app.collectionViews.firstMatch
         for _ in 0..<6 where !(chat.exists && chat.isHittable) { list.swipeUp(velocity: .slow) }
-        XCTAssertTrue(chat.waitForExistence(timeout: 10), "Atlas's chat row")
+        XCTAssertTrue(chat.waitForExistence(timeout: 10), "Atlas's room row")
         chat.press(forDuration: 1.0)
-        XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5), "Archive in a bot chat's menu")
-        snapshot(app, "bot-chat-menu")
+        XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5), "Archive in a room's menu")
+        snapshot(app, "room-list-menu")
         app.buttons["Archive"].tap()
-        XCTAssertTrue(chat.waitForNonExistence(timeout: 5), "archived bot chat leaves the tree")
-        XCTAssertTrue(app.cells["bot-chat-chat-atlas"].exists, "another chat of the bot stays")
+        XCTAssertTrue(chat.waitForNonExistence(timeout: 5), "archived room leaves the list")
+        XCTAssertTrue(app.cells["session-chat-atlas"].exists, "another room stays")
+    }
+
+    /// A room's header carries its participant avatars; tapping opens the
+    /// participant sheet with invite, leave/kick and profile actions.
+    func testRoomHeaderOpensParticipantSheet() {
+        let app = launch(["-route", "chat:chat-atlas-sweep"])
+        XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
+        let header = app.otherElements["room-header"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5), "room header with avatars")
+        header.tap()
+        XCTAssertTrue(app.otherElements["room-participants"].waitForExistence(timeout: 5), "participant sheet")
+        XCTAssertTrue(app.staticTexts["Participants"].exists)
+        snapshot(app, "room-participants")
     }
 
     /// The ⋯ menu is headed by the session's title and where it runs, and

@@ -23,7 +23,7 @@ class CompanionsTest {
         sendState = null, parentChatId = "parent", delegated = delegated, waitingOn = waitingOn,
         waitingSinceMs = null, childAsks = false, roomGen = 2u, sleepUntilMs = null, wokeAtMs = null, waitsOnProcess = false,
         botId = null, isBotConversation = false, isBotUserChat = false, isBotChildThread = false,
-        isPlainSession = true, empty = false,
+        isPlainSession = true, empty = false, participants = emptyList(), isRoom = true,
     )
 
     private fun agent(id: String, chat: String? = null, state: SubagentState = SubagentState.RUNNING, asks: Boolean = false) = SubagentRow(

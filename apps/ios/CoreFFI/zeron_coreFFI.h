@@ -518,6 +518,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_connectivity(uint64_t ptr, R
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_create_project(uint64_t ptr, RustBuffer device_id, RustBuffer path, int8_t git_detected
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_ROOM
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_ROOM
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_create_room(uint64_t ptr, RustBuffer device_id, RustBuffer title, RustBuffer invite_bot_id
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_SECTION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_SECTION
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_create_section(uint64_t ptr, RustBuffer name, RustCallStatus *_Nonnull out_status
@@ -573,6 +578,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_execution_devices(uint64_t p
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_front_page(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_INVITE_PARTICIPANT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_INVITE_PARTICIPANT
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_invite_participant(uint64_t ptr, RustBuffer chat_id, RustBuffer bot_id
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_IS_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_IS_DEMO
 int8_t uniffi_zeron_mobile_fn_method_coreclient_is_demo(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -581,6 +591,16 @@ int8_t uniffi_zeron_mobile_fn_method_coreclient_is_demo(uint64_t ptr, RustCallSt
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_IS_DIRECT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_IS_DIRECT
 int8_t uniffi_zeron_mobile_fn_method_coreclient_is_direct(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_KICK_PARTICIPANT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_KICK_PARTICIPANT
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_kick_participant(uint64_t ptr, RustBuffer chat_id, RustBuffer bot_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LEAVE_ROOM
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LEAVE_ROOM
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_leave_room(uint64_t ptr, RustBuffer chat_id, RustBuffer bot_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_AUTOMATION_RUNS
@@ -781,6 +801,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_session_row(uint64_t ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_AUTOMATION_PAUSED
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_AUTOMATION_PAUSED
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_automation_paused(uint64_t ptr, RustBuffer device_id, RustBuffer automation_id, int8_t paused
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_BOT_DESCRIPTION
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_BOT_DESCRIPTION
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_set_bot_description(uint64_t ptr, RustBuffer bot_id, RustBuffer description
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SET_NETWORK_ONLINE
@@ -2408,6 +2433,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_create_project(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_ROOM
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_ROOM
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_create_room(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_SECTION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_SECTION
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_create_section(void
@@ -2474,6 +2505,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_front_page(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_INVITE_PARTICIPANT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_INVITE_PARTICIPANT
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_invite_participant(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DEMO
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_is_demo(void
@@ -2483,6 +2520,18 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_is_demo(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DIRECT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DIRECT
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_is_direct(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_KICK_PARTICIPANT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_KICK_PARTICIPANT
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_kick_participant(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LEAVE_ROOM
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LEAVE_ROOM
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_leave_room(void
     
 );
 #endif
@@ -2723,6 +2772,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_session_row(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_AUTOMATION_PAUSED
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_AUTOMATION_PAUSED
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_set_automation_paused(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_BOT_DESCRIPTION
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_SET_BOT_DESCRIPTION
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_set_bot_description(void
     
 );
 #endif

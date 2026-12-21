@@ -40,6 +40,7 @@ import uniffi.zeron_core.NewSession
 import uniffi.zeron_core.SandboxLevel
 import uniffi.zeron_core.SendRequest
 import uniffi.zeron_core.BusyPolicy
+import uniffi.zeron_core.BotSummary
 import uniffi.zeron_core.SessionRow
 import uniffi.zeron_core.SessionTarget
 import uniffi.zeron_core.StreamSpeed
@@ -727,6 +728,58 @@ class AppModel(private val app: Application) {
 
     fun row(id: String): SessionRow? = _client.value?.sessionRow(id)
 
+    /** Every synced room row the workspace holds (active, archived, project lists). */
+    fun roomRows(): List<SessionRow> {
+        val ws = _workspace.value ?: return emptyList()
+        val seen = LinkedHashMap<String, SessionRow>()
+        (ws.front.pinned + ws.front.sections.flatMap { it.sessions } + ws.front.recent + ws.archived)
+            .forEach { seen.putIfAbsent(it.id, it) }
+        ws.projects.forEach { p -> p.sessions.forEach { seen.putIfAbsent(it.id, it) } }
+        return seen.values.toList()
+    }
+
+    fun botById(id: String): BotSummary? = _workspace.value?.bots?.firstOrNull { it.botId == id }
+
+    fun botDirectoryRows(): List<BotDirectoryRow> =
+        botDirectoryRows(_workspace.value?.bots.orEmpty(), roomRows(), ::deviceName)
+
+    fun botDirectoryRow(id: String): BotDirectoryRow? = botDirectoryRows().firstOrNull { it.id == id }
+
+    /** The rooms a bot takes an active part in, newest first (the bot profile). */
+    fun roomsOfBot(botId: String): List<SessionRow> = RoomRules.roomsOfBot(botId, roomRows())
+
+    /** Invite a bot into a room (issue #917, Unit 8). */
+    suspend fun inviteParticipant(chatId: String, botId: String) {
+        val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
+        client.inviteParticipant(chatId, botId)
+        refreshWorkspace()
+    }
+
+    suspend fun leaveRoom(chatId: String, botId: String) {
+        val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
+        client.leaveRoom(chatId, botId)
+        refreshWorkspace()
+    }
+
+    suspend fun kickParticipant(chatId: String, botId: String) {
+        val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
+        client.kickParticipant(chatId, botId)
+        refreshWorkspace()
+    }
+
+    suspend fun setBotDescription(botId: String, description: String?) {
+        val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
+        client.setBotDescription(botId, description)
+        refreshWorkspace()
+    }
+
+    /** Start a room on a bot's device with it invited (the profile CTA). */
+    suspend fun createRoom(invitingBotId: String?, deviceId: String): String {
+        val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
+        val title = invitingBotId?.let { botById(it)?.name }?.let { "Room with $it" }
+        return client.createRoom(deviceId, title, invitingBotId).also { refreshWorkspace() }
+    }
+
     /** Delete for good (the desktop's "Delete session"). */
     fun delete(id: String) = attempt("delete") {
         _client.value?.deleteSession(id)
@@ -863,8 +916,13 @@ class AppModel(private val app: Application) {
         return chatId
     }
 
-    /** Create the chat and send its first message. */
-    fun createSession(draft: NewSessionDraft, text: String, attachments: List<uniffi.zeron_core.OutgoingAttachment> = emptyList()): String? {
+    /** Create the chat and send its first message (optionally inviting a bot into the new room). */
+    fun createSession(
+        draft: NewSessionDraft,
+        text: String,
+        attachments: List<uniffi.zeron_core.OutgoingAttachment> = emptyList(),
+        inviteBotId: String? = null,
+    ): String? {
         val client = _client.value ?: return null
         val target = when {
             draft.projectId != null -> SessionTarget.Project(draft.projectId)
@@ -878,6 +936,11 @@ class AppModel(private val app: Application) {
             val project = _workspace.value?.projects?.firstOrNull { it.id == draft.projectId }
             val worktree = if (draft.worktree && project != null) WorktreeSpec(project.path, draft.branch ?: "HEAD", project.id) else null
             handle.send(SendRequest(text, attachments, worktree, BusyPolicy.QUEUE, null))
+            if (inviteBotId != null) {
+                scope.launch {
+                    runCatching { client.inviteParticipant(chatId, inviteBotId); refreshWorkspace() }
+                }
+            }
             noteDeliveryActivity()
             refreshWorkspace()
             chatId

@@ -63,10 +63,11 @@ impl EngineRpc {
         let mut caller_bot = None;
         if let Some(calling) = super::bot_threads::calling_chat() {
             let shared = self
-                .doc_host
-                .collaborations()
-                .and_then(|store| store.by_chat(&calling))
-                .is_some();
+                .workspace
+                .chat(&calling)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.is_explicit_room());
             if !shared {
                 caller_bot = Some(self.caller_bot(&calling)?.id);
             }
@@ -108,7 +109,7 @@ impl EngineRpc {
         let caller = self.caller_bot(&caller_chat)?;
         let store = self.reply_expectation_store()?;
         let row = self.resolve_reply_expectation(&p.expectation_id)?;
-        if row.recipient_chat_id != caller_chat || row.recipient_bot_id != caller.id {
+        if row.recipient_bot_id != caller.id {
             return Err(RpcError::Failed(format!(
                 "reply expectation {} was put to another conversation; only the bot it asked can \
                  decline it",
@@ -154,7 +155,7 @@ impl EngineRpc {
         let caller = self.caller_bot(&caller_chat)?;
         let store = self.reply_expectation_store()?;
         let row = self.resolve_reply_expectation(&p.expectation_id)?;
-        if row.sender_chat_id != caller_chat || row.sender_bot_id != caller.id {
+        if row.sender_bot_id != caller.id {
             return Err(RpcError::Failed(format!(
                 "reply expectation {} belongs to another conversation; only the bot that asked can \
                  cancel it",
@@ -201,24 +202,40 @@ impl EngineRpc {
         &self,
         named: Option<&str>,
         sender_chat: &str,
+        answerer_bot_id: &str,
         question_bot: &str,
     ) -> Result<Option<ReplyExpectation>, RpcError> {
         let Some(store) = self.doc_host.reply_expectations() else {
             return Ok(None);
         };
         let Some(named) = named else {
-            let fits: Vec<ReplyExpectation> = store
+            let mut fits: Vec<ReplyExpectation> = store
                 .open_for_recipient_chat(sender_chat)
                 .into_iter()
                 .filter(|row| row.sender_bot_id == question_bot)
                 .collect();
+            if fits.is_empty() {
+                // A room-model wait is answered in the shared room even when
+                // the old caller speaks from the bot's own conversation: match
+                // the pair of bots when the chat id has moved to the room.
+                fits = store
+                    .open_all()
+                    .into_iter()
+                    .filter(|row| {
+                        row.sender_bot_id == question_bot
+                            && row.recipient_bot_id == answerer_bot_id
+                    })
+                    .collect();
+            }
             return Ok(match fits.as_slice() {
                 [one] => Some(one.clone()),
                 _ => None,
             });
         };
         let row = self.resolve_reply_expectation(named)?;
-        if row.recipient_chat_id != sender_chat || row.sender_bot_id != question_bot {
+        let chat_matches = row.recipient_chat_id == sender_chat;
+        let bot_matches = row.recipient_bot_id == answerer_bot_id;
+        if row.sender_bot_id != question_bot || (!chat_matches && !bot_matches) {
             return Err(RpcError::Failed(format!(
                 "reply expectation {} is not a question from that bot to this conversation",
                 row.id

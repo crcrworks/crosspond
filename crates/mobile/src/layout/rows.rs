@@ -89,6 +89,9 @@ pub struct TranscriptInput {
     /// The bot whose own conversation this is (the chat row's bot id): `Some`
     /// only there, where machinery folds backstage and turns group by speaker.
     pub bot_id: Option<String>,
+    /// A top-level room (issue #917): its wake/turn labels fold backstage
+    /// too, and each assistant turn is stamped with its `speaker_bot_id`.
+    pub room: bool,
     /// The chat whose transcript this is, for a thread chip's `chipChatId`
     /// anchor.
     pub chat_id: Option<String>,
@@ -493,7 +496,7 @@ impl RowBuilder {
             } else {
                 Vec::new()
             };
-            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref(), bot.as_ref(), &loaded, &chips);
+            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref(), bot.as_ref(), &loaded, &chips, input.room);
             let reuse = self
                 .entries
                 .get(&entry.id)
@@ -509,7 +512,7 @@ impl RowBuilder {
                     rows
                 }
                 None => {
-                    let rows = self.entry_rows(ctx, entry, first, prev_role, bot.as_ref(), input.workspace.as_deref(), &loaded, &mut live_parts, &chips);
+                    let rows = self.entry_rows(ctx, entry, first, prev_role, bot.as_ref(), input.workspace.as_deref(), &loaded, &mut live_parts, &chips, input.room);
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
@@ -620,10 +623,12 @@ impl RowBuilder {
         bot: Option<&BotConv>,
         loaded: &HashSet<&str>,
         chips: &[&ThreadChip],
+        room: bool,
     ) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut base = std::collections::hash_map::DefaultHasher::new();
         ((first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1)).hash(&mut base);
+        room.hash(&mut base);
         bot.map(|b| (b.id.as_str(), b.name.as_str())).hash(&mut base);
         entry.reply_to.as_ref().map(|r| (r.id.as_str(), loaded.contains(r.id.as_str()))).hash(&mut base);
         for chip in chips {
@@ -699,6 +704,7 @@ impl RowBuilder {
         loaded: &HashSet<&str>,
         live_parts: &mut HashSet<String>,
         chips: &[&ThreadChip],
+        room: bool,
     ) -> Vec<Placed> {
         let mut rows: Vec<Placed> = Vec::new();
         let gap_for = |rows: &Vec<Placed>, heading: bool| {
@@ -754,7 +760,7 @@ impl RowBuilder {
             // another bot is coordination, every other label is machinery.
             // Both fold to one openable backstage line; the person's own words
             // carry no label and stay theirs.
-            if bot.is_some() {
+            if bot.is_some() || room {
                 if let Some((label, body)) = zeron_proto::bot_turn::TurnLabel::parse(&text) {
                     let core = match &label {
                         // A finished thread is opened, never unfolded: its result
@@ -1741,6 +1747,8 @@ fn turn_summary(label: &zeron_proto::bot_turn::TurnLabel) -> String {
         TurnLabel::Result { about } => format!("A thread's result: {about}"),
         TurnLabel::Mention { chat: Some(chat) } => format!("Named in {chat}"),
         TurnLabel::Mention { chat: None } => "Named in a conversation".to_owned(),
+        TurnLabel::Room { chat: Some(chat) } => format!("Room wake in {chat}"),
+        TurnLabel::Room { chat: None } => "Room wake".to_owned(),
         TurnLabel::Owed => "Owed a turn".to_owned(),
         TurnLabel::Undelivered { to } => format!("Undelivered to {to}"),
         TurnLabel::Declined { from } => format!("{from} declined"),
@@ -1768,6 +1776,7 @@ fn turn_items(label: &zeron_proto::bot_turn::TurnLabel, body: &str) -> Vec<(&'st
         TurnLabel::Message { .. } | TurnLabel::Reply { .. } => ("envelope", ColorRole::TextSecondary),
         TurnLabel::Result { .. } => ("arrow.turn.down.right", ColorRole::TextSecondary),
         TurnLabel::Mention { .. } => ("at", ColorRole::TextSecondary),
+        TurnLabel::Room { .. } => ("bubble.left.and.bubble.right", ColorRole::TextSecondary),
         TurnLabel::Owed => ("clock", ColorRole::TextTertiary),
         TurnLabel::Undelivered { .. } => ("exclamationmark.triangle.fill", ColorRole::DangerSoft),
         TurnLabel::Declined { .. } => ("hand.raised", ColorRole::TextSecondary),

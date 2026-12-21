@@ -2728,11 +2728,6 @@ impl EngineRpc {
                     .map(drop)
             }
             MutateParams::SetChatArchived { chat_id, archived } => {
-                // A collaboration thread's chat put away is the thread ending:
-                // its host is owed the outcome (issue #185).
-                if archived {
-                    self.close_collaboration_chat_ended(&chat_id, "the person archived the thread");
-                }
                 self.workspace
                     .set_chat_archived(&chat_id, archived)
                     .map_err(failed)
@@ -2772,11 +2767,6 @@ impl EngineRpc {
                     .map(drop)
             }
             MutateParams::DeleteChat { chat_id } => {
-                // Removing a collaboration thread's chat ends the thread, and
-                // its host is told the same way (issue #185): a ledger row left
-                // open on a chat that is gone waits for a thread nobody can
-                // read.
-                self.close_collaboration_chat_ended(&chat_id, "the person deleted the thread");
                 let on_cloud = self
                     .workspace
                     .chat(&chat_id)
@@ -4972,13 +4962,6 @@ impl RpcService for EngineRpc {
                         p.config,
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                // A collaboration thread's next turn is the member the person
-                // names, and their message is what starts the breaker's count
-                // over (issue #159). An agent's own `queue_message` is not the
-                // person speaking, so it never resets the budget.
-                if !matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
-                    self.note_collaboration_person_message(&p.chat_id, &p.text);
-                }
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::DELETE_MESSAGE => {
@@ -5396,6 +5379,7 @@ impl RpcService for EngineRpc {
             methods::WATCH_BOTS => Ok(self.watch_bots()),
             methods::CREATE_BOT => Box::pin(self.create_bot(params)).await,
             methods::RENAME_BOT => self.rename_bot(params),
+            methods::SET_BOT_DESCRIPTION => self.set_bot_description(params),
             methods::SET_BOT_ARCHIVED => self.set_bot_archived(params),
             methods::DELETE_BOT => {
                 self.settings_writer()?;
@@ -5552,6 +5536,8 @@ impl RpcService for EngineRpc {
             methods::LEAVE_ROOM => self.leave_room(params),
             methods::KICK_PARTICIPANT => Box::pin(self.kick_participant(params)).await,
             methods::JOIN_ROOM => self.join_room(params),
+            methods::READ_ROOM => self.read_room(params),
+            methods::WAKE_PARTICIPANT => self.wake_participant(params),
             methods::DECLINE_INVITE => self.decline_invite(params),
             methods::LIST_REPLY_EXPECTATIONS => self.list_reply_expectations(params),
             methods::DECLINE_REPLY => self.decline_reply(params),

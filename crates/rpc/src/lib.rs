@@ -255,6 +255,10 @@ pub mod methods {
     /// refused: the two are bot-shaped folders under one root, so a bot may not
     /// take a subbot's id (`CreateSubbot` refuses the other direction).
     pub const CREATE_BOT: &str = "CreateBot";
+    /// `SetBotDescription {botId, description?}` → the bot row: a short
+    /// one-line profile description for the directory, room invitations and the
+    /// bot home; absent or empty clears it (issue #917).
+    pub const SET_BOT_DESCRIPTION: &str = "SetBotDescription";
     /// `RenameBot {botId, name}`, `SetBotArchived {botId, archived}`,
     /// `DeleteBot {botId}` (the row only — its home and conversation stay).
     /// Archiving means the bot steps aside: its conversation keeps working, but
@@ -962,22 +966,20 @@ pub mod methods {
     /// own `WatchBots`.
     pub const LIST_BOTS: &str = "ListBots";
     /// `MessageBot {bot | botId | name, text, reply?, fromChatId?}` →
-    /// `{turnId, botId, chatId}`: loose, natural-language mail from one bot to
-    /// another (ADR 0008).
+    /// `{turnId, botId, chatId}`: the compatibility surface for bot-to-bot
+    /// mail (ADR 0008), mapped onto the room model (issue #917, Unit 6).
     ///
-    /// Asynchronous by construction: the message is written to the recipient's
-    /// turn queue and this answers at once — the sender never waits, and the
-    /// answer, when there is one, arrives later as a `[reply from …]` turn in
-    /// the sender's own conversation.
-    ///
-    /// Refused by name (never silently dropped): an unknown bot, an archived
-    /// one, a name that fits two bots, a bot whose turns run on another device,
-    /// and a sender that is not writing from a bot's own conversation.
+    /// The message lands in a room holding both bots — an existing shared room
+    /// is reused, and otherwise a direct 1:1 room is found or made — written
+    /// once in that room's transcript and waking the recipient there. Nothing
+    /// is mirrored into the sender's chat, and a reply is the next utterance in
+    /// the same room.
     pub const MESSAGE_BOT: &str = "MessageBot";
     /// `StartCollaboration {title, brief?, members, outcomeMode?, fromChatId?}`
-    /// → `{id, chatId, collaboration, invited}`: a host bot opens a shared
-    /// transcript — a chat of its own conversation's device and project — and
-    /// invites other bots into it (issue #159).
+    /// → `{id, chatId, collaboration, invited}`: the compatibility surface for
+    /// opening a shared room (issue #159, mapped to the room model by issue
+    /// #917 Unit 6) — a top-level room with the host and invited bots as
+    /// participants, and the host conversation as provenance.
     ///
     /// No member is copied into another's conversation: each invited bot is
     /// woken in the shared chat by one `[invitation from …]` turn, and the
@@ -1042,6 +1044,14 @@ pub mod methods {
     /// participants}`: an invited bot joins without waiting to speak
     /// (issue #917, Unit 3).
     pub const JOIN_ROOM: &str = "JoinRoom";
+    /// `ReadRoom {chatId?, fromChatId?, botId?, limit?}` → `{chatId, title,
+    /// purpose, summary, participants, messages, cursor, truncated}`: the
+    /// bounded delta since the participant's cursor plus the room summary.
+    pub const READ_ROOM: &str = "ReadRoom";
+    /// `WakeParticipant {chatId?, fromChatId?, bot | botId | name}` →
+    /// `{chatId, botId, botName, turnId}`: directly wake one active participant
+    /// in the room without calling the decision model.
+    pub const WAKE_PARTICIPANT: &str = "WakeParticipant";
     /// `DeclineInvite {chatId?, fromChatId?, botId?, reason?}` → `{chatId,
     /// participant, participants}`: an invited bot declines; its row becomes
     /// `left` and nothing is owed back (issue #917, Unit 3).
@@ -2168,6 +2178,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::KICK_PARTICIPANT
             | methods::JOIN_ROOM
             | methods::DECLINE_INVITE
+            | methods::READ_ROOM
+            | methods::WAKE_PARTICIPANT
             // The waits under that mail (issue #79): the asking conversation
             // reads and cancels its own, and the asked one declines. The engine
             // pins every call to the bot whose conversation is calling, so
@@ -2196,6 +2208,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::GET_BOT_MODEL_DEFAULT
             | methods::SET_BOT_MODEL_DEFAULT
             | methods::RENAME_BOT
+            | methods::SET_BOT_DESCRIPTION
             | methods::DELETE_BOT
             // A bot's capability set: which shared skills and which MCP
             // servers its turns hold (ADR 0023). The same work a person does

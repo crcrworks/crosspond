@@ -1908,6 +1908,7 @@ impl RegistryDoc {
         let set = fields([
             ("id", json!(bot.id)),
             ("name", json!(bot.name)),
+            ("description", opt_str(bot.description.as_deref())),
             ("deviceId", json!(bot.device_id)),
             ("home", opt_str(bot.home.as_deref())),
             ("backend", serde_json::to_value(&bot.backend)?),
@@ -2094,6 +2095,28 @@ impl RegistryDoc {
             &key,
             OpKind::Update,
             fields([("name", json!(name)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// LWW profile description (issue #917). `None` clears it. `false` when
+    /// no such row.
+    pub fn set_bot_description(
+        &mut self,
+        id: &str,
+        description: Option<&str>,
+    ) -> Result<bool, DocError> {
+        let Some(key) = self.local_bot_row_key(id) else {
+            return Ok(false);
+        };
+        self.write(
+            KIND_BOTS,
+            &key,
+            OpKind::Update,
+            fields([
+                ("description", opt_str(description)),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
         );
         Ok(true)
     }
@@ -3006,6 +3029,35 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Join an invited participant on its first speech, atomically against the
+    /// current row (issue #917): two actors finishing together must not write
+    /// stale whole-participant arrays over each other. Returns the joined
+    /// participant's display name when the row flipped from `invited`.
+    pub fn join_chat_participant(
+        &mut self,
+        chat_id: &str,
+        bot_id: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<String>, DocError> {
+        let Some(mut chat) = self.chat(chat_id)? else {
+            return Ok(None);
+        };
+        let Some(participant) = chat
+            .participants
+            .iter_mut()
+            .find(|participant| participant.bot_id == bot_id)
+        else {
+            return Ok(None);
+        };
+        if !participant.join(at) {
+            return Ok(None);
+        }
+        let name = zeron_proto::room::participant_name(participant).to_string();
+        let participants = chat.participants;
+        self.set_chat_participants(chat_id, &participants)?;
+        Ok(Some(name))
+    }
+
     /// Promote a legacy collaboration chat to a top-level room (issue #917,
     /// Unit 3): its `parentChatId` and `childKind` are cleared, and the host
     /// conversation it came from is kept as `createdByChatId` provenance when
@@ -3030,6 +3082,157 @@ impl RegistryDoc {
         }
         self.write(KIND_CHATS, chat_id, OpKind::Update, set);
         Ok(true)
+    }
+
+    /// Migrate legacy chats, bot chats, collaboration child chats and thread
+    /// parent links into the room model (issue #917, Unit 6).
+    ///
+    /// One-way and idempotent: a row already carrying participants, a plain
+    /// chat with no bot, and a thread that already hangs off a top-level room
+    /// are left alone, so a second boot writes nothing. Existing ids, titles,
+    /// transcripts, archive state, folders and task links are not touched; a
+    /// bot-owned user-facing chat gains its owner as an explicit member (the
+    /// legacy `botId` stays readable as provenance), a collaboration child
+    /// without a ledger row is promoted to a top-level room, and a thread whose
+    /// parent is itself a child is re-pointed to the top-level room above it.
+    /// Returns how many chat rows were changed by this pass.
+    pub fn migrate_chats_to_rooms(&mut self) -> usize {
+        let chats = self.read_chats().unwrap_or_default();
+        if chats.is_empty() {
+            return 0;
+        }
+        let bots: HashMap<String, String> = self
+            .read_bots()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|bot| {
+                let name = bot.name.trim().to_string();
+                let name = if name.is_empty() { bot.id.clone() } else { name };
+                (bot.id, name)
+            })
+            .collect();
+        let bot_name = |id: &str| -> String {
+            bots.get(id).cloned().unwrap_or_else(|| id.to_string())
+        };
+
+        // The top-level room a chat belongs under: itself when it is already
+        // top-level, else the nearest non-child ancestor. A missing or cyclic
+        // chain stops at the last existing chat.
+        let room_of = |chat_id: &str| -> Option<String> {
+            let by_id: HashMap<&str, &Chat> =
+                chats.iter().map(|chat| (chat.id.as_str(), chat)).collect();
+            let mut current = by_id.get(chat_id).copied()?;
+            let mut hops = 0;
+            while let Some(parent) = current.parent_chat_id.as_deref() {
+                hops += 1;
+                if hops > 64 {
+                    break;
+                }
+                match by_id.get(parent).copied() {
+                    Some(next) => {
+                        current = next;
+                        // A collaboration child is promoted to a top-level
+                        // room by this same pass, so a thread under it belongs
+                        // to that room, not to the old host above it.
+                        if current.child_kind == Some(zeron_proto::ChildKind::Collaboration) {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            Some(current.id.clone())
+        };
+
+        let mut changes: Vec<(String, BTreeMap<String, Value>)> = Vec::new();
+        for chat in &chats {
+            if chat.child_kind == Some(zeron_proto::ChildKind::Collaboration) {
+                let mut participants = chat.participants.clone();
+                if participants.is_empty()
+                    && let Some(bot_id) = chat.bot_id.as_deref()
+                {
+                    participants.push(zeron_proto::RoomParticipant {
+                        bot_id: bot_id.to_string(),
+                        name: bot_name(bot_id),
+                        status: zeron_proto::ParticipantStatus::Member,
+                        invited_by: None,
+                        invited_at: chat.created_at,
+                        joined_at: Some(chat.created_at),
+                        left_at: None,
+                        left_reason: None,
+                    });
+                }
+                let mut set = fields([
+                    ("parentChatId", Value::Null),
+                    ("childKind", Value::Null),
+                ]);
+                if !participants.is_empty() && chat.participants.is_empty() {
+                    match serde_json::to_value(&participants) {
+                        Ok(value) => {
+                            set.insert("participants".into(), value);
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                if chat.created_by_chat_id.is_none()
+                    && let Some(parent) = chat.parent_chat_id.as_deref()
+                {
+                    set.insert("createdByChatId".into(), json!(parent));
+                }
+                changes.push((chat.id.clone(), set));
+                continue;
+            }
+
+            if chat.parent_chat_id.is_some() {
+                // A thread (subagent, side or bot worker) stays a thread, but
+                // its parent is the top-level room above it.
+                if let Some(room) = room_of(&chat.id)
+                    && Some(room.as_str()) != chat.parent_chat_id.as_deref()
+                {
+                    changes.push((
+                        chat.id.clone(),
+                        fields([("parentChatId", json!(room))]),
+                    ));
+                }
+                continue;
+            }
+
+            let Some(bot_id) = chat.bot_id.as_deref() else {
+                continue; // a plain chat is already a room with no bots
+            };
+            let is_thread = chat.bot_chat_kind == Some(zeron_proto::BotChatKind::Thread)
+                || matches!(
+                    chat.child_kind,
+                    Some(zeron_proto::ChildKind::Subagent | zeron_proto::ChildKind::Side)
+                )
+                || zeron_proto::voice::is_orchestrator_chat(&chat.id);
+            if is_thread || !chat.participants.is_empty() {
+                continue;
+            }
+            let participant = zeron_proto::RoomParticipant {
+                bot_id: bot_id.to_string(),
+                name: bot_name(bot_id),
+                status: zeron_proto::ParticipantStatus::Member,
+                invited_by: None,
+                invited_at: chat.created_at,
+                joined_at: Some(chat.created_at),
+                left_at: None,
+                left_reason: None,
+            };
+            let mut set = match serde_json::to_value(vec![participant]) {
+                Ok(value) => fields([("participants", value)]),
+                Err(_) => continue,
+            };
+            if chat.bot_chat_kind.is_none() {
+                set.insert("botChatKind".into(), json!("chat"));
+            }
+            changes.push((chat.id.clone(), set));
+        }
+
+        for (chat_id, set) in &changes {
+            self.write(KIND_CHATS, chat_id, OpKind::Update, set.clone());
+        }
+        changes.len()
     }
 
     /// Claim-on-first-command row: ONLY the fields the claim actually knows

@@ -47,12 +47,13 @@ Zeron/
                painter + key bar over the core's emulator)
   Composer/    ComposerBar (glass capsule ⇄ card with inline context chips;
                send/queue/steer/stop), question and queue panels, attachments
-  Home/        The home page's Bots section above the chats: BotRowModel
-               (state, badge priority, which chats are a bot's), BotCell
-  Bots/        A bot's Dashboard (issue #425, #496): its conversations with a
-               `+` that starts one more (`NewBotChat`), its open tasks, its
-               automations and what it is running — plus the older info sheet
-               (`BotInfoViewController`, issue #140) behind the gear.
+  Home/        The room list's shared rules (RoomModel): participant avatars,
+               invite candidates, bot rooms; plus the Bots directory cell
+  Bots/        A bot's profile/home (issue #917, Unit 8): profile and editable
+               description, participating rooms with Start a room, open tasks,
+               automations and running threads — and the Bots directory. The
+               older info sheet (`BotInfoViewController`, issue #140) stays
+               behind the info button.
   Threads/     Sessions (foldable sidebar sections)/folder/search lists,
                cells, new-project folder browser
   Shell/       Bottom bar (Sessions, Settings, search), sign-in

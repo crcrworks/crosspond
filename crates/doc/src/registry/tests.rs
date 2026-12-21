@@ -403,6 +403,7 @@ fn settings_bot_of(device: &str, home: &str, conversation: &str) -> zeron_proto:
     zeron_proto::Bot {
         id: zeron_proto::SETTINGS_BOT_ID.into(),
         name: zeron_proto::SETTINGS_BOT_NAME.into(),
+        description: None,
         device_id: device.into(),
         home: Some(home.into()),
         backend: zeron_proto::BotBinding {
@@ -4285,6 +4286,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
     Bot {
         id: id.into(),
         name: "Ada".into(),
+        description: None,
         device_id: device.into(),
         home: None,
         backend: BotBinding {

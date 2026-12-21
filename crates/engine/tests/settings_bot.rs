@@ -169,6 +169,17 @@ impl Rig {
             .expect("it has a conversation")
     }
 
+    /// Create a user-facing chat of a bot through the app's route (issue #917,
+    /// Unit 6: a newly made bot has no default chat).
+    async fn new_bot_chat(&self, bot_id: &str) -> String {
+        self.rpc(methods::NEW_BOT_CHAT, json!({ "botId": bot_id }))
+            .await
+            .expect("newBotChat")["chatId"]
+            .as_str()
+            .expect("a chat id")
+            .to_string()
+    }
+
     async fn wait_for_prompt(&self, needle: &str) -> String {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -478,28 +489,42 @@ async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
     assert_eq!(made["backend"]["model"], json!("mock-1"));
     assert_ne!(made["id"], json!("settings"));
     let new_id = made["id"].as_str().unwrap().to_string();
-    let new_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    assert!(
+        made["conversationChatId"].is_null(),
+        "no default chat is made at birth: {made}"
+    );
 
-    // It is in the sidebar's list at once (no restart), with its home, its
-    // instructions from the purpose, and its own conversation.
+    // It is in the sidebar's list at once (no restart), with its home and its
+    // instructions from the purpose, and no chat made for it.
     let bots = rig.core.workspace.read_bots().unwrap();
     assert_eq!(bots.len(), 2);
     let ada = rig.core.workspace.bot(&new_id).unwrap().unwrap();
     assert_eq!(ada.name, "Ada");
+    assert_eq!(ada.conversation_chat_id, None);
     let home = ada.home.clone().unwrap();
     assert_eq!(
         std::fs::read_to_string(std::path::Path::new(&home).join("BOTS.md")).unwrap(),
         "You look after the pond site."
     );
+    assert!(
+        rig.core
+            .workspace
+            .read_chats()
+            .unwrap()
+            .iter()
+            .all(|chat| chat.bot_id.as_deref() != Some(new_id.as_str())),
+        "no chat exists for the new bot until one is made or it is invited"
+    );
+
+    // A chat made later for it is its user-facing chat, with the bot's binding
+    // and home, and its prompt carries the instructions.
+    let new_chat = rig.new_bot_chat(&new_id).await;
     let chat = rig.core.workspace.chat(&new_chat).unwrap().unwrap();
     assert_eq!(chat.bot_id.as_deref(), Some(new_id.as_str()));
-    // (The chat is made before the row names it as the conversation, so the
-    // kind cannot be read back: a bot Settings makes would otherwise spend its
-    // life as a thread of itself — issue #180's review.)
     assert_eq!(
         chat.bot_chat_kind,
         Some(zeron_proto::BotChatKind::Chat),
-        "NewBot's conversation is the bot's user-facing chat"
+        "NewBotChat is the bot's user-facing chat"
     );
     assert!(chat.is_bot_user_chat(ada.conversation_chat_id.as_deref()));
     assert_eq!(
@@ -507,20 +532,23 @@ async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
         Some("mock-1".to_string())
     );
     assert_eq!(chat.cwd.as_deref(), Some(zeron_engine::bots::BotStore::home_cwd(&new_id).as_str()));
-
-    // Its first turn is the settings bot's greeting, labelled as mail, so the
-    // person sees the new row and its hello together.
-    let prompt = rig.wait_for_prompt("a new Crosspond bot").await;
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": new_chat, "text": "hello there" }),
+    )
+    .await
+    .expect("queueMessage");
+    let prompt = rig.wait_for_prompt("hello there").await;
     assert!(prompt.contains("You are Ada"), "{prompt}");
     assert!(prompt.contains("You look after the pond site."), "{prompt}");
-    assert!(prompt.contains("[message from Settings]"), "{prompt}");
     rig.core.shutdown().await;
 }
 
 /// Issue #108 and #641: a bot Settings makes without naming a model or effort
 /// receives the device's shared bot default as its initial binding at birth —
-/// written into its row — so its first queued greeting runs it. Later changes
-/// to the default do not touch the bot.
+/// written into its row — so its first turn runs it. Later changes to the
+/// default do not touch the bot. (No default chat is made at birth, issue #917
+/// Unit 6; the test makes one for the bot first.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_made_without_a_model_runs_the_shared_bot_default_from_its_greeting() {
     let dir = tempfile::tempdir().unwrap();
@@ -550,9 +578,13 @@ async fn a_bot_made_without_a_model_runs_the_shared_bot_default_from_its_greetin
     assert_eq!(row.backend.model.as_deref(), Some("mock-narrow"), "{row:#?}");
     assert_eq!(row.backend.reasoning, Some(ReasoningLevel::Minimal), "{row:#?}");
 
-    let prompt = rig.wait_for_prompt("a new Crosspond bot").await;
+    let chat = rig.new_bot_chat(&id).await;
+    rig.rpc(methods::QUEUE_MESSAGE, json!({ "chatId": chat, "text": "first turn" }))
+        .await
+        .expect("queueMessage");
+    let prompt = rig.wait_for_prompt("first turn").await;
     assert!(prompt.contains("You are Ada"), "{prompt}");
-    let request = rig.wait_for_run("a new Crosspond bot").await;
+    let request = rig.wait_for_run("first turn").await;
     assert_eq!(request.harness, Some(HarnessId::Mock), "{request:#?}");
     assert_eq!(request.model.as_deref(), Some("mock-narrow"), "{request:#?}");
     assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal), "{request:#?}");
@@ -592,8 +624,12 @@ async fn a_bot_made_with_a_model_keeps_it_when_the_default_names_another() {
     assert_eq!(row.backend.model.as_deref(), Some("mock-1"), "{row:#?}");
     assert_eq!(row.backend.reasoning, Some(ReasoningLevel::High), "{row:#?}");
 
-    rig.wait_for_prompt("a new Crosspond bot").await;
-    let request = rig.wait_for_run("a new Crosspond bot").await;
+    let chat = rig.new_bot_chat(&id).await;
+    rig.rpc(methods::QUEUE_MESSAGE, json!({ "chatId": chat, "text": "first turn" }))
+        .await
+        .expect("queueMessage");
+    rig.wait_for_prompt("first turn").await;
+    let request = rig.wait_for_run("first turn").await;
     assert_eq!(request.model.as_deref(), Some("mock-1"), "{request:#?}");
     assert_eq!(request.reasoning, Some(ReasoningLevel::High), "{request:#?}");
     rig.core.shutdown().await;
@@ -613,7 +649,8 @@ async fn only_the_settings_conversation_makes_bots() {
         )
         .await
         .expect("newBot");
-    let ada_chat = ada["conversationChatId"].as_str().unwrap().to_string();
+    let ada_id = ada["id"].as_str().unwrap().to_string();
+    let ada_chat = rig.new_bot_chat(&ada_id).await;
     rig.rpc(
         methods::MUTATE,
         json!({
@@ -626,7 +663,6 @@ async fn only_the_settings_conversation_makes_bots() {
     .await
     .expect("createChat");
 
-    let ada_id = ada["id"].as_str().unwrap().to_string();
     // Another bot's conversation, an ordinary chat: refused by name, and
     // nothing was made, repointed or removed.
     for chat in [ada_chat.as_str(), "plain-chat"] {
@@ -757,6 +793,7 @@ async fn the_settings_bot_reads_and_changes_a_binding() {
         .await
         .expect("newBot");
     let ada_id = ada["id"].as_str().unwrap().to_string();
+    let ada_chat = rig.new_bot_chat(&ada_id).await;
 
     // Read: the current binding, by name.
     let read = rig
@@ -779,8 +816,7 @@ async fn the_settings_bot_reads_and_changes_a_binding() {
         .expect("setBotBinding");
     assert_eq!(changed["backend"]["model"], json!("mock-narrow"));
     // And its conversation follows at once.
-    let chat_id = ada["conversationChatId"].as_str().unwrap();
-    let chat = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+    let chat = rig.core.workspace.chat(&ada_chat).unwrap().unwrap();
     assert_eq!(
         chat.config.and_then(|config| config.model).as_deref(),
         Some("mock-narrow")
@@ -1026,7 +1062,7 @@ async fn the_settings_bot_attaches_a_shared_skill_per_bot_and_nobody_else_may() 
         )
         .await
         .expect("newBot");
-    let bea_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let bea_chat = rig.new_bot_chat(made["id"].as_str().unwrap()).await;
     let refused = rig
         .as_agent(
             &bea_chat,
@@ -1067,7 +1103,7 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
         .await
         .expect("newBot");
     let builder = made["id"].as_str().unwrap().to_string();
-    let builder_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let builder_chat = rig.new_bot_chat(&builder).await;
 
     let subbot = rig
         .as_agent(
@@ -1245,7 +1281,7 @@ async fn a_bot_that_registers_a_project_is_linked_to_it() {
         )
         .await
         .expect("newBot");
-    let ada_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let ada_chat = rig.new_bot_chat(made["id"].as_str().unwrap()).await;
     let pond = dir.path().join("pond");
     std::fs::create_dir_all(&pond).unwrap();
     rig.as_agent(
@@ -1328,7 +1364,7 @@ async fn only_the_settings_conversation_links_and_unlinks_existing_projects() {
         .await
         .expect("newBot");
     let ada_id = made["id"].as_str().unwrap().to_string();
-    let ada_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let ada_chat = rig.new_bot_chat(&ada_id).await;
     let pond = dir.path().join("pond");
     std::fs::create_dir_all(&pond).unwrap();
     rig.rpc(

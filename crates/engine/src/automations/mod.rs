@@ -286,6 +286,37 @@ impl AutomationStore {
         })
     }
 
+    /// Move each automation's anchor chat to the top-level room above it, and
+    /// clear an anchor whose chat is gone so it reports in the bot home's
+    /// activity instead of resurrecting a chat (issue #917, Unit 6). Idempotent:
+    /// a row already pointing at its room (or already `None`) writes nothing.
+    pub fn migrate_anchors(&self, resolve: &dyn Fn(&str) -> Option<String>) -> usize {
+        let changes: Vec<(String, Option<String>)> = self
+            .all()
+            .into_iter()
+            .filter_map(|row| {
+                let anchor = row.chat_id.as_deref()?;
+                let next = resolve(anchor);
+                (next.as_deref() != Some(anchor)).then_some((row.id, next))
+            })
+            .collect();
+        if changes.is_empty() {
+            return 0;
+        }
+        let count = changes.len();
+        let now = Utc::now();
+        self.update(|state| {
+            for (id, chat) in &changes {
+                if let Some(row) = state.automations.iter_mut().find(|row| row.id == *id) {
+                    row.chat_id = chat.clone();
+                    row.updated_at = now;
+                }
+            }
+            ()
+        });
+        count
+    }
+
     /// Remove an automation, and settle its open runs as closed (a deleted
     /// automation's run has nobody to report to).
     pub fn remove(&self, id: &str) -> Option<Automation> {

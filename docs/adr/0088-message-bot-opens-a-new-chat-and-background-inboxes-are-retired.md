@@ -1,6 +1,7 @@
 # 0088 — `message_bot` opens a new chat by default, and background inboxes are retired
 
 - Status: Accepted (implemented: `crates/engine/src/rpc/bots.rs`,
+- Amended by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — `message_bot` maps onto a direct room holding both bots and writes no BotMail mirror.
   `crates/engine/src/bots.rs`, `crates/doc/src/registry.rs`, the Dashboard and
   `message_bot` descriptions)
 - Date: 2026-12-16

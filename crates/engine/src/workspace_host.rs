@@ -1276,6 +1276,14 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_bot(bot_id, name))??)
     }
 
+    pub fn set_bot_description(
+        &self,
+        bot_id: &str,
+        description: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_description(bot_id, description))??)
+    }
+
     pub fn set_bot_backend(
         &self,
         bot_id: &str,
@@ -2548,6 +2556,24 @@ impl WorkspaceHost {
         participants: &[zeron_proto::RoomParticipant],
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_participants(chat_id, participants))??)
+    }
+
+    /// Join an invited room participant on first speech, atomically under the
+    /// registry lock (issue #917): returns the joined display name when the
+    /// row actually flipped from `invited`.
+    pub fn join_chat_participant(
+        &self,
+        chat_id: &str,
+        bot_id: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<String>, EngineError> {
+        Ok(self.mutate(|doc| doc.join_chat_participant(chat_id, bot_id, at))??)
+    }
+
+    /// Migrate legacy chats, bot chats, collaboration children and thread
+    /// parent links into the room model (issue #917, Unit 6). Idempotent.
+    pub fn migrate_chats_to_rooms(&self) -> Result<usize, EngineError> {
+        Ok(self.mutate(|doc| Ok::<_, zeron_doc::DocError>(doc.migrate_chats_to_rooms()))??)
     }
 
     /// Promote a legacy collaboration chat to a top-level room, keeping its
@@ -4190,6 +4216,7 @@ mod tests {
         let bot = |id: &str, day: u32| Bot {
             id: id.into(),
             name: id.into(),
+            description: None,
             device_id: "test-device".into(),
             home: None,
             backend: zeron_proto::BotBinding {

@@ -19,7 +19,7 @@ local projects = {
 		name = "Atlas",
 		hue = "violet",
 		sessions = {
-			{ id = "a1", title = "Fix the build", status = "working", time = "5m", device = "Mac" },
+			{ id = "a1", title = "Fix the build", status = "working", time = "5m", device = "Mac", participants = { { bot = "ada", name = "Ada Lovelace" }, { bot = "pond", name = "Pond" } } },
 			{ id = "a2", title = "Write the docs", time = "1h", device = "Mac" },
 			{ id = "a3", title = "Tidy the tests", time = "2h", device = "Mac" },
 		},
@@ -35,10 +35,11 @@ local projects = {
 	},
 }
 
--- Two bots, one at work with its context reported, one asking.
+-- Two bots for the directory entry's count (issue #917): rooms are the list
+-- now, with their participants' avatars on each row.
 local BOTS = {
-	{ id = "ada", name = "Ada Lovelace", handle = "ada-lovelace", here = true, status = "working", context = { tokens = 96000, window = 200000 } },
-	{ id = "pond", name = "Pond", handle = "pond", here = true, status = "input" },
+	{ id = "ada", name = "Ada Lovelace", handle = "ada-lovelace", description = "Works in rooms, never a tree.", here = true },
+	{ id = "pond", name = "Pond", handle = "pond", description = "Keeps the reference notes.", here = true },
 }
 
 local function sidebar(rail: boolean): Node
@@ -47,15 +48,12 @@ local function sidebar(rail: boolean): Node
 		collapsed = ui.state(`test_sidebar_collapsed_{rail}`, rail),
 		island = rail,
 		selected = selected,
-		-- (These tests read the chat list; the tabs are exercised on the shell
-		-- in tests/sidebar_tabs.test.luau.)
-		tab = ui.state("test_sidebar_tab", "chats"),
 		places = places,
 		organize = organize,
 		projects = projects :: any,
-		-- (Two bots above the sessions: the section's rows, ADR 0009.)
+		-- (The Bots directory entry, not a bot tree, issue #917.)
 		bots = BOTS,
-		on_bot = function() end,
+		on_bots = function() end,
 		here = "Mac",
 	}
 end

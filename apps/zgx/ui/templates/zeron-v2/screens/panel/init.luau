@@ -62,7 +62,7 @@ local ThreadsView = require("@app/screens/panel/bot_threads")
 -- shows who it is, what its threads are doing, its automations, the way
 -- into its archive, and (behind the gear) its settings — not the panel's
 -- home, and with no tabs in front of them.
-local BotInfo = require("@app/screens/panel/bot_info")
+local RoomInfo = require("@app/screens/panel/room_info")
 local control = require("@ds/control")
 local token = require("@ds/token")
 local motion = require("@ds/motion")
@@ -193,13 +193,12 @@ local function chat_of_key(k: string?): string?
 	return nil
 end
 
--- The bot whose surface `k` shows, if it is one's: its conversation, or a
--- thread a bot started (ADR 0016).
-local function bot_context(k: string?): BotInfo.Context?
+-- The room whose panel `k` shows, when it is an explicit room (issue #917).
+local function room_context(k: string?): RoomInfo.Context?
 	if not k then
 		return nil
 	end
-	return BotInfo.context(chat_of_key(k))
+	return RoomInfo.context(chat_of_key(k))
 end
 
 type Tab = state.Tab
@@ -795,7 +794,7 @@ M.Panel = ui.component(function(props: Props): Node
 		-- Settings → General can keep it open on its home instead (on by
 		-- default).
 		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
-		if tab and close_with_last and #state.of(k).tabs == 0 and bot_context(k) == nil then
+		if tab and close_with_last and #state.of(k).tabs == 0 and room_context(k) == nil then
 			local on_last = props.on_last_closed
 			if on_last then
 				on_last()
@@ -1240,10 +1239,9 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		return w + CHIP_H > view + 0.5
 	end)
-	-- The bot whose pane this is, if it is one's (ADR 0016): its pinned tab
-	-- stands first in the strip (ADR 0076), and the pane falls back to it.
-	local bot = ui.computed(function(): BotInfo.Context?
-		return bot_context(key:get())
+	-- The room whose panel this is (issue #917).
+	local room = ui.computed(function(): RoomInfo.Context?
+		return room_context(key:get())
 	end)
 
 	-- The bot's own tab, first in the strip and never closed: its face alone,
@@ -1258,8 +1256,8 @@ M.Panel = ui.component(function(props: Props): Node
 			return active() == nil and not state.home(key:peek())
 		end
 		local function name(): string
-			local c = bot:get()
-			return if c then c.bot.name else ""
+			local r = room:get()
+			return if r then r.chat.title else ""
 		end
 		return ui.row {
 			id = "panel-bot-tab",
@@ -1295,8 +1293,8 @@ M.Panel = ui.component(function(props: Props): Node
 				end
 			end,
 			ui.presence(function(): string
-				local c = bot:get()
-				return if c then c.bot.id else ""
+				local r = room:get()
+				return if r then r.chat.id else ""
 			end, function(seed: string): Node
 				if seed == "" then
 					return ui.div { w = 0, h = 0 }
@@ -1350,7 +1348,7 @@ M.Panel = ui.component(function(props: Props): Node
 		-- press.)
 		-- A bot's own tab, pinned before the scroll so it never scrolls away.
 		ui.show(function(): boolean
-			return bot:get() ~= nil
+			return room:get() ~= nil
 		end, pinned_chip()),
 		ui.scroll_x {
 			ref = strip_ref,
@@ -1383,7 +1381,7 @@ M.Panel = ui.component(function(props: Props): Node
 					-- (A bot's pane keeps it with nothing open too: its pinned tab
 					-- stands where a tab would, so the strip is never bare there,
 					-- and the empty page is the only way in it to a new tab.)
-					return (#tabs() > 0 or bot_context(key:get()) ~= nil) and not new_pinned:get()
+					return (#tabs() > 0 or room_context(key:get()) ~= nil) and not new_pinned:get()
 				end, new_tab_button()),
 				ui.row { hook = "panel.strip", items = "center", gap = "$space.1" },
 			},
@@ -1661,12 +1659,10 @@ M.Panel = ui.component(function(props: Props): Node
 		return not showing()
 	end
 
-	-- The bot whose surface `k` shows, if it is one's: its conversation, or a
-	-- thread a bot started (ADR 0016).
-	-- A bot's pane: who it is, its threads, its automations, its archive, and
-	-- (behind the gear) its settings.
-	local function bot_pane(k: string, visible: () -> boolean): Node
-		return BotInfo.Pane {
+	-- The room's own panel (issue #917): participants and work; its tabs stay
+	-- one click away in the strip.
+	local function room_pane(k: string, visible: () -> boolean): Node
+		return RoomInfo.Pane {
 			chat = function(): string?
 				local now = key:get()
 				return if now then chat_of_key(now) else nil
@@ -1700,10 +1696,10 @@ M.Panel = ui.component(function(props: Props): Node
 		if closed() then
 			return "shut"
 		end
-		-- (A bot's conversation is the bot's surface, not the home's — unless
-		-- the person asked for the new-tab page with "+" (state.show_home).)
-		if bot_context(k) and not state.home(k) then
-			return `{k}\0bot`
+		-- (An explicit room is the room's own panel — participants and work —
+		-- unless the person asked for the new-tab page with "+".)
+		if room_context(k) and not state.home(k) then
+			return `{k}\0room`
 		end
 		return `{k}\0empty`
 	end, function(which: string): Node
@@ -1723,9 +1719,8 @@ M.Panel = ui.component(function(props: Props): Node
 		local a = state.of(k).active
 		local tab = if a then state.find(k, a) else nil
 		if not tab then
-			-- (A bot's conversation, its own threads: the bot's pane.)
-			if which == `{k}\0bot` then
-				return bot_pane(k, showing)
+			if which == `{k}\0room` then
+				return room_pane(k, showing)
 			end
 			return empty_page(k, showing)
 		end

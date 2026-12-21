@@ -58,13 +58,6 @@ pub struct Origin {
     /// reports back to it ([`crate::tools::CREATE_THREAD`]), and write to the
     /// other bots (`message_bot`).
     pub bot_id: Option<String>,
-    /// The collaboration thread this run speaks in, when it is one (issue
-    /// #159, [`zeron_proto::McpServer::COLLABORATION_ID_ENV`]): the shared
-    /// chat's collaboration id. `Some` means [`Self::bot_id`] is the member
-    /// whose turn it is rather than the chat's own bot, and the tools that
-    /// need a bot's own conversation are not offered — the thread grants a
-    /// voice, not that authority.
-    pub collaboration: Option<String>,
     /// The chat a bot works in — its conversation or a thread it started
     /// ([`zeron_proto::McpServer::BOT_WORKSPACE_ENV`]): where a task's workflow
     /// is offered (issue #46, ADR 0021). Separate from [`Self::bot_id`], which
@@ -93,6 +86,9 @@ pub struct Origin {
     /// authoring tools require `full` or their category (the Settings bot
     /// always has them).
     pub tool_profile: zeron_proto::BotToolProfile,
+    /// A room conversation turn (docs/design/chat-centric-rooms.md §4.4):
+    /// offered only the light room tool surface plus `start_work`.
+    pub room_conversation: bool,
 }
 
 /// How an agent works with others (Settings → General).
@@ -146,7 +142,6 @@ impl Origin {
                 read(zeron_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
             ),
             bot_id: read(zeron_proto::McpServer::BOT_ID_ENV),
-            collaboration: read(zeron_proto::McpServer::COLLABORATION_ID_ENV),
             bot_workspace: read(zeron_proto::McpServer::BOT_WORKSPACE_ENV).as_deref() == Some("1"),
             workflow_review: read(zeron_proto::McpServer::WORKFLOW_REVIEW_ENV),
             workflow_child: read(zeron_proto::McpServer::WORKFLOW_CHILD_ENV),
@@ -156,6 +151,8 @@ impl Origin {
                 read(zeron_proto::McpServer::TOOL_PROFILE_ENV).as_deref(),
                 read(zeron_proto::McpServer::TOOL_CATEGORIES_ENV).as_deref(),
             ),
+            room_conversation: read(zeron_proto::McpServer::ROOM_CONVERSATION_ENV).as_deref()
+                == Some("1"),
         }
     }
 }

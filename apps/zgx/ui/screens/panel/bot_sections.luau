@@ -40,6 +40,7 @@ local AutomationsStore = require("@account/automations")
 local AutomationsSection = require("@app/screens/panel/automations")
 local subbots = require("@account/subbots")
 local sessions = require("@account/sessions")
+local rooms = require("@account/rooms")
 
 local M = {}
 
@@ -265,11 +266,7 @@ function M.thread_row(prefix: string, t: BotThreadsStore.Thread, opening: (child
 			ui.row {
 				gap = "$zeron.space.tight",
 				items = "center",
-				-- (A collaboration is not the host bot's own work: its row names
-				-- no host, as `bot_threads`/`bot_info` already read it.)
-				ui.show(function(): boolean
-					return t.kind ~= "collaboration"
-				end, ui.row {
+				ui.row {
 					gap = "$zeron.space.tight",
 					items = "center",
 					ui.text {
@@ -281,7 +278,7 @@ function M.thread_row(prefix: string, t: BotThreadsStore.Thread, opening: (child
 						color = "$text.tertiary",
 					},
 					ui.text { "·", text_size = SUB, color = "$text.tertiary" },
-				}),
+				},
 				ui.text {
 					function(): string
 						return thread_when(t)
@@ -492,11 +489,22 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 	return out
 end
 
--- The chats a bot's work is read from: its user-facing chats.
+-- The chats a bot's work is read from: the rooms it is an active participant
+-- of (issue #917) and any legacy user-facing chats it still owns.
 function M.scope_of(b: sessions.Bot): { string }
 	local out: { string } = {}
+	local seen: { [string]: boolean } = {}
+	local function add(id: string)
+		if not seen[id] then
+			seen[id] = true
+			table.insert(out, id)
+		end
+	end
+	for _, room in rooms.of_bot(b.id) do
+		add(room.chat.id)
+	end
 	for _, c in M.chats_of(b) do
-		table.insert(out, c.id)
+		add(c.id)
 	end
 	return out
 end
@@ -596,6 +604,119 @@ function M.Conversations(props: ConversationsProps): Node
 		end, {
 			key = function(c: sessions.Chat): string
 				return c.id
+			end,
+			w_full = true,
+		}),
+	})
+end
+
+-- The rooms this bot takes part in (issue #917): the bot-owned Conversations
+-- list is replaced by membership, each row opening the room itself.
+export type RoomsProps = {
+	bot: () -> sessions.Bot?,
+	opening: (id: string, title: string) -> (),
+}
+
+function M.Rooms(props: RoomsProps): Node
+	local listed = ui.computed(function(): { rooms.Room }
+		local b = props.bot()
+		if b == nil then
+			return {}
+		end
+		local out: { rooms.Room } = {}
+		for _, room in rooms.of_bot(b.id) do
+			local c = room.chat
+			if c.empty ~= true or (c :: any).created_by_chat ~= nil then
+				table.insert(out, room)
+			end
+		end
+		return out
+	end)
+	return M.card("bot-dashboard-rooms-card", {
+		M.heading("bot-dashboard-rooms", locale.s("bot_dashboard.rooms"), function(): string
+			return tostring(#listed:get())
+		end),
+		M.rule(),
+		ui.show(function(): boolean
+			return #listed:get() == 0
+		end, M.padded(M.nothing("bot-dashboard-rooms-empty", locale.s("bot_dashboard.rooms_empty")))),
+		ui.each(listed, function(room: rooms.Room): Node
+			local c = room.chat
+			return ui.button {
+				id = `bot-dashboard-room-{c.id}`,
+				class = "bot-dashboard-room",
+				w_full = true,
+				h = ROW,
+				px = CARD_PAD,
+				py = "$space.1",
+				gap = "$zeron.space.tight",
+				items = "center",
+				bg = "#00000000",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				cursor = "pointer",
+				label = locale.s("bot_dashboard.open_room", { title = c.title }),
+				on_click = function()
+					props.opening(c.id, c.title)
+				end,
+				ui.presence(function(): string
+					local k = chat_kind(c)
+					return if k then k else "idle"
+				end, function(k: string): Node
+					if k == "idle" then
+						return ui.div { w = 8, h = 8, shrink = 0 }
+					end
+					return status.StatusDot { kind = k :: status.Kind, size = 8 }
+				end),
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$zeron.space.hair",
+					ui.text {
+						c.title,
+						w_full = true,
+						truncate = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					ui.row {
+						gap = "$zeron.space.tight",
+						items = "center",
+						ui.text {
+							function(): string
+								local parts: { string } = {}
+								for _, p in room.active do
+									table.insert(parts, p.name)
+								end
+								if #parts > 0 then
+									return table.concat(parts, " · ")
+								end
+								return status.ago(status.since(c.updated or 0))
+							end,
+							truncate = true,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+					},
+				},
+				ui.show(function(): boolean
+					return (c.unread or 0) > 0
+				end, function(): Node
+					return badge.Badge {
+						function(): string
+							return tostring(c.unread)
+						end,
+						tone = "accent",
+						size = "sm",
+						shape = "pill",
+					}
+				end),
+			}
+		end, {
+			key = function(room: rooms.Room): string
+				return room.chat.id
 			end,
 			w_full = true,
 		}),

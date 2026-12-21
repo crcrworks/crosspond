@@ -345,14 +345,16 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `automation`, a `create_thread`, a task, a decision — use that instead."
         }
         super::MESSAGE_BOT => {
-            "Write to one other bot in one of its chats (`bot` / `name`, `chat`), in `text`. A \
-             one-to-one delegation defaults to this, not a collaboration thread; with no `chat` a \
-             new user-facing chat of that bot is opened and its `chatId` returned — pass it as \
-             `chat` on follow-ups. A new `chat` id with `createChat` makes that chat. Returns at \
-             once: the answer comes later as a `[reply from …]` turn. \
-             Pass `reply` when answering, `expects_reply` to ask for a durable answer, and \
-             `expectation_id` to close the wait a `[reply requested: …]` block names. A thread \
-             (`start_collaboration`) is for several bots or the person following along."
+            "Write to one other bot in the direct room holding both of you (`bot` / `name`, \
+             `chat`), in `text`. With no `chat` the engine reuses an existing direct room or \
+             opens a new user-facing room of that bot and returns its `chatId` — pass it as \
+             `chat` on follow-ups. A new `chat` id with `createChat` makes that chat. The message \
+             is written once in the shared room and the target is woken there; nothing is \
+             mirrored into your own conversation. Returns at once: the answer comes later as a \
+             `[reply from …]` turn. Pass `reply` when answering, `expects_reply` to ask for a \
+             durable answer, and `expectation_id` to close the wait a `[reply requested: …]` block \
+             names. For several bots, the person invites them into a room and everyone talks \
+             there with `room_say`."
         }
         super::NEW_BOT_CONVERSATION => {
             "Open one more top-level conversation of your own: a new chat the person talks to \
@@ -460,14 +462,6 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              theme tokens, never hex (scene materials excepted); an unknown one lists them. \
              Layout nodes carry no fill, border, shadow or padding. Hover must not change its \
              height. Crosspond returns the first error with its line: fix it and call again."
-        }
-        super::START_COLLABORATION => {
-            "Open a collaboration thread — one shared chat you host, the bots you invite working \
-             there as themselves — with `title`, `brief` (the whole ask) and `members` (ids or exact \
-             names). Their answers come back as `[collaboration from …]` turns. `outcomeMode` says \
-             what the outcome is for: `input` (default) wakes you on close to integrate and report; \
-             `passthrough` for a pure delegation — the close posts your last words to the person \
-             and no turn of yours follows, so say the answer in the thread before you close."
         }
         super::themes::CREATE_THEME => {
             "Make a theme: `name` with a `light` and/or `dark` palette of \"#rrggbb\" \
@@ -593,9 +587,6 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::CREATE_THREAD, "worktree") => Some("An existing worktree to continue in."),
         (super::START_TASK, "worktree") => Some("An existing worktree to continue in."),
         (super::START_TASK, "path") => Some("The named route to walk."),
-        (super::START_COLLABORATION, "bot" | "botId" | "name") => {
-            Some("Its id, prefix, or name.")
-        }
         (super::SHOW_VISUAL, "script") => Some("The Luau script."),
         (super::SHOW_VISUAL, "assets") => Some("Files it uses: name -> path."),
         // `run_command`'s own command, not an MCP server's (the generic
@@ -1540,23 +1531,23 @@ mod tests {
     }
 
     /// Issue #470: the compact `message_bot` an Antigravity bot is handed must
-    /// say what the full one does — a one-to-one delegation is a chat of the
-    /// target bot, not a collaboration thread — and must not name `botId`, which
-    /// the trimmed schema no longer offers.
+    /// say what the full one does — a one-to-one message shares a direct room
+    /// with the target bot — and must not name `botId`, which the trimmed
+    /// schema no longer offers.
     #[test]
     fn the_compact_mail_description_matches_the_change() {
         let text = compact_description(super::super::MESSAGE_BOT, Delegation::Off).unwrap();
         assert!(
-            text.contains("one-to-one delegation defaults to this"),
-            "the compact text keeps the chat-first default: {text}"
+            text.contains("direct room holding both of you"),
+            "the compact text says it lands in the shared room: {text}"
         );
         assert!(
-            text.contains("with no `chat` a new user-facing chat"),
-            "the compact text says the default opens a chat: {text}"
+            text.contains("With no `chat` the engine reuses an existing direct room"),
+            "the compact text says the default finds or opens a room: {text}"
         );
         assert!(
-            !text.contains("belongs in a collaboration thread"),
-            "the old default is gone: {text}"
+            !text.contains("collaboration"),
+            "the old collaboration transport is gone: {text}"
         );
         assert!(!text.contains("botId"), "it does not name a property the schema dropped: {text}");
         // And it names what the trimmed schema does offer.

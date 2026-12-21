@@ -1,33 +1,24 @@
 import UIKit
 
-/// The Bot Dashboard (issue #425, brought to iOS by #496): what tapping a
-/// bot's row opens, instead of one fixed conversation.
+/// A bot's profile/home (issue #917, Unit 8): what tapping a bot in the
+/// directory, a room's participant sheet or a search match opens.
 ///
-/// One page per bot, four sections:
-///
-/// - **Conversations** — the chats the person talks to the bot in: its main
-///   conversation first, then the ones made with the `+`. Every row opens its
-///   transcript; the `+` in the section header makes one more
-///   (`NewBotChat`, issue #180) and opens it.
-/// - **Tasks** — what the bot still owes (the host's open task ledger).
-/// - **Automations** — its standing wirings, with the person's pause.
-/// - **Threads** — what it is running now.
-///
-/// Conversations are synced registry rows, so the card is there even when the
-/// bot's device is asleep; tasks, automations and threads are device-local
-/// host state and say when the host could not be read. Nothing polls: the
-/// ledgers are read when the page appears, when the app returns to the
-/// foreground, and when a synced row moves (the mobile MVP refresh model,
-/// ADR 0030). The gear opens the bot's older information sheet
-/// (`BotInfoViewController`, issue #140), which is where the archive of
-/// settled threads and the waits it holds still live.
+/// One page per bot:
+/// - **Profile** — avatar, name, handle, description (editable), binding and
+///   where it runs.
+/// - **Rooms** — every room the bot is an active participant of, with a CTA to
+///   start a new room with it.
+/// - **Tasks** / **Automations** / **Running** — the host's device-local
+///   ledgers, as before. Ledgers are read on appear, on foreground and when a
+///   synced row moves.
 final class BotDashboardViewController: UIViewController, UICollectionViewDelegate {
     enum Section: Int, CaseIterable {
-        case conversations, tasks, automations, threads
+        case profile, rooms, tasks, automations, threads
 
         var title: String {
             switch self {
-            case .conversations: return "Conversations"
+            case .profile: return "Profile"
+            case .rooms: return "Rooms"
             case .tasks: return "Tasks"
             case .automations: return "Automations"
             case .threads: return "Running"
@@ -36,9 +27,10 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
         var empty: String {
             switch self {
-            case .conversations: return BotDashboardFormat.noConversations
-            case .tasks: return BotDashboardFormat.noTasks
-            case .automations: return BotDashboardFormat.noAutomations
+            case .profile: return ""
+            case .rooms: return "No rooms yet."
+            case .tasks: return "No open tasks."
+            case .automations: return "No automations."
             case .threads: return "Nothing running."
             }
         }
@@ -46,7 +38,8 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
     enum Item: Hashable {
         case header(Section)
-        case conversation(String)
+        case profile
+        case room(String)
         case task(String)
         case automation(String)
         case thread(String)
@@ -56,33 +49,25 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
     private let app: AppModel
     let botId: String
-
-    /// Open a chat's transcript the way the app does everywhere else (push
-    /// above the Dashboard on iPhone, in the main column on iPad).
+    /// Open a room's transcript the way the app does everywhere else.
     var openChat: ((String) -> Void)?
 
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
 
-    private var conversations: [BotConversationSummary] = []
+    private var rooms: [SessionRowVM] = []
     private var tasks: [TaskSummary] = []
     private var automations: [AutomationSummary] = []
     private var threads: [BotThreadSummary] = []
     private var notice: String?
-    /// A `+` is in flight: the second press while one is pending makes no
-    /// second call (the same rule the desktop's `+` keeps).
-    private var making = false
     private var loadCount = 0
     private var loadScheduled = false
     private var tokens: [AnyObject] = []
     private var foreground: NSObjectProtocol?
 
-    private var bot: BotSummary? { app.client?.bot(botId: botId) }
+    private var bot: BotSummary? { app.botById(botId) }
     private var deviceId: String? { bot?.deviceId }
     private var deviceName: String { deviceId.map { app.deviceName($0) } ?? "" }
-    /// The main conversation's id, so a row's place never comes from its
-    /// title — the bot's row is the only truth.
-    private var mainChatId: String? { bot?.conversationChatId }
 
     init(app: AppModel, botId: String) {
         self.app = app
@@ -125,26 +110,43 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
         let header = UICollectionView.CellRegistration<BotDashboardHeaderCell, Section> { [weak self] cell, _, section in
             guard let self else { return }
-            cell.configure(
-                title: section.title,
-                count: self.count(for: section),
-                action: section == .conversations ? "New conversation" : nil
-            ) { [weak self] in
-                self?.newConversation()
+            let action: String?
+            let symbol: String?
+            switch section {
+            case .profile:
+                action = "Edit description"
+                symbol = "pencil"
+            case .rooms:
+                action = "Start a room"
+                symbol = "plus"
+            default:
+                action = nil
+                symbol = nil
+            }
+            cell.configure(title: section.title, count: self.count(for: section), action: action, symbol: symbol) { [weak self] in
+                switch section {
+                case .profile: self?.editDescription()
+                case .rooms: self?.startRoom()
+                default: break
+                }
             }
         }
-        let conversation = UICollectionView.CellRegistration<BotInfoRowCell, String> { [weak self] cell, _, id in
-            guard let self, let row = self.conversations.first(where: { $0.chatId == id }) else { return }
+        let profile = UICollectionView.CellRegistration<BotProfileCell, String> { [weak self] cell, _, _ in
+            guard let self, let bot = self.bot else { return }
+            cell.configure(bot: bot, deviceName: self.deviceName)
+        }
+        let room = UICollectionView.CellRegistration<BotInfoRowCell, String> { [weak self] cell, _, id in
+            guard let self, let row = self.rooms.first(where: { $0.id == id }) else { return }
+            let corner = SessionCell.corner(row)
             cell.configure(
-                glyph: BotDashboardFormat.conversationGlyph(indicator: row.indicator, unseen: row.unseen),
-                title: BotDashboardFormat.conversationTitle(row),
-                subtitle: BotDashboardFormat.conversationSubtitle(row, deviceName: self.app.deviceName(row.deviceId)),
-                trailing: BotDashboardFormat.conversationWord(row),
-                tone: row.indicator == .errored ? Palette.danger : Palette.secondary,
+                glyph: corner?.glyph ?? .dot(StatusTone.idle),
+                title: row.title,
+                subtitle: [row.projectName, row.timeLabel].joined(separator: " · "),
+                trailing: corner?.word,
+                tone: row.status == .errored ? Palette.danger : Palette.secondary,
                 chevron: true
             )
-            cell.accessibilityLabel = BotDashboardFormat.conversationAccessibilityLabel(row)
-            cell.accessibilityIdentifier = "bot-dashboard-chat-\(id)"
+            cell.accessibilityIdentifier = "bot-room-\(id)"
         }
         let task = UICollectionView.CellRegistration<BotInfoRowCell, String> { [weak self] cell, _, id in
             guard let self, let row = self.tasks.first(where: { $0.taskId == id }) else { return }
@@ -186,7 +188,8 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, item in
             switch item {
             case let .header(section): return cv.dequeueConfiguredReusableCell(using: header, for: path, item: section)
-            case let .conversation(id): return cv.dequeueConfiguredReusableCell(using: conversation, for: path, item: id)
+            case .profile: return cv.dequeueConfiguredReusableCell(using: profile, for: path, item: "profile")
+            case let .room(id): return cv.dequeueConfiguredReusableCell(using: room, for: path, item: id)
             case let .task(id): return cv.dequeueConfiguredReusableCell(using: task, for: path, item: id)
             case let .automation(id): return cv.dequeueConfiguredReusableCell(using: automation, for: path, item: id)
             case let .thread(id): return cv.dequeueConfiguredReusableCell(using: thread, for: path, item: id)
@@ -210,8 +213,6 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // A chat opened above this page changed what it shows (unseen, a
-        // status): re-read both the synced rows and the host's ledgers.
         load()
     }
 
@@ -226,24 +227,10 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
         }
     }
 
-    /// Conversations always come from the synced workspace (never the host);
-    /// the three ledgers are separate calls, so one that fails (a sleeping
-    /// host) keeps what the others answered rather than blanking the page.
     private func load() {
-        guard let client = app.client else {
-            conversations = []
-            notice = nil
-            apply()
-            return
-        }
-        // Empty chats take no row until their first message, as on desktop
-        // (`visible_chats_of`, issue #672): `+` reopens one instead.
-        conversations = client.botConversations(botId: botId).filter { !$0.empty }
-        guard let deviceId else {
-            notice = "This bot isn't in the workspace yet."
-            apply()
-            return
-        }
+        rooms = app.rooms(ofBot: botId)
+        apply()
+        guard let client = app.client, let deviceId else { return }
         loadCount += 1
         let count = loadCount
         Task { @MainActor in
@@ -268,66 +255,68 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
     // MARK: Actions
 
-    /// One more conversation of the bot, then open it: the same `NewBotChat`
-    /// the desktop's Dashboard and sidebar `+` call (issue #180).
-    private func newConversation() {
-        guard !making else { return }
+    /// Create a room on the bot's device and invite it (issue #917, Unit 8):
+    /// the CTA that replaces the old implicit bot conversation.
+    private func startRoom() {
         guard let bot else { return }
-        making = true
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        app.newBotConversation(botId: bot.botId) { [weak self] chatId in
+        Task { @MainActor [weak self] in
             guard let self else { return }
-            self.making = false
-            guard let chatId else {
-                Toast.show("Couldn't start a conversation with \(bot.name).", in: self.view.window)
-                return
+            do {
+                let chatId = try await self.app.createRoom(inviting: bot.botId, deviceId: bot.deviceId)
+                self.load()
+                self.openChat?(chatId)
+            } catch {
+                Toast.show("Couldn't start a room with \(bot.name).", in: self.view.window)
             }
-            self.load()
-            self.openChat?(chatId)
-            // Opening in the main column on iPad does not push here; the list
-            // still follows the row once it arrives.
-            self.scheduleReload()
         }
+    }
+
+    private func editDescription() {
+        guard let bot else { return }
+        let alert = UIAlertController(title: "Edit description", message: "A short line for rooms and the directory.", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = bot.description ?? ""
+            field.placeholder = "@\(bot.handle)"
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self] _ in
+            let text = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let self else { return }
+            Task { @MainActor in
+                do {
+                    try await self.app.setBotDescription(botId: bot.botId, description: text.isEmpty ? nil : text)
+                    self.load()
+                } catch {
+                    Toast.show("Couldn't save the description.", in: self.view.window)
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 
     private func showInfo() {
         guard let bot else { return }
-        // The info sheet is scoped by a conversation; a bot with none yet
-        // makes its main one first (the same `OpenBotConversation` the row
-        // used to call), so the sheet always has one to read the ledgers by.
-        let chatId = bot.conversationChatId
-        let present: (String) -> Void = { [weak self] chatId in
-            guard let self else { return }
-            let info = BotInfoViewController(app: self.app, botId: self.botId, chatId: chatId)
-            let nav = UINavigationController(rootViewController: info)
-            nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
-            nav.navigationBar.tintColor = Palette.text
-            if let sheet = nav.sheetPresentationController {
-                sheet.detents = [.medium(), .large()]
-                sheet.prefersGrabberVisible = true
-                sheet.prefersScrollingExpandsWhenScrolledToEdge = false
-            }
-            info.openChat = { [weak self, weak nav] id in
-                nav?.dismiss(animated: true) { self?.openChat?(id) }
-            }
-            self.present(nav, animated: true)
-        }
-        if let chatId {
-            present(chatId)
+        // The information sheet reads host ledgers scoped by a room or the
+        // bot's legacy conversation; without either there is nothing to scope.
+        guard let chatId = rooms.first?.id ?? bot.conversationChatId else {
+            Toast.show("\(bot.name) has no room yet.", in: self.view.window)
             return
         }
-        app.openBotConversation(botId: botId) { [weak self] chatId in
-            guard let self else { return }
-            if let chatId {
-                present(chatId)
-            } else {
-                Toast.show("Couldn't open \(bot.name)'s details.", in: self.view.window)
-            }
+        let info = BotInfoViewController(app: app, botId: botId, chatId: chatId)
+        let nav = UINavigationController(rootViewController: info)
+        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
+        info.openChat = { [weak self, weak nav] id in
+            nav?.dismiss(animated: true) { self?.openChat?(id) }
+        }
+        present(nav, animated: true)
     }
 
-    /// The person's pause, asked of the device that fires the automation; the
-    /// row it answers with is what the page shows.
     private func setAutomation(_ id: String, paused: Bool) {
         guard let client = app.client, let row = automations.first(where: { $0.automationId == id }) else { return }
         if let index = automations.firstIndex(where: { $0.automationId == id }) {
@@ -361,7 +350,8 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
     private func count(for section: Section) -> Int? {
         switch section {
-        case .conversations: return conversations.count
+        case .profile: return nil
+        case .rooms: return rooms.isEmpty ? nil : rooms.count
         case .tasks: return tasks.isEmpty ? nil : tasks.count
         case .automations: return automations.isEmpty ? nil : automations.count
         case .threads: return runningThreads.isEmpty ? nil : runningThreads.count
@@ -386,9 +376,11 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
             snapshot.appendSections([section])
             var items: [Item] = [.header(section)]
             switch section {
-            case .conversations:
-                items += conversations.map { .conversation($0.chatId) }
-                if conversations.isEmpty { items.append(.empty(section)) }
+            case .profile:
+                if bot != nil { items.append(.profile) }
+            case .rooms:
+                items += rooms.map { .room($0.id) }
+                if rooms.isEmpty { items.append(.empty(section)) }
             case .tasks:
                 if notice != nil { items.append(.notice) }
                 items += tasks.map { .task($0.taskId) }
@@ -409,7 +401,7 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         switch dataSource.itemIdentifier(for: indexPath) {
-        case .conversation, .task, .thread: return true
+        case .room, .task, .thread: return true
         default: return false
         }
     }
@@ -417,7 +409,7 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         switch dataSource.itemIdentifier(for: indexPath) {
-        case let .conversation(id):
+        case let .room(id):
             openChat?(id)
         case let .task(id):
             guard let task = tasks.first(where: { $0.taskId == id }) else { return }
@@ -435,8 +427,8 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
 // MARK: - Cells
 
-/// A section's name and how many rows it holds, plus — on Conversations — the
-/// `+` that makes one more.
+/// A section's name and how many rows it holds, with an optional trailing
+/// action (`Start a room`, `Edit description`).
 final class BotDashboardHeaderCell: UICollectionViewListCell {
     static var height: CGFloat { (42 * TypeScale.factor).rounded() }
     private let title = UILabel()
@@ -449,7 +441,6 @@ final class BotDashboardHeaderCell: UICollectionViewListCell {
         title.textColor = Palette.secondary
         count.textColor = Palette.tertiary
         add.tintColor = Palette.accent
-        add.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         add.addAction(UIAction { [weak self] _ in self?.onAdd?() }, for: .touchUpInside)
         add.isHidden = true
         for view in [title, count, add] as [UIView] { contentView.addSubview(view) }
@@ -466,7 +457,7 @@ final class BotDashboardHeaderCell: UICollectionViewListCell {
         return attrs
     }
 
-    func configure(title text: String, count number: Int?, action: String?, onAction: @escaping () -> Void) {
+    func configure(title text: String, count number: Int?, action: String?, symbol: String? = "plus", onAction: @escaping () -> Void) {
         title.text = text
         title.font = Fonts.ui(.sansSemibold, TypeScale.size(13.5))
         count.text = number.map(String.init)
@@ -474,8 +465,9 @@ final class BotDashboardHeaderCell: UICollectionViewListCell {
         count.font = Fonts.ui(.monoMedium, TypeScale.size(12))
         onAdd = onAction
         add.isHidden = action == nil
+        add.setImage(UIImage(systemName: symbol ?? "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         add.accessibilityLabel = action
-        add.accessibilityIdentifier = action == nil ? nil : "bot-dashboard-new-chat"
+        add.accessibilityIdentifier = action == nil ? nil : (symbol == "pencil" ? "bot-edit-description" : "bot-start-room")
         accessibilityLabel = number.map { "\(text), \($0)" } ?? text
         setNeedsLayout()
     }
@@ -493,5 +485,69 @@ final class BotDashboardHeaderCell: UICollectionViewListCell {
         title.frame = CGRect(x: 20, y: y, width: min(tw, b.width - 60 - addSide), height: h)
         let cw = ceil(count.sizeThatFits(b.size).width)
         count.frame = CGRect(x: title.frame.maxX + 7, y: y, width: cw, height: h)
+    }
+}
+
+/// The bot profile card: wash avatar, name and handle, description, and the
+/// binding / device it runs on, with an Edit action.
+final class BotProfileCell: UICollectionViewListCell {
+    static var height: CGFloat { (120 * TypeScale.factor).rounded() }
+    private let avatar = WavesAvatarView()
+    private let name = UILabel()
+    private let handleLine = UILabel()
+    private let summary = UILabel()
+    private let meta = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        name.textColor = Palette.text
+        handleLine.textColor = Palette.secondary
+        summary.textColor = Palette.text
+        meta.textColor = Palette.tertiary
+        summary.numberOfLines = 2
+        for view in [avatar, name, handleLine, summary, meta] as [UIView] { contentView.addSubview(view) }
+        var bg = UIBackgroundConfiguration.listCell()
+        bg.backgroundColor = .clear
+        backgroundConfiguration = bg
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        attrs.size.height = Self.height
+        return attrs
+    }
+
+    func configure(bot: BotSummary, deviceName: String) {
+        avatar.configure(id: bot.botId)
+        name.text = bot.name
+        name.font = Fonts.ui(.sansSemibold, TypeScale.size(17))
+        handleLine.text = ["@\(bot.handle)", bot.harness, deviceName].filter { !$0.isEmpty }.joined(separator: " · ")
+        handleLine.font = Fonts.ui(.monoMedium, TypeScale.size(12))
+        let description = bot.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        summary.text = description.isEmpty ? "No description yet — add one so rooms know what this bot does." : description
+        summary.font = Fonts.ui(.sans, TypeScale.size(13.5))
+        summary.textColor = description.isEmpty ? Palette.tertiary : Palette.text
+        var parts: [String] = []
+        if let model = bot.model { parts.append(model) }
+        if bot.archived { parts.append("archived") }
+        meta.text = parts.joined(separator: " · ")
+        meta.font = Fonts.ui(.sans, TypeScale.size(12))
+        accessibilityIdentifier = "bot-profile-card"
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = contentView.bounds
+        let k = TypeScale.factor
+        let side = (46 * k).rounded()
+        avatar.frame = CGRect(x: 20, y: 14, width: side, height: side)
+        let left = avatar.frame.maxX + 12
+        let right = b.width - 20
+        name.frame = CGRect(x: left, y: 12, width: max(0, right - left), height: 22)
+        handleLine.frame = CGRect(x: left, y: 34, width: max(0, right - left), height: 16)
+        summary.frame = CGRect(x: 20, y: 68, width: max(0, b.width - 40), height: 32)
+        meta.frame = CGRect(x: 20, y: 100, width: max(0, b.width - 40), height: 16)
     }
 }

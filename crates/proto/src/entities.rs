@@ -739,6 +739,11 @@ pub const SETTINGS_BOT_NAME: &str = "Settings";
 pub struct Bot {
     pub id: String,
     pub name: String,
+    /// A short profile description / specialty (issue #917): one or two
+    /// sentences for the bot directory, room invitations and the bot home's
+    /// About field. Absent on rows written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The device that holds the home directory (and runs the bot's turns).
     pub device_id: String,
     /// Absolute path of the bot's home directory on `device_id`. The engine

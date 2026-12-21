@@ -460,6 +460,7 @@ pub fn effective_bot(subbot: Option<&Subbot>, bot: &Bot) -> Result<Bot, EngineEr
     Ok(Bot {
         id: subbot.id.clone(),
         name: Subbot::one_line(&subbot.name),
+        description: None,
         // The home, and every run it acts in, is on the device that holds it:
         // the subbot's row is where this device reads that from.
         device_id: subbot.device_id.clone(),
@@ -535,6 +536,7 @@ mod tests {
         Bot {
             id: "ada".into(),
             name: "Ada".into(),
+            description: None,
             device_id: "device-1".into(),
             home: None,
             backend: BotBinding {

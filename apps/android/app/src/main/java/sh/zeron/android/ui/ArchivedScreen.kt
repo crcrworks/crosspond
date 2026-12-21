@@ -107,7 +107,7 @@ private fun ArchivedRow(model: AppModel, row: SessionRow, index: Int, count: Int
                 },
                 shapes = segmentedShapes(index, count),
                 colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                leadingContent = { HarnessTile(row) },
+                leadingContent = { RoomLeading(row) },
                 supportingContent = {
                     Text(row.project?.name ?: "No project", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },

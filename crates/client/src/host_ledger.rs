@@ -603,6 +603,198 @@ impl Client {
         decode_list(methods::LIST_WORKFLOW_RUNS, "runs", value)
     }
 
+    /// `SetBotDescription {botId, description?}`: write a bot's short profile
+    /// description (issue #917). The app and a peer device are the person; a
+    /// bot's own conversation is refused by the engine unless Settings.
+    pub async fn set_bot_description(
+        &self,
+        bot_id: &str,
+        description: Option<&str>,
+    ) -> Result<()> {
+        let bot = self
+            .workspace()
+            .bot(bot_id)
+            .cloned()
+            .ok_or_else(|| ClientError::NotFound(bot_id.to_owned()))?;
+        let description = description
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        if let Some(value) = self
+            .host_call(
+                &bot.device_id,
+                methods::SET_BOT_DESCRIPTION,
+                json!({ "botId": bot_id, "description": description }),
+            )
+            .await?
+        {
+            let _ = value;
+        }
+        self.inner
+            .registry_write(|doc| doc.set_bot_description(bot_id, description.as_deref()))?;
+        Ok(())
+    }
+
+    /// One room participant mutation (`InviteParticipant`, `LeaveRoom`,
+    /// `KickParticipant`): asks the room's host, then holds the returned
+    /// participant rows locally so the UI updates before the next sync frame.
+    /// In Demo mode (no engine) the same rules are applied to the local row.
+    async fn room_participant_call(
+        &self,
+        chat_id: &str,
+        method: &str,
+        bot_id: &str,
+        params: Value,
+    ) -> Result<()> {
+        let chat = self
+            .inner
+            .workspace
+            .chat(chat_id)
+            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))?;
+        let live = self
+            .host_call(&chat.device_id, method, params)
+            .await?;
+        if let Some(value) = live {
+            #[derive(Deserialize)]
+            struct Answer {
+                #[serde(default)]
+                participants: Vec<zeron_proto::RoomParticipant>,
+            }
+            let answer: Answer = decode(method, value)?;
+            if !answer.participants.is_empty() {
+                self.inner
+                    .registry_write(|doc| doc.set_chat_participants(chat_id, &answer.participants))?;
+            }
+            return Ok(());
+        }
+        // Demo mode: no host engine behind the synced rows, so apply the same
+        // transition locally.
+        let now = Utc::now();
+        let mut participants = chat.effective_participants();
+        let bot_name = self
+            .workspace()
+            .bot(bot_id)
+            .map(|bot| bot.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| bot_id.to_owned());
+        match method {
+            methods::INVITE_PARTICIPANT => match participants.iter_mut().find(|p| p.bot_id == bot_id) {
+                Some(row) if row.is_active() => {}
+                Some(row) => row.reinvite(bot_name, Some("person".into()), now),
+                None => participants.push(zeron_proto::RoomParticipant::invited(
+                    bot_id,
+                    bot_name,
+                    Some("person".into()),
+                    now,
+                )),
+            },
+            methods::LEAVE_ROOM | methods::KICK_PARTICIPANT => {
+                if let Some(row) = participants.iter_mut().find(|p| p.bot_id == bot_id) {
+                    if method == methods::KICK_PARTICIPANT {
+                        row.kick(now, None);
+                    } else {
+                        row.leave(now, None);
+                    }
+                }
+            }
+            other => return Err(ClientError::Unsupported(other.to_owned())),
+        }
+        self.inner
+            .registry_write(|doc| doc.set_chat_participants(chat_id, &participants))?;
+        Ok(())
+    }
+
+    /// `InviteParticipant {chatId, botId}`: add a bot to a room (issue #917,
+    /// Unit 8 — the mobile room participant sheet). A freshly created room can
+    /// race the registry frame that teaches its host the row, so a "no such
+    /// room" answer is retried briefly.
+    pub async fn invite_participant(&self, chat_id: &str, bot_id: &str) -> Result<()> {
+        let mut last = None;
+        for attempt in 0..20 {
+            match self
+                .room_participant_call(
+                    chat_id,
+                    methods::INVITE_PARTICIPANT,
+                    bot_id,
+                    json!({ "chatId": chat_id, "botId": bot_id }),
+                )
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    let retryable = error.to_string().contains("no such room");
+                    last = Some(error);
+                    if !retryable || attempt == 19 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| ClientError::HostUnavailable("invite timed out".into())))
+    }
+
+    /// `LeaveRoom {chatId, botId}`: a bot leaves the room.
+    pub async fn leave_room(&self, chat_id: &str, bot_id: &str) -> Result<()> {
+        self.room_participant_call(
+            chat_id,
+            methods::LEAVE_ROOM,
+            bot_id,
+            json!({ "chatId": chat_id, "botId": bot_id, "fromChatId": chat_id }),
+        )
+        .await
+    }
+
+    /// `KickParticipant {chatId, botId}`: the person removes a bot.
+    pub async fn kick_participant(&self, chat_id: &str, bot_id: &str) -> Result<()> {
+        self.room_participant_call(
+            chat_id,
+            methods::KICK_PARTICIPANT,
+            bot_id,
+            json!({ "chatId": chat_id, "botId": bot_id }),
+        )
+        .await
+    }
+
+    /// Create a plain room on `device_id` and, when `invite_bot_id` is named,
+    /// invite that bot into it. The CTA on a bot's mobile profile starts here
+    /// (issue #917, Unit 8).
+    pub async fn create_room(
+        &self,
+        device_id: &str,
+        title: Option<&str>,
+        invite_bot_id: Option<&str>,
+    ) -> Result<String> {
+        let invited_bot = invite_bot_id.and_then(|id| self.workspace().bot(id).cloned());
+        let config = invited_bot
+            .map(|bot| zeron_proto::ChatConfig {
+                harness: serde_json::from_value(Value::String(bot.harness.clone()))
+                    .unwrap_or(zeron_proto::HarnessId::ClaudeCode),
+                model: bot.model.clone(),
+                reasoning: bot.reasoning.as_deref().and_then(|r| {
+                    serde_json::from_value(Value::String(r.to_owned())).ok()
+                }),
+                model_options: Default::default(),
+                sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                access: Default::default(),
+                plan: false,
+            });
+        let chat_id = self.create_session(crate::NewSession {
+            target: crate::SessionTarget::Projectless {
+                device_id: device_id.to_owned(),
+            },
+            config,
+            branch: None,
+            cwd: None,
+            title: title.map(str::to_owned),
+        })?;
+        let Some(bot_id) = invite_bot_id else {
+            return Ok(chat_id);
+        };
+        self.invite_participant(&chat_id, bot_id).await?;
+        Ok(chat_id)
+    }
+
     /// `MentionBots {chatId, text, title?}` → one `[mention …]` turn per bot
     /// the message names, and every handle that reached none.
     pub async fn mention_bots(

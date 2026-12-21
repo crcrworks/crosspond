@@ -23,7 +23,7 @@
 //! what the person told the bot, in the same breath as the row so the new bot's
 //! first turn already has it.
 
-use zeron_proto::{Bot, BotBinding, TurnLabel};
+use zeron_proto::{Bot, BotBinding};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -91,11 +91,12 @@ impl EngineRpc {
     /// The id is minted here (an agent names nothing it can address later), the
     /// home and its files are made as `CreateBot` makes them, `purpose` is
     /// written as the new bot's `BOTS.md` (an empty file when the person gave
-    /// none, never invented text), the projects it names are linked (and a
-    /// folder that is no project yet is registered, ADR 0057), and its
-    /// conversation is made and handed a short `[message from Settings]` turn —
-    /// so the bot's row, its conversation and its first turn exist before this
-    /// answers.
+    /// none, never invented text), and the projects it names are linked (and a
+    /// folder that is no project yet is registered, ADR 0057).
+    ///
+    /// No default chat is made at birth (issue #917, Unit 6): the new bot's
+    /// `conversation_chat_id` is `None`, and it joins a room when the person or
+    /// another bot invites it there. Its row is the whole result.
     ///
     /// Refused by name: a caller that is not Settings, an empty name, a
     /// binding the device does not offer (native parity), and a project that
@@ -111,6 +112,8 @@ impl EngineRpc {
             #[serde(default)]
             purpose: Option<String>,
             #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
             harness: Option<zeron_proto::HarnessId>,
             #[serde(default)]
             model: Option<String>,
@@ -122,9 +125,6 @@ impl EngineRpc {
             preset: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
-        // The dispatcher has already held [`Self::settings_caller`]; the
-        // settings bot's id is all this half needs.
-        let caller = zeron_proto::SETTINGS_BOT_ID.to_string();
         let name = p.name.trim();
         if name.is_empty() {
             return Err(RpcError::BadParams("a bot needs a name".into()));
@@ -178,7 +178,15 @@ impl EngineRpc {
                 "could not mint a free bot id; try again".into(),
             ));
         }
-        let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
+        let mut bot = self.new_bot_row(
+            id.clone(),
+            name.to_string(),
+            p.description
+                .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|d| !d.is_empty()),
+            binding.clone(),
+            None,
+        );
         if let Some(preset) = selected.as_ref() {
             if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
                 bot.threads = threads;
@@ -229,22 +237,13 @@ impl EngineRpc {
         if let Some(prepared) = prepared.as_ref() {
             self.apply_preset_roles(&bot.id, &prepared.roles)?;
         }
-        // Its conversation, made as `OpenBotConversation` makes one, so the bot
-        // has somewhere to be greeted and the sidebar something to open.
-        let chat_id = self.open_bot_chat(&bot)?;
-        let mut bot = self
+        // No bootstrap chat and no greeting: a bot is an identity, and rooms
+        // are independent chats it is invited into (issue #917, Unit 6).
+        let bot = self
             .workspace
             .bot(&bot.id)
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed("the new bot vanished while it was made".into()))?;
-        bot.conversation_chat_id = Some(chat_id.clone());
-        // One short turn so the new bot speaks first: the person sees its row
-        // and its hello together, and the greeting carries why it exists.
-        if let Err(error) = self.queue_new_bot_greeting(&bot, &caller) {
-            // A greeting that cannot be queued costs the hello, not the bot:
-            // the row and its conversation are already real.
-            tracing::warn!(bot = %bot.id, %error, "could not queue the new bot's greeting");
-        }
         RpcReply::value(&bot)
     }
 
@@ -464,75 +463,6 @@ impl EngineRpc {
         view
     }
 
-    /// The new bot's conversation: an ordinary chat on this device, configured
-    /// with its binding and working in its home. Called once, right after the
-    /// row that names no conversation yet — it mints the chat, marks it as the
-    /// bot's user-facing chat (`set_chat_bot_as`: the row does not name it as
-    /// the conversation yet, so reading the kind back would see a thread) and
-    /// records it on the row.
-    fn open_bot_chat(&self, bot: &Bot) -> Result<String, RpcError> {
-        let chat_id = crate::new_id();
-        self.workspace
-            .create_chat_hosted(
-                &chat_id,
-                None,
-                Some(&bot.device_id),
-                Some(&bot.device_id),
-                Some(crate::bots::conversation_config(&bot.backend)),
-                // The home is the bot's working folder (design 3.6): the
-                // conversation starts there, not in a dated scratch folder the
-                // person never opens again.
-                Some(crate::bots::BotStore::home_cwd(&bot.id)),
-                None,
-                None,
-            )
-            .map_err(failed)?;
-        self.workspace
-            .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
-            .map_err(failed)?;
-        self.workspace
-            .rename_chat(&chat_id, bot.name.trim())
-            .map_err(failed)?;
-        self.workspace
-            .set_bot_conversation(&bot.id, &chat_id)
-            .map_err(failed)?;
-        Ok(chat_id)
-    }
-
-    /// Queue the new bot's first turn: a greeting labelled `[message from
-    /// Settings]`, the same durable queue every other wake uses, so it is
-    /// delivered once — now, or after a restart.
-    fn queue_new_bot_greeting(&self, bot: &Bot, settings: &str) -> Result<(), RpcError> {
-        let chat_id = bot
-            .conversation_chat_id
-            .clone()
-            .ok_or_else(|| RpcError::Failed("the new bot has no conversation".into()))?;
-        let Some(turns) = self.doc_host.bot_turns() else {
-            return Err(RpcError::Failed("the turn queue is not wired here".into()));
-        };
-        let settings_name = self
-            .workspace
-            .bot(settings)
-            .map_err(failed)?
-            .map(|bot| bot.name)
-            .unwrap_or_else(|| settings.to_string());
-        turns.enqueue(crate::bot_turns::NewTurn {
-            bot_id: bot.id.clone(),
-            chat_id,
-            label: TurnLabel::Message {
-                from: settings_name,
-            },
-            body: format!(
-                "You are {}, a new Crosspond bot, and your person has just made you. Say hello \
-                 in one or two lines: what you are for, in their words, and ask what they want to \
-                 do first.",
-                bot.name.trim()
-            ),
-            reply_to: None,
-            expectation_id: None,
-        });
-        Ok(())
-    }
 }
 
 fn failed(error: EngineError) -> RpcError {

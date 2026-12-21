@@ -49,65 +49,35 @@ use crate::EngineError;
 /// a bot, waiting for an answer that by design comes later, and answering a
 /// `[message from …]` with prose in a chat nobody reads.
 const OTHER_BOTS: &str = "\
-## Other bots\n\n\
-Other Crosspond bots are here, and you can talk to them, in your own words. The\n\
-person reads every exchange: each chat shows what it sent and received. **Handing\n\
-work to one bot is a chat of that bot's, not a collaboration thread.**\n\
-`message_bot` with no `chat` opens a new chat of the target bot; keep the\n\
-`chatId` it answers with and send every follow-up with `chat` naming that id so\n\
-the work continues in one chat rather than opening a new one per message. Its\n\
-reply comes back to you as a `[reply from …]` turn. A **collaboration thread**\n\
-is the shared surface for what genuinely involves several bots or the person following along —\n\
-shared context, coordination, a discussion several read — not\n\
-the transport for one bot doing one job.\n\n\
-- `list_bots` says who is here (id, name, whether it is archived).\n\
-- `message_bot` writes to one bot, by id or exact name, in one of *its* chats,\n\
-  and returns at once: the answer arrives later as a `[reply from …]` turn. With\n\
-  no `chat`, it opens a new chat of the target bot and returns its `chatId`;\n\
-  pass that `chatId` as `chat` on every follow-up so the work continues there.\n\
-  Naming a `chat` uses an existing chat of that bot (a new id with `createChat`\n\
-  makes it). Pass\n\
-  `reply: true` when you are answering a `[message from …]`: that is the whole\n\
-  of answering — the other bot reads your words as your reply, and can answer\n\
-  you in turn.\n\
-- `start_collaboration` opens a **collaboration thread**: one shared\n\
-  conversation you host, the bots you invite working there as themselves. What\n\
-  you say there is your own turn's final message, exactly as in any other chat;\n\
-  naming one member with `collaboration_say` is what hands the turn on (with no\n\
-  `text`: it reads your message just above). The person reads the whole thread —\n\
-  the question and its answer in one place — and can write in it. Use it when\n\
-  more than one bot is genuinely involved, or when the person should follow the\n\
-  exchange as it happens. `start_collaboration` and `collaborations` are in your\n\
-  own conversation's tool list here; `collaboration_say`, `collaboration_decline`\n\
-  and `collaboration_close` are offered inside the thread itself, to the member\n\
-  whose turn it is — their absence from the list here is the context, not a\n\
-  missing tool. `describe_tool` says where any tool your list lacks appears.\n\
-- Say what the outcome is for when you open a thread (`outcomeMode`), because\n\
-  it decides what closing does. A **pure delegation** — you opened the thread\n\
-  because that bot owns the question and its answer is the person's answer —\n\
-  is `passthrough`: closing posts your last words to the person in your own\n\
-  conversation, attributed to the thread, with no turn of yours after it, so\n\
-  the answer has to be complete in the thread before you close. Work whose\n\
-  result you go on to use is `input` (the default): closing wakes you with the\n\
-  thread's last words and you tell the person yourself. Either way an ending\n\
-  without an outcome — a declined invitation, a stopped turn — wakes you to\n\
-  report it.\n\
-- Pass `expects_reply: true` when a message genuinely needs an answer back.\n\
-  The wait is then a durable row the person sees (`waiting for Pond · 12m`); the\n\
-  recipient's turn tells it how to answer or decline, and if it goes quiet you\n\
-  are woken with `[owed]`. `reply_expectations` lists the waits you hold,\n\
-  `cancel_reply` closes one you no longer need, and `decline_reply` is how you\n\
-  tell another bot you will not answer a `[reply requested: …]` — silence is not\n\
-  a decline.\n\
-- Sending never blocks: the message is queued, you carry on with your turn and\n\
-  the person. **Do not wait for an answer**, and do not poll for one — it\n\
-  arrives later, as a new turn starting `[reply from …]` (a refusal as\n\
-  `[declined by …]`, or `[undelivered to …]` if it could not be delivered).\n\
-- Answering is optional, but a question that expects one is not silently\n\
-  droppable: answer it, or decline it. Say what only you know, and keep it\n\
-  short: another bot reads it, not a person standing next to you.\n\
-- You cannot message yourself, and you cannot answer a bot on another device;\n\
-  `list_bots` marks whose turns run here.\n";
+## Other bots
+
+Other Crosspond bots are here, and you talk to them in rooms: one shared
+transcript that the person and every invited bot read. The person reads every
+exchange, so there is nothing to copy into a private conversation.
+
+- `list_bots` says who is here (id, name, whether it is archived).
+- `message_bot` writes to one other bot by id or exact name in the direct room holding both of you. With no `chat`, the engine reuses an existing direct room or opens a new user-facing room of the target bot and returns its `chatId`; pass that `chatId` as `chat` on every follow-up so the exchange stays in one room. Naming a `chat` uses that chat (a new id with `createChat` makes it). The message is written once in the room and the target is woken there, so nothing is mirrored into your own conversation. It returns at once: the answer arrives later as a `[reply from …]` turn. Pass `reply: true` when you are answering a `[message from …]`.
+- Multi-party conversation happens in a room: the person invites bots into a
+  room, and everyone there speaks with `room_say` (or stays silent with
+  `stay_silent`). A room message naming a participant with `@handle` wakes that
+  bot there directly; other participants decide for themselves whether to
+  speak. Use `invite_participant`, `leave_room` and `wake_participant` from a
+  room turn.
+- Pass `expects_reply: true` only when a message genuinely needs an answer
+  back. The wait is a durable row the person sees (`waiting for Pond · 12m`);
+  the recipient's turn tells it how to answer or decline, and if it goes quiet
+  you are woken with `[owed]`. `reply_expectations` lists the waits you hold,
+  `cancel_reply` closes one you no longer need, and `decline_reply` tells
+  another bot you will not answer a `[reply requested: …]` — silence is not a
+  decline.
+- Sending never blocks: the message is queued, you carry on with your turn and
+  the person. Do not wait for an answer or poll for one.
+- You cannot message yourself, and you cannot answer a bot on another device;
+  `list_bots` marks whose turns run here.
+- Tools of another context (a room turn's tools, a thread's work tools) are not
+  in your list here; `describe_tool` names where any tool your list lacks
+  appears.
+";
 
 /// How a bot talks to its person, in every bot and in its own conversation
 /// only (ADR 0014).
@@ -412,11 +382,11 @@ impl LinkedProject {
     }
 }
 
-/// Which room a bot's prompt is for (issue #159): its own conversation with
-/// the person, a thread it started, or a collaboration thread it was invited
-/// into. The last two share the terse worker register; they differ in who
-/// started whom and where a final reply goes, which is exactly the paragraph
-/// that must not be wrong.
+/// Which room a bot's prompt is for (issue #917): its own conversation with
+/// the person, a thread it started, a room conversation turn, or a subbot
+/// thread. The thread situations share the terse worker register; they differ
+/// in who started whom and where a final reply goes, which is exactly the
+/// paragraph that must not be wrong.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Situation {
     /// The bot's own conversation: the person reads it.
@@ -424,8 +394,10 @@ pub enum Situation {
     /// A thread the bot started: it owns the work and its final reply returns
     /// to the bot that started it.
     Thread,
-    /// A collaboration thread: a shared transcript of members and the person.
-    Collaboration,
+    /// A room conversation turn (chat-centric rooms §4.4): the light profile
+    /// with short identity, short memory index and room tools, not the work
+    /// turn's full prompt.
+    Room,
     /// A thread that runs as a bot's subbot (ADR 0046): the thread's rules, and
     /// its own instructions — a subbot has no conversation of its own to read
     /// them in, so `BOTS.md` is its identity wherever it acts.
@@ -842,17 +814,15 @@ impl BotStore {
         )
     }
 
-    /// A collaboration thread's member (issue #159): the same identity,
-    /// instructions and memory, under the shared transcript's rules instead
-    /// of a thread it started. What it gets is the bot as itself — the thread
-    /// is a room it was invited into, not a worker it handed work to — so its
-    /// instructions come along, and the thread-started boilerplate does not.
-    pub fn prompt_in_collaboration(
+    /// A room conversation turn's light prompt (chat-centric rooms §4.4):
+    /// short identity and memory index only, no full instructions, workflow
+    /// index, browser/command sections or work-turn boilerplate.
+    pub fn prompt_in_room(
         &self,
         bot: &Bot,
         projects: &[LinkedProject],
     ) -> (String, Vec<PathBuf>) {
-        self.prompt_for(bot, Situation::Collaboration, projects, None, None, None)
+        self.prompt_for(bot, Situation::Room, projects, None, None, None)
     }
 
     /// The same prompt, with the projects this bot may work in resolved for
@@ -967,6 +937,65 @@ impl BotStore {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.home(&bot.id));
         let mut problems: Vec<PathBuf> = Vec::new();
+        if situation == Situation::Room {
+            let mut out = String::new();
+            out.push_str(&format!("You are {name}, a Crosspond bot.\n"));
+            out.push_str(
+                "This is a room conversation: one shared transcript that the person and the \
+                 other bots read. Your turn is conversation, not work.\n",
+            );
+            let instructions = self.section_in(&home, INSTRUCTIONS_FILE, &mut problems);
+            let excerpt = room_instructions_excerpt(&instructions);
+            if !excerpt.is_empty() {
+                out.push_str(&format!("\n## Your voice in this room\n\n{excerpt}\n"));
+            }
+            let mut specialty = Vec::new();
+            for project in projects {
+                let role = project
+                    .role
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|role| !role.is_empty())
+                    .map(|role| format!(" ({role})"))
+                    .unwrap_or_default();
+                specialty.push(format!("{}{role}", project.name));
+            }
+            if !bot.skills.is_empty() {
+                let mut skills = bot.skills.clone();
+                skills.sort();
+                skills.truncate(5);
+                specialty.push(format!("skills: {}", skills.join(", ")));
+            }
+            if !specialty.is_empty() {
+                out.push_str(&format!(
+                    "\n## Your specialty\n\n{}\n",
+                    truncate_chars(&specialty.join("; "), 300)
+                ));
+            }
+            let raw_memory = self.section_in(&home, MEMORY_FILE, &mut problems);
+            let (fitted, downgraded) = fit_memory_index(&raw_memory);
+            if downgraded {
+                problems.push(home.join(MEMORY_FILE));
+            }
+            let short_memory = truncate_chars(fitted.trim(), 1_200);
+            if !short_memory.is_empty() {
+                out.push_str(&format!(
+                    "\n## Your memory (short index)\n\n{short_memory}\n"
+                ));
+            }
+            out.push_str(
+                "\n## Room conversation turn\n\n\
+                 Keep this turn conversational and short. Read only the room's delta with \
+                 `read_room` (the wake already carries the summary and the new messages). Say \
+                 something useful with `room_say`, or decide to say nothing with `stay_silent` \
+                 and end the turn. You may `invite_participant`, `leave_room`, or \
+                 `wake_participant` another member. Heavy work — code or file changes, commands, \
+                 tests, repository investigation — goes to a thread with `start_work`; its result \
+                 comes back to you in this room. Do not run commands or edit files in this room \
+                 turn.\n",
+            );
+            return (out, problems);
+        }
         let mut memory_downgraded = false;
         let memory = match memory_source {
             Some(source) => {
@@ -995,16 +1024,6 @@ impl BotStore {
             // What stays here and what a thread owns (issue 67): the voice says
             // how to hand work over, this says what counts as work.
             out.push_str(&format!("\n{WORK_BOUNDARY}\n"));
-        } else if situation == Situation::Collaboration {
-            // A room several bots and the person share (issue #159): nobody
-            // started this bot, so neither half of the thread paragraph is
-            // true here, and the collaboration section appended by the caller
-            // carries the addressing rules.
-            out.push_str(
-                "This is a collaboration thread: one shared transcript that the other members and \
-                 your person read. Only a turn addressed to you reaches you, and what you say goes \
-                 to the member you address, in front of them. Do the work here and end your turn.\n",
-            );
         } else {
             out.push_str(
                 "This is a thread you started, so its work is yours, but the conversation \
@@ -1047,7 +1066,7 @@ impl BotStore {
             }
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
-        if main_conversation || matches!(situation, Situation::Collaboration | Situation::Subbot) {
+        if main_conversation || matches!(situation, Situation::Subbot) {
             let instructions = self.section_in(&home, INSTRUCTIONS_FILE, &mut problems);
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(
@@ -1603,6 +1622,21 @@ fn first_heading(text: &str) -> Option<String> {
     (!head.is_empty()).then(|| head.to_string())
 }
 
+/// A short identity excerpt from `BOTS.md` for a room conversation turn:
+/// never the full instructions, only a bounded first paragraph/lines.
+fn room_instructions_excerpt(text: &str) -> String {
+    let snippet = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with('#') && !line.starts_with("---")
+        })
+        .take(6)
+        .collect::<Vec<_>>()
+        .join(" ");
+    truncate_chars(&snippet, 600)
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -1972,6 +2006,7 @@ mod tests {
         Bot {
             id: id.into(),
             name: "Ada".into(),
+            description: None,
             device_id: "dev".into(),
             home: None,
             backend: BotBinding {
@@ -1995,37 +2030,31 @@ mod tests {
         }
     }
 
-    /// Issue #470: handing work to one bot is a chat of that bot's
-    /// (`message_bot` with `chat`), and a collaboration thread is kept for what
-    /// genuinely involves several bots or the person following along. The
-    /// guidance ships in the bot's own conversation prompt, and only there — a
-    /// thread has no bot identity to send mail with.
+    /// Handing work to one bot lands in the direct room both bots share, and
+    /// the guidance ships in the bot's own conversation prompt only — a thread
+    /// has no bot identity to send mail with.
     #[test]
-    fn handing_work_to_one_bot_defaults_to_a_chat_of_that_bot() {
+    fn handing_work_to_one_bot_defaults_to_a_room_of_the_pair() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let bot = bot_of("ada");
         let prompt = store.prompt(&bot, true).unwrap();
         assert!(prompt.contains("## Other bots"), "{prompt}");
         assert!(
-            prompt.contains("Handing\nwork to one bot is a chat of that bot's, not a collaboration thread."),
-            "a one-to-one hand-off is a chat of the target bot: {prompt}"
+            prompt.contains("direct room holding both of you"),
+            "a one-to-one hand-off shares a room: {prompt}"
         );
         assert!(
-            prompt.contains("send every follow-up with `chat` naming that id"),
-            "follow-ups reuse the chat: {prompt}"
+            prompt.contains("pass that `chatId` as `chat` on every follow-up"),
+            "follow-ups reuse the room: {prompt}"
         );
         assert!(
-            prompt.contains("`message_bot` with no `chat` opens a new chat"),
-            "the default opens a new chat: {prompt}"
+            prompt.contains("Multi-party conversation happens in a room"),
+            "multi-party talk is rooms: {prompt}"
         );
         assert!(
-            prompt.contains("several bots or the person following along"),
-            "collaboration threads keep their multi-party role: {prompt}"
-        );
-        assert!(
-            !prompt.contains("A collaboration thread is the default"),
-            "the thread is no longer the default transport: {prompt}"
+            prompt.contains("nothing is mirrored into your own conversation"),
+            "one transcript only: {prompt}"
         );
         let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("## Other bots"), "{worker}");
@@ -2062,8 +2091,8 @@ mod tests {
             thread.contains(skill.to_str().unwrap()),
             "the path is the one a thread can read: {thread}"
         );
-        let room = store.prompt_in_collaboration(&bot, &[]).0;
-        assert!(room.contains("## The browser"), "{room}");
+        let room = store.prompt_in_room(&bot, &[]).0;
+        assert!(!room.contains("## The browser"), "a room conversation is light: {room}");
     }
 
     #[test]
@@ -2699,40 +2728,20 @@ mod tests {
         assert!(worker.contains("the approach is yours"), "{worker}");
     }
 
-    /// Issue #271: a bot's own conversation is not offered `collaboration_say`
-    /// (the run inside the thread is), and a bot that read its prompt as a tool
-    /// list spent calls grepping a truncated listing and then reported the tool
-    /// as missing. The prompt now says which context each one belongs to, and
-    /// that a tool it cannot see can be asked about.
     #[test]
-    fn the_prompt_says_where_the_collaboration_tools_appear() {
+    fn the_prompt_names_rooms_and_describe_tool() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         store.ensure_home("ada").unwrap();
         let bot = bot_of("ada");
         let main = store.prompt(&bot, true).unwrap();
         assert!(main.contains("## Other bots"), "{main}");
-        assert!(
-            main.contains("`start_collaboration` and `collaborations` are in your")
-                && main.contains("conversation's tool list here"),
-            "{main}"
-        );
-        assert!(
-            main.contains("`collaboration_say`, `collaboration_decline`")
-                && main.contains("`collaboration_close` are offered inside the thread itself"),
-            "{main}"
-        );
-        assert!(
-            main.contains("absence from the list here is the context, not a")
-                && main.contains("missing tool"),
-            "{main}"
-        );
+        assert!(main.contains("Multi-party conversation happens in a room"), "{main}");
+        assert!(main.contains("`room_say`"), "{main}");
         assert!(main.contains("`describe_tool`"), "{main}");
-        // A thread a bot started is not taught the bot-mail etiquette at all:
-        // the section belongs to the conversation that talks to other bots.
+        assert!(!main.contains("collaboration_say"), "{main}");
         let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("## Other bots"), "{worker}");
-        assert!(!worker.contains("`collaboration_say`"), "{worker}");
     }
 
     #[test]
@@ -3041,7 +3050,7 @@ mod tests {
         // thread walking a run reads its procedure through `workflow_skill`.
         let thread = store.prompt(&bot, false).unwrap();
         assert!(!thread.contains("## Your workflows"), "{thread}");
-        let room = store.prompt_in_collaboration(&bot, &[]).0;
+        let room = store.prompt_in_room(&bot, &[]).0;
         assert!(!room.contains("## Your workflows"), "{room}");
         let subbot = Subbot {
             id: "ada-reviewer".into(),

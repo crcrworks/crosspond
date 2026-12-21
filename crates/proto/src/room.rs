@@ -239,6 +239,16 @@ impl crate::Chat {
         !self.participants.is_empty()
     }
 
+    /// Whether a run in this chat is a room conversation turn (issue #917,
+    /// Unit 5): an explicit, non-archived room whose run speaks as an active
+    /// participant. Both the light prompt and the light MCP tool surface gate
+    /// on this one predicate so they never disagree.
+    pub fn is_room_conversation(&self, speaker_bot_id: Option<&str>) -> bool {
+        !self.archived
+            && self.is_explicit_room()
+            && speaker_bot_id.is_some_and(|bot_id| self.is_active_participant(bot_id))
+    }
+
     /// Add a participant or replace the row for the same bot.
     pub fn upsert_participant(&mut self, participant: RoomParticipant) {
         if let Some(existing) = self
@@ -388,10 +398,13 @@ pub fn prompt(chat: &crate::Chat, bot_id: &str) -> String {
          person and the other bots here. What you say is your own utterance in this \
          room's single transcript and is not copied into another chat.\n\n\
          Other participants:\n{others}\n\n\
-         - Naming a participant with `@handle` wakes that bot here.\n\
+         - Say something briefly with `room_say`; a message naming a participant with \
+           `@handle` wakes that bot here. If you have nothing to add, call `stay_silent` \
+           and end your turn.\n\
+         - `read_room` returns only the room summary and the messages since your last look.\n\
+         - `invite_participant`, `leave_room` and `wake_participant` manage participation here.\n\
          - Start work in a thread with `start_work`; its result wakes you here as a \
-           short work card, without copying the thread's words into the room.\n\
-         - You may invite another bot into the room, or leave it, with the room tools.\n"
+           short work card, without copying the thread's words into the room.\n"
     )
 }
 
@@ -432,6 +445,28 @@ mod tests {
         let read: RoomParticipant = serde_json::from_value(unknown).unwrap();
         assert_eq!(read.status, ParticipantStatus::Left);
         assert!(!read.is_active());
+    }
+
+    #[test]
+    fn room_conversation_predicate_gates_prompt_and_tool_surface_together() {
+        let room = chat_with(serde_json::json!({
+            "participants": [
+                { "botId": "ada", "name": "Ada", "status": "member",
+                  "invitedAt": "2026-12-20T10:00:00Z" },
+                { "botId": "bo", "name": "Bo", "status": "invited",
+                  "invitedAt": "2026-12-20T10:00:00Z" }
+            ]
+        }));
+        assert!(room.is_explicit_room());
+        assert!(room.is_room_conversation(Some("ada")));
+        assert!(room.is_room_conversation(Some("bo")));
+        assert!(
+            !room.is_room_conversation(None),
+            "a plain-slot run with no active speaker is not the light room turn"
+        );
+        assert!(!room.is_room_conversation(Some("stranger")));
+        let plain = chat_with(serde_json::json!({}));
+        assert!(!plain.is_room_conversation(Some("ada")));
     }
 
     #[test]

@@ -6,8 +6,8 @@ use zeron_doc::RegistryDoc;
 use zeron_proto::{
     Bot, BotBinding, BotChatKind, ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig,
     CheckoutChangeRequestStatus, ChildKind, ConversationSourceContext, Device, HarnessId,
-    ReasoningLevel, SandboxLevel, Session, SessionStatus, SessionWaiting, SidebarPinChange,
-    SidebarSectionChange, Space, WaitingKind, WaitingOn,
+    ParticipantStatus, ReasoningLevel, RoomParticipant, SandboxLevel, Session, SessionStatus,
+    SessionWaiting, SidebarPinChange, SidebarSectionChange, Space, WaitingKind, WaitingOn,
 };
 
 use crate::client::ms;
@@ -561,6 +561,7 @@ pub(crate) fn bots() -> Vec<Bot> {
                ago: i64| Bot {
         id: id.into(),
         name: name.into(),
+        description: None,
         device_id: device.into(),
         home: Some(format!("/Users/dev/bots/{id}")),
         backend: BotBinding {
@@ -582,7 +583,7 @@ pub(crate) fn bots() -> Vec<Bot> {
         updated_at: None,
         archived_at: None,
     };
-    vec![
+    let mut bots = vec![
         bot(
             "bot-hermes",
             "Hermes",
@@ -619,7 +620,22 @@ pub(crate) fn bots() -> Vec<Bot> {
             "gpt-5.6-terra",
             12,
         ),
-    ]
+    ];
+    // Short profile descriptions for the directory, room invitations and bot
+    // profiles (issue #917, Unit 8).
+    for bot in &mut bots {
+        bot.description = Some(
+            match bot.id.as_str() {
+                "bot-hermes" => "Keeps releases, docs and the build green.",
+                "bot-atlas" => "Reads diffs and hunts regressions across the home tree.",
+                "bot-veil" => "Owns the transcript renderer and its performance.",
+                "bot-kepler" => "Handles studio-only work while that machine is asleep.",
+                _ => "",
+            }
+            .to_owned(),
+        );
+    }
+    bots
 }
 
 pub(crate) fn spaces(now: i64) -> Vec<Space> {
@@ -842,7 +858,45 @@ pub(crate) fn seed(
             title_auto: None,
             bot_chat_number: None,
             created_by_chat_id: None,
-            participants: Vec::new(),
+            participants: if demo.id == "chat-atlas-sweep" {
+                let at = Utc::now();
+                // One explicit room in the demo: the legacy bot chat is now a
+                // room with Atlas as member and Veil invited (issue #917).
+                vec![
+                    RoomParticipant {
+                        bot_id: "bot-atlas".into(),
+                        name: "Atlas".into(),
+                        status: ParticipantStatus::Member,
+                        invited_by: Some("person".into()),
+                        invited_at: at - chrono::Duration::days(2),
+                        joined_at: Some(at - chrono::Duration::days(2)),
+                        left_at: None,
+                        left_reason: None,
+                    },
+                    RoomParticipant::invited(
+                        "bot-veil",
+                        "Veil",
+                        Some("bot-atlas".into()),
+                        at - chrono::Duration::minutes(15),
+                    ),
+                ]
+            } else if demo.id == "chat-oklch" {
+                let at = Utc::now();
+                // An archived room still shows its participant avatar (unit 8
+                // screenshots of the Archived shelf).
+                vec![RoomParticipant {
+                    bot_id: "bot-veil".into(),
+                    name: "Veil".into(),
+                    status: ParticipantStatus::Member,
+                    invited_by: Some("person".into()),
+                    invited_at: at - chrono::Duration::days(4),
+                    joined_at: Some(at - chrono::Duration::days(4)),
+                    left_at: None,
+                    left_reason: None,
+                }]
+            } else {
+                Vec::new()
+            },
         };
         doc.upsert_chat(&chat)?;
         if let Some(status) = demo.status {

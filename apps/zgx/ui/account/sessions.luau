@@ -124,6 +124,11 @@ export type Chat = {
 	-- bot's own conversation, a side chat, and every thread that runs the
 	-- `worker`, which *is* the bot.
 	subbot: string?,
+	-- The room's bot participants (issue #917): active, invited and former
+	-- rows alike, as `{ bot, name, status, invitedBy?, leftReason? }`. Empty
+	-- on a plain chat and on a legacy bot chat, which reads its `bot` field as
+	-- its one member (`account/rooms`).
+	participants: { any }?,
 }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
@@ -191,6 +196,9 @@ export type Bot = {
 	id: string,
 	name: string,
 	handle: string,
+	-- A short profile description / specialty (issue #917), for directories,
+	-- room invitations and the bot home's About field.
+	description: string?,
 	device: string,
 	here: boolean,
 	conversation: string?,
@@ -503,6 +511,13 @@ end
 -- through `WatchBots`, as everything of a bot does.
 function M.rename_bot(bot: string, name: string): any
 	return ui.call("sessions.rename_bot", { bot = bot, name = name })
+end
+
+-- A bot's short profile description (issue #917): directory, room invites and
+-- the bot home's About. An empty string clears it; the row comes back through
+-- `WatchBots`.
+function M.set_bot_description(bot: string, description: string): any
+	return ui.call("sessions.set_bot_description", { bot = bot, description = description })
 end
 
 -- Archive a bot or bring it back (`SetBotArchived`): it leaves the Bots list

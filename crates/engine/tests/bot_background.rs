@@ -215,9 +215,9 @@ fn binding() -> serde_json::Value {
     json!({ "harness": "mock", "model": "mock-1" })
 }
 
-/// Issue #699: `message_bot` with no `chat` opens a new user-facing chat of the
-/// target and returns its id; naming that id on a follow-up continues there.
-/// Each fresh no-chat call opens another chat (callers keep the id to reuse).
+/// Issue #917 Unit 6: `message_bot` with no `chat` maps onto a direct 1:1 room
+/// holding both bots; the same pair reuses that room on later calls (the old
+/// API keeps working, now on the room model).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn message_bot_without_chat_opens_a_new_user_facing_chat() {
     let dir = tempfile::tempdir().unwrap();
@@ -251,6 +251,11 @@ async fn message_bot_without_chat_opens_a_new_user_facing_chat() {
         made.is_bot_user_chat_of(&rig.core.workspace.bot("pond").unwrap().unwrap()),
         "it is a user-facing chat of Pond"
     );
+    assert!(
+        made.is_active_participant("ada") && made.is_active_participant("pond"),
+        "the message_bot map makes it a room holding both bots: {:?}",
+        made.participants
+    );
 
     // Naming the answered chat on a follow-up (as the MCP layer does, with
     // `createChat`) continues in it rather than making a second chat.
@@ -269,7 +274,8 @@ async fn message_bot_without_chat_opens_a_new_user_facing_chat() {
         .expect("the answered chat takes the follow-up");
     assert_eq!(follow_up["chatId"], json!(first_chat));
 
-    // A fresh call with no chat is a new chat of the target.
+    // A fresh call with no chat finds the direct room that already holds the
+    // pair rather than opening a second one.
     let second = rig
         .as_agent(
             &ada_chat,
@@ -279,18 +285,18 @@ async fn message_bot_without_chat_opens_a_new_user_facing_chat() {
         .await
         .expect("a second unnamed message");
     let second_chat = second["chatId"].as_str().expect("a chat id");
-    assert_ne!(second_chat, first_chat, "each no-chat call opens a new chat");
+    assert_eq!(second_chat, first_chat, "the pair's room is reused");
     assert_eq!(
         rig.person_chats_of("pond").len(),
-        2,
-        "two new user-facing chats of Pond"
+        1,
+        "one direct room for the pair"
     );
     rig.core.shutdown().await;
 }
 
-/// Issue #699 kept the reply contract: an expectation routes the answer to the
-/// `sender_chat_id` the wait recorded, and an expectationless reply still uses
-/// the durable pair record. Neither creates a chat.
+/// Issue #917 Unit 6: a reply through the old API is the next utterance in the
+/// pair's room — not a turn in the asking bot's separate chat — and closes the
+/// wait the question opened. No bot chat is opened by a reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replies_return_to_the_asking_chat_and_open_none() {
     let dir = tempfile::tempdir().unwrap();
@@ -329,8 +335,12 @@ async fn replies_return_to_the_asking_chat_and_open_none() {
         .await
         .expect("the answer to the wait");
     assert_eq!(
-        answered["chatId"], json!(ada_second),
-        "the answer returns to the chat the question came from"
+        answered["chatId"], json!(pond_chat),
+        "the answer stays in the pair's room"
+    );
+    assert_eq!(
+        answered["expectationClosed"], json!(expectation),
+        "the wait is closed by the answer"
     );
     assert_ne!(answered["chatId"], json!(ada_first));
 
@@ -353,8 +363,12 @@ async fn replies_return_to_the_asking_chat_and_open_none() {
         .await
         .expect("an expectationless reply");
     assert_eq!(
-        replied["chatId"], json!(ada_second),
-        "the pair record routes the reply back to the asking chat"
+        replied["chatId"], json!(pond_chat),
+        "the expectationless reply stays in the pair's room"
+    );
+    assert_eq!(
+        ask2["chatId"], json!(pond_chat),
+        "the pair's existing room is reused"
     );
     assert_eq!(
         rig.person_chats_of("ada").len(),

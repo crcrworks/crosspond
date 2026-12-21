@@ -467,45 +467,33 @@ fn command_digits_jump_to_the_sidebars_sessions_in_order() {
     assert_eq!(w.route(), "/session/b2", "Atlas's idle sessions are out of reach");
 }
 
-/// ⌃Tab and ⌃⇧Tab go round every chat the sidebar draws, in the order it
-/// draws them: a bot's chats stand above the Chat section's, so the step
-/// starts there (issue #479). Folded, the bots' rows show nowhere and the
-/// step leaves them be. ⌘1–9 stay the list's own — a jump hint says ⌘1 is
-/// the first row of the list, and it is.
+/// ⌃Tab and ⌃⇧Tab go round every room the sidebar draws, in the order it
+/// draws them (issue #917: every top-level chat is a room, bot rooms among
+/// them; a group folded past its first five leaves the rest out).
 #[test]
 fn the_next_chat_shortcuts_step_a_bots_chats_too() {
     let mut w = mount();
     assert!(w.app.host.run_command("fixture.bot_chats"), "the fixture's bot chats");
     w.app.frames(30);
-    // (Every chat of Sora and Umi is a row under its bot, oldest id first on
-    // equal times; the list's own follow.)
-    let order = ["bot-sora", "bot-umi", "bot-umi-2", "a1", "a2", "a3", "b1", "b2"];
+    let order = ["bot-sora", "bot-umi", "bot-umi-2", "a1", "a2", "b1", "b2"];
     assert_eq!(w.press("ctrl+tab").as_deref(), Some("shell.next_session"));
-    assert_eq!(w.route(), "/session/bot-sora", "from a new chat, ⌃Tab opens the first chat, a bot's");
+    assert_eq!(w.route(), "/session/bot-sora", "from a new chat, ⌃Tab opens the first room");
     for id in &order[1..] {
         w.press("ctrl+tab");
         assert_eq!(w.route(), format!("/session/{id}"));
     }
     w.press("ctrl+tab");
-    assert_eq!(w.route(), "/session/bot-sora", "past the last, round to the first bot chat");
+    assert_eq!(w.route(), "/session/bot-sora", "past the last, round to the first room");
     w.press("ctrl+shift+tab");
     assert_eq!(w.route(), "/session/b2", "before the first, round to the last");
-    // ⌘1–9 are the list's: ⌘1 is the first row of the Chat section's, not
-    // the bot's chat above it (a jump hint would say otherwise).
+    // ⌘1–9 are the list's own rows: the first is the first room.
     w.press("cmd+1");
-    assert_eq!(w.route(), "/session/a1", "⌘1 is the list's first");
-    // The bots' list has no foldable heading (issue #890): its chats stay in
-    // the step. (The ordinary chat opened above moved the sidebar to Chats;
-    // Bots is a click back.)
-    w.app.click("#sidebar-tabs >> role:radio \"Bots\"");
-    w.app.frames(30);
-    assert!(w.app.find("#sidebar-bots >> \"Bots\"").is_none(), "no Bots heading");
+    assert_eq!(w.route(), "/session/bot-sora", "⌘1 is the first row of the list");
     w.press("cmd+5");
-    assert_eq!(w.route(), "/session/b2");
-    w.press("ctrl+tab");
-    assert_eq!(w.route(), "/session/bot-sora", "the bot's chat stays in the step");
-    w.press("ctrl+shift+tab");
-    assert_eq!(w.route(), "/session/b2", "and back round to the list's last");
+    assert_eq!(w.route(), "/session/a2", "⌘5 is the fifth row");
+    // (Bots is a directory entry now, with no tree or foldable heading.)
+    assert!(w.app.find("#sidebar-bots").is_none(), "no bots tree");
+    assert!(w.app.find("#sidebar-bots-entry").is_some(), "the Bots entry stands");
 }
 
 /// ⌃Tab and ⌃⇧Tab go round the sidebar's sessions in its order, from a new

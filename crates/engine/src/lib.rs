@@ -114,6 +114,8 @@ mod remote_transport;
 pub mod remote_terminals;
 pub mod reply_expectations;
 pub mod repos;
+pub mod room_decision;
+mod rooms_migration;
 pub mod rpc;
 pub mod run_journal;
 pub mod runner;
@@ -404,6 +406,9 @@ pub struct EngineCore {
     /// Managed external MCP servers (Vault + local store + OAuth + loopback gateway).
     pub mcp_servers: Arc<mcp_servers::McpServers>,
     workspace_scope: WorkspaceScope,
+    /// Room decision wake routing (issue #917, Unit 4): participant profiles,
+    /// decision model, batching, loop limit, duplicate guard and metrics.
+    pub room_decider: room_decision::RoomDecider,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
     /// Peer link cache for `targetDeviceId` routing (attached when edge+auth are ready).
@@ -775,7 +780,11 @@ impl EngineCore {
         // there asks the run it walks where it works (issue #297), and the
         // ledger is the only record of that which outlives the restart.
         let workflows = workflows::WorkflowStore::open(profile.store_root());
-        doc_host.set_workflows(workflows);
+        doc_host.set_workflows(workflows.clone());
+        let tasks = tasks::TaskStore::open(profile.store_root());
+        doc_host.set_tasks(tasks.clone());
+        let automations = automations::AutomationStore::open(profile.store_root());
+        doc_host.set_automations(automations.clone());
         let input_ledger = input_ledger::InputLedger::open(profile.store_root());
         doc_host.set_input_ledger(input_ledger);
         // Recovering clears the journals' marks of what to resume, which a
@@ -829,27 +838,45 @@ impl EngineCore {
         // queue starts. The watchdog itself is spawned after the ledger below.
         let reply_expectations =
             reply_expectations::ReplyExpectationStore::open(profile.store_root());
-        // Collaboration threads (issue #159): the membership of the shared
-        // transcripts bots are invited into. The queue reads it to stamp a
-        // run's identity, and the RPC writes it when a thread opens.
-        let collaborations = collaborations::CollaborationStore::open(profile.store_root());
-        doc_host.set_collaborations(collaborations.clone());
-        match collaborations.migrate_to_rooms(&workspace) {
-            Ok(0) => {}
-            Ok(migrated) => {
-                tracing::info!(migrated, "migrated collaboration threads into rooms")
+        match rooms_migration::migrate(
+            &workspace,
+            profile.store_root(),
+            &tasks,
+            &workflows,
+            &automations,
+        ) {
+            Ok(migrated) if migrated.total() > 0 => {
+                tracing::info!(
+                    collaborations = migrated.collaborations,
+                    chats = migrated.chats,
+                    tasks = migrated.tasks,
+                    workflows = migrated.workflows,
+                    automations = migrated.automations,
+                    "migrated pre-room data into rooms"
+                )
             }
+            Ok(_) => {}
             Err(error) => {
-                tracing::warn!(%error, "collaboration room migration failed; it retries next boot")
+                tracing::warn!(%error, "room migration failed; it retries next boot")
             }
         }
         doc_host.set_reply_expectations(reply_expectations.clone());
+        // Room decision wakes (issue #917, Unit 4): one service opens before
+        // the turn queue supervisor so the first room message can route to it.
+        let room_decider = room_decision::RoomDecider::open(
+            profile.store_root(),
+            doc_host.clone(),
+            workspace.clone(),
+            sessions.clone(),
+            bot_turns.clone(),
+        );
+        doc_host.set_room_decider(room_decider.clone());
+        room_decider.clone().spawn(&doc_host);
         bot_turns::Supervisor {
             turns: bot_turns.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
             expectations: Some(reply_expectations.clone()),
-            collaborations: Some(collaborations.clone()),
         }
         .spawn();
         // A bot's own threads: its brief is sent by one task, and the result
@@ -892,8 +919,6 @@ impl EngineCore {
         // reminder, an event trigger). The ledger is written by the calls; one
         // tick fires what is due, and it decides what a restart left open
         // before it fires anything (issue #31, ADR 0017).
-        let automations = automations::AutomationStore::open(profile.store_root());
-        doc_host.set_automations(automations.clone());
         automations::Supervisor {
             automations: automations.clone(),
             doc_host: doc_host.clone(),
@@ -936,8 +961,6 @@ impl EngineCore {
         // Tasks: the durable container a bot groups its threads into (issue
         // #47, ADR 0022). Pure data beside the workflow ledger, and no
         // supervisor: a task runs nothing, its threads do.
-        let tasks = tasks::TaskStore::open(profile.store_root());
-        doc_host.set_tasks(tasks);
         // A run that reached its terminal stage while the engine was down — or
         // before this rule existed — is read back into its task once (issue
         // #339). Nothing else reconciles them: no supervisor drives a task, and
@@ -1156,6 +1179,7 @@ impl EngineCore {
             forge,
             publish_retry_policy,
             workflow_waits,
+            room_decider,
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
             viewer: std::sync::Mutex::new(false),
@@ -1166,6 +1190,16 @@ impl EngineCore {
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
         self.workspace_scope
+    }
+
+    /// Replace (or clear) the room decision model for this engine (issue #917,
+    /// Unit 4). Tests plug a fixed-response model here; production can plug a
+    /// cheap text model. Unset means the deterministic fallback applies.
+    pub fn set_room_decision_model(
+        &self,
+        model: Option<Arc<dyn room_decision::RoomDecisionModel>>,
+    ) {
+        self.room_decider.set_model(model);
     }
 
     /// Direct sync as Settings → Devices shows it: off, or the listener's

@@ -23,7 +23,7 @@ use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ParticipantStatus, ReasoningLevel, RunRequest,
     SessionStatus, SteeringMode,
 };
-use zeron_rpc::methods;
+use zeron_rpc::{RpcService, methods};
 
 fn is_invitation_prompt(prompt: &str) -> bool {
     prompt.starts_with("[invitation from") || prompt.contains("\n[invitation from")
@@ -118,6 +118,10 @@ impl Rig {
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
+        // These suites exercise Units 1–3 (transcripts, actors, invite/leave/kick)
+        // rather than the Unit 4 loop limit; keep many bot setup messages from
+        // tripping the new default pause.
+        core.room_decider.set_consecutive_limit(1_000);
         if let Some(turns) = core.doc_host.bot_turns() {
             turns.set_timing(Timing {
                 tick: Duration::from_millis(40),
@@ -593,8 +597,9 @@ async fn a_retried_room_say_writes_once_and_does_not_wake_the_mention_twice() {
 }
 
 /// A room's speaker belongs to the turn it was stamped for: after Bo's turn
-/// settles, a person's no-mention message in the same room is not attributed
-/// to Bo.
+/// settles, a person's no-mention message is routed to the room's last active
+/// speaker as that bot's own run (issue #917, Unit 4), not run as an anonymous
+/// plain-slot agent and never attributed to Bo's earlier stamped turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_settled_room_turn_does_not_leak_its_speaker_to_a_later_person_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -624,28 +629,150 @@ async fn a_settled_room_turn_does_not_leak_its_speaker_to_a_later_person_run() {
     })
     .await;
 
+    rig.core
+        .room_decider
+        .set_timing(zeron_engine::room_decision::DecisionTiming {
+            debounce: Duration::from_millis(20),
+            max_wait: Duration::from_millis(60),
+            duplicate_window: Duration::from_secs(600),
+            decision_timeout: Duration::from_secs(5),
+        });
     rig.rpc(
         methods::QUEUE_MESSAGE,
         json!({ "chatId": room, "text": "person says hi" }),
     )
     .await
     .expect("person writes in the room");
-    rig.wait_for("the person's run answered", |rig| {
-        rig.entries(room)
-            .iter()
-            .any(|entry| Rig::text_of(entry) == "noted from Someone")
+    rig.wait_for("the fallback routed the person's message to Bo", |rig| {
+        rig.occurrences(room, "noted from Bo") == 2
     })
     .await;
-    let reply = rig
-        .entries(room)
-        .into_iter()
-        .find(|entry| Rig::text_of(entry) == "noted from Someone")
-        .expect("the person's run wrote its answer");
-    assert_eq!(
-        reply.speaker_bot_id, None,
-        "a later non-bot run in the room is not attributed to the previous speaker"
+    assert!(
+        rig.entries(room)
+            .iter()
+            .all(|entry| Rig::text_of(entry) != "noted from Someone"),
+        "an explicit room no longer runs an anonymous plain-slot bot"
     );
-    assert_eq!(rig.occurrences(room, "noted from Bo"), 1);
+    assert!(
+        rig.entries(room)
+            .iter()
+            .filter(|entry| Rig::text_of(entry) == "noted from Bo")
+            .all(|entry| entry.speaker_bot_id.as_deref() == Some("bo")),
+        "every room utterance is stamped with the bot that spoke it"
+    );
+}
+
+/// A bot's profile description (issue #917): `CreateBot` writes it, `ListBots`
+/// reads it, `SetBotDescription` replaces or clears it, and the registry row
+/// carries it to `WatchBots`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_profile_description_is_stored_read_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let created = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ada",
+                "name": "Ada",
+                "description": "Reads the wiki and sorts notes.",
+                "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+            }),
+        )
+        .await
+        .expect("createBot");
+    assert_eq!(created["description"], "Reads the wiki and sorts notes.");
+    let listed = rig.rpc(methods::LIST_BOTS, json!({})).await.expect("listBots");
+    let row = listed["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == "ada")
+        .expect("ada in ListBots");
+    assert_eq!(row["description"], "Reads the wiki and sorts notes.");
+    assert_eq!(
+        rig.core
+            .workspace
+            .bot("ada")
+            .unwrap()
+            .unwrap()
+            .description
+            .as_deref(),
+        Some("Reads the wiki and sorts notes.")
+    );
+    // (WatchBots, which the desktop reads, carries the same field.)
+    let zeron_rpc::RpcReply::Stream(mut bots) = rig
+        .core
+        .rpc_service()
+        .handle(methods::WATCH_BOTS, json!({}))
+        .await
+        .expect("watchBots")
+    else {
+        panic!("WatchBots is a stream");
+    };
+    let first = bots.next().await.expect("a first frame");
+    let frame: Vec<serde_json::Value> = serde_json::from_value(first).unwrap();
+    let watched = frame
+        .iter()
+        .find(|b| b["id"] == "ada")
+        .expect("ada in WatchBots");
+    assert_eq!(watched["description"], "Reads the wiki and sorts notes.");
+    let updated = rig
+        .rpc(
+            methods::SET_BOT_DESCRIPTION,
+            json!({ "botId": "ada", "description": "  Sorts  notes.  " }),
+        )
+        .await
+        .expect("setBotDescription");
+    assert_eq!(updated["description"], "Sorts notes.");
+    let cleared = rig
+        .rpc(
+            methods::SET_BOT_DESCRIPTION,
+            json!({ "botId": "ada", "description": "" }),
+        )
+        .await
+        .expect("clearBotDescription");
+    assert!(cleared["description"].is_null());
+    assert!(
+        rig.core
+            .workspace
+            .bot("ada")
+            .unwrap()
+            .unwrap()
+            .description
+            .is_none()
+    );
+}
+
+/// `NewBotChat` creates an explicit room with the bot as its member (issue
+/// #917): the desktop's Start a room CTA must land on a room panel with
+/// participants from the first frame, not a legacy `bot_id`-only chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_bot_chat_makes_an_explicit_room_with_the_bot_as_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+    let made = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat");
+    let chat_id = made["chatId"].as_str().expect("a chat id");
+    let chat = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+    assert!(chat.is_explicit_room(), "{chat:?}");
+    assert_eq!(chat.room_bot_ids(), vec!["ada".to_string()]);
+    let ada = chat.participant("ada").expect("Ada's participant row");
+    assert_eq!(ada.status, ParticipantStatus::Member);
+    assert_eq!(ada.name, "Ada");
+    // (The room takes another participant through the room panel's invite.)
+    let invited = rig.invite(chat_id, "bo").await;
+    assert!(
+        invited["participants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["botId"] == "bo" && p["status"] == "invited")
+    );
 }
 
 /// An old bot-owned chat (only `botId`, no participant rows) reads its owner

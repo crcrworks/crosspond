@@ -1,17 +1,8 @@
-//! A collaboration thread: one shared transcript, several bot members, and the
-//! person — where two bots work on one piece of work instead of writing into
-//! each other's own conversations (issue #159).
-//!
-//! The model is OpenBot's channels, applied to Crosspond's existing pieces: a
-//! collaboration is a *chat* (its own transcript, its own row in the thread
-//! list, archived when closed), the bots in it keep their own identity, and a
-//! turn is addressed to exactly one of them. [`Collaboration`] is the row that
-//! says who is in the thread, who hosts it, whose turn it is to speak, and how
-//! many bot turns have gone by without the person saying anything.
-//!
-//! It is device-local, beside `bot-turns.json`: a collaboration's turns are
-//! delivered where its chat is hosted, exactly like every other bot turn (ADR
-//! 0005, 0008).
+//! Legacy collaboration row shapes (issue #159), kept for one-way migration of
+//! pre-rooms `collaborations.json` files and for the old RPC compatibility
+//! responses (issue #917, Unit 9). No active engine state uses these rows: a
+//! room is an ordinary top-level `Chat` with `Chat.participants` and one shared
+//! transcript.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -211,126 +202,10 @@ impl Collaboration {
         self.members.iter().find(|member| member.bot_id == bot_id)
     }
 
-    /// A member that may be spoken to: invited or joined (a declined one is
-    /// not, and the host is never spoken to as a guest).
-    pub fn speaks(&self, bot_id: &str) -> bool {
-        self.member(bot_id)
-            .is_some_and(|member| member.status != MemberStatus::Declined)
-    }
-
     pub fn is_open(&self) -> bool {
         self.status == CollaborationStatus::Open && self.closed_at.is_none()
     }
 
-    /// The bots the thread's turns may address, as `(id, name)`, oldest first.
-    pub fn addressable(&self) -> Vec<(String, String)> {
-        self.members
-            .iter()
-            .filter(|member| member.status != MemberStatus::Declined)
-            .map(|member| (member.bot_id.clone(), member.name.clone()))
-            .collect()
-    }
-}
-
-/// The etiquette the engine appends to a member's prompt while it works in a
-/// collaboration thread: what the thread is, who is in it, and the one rule
-/// that makes addressing structural rather than polite.
-pub fn prompt(collaboration: &Collaboration, bot_id: &str) -> String {
-    let host = collaboration
-        .members
-        .iter()
-        .find(|member| member.bot_id == collaboration.host_bot_id)
-        .map(|member| member.name.as_str())
-        .unwrap_or(collaboration.host_bot_id.as_str());
-    let mut others: Vec<String> = collaboration
-        .members
-        .iter()
-        .filter(|member| member.bot_id != bot_id)
-        .map(|member| {
-            let mut line = format!("- {} (`{}`)", member.name, member.bot_id);
-            if member.status == MemberStatus::Declined {
-                line.push_str(" — declined this thread");
-            }
-            line
-        })
-        .collect();
-    others.sort();
-    let others = if others.is_empty() {
-        "- nobody else yet".to_string()
-    } else {
-        others.join("\n")
-    };
-    let is_host = collaboration.host_bot_id == bot_id;
-    format!(
-        "## Collaboration thread\n\n\
-         You are working in a collaboration thread called \"{title}\", a shared \
-         conversation with other bots and the person. The thread is not anyone's \
-         own conversation: what you say here stays here, nothing is copied into \
-         your conversation, and the others read it as it is written.\n\n\
-         Host: {host}{yours}\n\
-         Members:\n{others}\n\n\
-         How a turn works here:\n\
-         - A turn is addressed to exactly one bot. You run with your own identity \
-         (your memory, skills and model) even though the chat is shared.\n\
-         - What you say is your turn's own final message, exactly as in any other \
-         chat: write the report, the finding or the answer as normal output and stop \
-         there. A closing line announcing what you did is one more bubble the person \
-         reads, so leave it out.\n\
-         - To hand the work to another member, call `collaboration_say` and name that \
-         member. The call is the hand-off, not the message: pass `text` only for a \
-         short note the member must read as addressed words, and normally leave it \
-         out — it reads what you said above, in this thread. Only a named addressee \
-         wakes a bot, so nothing here turns into a bot-to-bot storm.\n\
-         - A turn that carries the label and no words under it is a hand-off: that \
-         member addressed you and its own words are the message just before it. Take \
-         the turn, do the work, and answer in your own final message.\n\
-         - An invitation arrives as `[invitation from …]`. Take your turn when you \
-         are woken; the first turn you take joins you to the thread. If you will not \
-         join, call `collaboration_decline` — the host is told as a turn, never by \
-         silence.\n\
-         - The person can read and write here. A message they send without naming \
-         anyone is for the host.\n\
-         - Closing the thread is the host's: say how it ended here first, then call \
-         `collaboration_close` with the reason. {closing}\n\
-         - After {budget} bot turns in a row without the person, the thread pauses and \
-         the host is told: do not try to keep it going.\n\n\
-         Work with several bots, or with the person following along, happens here: \
-         this thread is the shared surface for what genuinely involves more than \
-         one bot — shared context, coordination, a discussion they read as it \
-         happens — and what is said here is read by all of them. Handing a job to \
-         one bot is not this: that bot does it in a chat of its own, and the \
-         delegating bot reaches it with `message_bot` (`chat`), which is where the \
-         answer comes back. A person naming a bot in a chat is neither: that is a \
-         mention, and the bot answers it in that chat.\n",
-        title = collaboration.title,
-        host = host,
-        yours = if is_host { " (you)" } else { "" },
-        others = others,
-        budget = collaboration.turn_budget,
-        closing = match collaboration.outcome_mode {
-            OutcomeMode::Input => {
-                "Closing wakes your own conversation with the thread's last words and how it \
-                 ended, so the report to the person happens where they are reading — they do \
-                 not watch this thread."
-            }
-            OutcomeMode::Passthrough => {
-                "This thread's outcome is the person-facing answer: closing publishes your last \
-                 words to them in your own conversation as they are, and no further turn of \
-                 yours runs there. Say what it settled here, and stop — do not plan a second \
-                 telling."
-            }
-        },
-    )
-}
-
-/// The label a declined invitation reaches the host as, naming the bot.
-pub fn decline_body(reason: &str) -> String {
-    let reason = reason.trim();
-    if reason.is_empty() {
-        "no reason given".to_string()
-    } else {
-        reason.to_string()
-    }
 }
 
 #[cfg(test)]
@@ -378,135 +253,27 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_names_the_host_the_members_and_the_budget() {
-        let text = prompt(&thread(), "bo");
-        assert!(text.contains("Fix the pond parser"), "{text}");
-        assert!(text.contains("Host: Ada"), "{text}");
-        assert!(text.contains("`ada`"), "{text}");
-        assert!(text.contains("collaboration_say"), "{text}");
-        assert!(text.contains("collaboration_decline"), "{text}");
-        assert!(text.contains(&DEFAULT_TURN_BUDGET.to_string()), "{text}");
-        // The host reads itself named as host; a guest does not.
-        assert!(!prompt(&thread(), "bo").contains("Host: Ada (you)"));
-        assert!(prompt(&thread(), "ada").contains("Host: Ada (you)"));
-    }
-
-    /// Issue #254: the turn's final text is what the thread reads, and the
-    /// addressing tool is the hand-off — the prompt has to say it, or a bot
-    /// keeps writing its report twice (once with the tool, once as a closing
-    /// line) exactly as a live collaboration showed.
-    #[test]
-    fn a_prompt_says_the_final_message_is_the_utterance_and_the_call_is_the_hand_off() {
-        let text = prompt(&thread(), "bo");
-        assert!(
-            text.contains("your turn's own final message"),
-            "the prompt names the utterance: {text}"
-        );
-        assert!(
-            text.contains("closing line") && text.contains("leave it out"),
-            "the prompt says not to narrate the close: {text}"
-        );
-        // `text` is the optional addressed note, never the report.
-        assert!(
-            text.contains("pass `text` only for a short note"),
-            "the prompt makes `text` the exception: {text}"
-        );
-        // A turn whose label carries no words is a hand-off the member reads
-        // from the sender's own message above it.
-        assert!(
-            text.contains("no words under it is a hand-off"),
-            "the prompt explains an empty addressed turn: {text}"
-        );
-        assert!(!text.contains("Write your words with the tool"), "{text}");
-    }
-
-    /// Issue #273: a question the person is involved in is not mail, so the
-    /// Issue #470: a collaboration thread is the surface for several bots and
-    /// the person, not the transport for one bot's job; that bot works in a chat
-    /// of its own, reached with `message_bot`.
-    #[test]
-    fn a_prompt_keeps_the_thread_for_several_bots_not_one_job() {
-        let text = prompt(&thread(), "bo");
-        assert!(
-            text.contains("shared surface for what genuinely involves more than"),
-            "the prompt says what the thread is for: {text}"
-        );
-        assert!(
-            text.contains("Handing a job to one bot is not this"),
-            "a one-bot job is not this: {text}"
-        );
-        assert!(
-            text.contains("`message_bot` (`chat`)"),
-            "the delegating bot reaches the chat with message_bot: {text}"
-        );
-        assert!(
-            !text.contains("collaboration thread is the default"),
-            "the thread is no longer the default transport: {text}"
-        );
-    }
-
-    #[test]
-    fn a_declined_member_is_not_addressable() {
-        let mut thread = thread();
-        thread.members[1].status = MemberStatus::Declined;
-        assert_eq!(thread.addressable().len(), 1);
-        assert!(!thread.speaks("bo"));
-        assert!(thread.speaks("ada"));
-        let text = prompt(&thread, "ada");
-        assert!(text.contains("declined this thread"), "{text}");
-    }
-
-    #[test]
     fn a_row_round_trips_with_its_optional_fields_absent() {
-        let mut thread = thread();
-        thread.speaker_bot_id = None;
-        thread.closed_at = None;
-        let json = serde_json::to_value(&thread).unwrap();
-        assert!(json.get("speakerBotId").is_none(), "{json}");
-        assert!(json.get("closedAt").is_none(), "{json}");
-        // A row written before the budget existed reads with the default.
-        let mut older = json.clone();
-        older.as_object_mut().unwrap().remove("turnBudget");
-        let read: Collaboration = serde_json::from_value(older).unwrap();
-        assert_eq!(read.turn_budget, DEFAULT_TURN_BUDGET);
-        assert_eq!(read, thread);
+        let row = thread();
+        let json = serde_json::to_value(&row).unwrap();
+        let back: Collaboration = serde_json::from_value(json).unwrap();
+        assert_eq!(back, row);
     }
 
-    /// Issue #303: the outcome's role is the host's declaration, so a row from
-    /// before the mode existed reads as `input` — the behaviour it was written
-    /// under — and a mode the caller names is read in the tool's spelling.
     #[test]
     fn an_outcome_mode_defaults_to_input_and_round_trips_by_name() {
-        let mut thread = thread();
-        let mut older = serde_json::to_value(&thread).unwrap();
-        older.as_object_mut().unwrap().remove("outcomeMode");
-        let read: Collaboration = serde_json::from_value(older).unwrap();
-        assert_eq!(read.outcome_mode, OutcomeMode::Input);
-        thread.outcome_mode = OutcomeMode::Passthrough;
-        let json = serde_json::to_value(&thread).unwrap();
-        assert_eq!(json["outcomeMode"], "passthrough");
-        assert_eq!(
-            serde_json::from_value::<Collaboration>(json).unwrap().outcome_mode,
-            OutcomeMode::Passthrough
-        );
-        assert_eq!(OutcomeMode::parse(" Passthrough "), Some(OutcomeMode::Passthrough));
-        assert_eq!(OutcomeMode::parse("input"), Some(OutcomeMode::Input));
-        assert_eq!(OutcomeMode::parse("relay"), None);
-        assert_eq!(OutcomeMode::default(), OutcomeMode::Input);
-    }
-
-    /// The closing rule tells the host what its own close does: with a
-    /// passthrough outcome there is no report to write afterwards (issue #303),
-    /// and an input one still wakes the host conversation.
-    #[test]
-    fn a_prompt_says_what_closing_does_in_this_thread() {
-        let input = prompt(&thread(), "ada");
-        assert!(input.contains("Closing wakes your own conversation"), "{input}");
         let mut passthrough = thread();
         passthrough.outcome_mode = OutcomeMode::Passthrough;
-        let text = prompt(&passthrough, "ada");
-        assert!(text.contains("This thread's outcome is the person-facing answer"), "{text}");
-        assert!(text.contains("no further turn of"), "{text}");
-        assert!(!text.contains("Closing wakes your own conversation"), "{text}");
+        let json = serde_json::to_string(&passthrough).unwrap();
+        assert!(json.contains("\"outcomeMode\":\"passthrough\""), "{json}");
+        let back: Collaboration = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.outcome_mode, OutcomeMode::Passthrough);
+        assert_eq!(OutcomeMode::default(), OutcomeMode::Input);
+        assert_eq!(OutcomeMode::parse(" Passthrough "), Some(OutcomeMode::Passthrough));
+        assert_eq!(OutcomeMode::parse("bogus"), None);
+        assert_eq!(OutcomeMode::Passthrough.as_str(), "passthrough");
+        assert_eq!(MemberStatus::Invited.as_str(), "invited");
+        assert_eq!(TurnFailureKind::Stopped.as_str(), "stopped");
+        assert!(thread().is_open());
     }
 }

@@ -57,6 +57,9 @@ struct SessionRowVM: Hashable {
     /// result says whose it is rather than reading as an ordinary chat
     /// (issue #227). `nil` on every chat the person started.
     var botName: String? = nil
+    /// The room's bot participants (issue #917, Unit 8): its row overlaps
+    /// their wash avatars instead of a harness mark.
+    var participants: [RoomParticipantVM] = []
 }
 
 /// Folder row ("Pinned 2 ›", "P0 3 ›").
@@ -77,6 +80,7 @@ final class SessionCell: UICollectionViewListCell {
     static var height: CGFloat { (62 * TypeScale.factor).rounded() }
 
     private let harness = UIImageView()
+    private let avatars = RoomAvatarStackView()
     private let title = FadingLabel()
     private let meta = FadingLabel()
     private let time = UILabel()
@@ -96,7 +100,7 @@ final class SessionCell: UICollectionViewListCell {
         harness.contentMode = .scaleAspectFit
         harness.tintColor = Palette.text
         more.textAlignment = .right
-        for v in [harness, title, meta, time, status, prBadge, more, unreadPill, subagentsPill] as [UIView] { contentView.addSubview(v) }
+        for v in [harness, avatars, title, meta, time, status, prBadge, more, unreadPill, subagentsPill] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -139,6 +143,10 @@ final class SessionCell: UICollectionViewListCell {
     func configure(_ vm: SessionRowVM) {
         self.vm = vm
         harness.image = BrandMarks.image(for: vm.harness ?? "claude-code", side: Self.markSide)
+        let seeds = RoomRules.avatarSeeds(vm.participants)
+        avatars.configure(seeds: seeds, side: (22 * TypeScale.factor).rounded())
+        harness.isHidden = !seeds.isEmpty
+        avatars.isHidden = seeds.isEmpty
         title.text = vm.title
         title.font = Fonts.ui(vm.unseen ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
         title.textColor = vm.unseen || vm.status != .idle ? Palette.text : Palette.text.withAlphaComponent(0.88)
@@ -201,6 +209,7 @@ final class SessionCell: UICollectionViewListCell {
         }
         accessibilityLabel = [
             vm.title,
+            seeds.isEmpty ? nil : RoomRules.active(vm.participants).map(\.name).joined(separator: ", "),
             vm.botName,
             vm.projectName,
             corner?.word,
@@ -229,7 +238,15 @@ final class SessionCell: UICollectionViewListCell {
         let titleFont = title.font ?? Fonts.ui(.sansMedium, TypeScale.size(16.5))
         let baseline = titleY + (titleH - titleFont.lineHeight) / 2 + titleFont.ascender
         harness.frame = CGRect(x: left, y: (baseline - titleFont.xHeight / 2 - mark / 2).rounded(), width: mark, height: mark)
-        let textX = left + mark + 14
+        let markWidth: CGFloat
+        if avatars.isHidden {
+            markWidth = mark
+        } else {
+            let size = avatars.intrinsicContentSize
+            avatars.frame = CGRect(x: left, y: ((b.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+            markWidth = size.width
+        }
+        let textX = left + markWidth + 14
         let tw = ceil(time.sizeThatFits(CGSize(width: 140, height: 40)).width)
         time.frame = CGRect(x: b.width - right - tw, y: titleY, width: tw, height: titleH)
         var trailing = time.frame.minX - 10

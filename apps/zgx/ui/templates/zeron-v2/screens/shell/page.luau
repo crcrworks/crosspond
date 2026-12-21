@@ -57,17 +57,19 @@ return function(props: Props): Node
 	local function on_plugin(): boolean
 		return route.current:get().name == "plugin"
 	end
-	-- A bot's Dashboard open (`/bot/:id`, issue #425): a page of its own too,
-	-- as a plugin's is.
+	-- A bot's Dashboard open (`/bot/:id`, issue #425) or the bot directory
+	-- (`/bots`, issue #917): a page of its own too, as a plugin's is.
 	local function on_dashboard(): boolean
-		return route.current:get().name == "bot"
+		local name = route.current:get().name
+		return name == "bot" or name == "bots"
 	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
 	-- session (a page swap; another session is the same page, showing it,
 	-- in place).
 	local view = ui.presence(function(): string
-		if route.chat:get().name == "plugin" or route.current:get().name == "bot" then
+		local name = route.current:get().name
+		if route.chat:get().name == "plugin" or name == "bot" or name == "bots" then
 			return "none"
 		end
 		return if in_session() then "session" else "home"
@@ -369,7 +371,9 @@ return function(props: Props): Node
 	local Dashboard: any = boundary.load("@app/screens/bot/dashboard")
 	table.insert(
 		pane,
-		ui.show(on_dashboard, ui.column {
+		ui.show(function(): boolean
+			return route.current:get().name == "bot"
+		end, ui.column {
 			id = "bot-dashboard-area",
 			absolute = true,
 			left = 0,
@@ -388,6 +392,24 @@ return function(props: Props): Node
 				end
 				return Dashboard { bot = bot }
 			end, { w_full = true, h_full = true }),
+		})
+	)
+
+	-- The bot directory (`/bots`, issue #917): every bot is a directory row
+	-- here, not a parent of rooms in the sidebar. A row opens that bot's home.
+	local BotsDirectory: any = boundary.load("@app/screens/bot/directory")
+	table.insert(
+		pane,
+		ui.show(function(): boolean
+			return route.current:get().name == "bots"
+		end, ui.column {
+			id = "bot-directory-area",
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = TITLE_H,
+			bottom = 0,
+			if BotsDirectory ~= nil then BotsDirectory {} else nil,
 		})
 	)
 

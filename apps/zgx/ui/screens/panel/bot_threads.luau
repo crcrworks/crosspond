@@ -73,11 +73,6 @@ local function when(t: BotThreadsStore.Thread): string
 	return status.ago(status.since(at))
 end
 
--- How many bots are in a collaboration, as its row says it (issue #253).
-local function members_word(t: BotThreadsStore.Thread): string
-	return locale.s("ds.chat.collaboration_members", { n = t.members or 0 })
-end
-
 -- The identity a thread's row names (issue #717): the subbot it runs as, or
 -- its parent bot when it names no subbot (issue #639). Read inside the row's
 -- text function, so a subbot catalog that lands later names it in place.
@@ -141,29 +136,13 @@ function M.BotThreads(props: Props): Node
 				ui.row {
 					gap = "$zeron.space.tight",
 					items = "center",
-					-- (A collaboration is marked as one: its bots' glyph and how
-					-- many there are, where a thread names the bot that started
-					-- it. Issue #253.)
-					if t.kind == "collaboration"
-						then ui.row {
-							gap = "$zeron.space.hair",
-							items = "center",
-							ui.div { color = "$text.tertiary", Icon { name = "users-group-rounded", size = 11 } },
-							ui.text {
-								function(): string
-									return members_word(t)
-								end,
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-							},
-						}
-						else ui.text {
-							function(): string
-								return bot_name(t)
-							end,
-							text_size = "$font.size.xs",
-							color = "$text.tertiary",
-						},
+					ui.text {
+						function(): string
+							return bot_name(t)
+						end,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
 					ui.text { "·", text_size = "$font.size.xs", color = "$text.tertiary" },
 					ui.text {
 						function(): string

@@ -924,27 +924,19 @@ impl McpServer {
     /// so it sends as nobody ([ADR 0008](../adr/0008-bot-to-bot-mail.md)).
     pub const BOT_ID_ENV: &'static str = "ZERON_BOT_ID";
 
-    /// The collaboration thread a run is speaking in, when it is one (issue
-    /// #159): the shared chat's collaboration id. A session carrying it is
-    /// offered the addressing tools (`collaboration_say`, `collaboration_close`,
-    /// `collaboration_decline`) and holds the identity of the member whose turn
-    /// it is ([`Self::BOT_ID_ENV`]), because identity follows the bot, not the
-    /// chat (ADR 0036, revising ADR 0008's pinning).
-    pub const COLLABORATION_ID_ENV: &'static str = "ZERON_COLLABORATION_ID";
-
-    /// Set to `1` for a run whose chat is a collaboration thread (issue #159),
-    /// so the tools that only make sense there are offered exactly there.
-    pub const COLLABORATION_ENV: &'static str = "ZERON_COLLABORATION";
-
     /// Set to `1` on Crosspond's own server for a chat a bot works in: its own
     /// conversation, and a thread it started (a thread row carries the bot's
     /// id). Only a task's workflow is offered there — `workflow_state`,
     /// `advance`, `workflow_criteria`, `workflow_skill` (issue #46, ADR 0021) —
     /// which is why the marker says where the work happens rather than whose
-    /// authority the agent holds: `create_thread` and `message_bot` still need
-    /// [`Self::BOT_ID_ENV`], which a thread never gets
-    /// ([ADR 0008](../adr/0008-bot-to-bot-mail.md)).
+    /// authority the agent holds.
     pub const BOT_WORKSPACE_ENV: &'static str = "ZERON_BOT_WORKSPACE";
+
+    /// Set to `1` on Crosspond's own server for a room conversation turn
+    /// (docs/design/chat-centric-rooms.md §4.4): the run gets the light
+    /// conversation profile — room tools plus `start_work`, not the work-turn
+    /// tool surface (commands, workflow, memory, bots admin, …).
+    pub const ROOM_CONVERSATION_ENV: &'static str = "ZERON_ROOM_CONVERSATION";
 
     /// Set to the workflow run's id on a chat that is the run's reviewer thread
     /// (ADR 0046 §8, issue #240).

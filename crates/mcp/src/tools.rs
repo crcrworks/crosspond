@@ -33,6 +33,7 @@ mod commitments;
 mod commands;
 mod desktop;
 mod memory;
+mod rooms;
 mod delegation;
 mod mcp_servers;
 mod plugins;
@@ -56,6 +57,9 @@ use bots_admin::{
     SET_BOT_MODEL_DEFAULT_TOOL, SET_ROLE_BINDING, UNLINK_BOT_PROJECT,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
+use rooms::{
+    INVITE_PARTICIPANT, LEAVE_ROOM, READ_ROOM, ROOM_SAY, STAY_SILENT, WAKE_PARTICIPANT,
+};
 use tasks::{
     START_TASK, TASKS, UPDATE_TASK, StartTaskArgs, TasksArgs, UpdateTaskArgs,
 };
@@ -172,7 +176,7 @@ const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the e
 /// The thin machine layer under a skill-driven procedure (issue #46, ADR 0021):
 /// behaviour is the skill's, position is the engine's. The description says the
 /// division so a bot never treats the stage as something it remembers.
-const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, each loop edge's count, and the criteria frozen at start — so a restart reads it back. `action: get` answers with the stage, the history, `loopsView` (each loop edge against its limit), the criteria, `issue` (the task's issue, once filed) and `publications` (the forge writes — issue, pull request, reviews and the verified merge receipt — with their URLs, pinned heads, and steps skipped for want of a forge). `action: start` opens a run at the entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (3 rounds) → merge-proposal → merge → done) and files the issue: do not run `gh issue create`; name one (`#292`, `owner/repo#292`, its URL) in the criteria or `note` to have it adopted. A refused start writes no run; no forge, no issue, and the run starts. Start once per task: a task already running is refused by name. Read the procedure with `workflow_skill`: the engine takes the declared transitions itself. A chat that holds no task (a plain chat, a collaboration thread) gets this too: a run belongs to a bot's task, which its conversation opens with `start_task` and its thread walks — so ask before doing work a workflow would record; `action: start` there is refused.";
+const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, each loop edge's count, and the criteria frozen at start — so a restart reads it back. `action: get` answers with the stage, the history, `loopsView` (each loop edge against its limit), the criteria, `issue` (the task's issue, once filed) and `publications` (the forge writes — issue, pull request, reviews and the verified merge receipt — with their URLs, pinned heads, and steps skipped for want of a forge). `action: start` opens a run at the entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (3 rounds) → merge-proposal → merge → done) and files the issue: do not run `gh issue create`; name one (`#292`, `owner/repo#292`, its URL) in the criteria or `note` to have it adopted. A refused start writes no run; no forge, no issue, and the run starts. Start once per task: a task already running is refused by name. Read the procedure with `workflow_skill`: the engine takes the declared transitions itself. A chat that holds no task (a plain chat or a room holding no task) gets this too: a run belongs to a bot's task, which its conversation opens with `start_task` and its thread walks — so ask before doing work a workflow would record; `action: start` there is refused.";
 
 const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. The machine counts loop traversals (name the edge) and validates the move: a declared stage, an unfinished run, not the stage it is in. The template's transitions judge it and the engine takes them — a step it took answers `alreadyMoved`, so `advance` is for one it did not. The stage may publish at its gate (`publish-pr`, `post-review`): a refused step refuses the move; a run with no forge skips unless `on_unavailable: fail`. `note` is history.";
 
@@ -222,18 +226,12 @@ const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status and/or its GitHub is
 /// #99) — one filter, not two that drift.
 pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     let in_chat = origin.chat_id.is_some();
-    // The bot whose own conversation this is. A collaboration thread's run
-    // speaks as a member (issue #159) but holds no bot's own *authority* there:
-    // the thread grants a voice, not a bot's own conversation, so the tools
-    // that act on that conversation (writing into another bot's mail, starting
-    // threads, tasks, automations) need it.
+    // The bot whose own conversation this is: the tools that act on that
+    // conversation (mail, threads, tasks, automations) need it.
     let bot = origin_bot_id(origin);
-    let own = bot.filter(|_| origin.collaboration.is_none());
-    // Replies are different: a question asked in the thread is answered in the
-    // thread (ADR 0027, issue #159), so the expectation tools are not authority
-    // over the bot's own conversation — they are the answering path for the
-    // member whose turn it is.
-    let replies = own.is_some() || origin.collaboration.is_some();
+    let own = bot;
+    // Reply expectations belong to the conversation that asked.
+    let replies = own.is_some();
     let bot_workspace = origin.bot_workspace;
     let workflow_review = is_workflow_review(origin);
     let workflow_child = is_workflow_child(origin);
@@ -258,23 +256,25 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     declarations::adapt(&mut tools, origin.harness, delegation);
     let mut tools: Vec<ToolDef> = tools
         .into_iter()
-        .filter(|tool| match tool.name {
+        .filter(|tool| {
+            if origin.room_conversation {
+                return matches!(
+                    tool.name,
+                    ROOM_SAY
+                        | STAY_SILENT
+                        | READ_ROOM
+                        | INVITE_PARTICIPANT
+                        | LEAVE_ROOM
+                        | WAKE_PARTICIPANT
+                        | START_WORK
+                );
+            }
+            match tool.name {
             // The waits under a mail a bot sent are that bot's business: its
             // own conversation reads, declines and cancels them, and the engine
-            // scopes every call to that conversation. In a collaboration thread
-            // the same ledger answers the question in place (ADR 0027, issue
-            // #159), so the same tools are the member's answering path there.
+            // scopes every call to that conversation.
             LIST_BOTS | MESSAGE_BOT => own.is_some(),
             REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => replies,
-            // Collaboration threads (issue #159): opening one is a bot's own
-            // act in its own conversation; speaking, declining and closing
-            // happen in the shared chat, whose run speaks as the member whose
-            // turn it is.
-            START_COLLABORATION => own.is_some(),
-            COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => {
-                origin.collaboration.is_some()
-            }
-            COLLABORATIONS => own.is_some() || origin.collaboration.is_some(),
             SHOW_VISUAL | SHOW_IMAGE => in_chat,
             // A GUI machine belongs to the work, and work is a thread's (ADR
             // 0006): offered in a thread of a bot's workspace — the chat that
@@ -294,7 +294,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             CREATE_THREAD | START_WORK | BOT_THREAD_STATUS | MEMORY_SEARCH | LIST_SUBBOTS => own.is_some(),
             // A bot opens a top-level conversation of its own (issue #455):
             // the same authority as a thread — a bot's own conversation with
-            // its person, not a thread it started and not a collaboration. A
+            // its person, not a thread it started and not a room. A
             // delegated child is not that conversation: its reply goes to the
             // parent that delegated to it, not to a person.
             NEW_BOT_CONVERSATION => own.is_some() && delegation != Delegation::Child,
@@ -363,7 +363,10 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             | DUPLICATE_PRESET | DELETE_PRESET | PREVIEW_PRESET_APPLY | APPLY_PRESET => {
                 own == Some(zeron_proto::SETTINGS_BOT_ID)
             }
+            ROOM_SAY | STAY_SILENT | READ_ROOM | INVITE_PARTICIPANT | LEAVE_ROOM
+            | WAKE_PARTICIPANT => origin.room_conversation,
             _ => true,
+            }
         })
         .collect();
     // The harness sheds declarations until the whole surface fits its budget
@@ -380,13 +383,12 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
 /// `mcp_list_tools` wrote this server's (complete) listing to an overflow file
 /// and showed the model a truncated view, so the bot read and grepped that
 /// file for declarations — and, because a context-dependent tool is filtered
-/// out of its own list by design, concluded the collaboration tools were
-/// missing. This answers the same question in one small reply: the names
+/// out of its own list by design, concluded a contextual tool was missing. This answers the same question in one small reply: the names
 /// here, the names that belong to another context and where, or one tool's
 /// full declaration.
 const DESCRIBE_TOOL: &str = "describe_tool";
 
-const DESCRIBE_TOOL_DESCRIPTION: &str = "Your tool surface, on demand and small, so a truncated tool listing costs nothing: with no `name`, `tools` is every tool this chat is offered and `elsewhere` names the built-in tools that exist but belong to another context (a collaboration thread, a bot's own conversation, its task's review thread, the settings bot), each with where it appears; with a `name`, that tool's full description and input schema, and where it appears when this chat is not offered it. Reach for it when your instructions name a tool your tool list seems to lack, or when you need one schema — never re-list tools or search files for one.";
+const DESCRIBE_TOOL_DESCRIPTION: &str = "Your tool surface, on demand and small, so a truncated tool listing costs nothing: with no `name`, `tools` is every tool this chat is offered and `elsewhere` names the built-in tools that exist but belong to another context (a room conversation, a bot's own conversation, its task's review thread, the settings bot), each with where it appears; with a `name`, that tool's full description and input schema, and where it appears when this chat is not offered it. Reach for it when your instructions name a tool your tool list seems to lack, or when you need one schema — never re-list tools or search files for one.";
 
 /// Where a built-in tool appears, when this run's context is not offered it
 /// (issue #271). `None` when the name is offered here, or is no tool this
@@ -407,13 +409,13 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         return None;
     }
     Some(match name {
-        LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | START_WORK | BOT_THREAD_STATUS
+        LIST_BOTS | MESSAGE_BOT | CREATE_THREAD | START_WORK | BOT_THREAD_STATUS
         | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | NEW_BOT_CONVERSATION | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS
         | COMMITMENT | COMMITMENTS => IN_BOT_CONVERSATION,
-        COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
-        COLLABORATIONS | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
-            IN_BOT_OR_COLLABORATION
+        ROOM_SAY | STAY_SILENT | READ_ROOM | INVITE_PARTICIPANT | LEAVE_ROOM | WAKE_PARTICIPANT => {
+            IN_ROOM_CONVERSATION
         }
+        REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => IN_BOT_CONVERSATION,
         SHOW_VISUAL | SHOW_IMAGE => IN_LAUNCHED_CHAT,
         WAIT_ON_BACKGROUND => IN_WAITING_CHAT,
         WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
@@ -446,9 +448,8 @@ fn appears_rule(name: &str) -> Option<&'static str> {
     })
 }
 
-const IN_BOT_CONVERSATION: &str = "in a bot's own conversation with its person — not a thread it started, not a collaboration thread, and not a plain chat";
-const IN_COLLABORATION: &str = "inside a collaboration thread, for the member whose turn it is — it is not in your own conversation's list, and that is not a missing tool; `start_collaboration` opens one from your own conversation";
-const IN_BOT_OR_COLLABORATION: &str = "in a bot's own conversation, and in a collaboration thread when the question was put there";
+const IN_BOT_CONVERSATION: &str = "in a bot's own conversation with its person — not a thread it started, not a room turn, and not a plain chat";
+const IN_ROOM_CONVERSATION: &str = "in a room conversation turn — the room's light profile, not a bot's own conversation and not a work thread";
 const IN_LAUNCHED_CHAT: &str = "in a chat Crosspond launched (this server speaks for no chat to show into)";
 const IN_WAITING_CHAT: &str = "in a chat whose runtime brings its agent back after background work ends";
 const IN_A_THREAD: &str = "in a thread of a bot's workspace — where a task's work is done, rather than the bot's own conversation, which coordinates it";
@@ -857,86 +858,6 @@ fn catalog() -> Vec<ToolDef> {
                     "expectation_id": { "type": "string", "description": "With `reply: true`: the id from a `[reply requested: …]` block, or from `reply_expectations`. Closes exactly that wait; without it a reply closes the one open wait between you two, if there is exactly one." }
                 },
                 "required": ["text"]
-            }),
-        },
-        ToolDef {
-            name: START_COLLABORATION,
-            description: START_COLLABORATION_DESCRIPTION,
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "title": { "type": "string", "description": "What the thread is about, as the person would title it (it names the chat in their thread list)." },
-                    "brief": { "type": "string", "description": "The work, in one paragraph: what you are asking and what a good outcome looks like. The members read this first." },
-                    "members": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "bot": { "type": "string", "description": "The bot to invite: its id, a unique id prefix, or its exact name." },
-                                "botId": { "type": "string", "description": "The bot's id, when `bot` is not used." },
-                                "name": { "type": "string", "description": "The bot's exact name, when its id is unknown." }
-                            }
-                        },
-                        "description": "The bots to invite (not you: you host the thread)."
-                    },
-                    "outcomeMode": {
-                        "type": "string",
-                        "enum": ["input", "passthrough"],
-                        "default": "input",
-                        "description": "What the outcome is for. `input` (the default): closing wakes you with the thread's last words to integrate and report yourself. `passthrough`: the outcome IS the answer — a pure delegation, where the other bot owns the question — so closing posts your last words to the person in this conversation, attributed to the thread, and no turn of yours follows."
-                    }
-                },
-                "required": ["title", "members"]
-            }),
-        },
-        ToolDef {
-            name: COLLABORATION_SAY,
-            description: COLLABORATION_SAY_DESCRIPTION,
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "to": { "type": "string", "description": "The member this turn is for: its id, a unique id prefix, or its exact name." },
-                    "text": { "type": "string", "description": "Optional, and normally left out: what you say is your turn's final message. A short addressed note to go with the hand-off, for the rare case that needs one." },
-                    "expects_reply": { "type": "boolean", "default": false, "description": "Set when this turn asks that member for an answer: the wait becomes a durable row (the person sees `waiting for Pond · 12m`), its turn says how to answer or decline, and a quiet wait is raised back to you as an `[owed]` turn." },
-                    "reply": { "type": "boolean", "default": false, "description": "Set when this turn answers a `[reply requested: …]` from the member you address: it closes that wait once, and the asker reads it here in the thread." },
-                    "expectation_id": { "type": "string", "description": "With `reply: true`: the id from the `[reply requested: …]` block. Without it the answer closes the one open wait that member has on you in this thread." },
-                    "collaboration_id": { "type": "string", "description": "The thread, when you are not calling from the shared chat itself." }
-                },
-                "required": ["to"]
-            }),
-        },
-        ToolDef {
-            name: COLLABORATION_DECLINE,
-            description: COLLABORATION_DECLINE_DESCRIPTION,
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "reason": { "type": "string", "description": "Why you will not join; the host reads it." },
-                    "collaboration_id": { "type": "string", "description": "The thread, when you are not calling from the shared chat itself." }
-                }
-            }),
-        },
-        ToolDef {
-            name: COLLABORATION_CLOSE,
-            description: COLLABORATION_CLOSE_DESCRIPTION,
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "reason": { "type": "string", "description": "How it ended, in your words: carried to your own conversation with the outcome." },
-                    "collaboration_id": { "type": "string", "description": "The thread, when you are not calling from the shared chat itself (only its host may close it)." }
-                }
-            }),
-        },
-        ToolDef {
-            name: COLLABORATIONS,
-            description: COLLABORATIONS_DESCRIPTION,
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "open_only": { "type": "boolean", "default": true, "description": "Only threads still taking turns." },
-                    "bot_id": { "type": "string", "description": "Only threads this bot is a member of (defaults to none: every thread here)." }
-                }
             }),
         },
         ToolDef {
@@ -1553,6 +1474,7 @@ fn catalog() -> Vec<ToolDef> {
             "required": ["task_ids"]
         }),
     });
+    tools.extend(rooms::catalog());
     tools.extend(plugins::catalog());
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
@@ -1593,12 +1515,6 @@ const MESSAGE_BOT: &str = "message_bot";
 
 /// The waits under bot mail (issue #79): what the sender is still waiting on,
 /// and the two ways to end one.
-const START_COLLABORATION: &str = "start_collaboration";
-const COLLABORATION_SAY: &str = "collaboration_say";
-const COLLABORATION_DECLINE: &str = "collaboration_decline";
-const COLLABORATION_CLOSE: &str = "collaboration_close";
-const COLLABORATIONS: &str = "collaborations";
-
 const REPLY_EXPECTATIONS: &str = "reply_expectations";
 const DECLINE_REPLY: &str = "decline_reply";
 const CANCEL_REPLY: &str = "cancel_reply";
@@ -1734,109 +1650,32 @@ where new threads of that bot may work. Confirm with the person first. Threads a
 their folder and recorded workspace; only new threads lose the choice.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
-Write to one other bot, in your own words, in one of **its** chats: how a bot hands work to one \
-bot. A one-to-one delegation defaults to this, not to a collaboration thread. With no `chat`, \
-this opens a new user-facing chat of the target bot and returns its `chatId`; keep that `chatId` \
-and pass it as `chat` on every follow-up so the work continues in one chat rather than a new one \
-per message. Naming `chat` uses an existing chat of the target bot (a new id with `createChat` \
-makes it). The request lands there, that bot's own turn runs in it, and \
-its answer comes back to you as a turn starting `[reply from …]`. A collaboration thread is for \
-what genuinely involves more than one bot, or the person following along: shared context, \
-coordination, a discussion several read — `start_collaboration` opens one; it is not the transport \
-for work you hand to a single bot, and there is no hidden background inbox. The person \
-reads it (it shows in both chats), and the bot is woken with it as a `[message from …]` \
-turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
-of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
+Write to one other bot in a direct room holding both of you: how a bot reaches another bot without \
+the person having to open a room first. With no `chat`, the engine reuses an existing direct room \
+between you or opens a new user-facing room of the target bot and returns its `chatId`; keep that \
+`chatId` and pass it as `chat` on every follow-up so the exchange stays in one room. Naming `chat` \
+uses that chat (a new id with `createChat` makes it). The request is written once in the shared \
+room with your `speakerBotId` and the target is woken there; nothing is mirrored into your own \
+conversation. This returns at once and does NOT wait for an answer: the answer arrives later as a \
+new turn of yours (`[reply from …]`, or `[undelivered to …]` if it could not be delivered). Carry on \
 with your own turn; never poll or wait for the reply. Answering a `[message from …]` you were given: \
-pass `reply: true` so the other bot reads it as your reply. Keep it short: the recipient is a bot, and what the person needs to know \
+pass `reply: true`. For more than one other bot, the person invites them into a room and everyone \
+talks there with `room_say`. Keep it short: the recipient is a bot, and what the person needs to know \
 belongs in your own answer to them.";
-
-const START_COLLABORATION_DESCRIPTION: &str = "\
-Open a collaboration thread: one shared conversation, with you as its host, that you invite several \
-bots into — or one bot and the person — so they can coordinate, share context and be read in one \
-place. This is not how you hand work to one bot: a one-to-one delegation is `message_bot` into a \
-chat of that bot (`chat`), where it replies as a \
-`[reply from …]` turn and you continue in the same chat. Use a thread when the work genuinely \
-involves more than one other bot, when the person should follow the exchange as it happens, or when \
-the shared transcript itself is the point. The thread \
-is a chat of its \
-own (the person sees it under your conversation, reads every word, and can write in it), each member \
-runs with its own identity and model there, and nothing is copied into anyone's conversation. Name \
-the `members` to invite (ids or exact names; `list_bots` shows them) and put the work in `brief`: the \
-whole ask, one paragraph, links instead of copies. You are woken with their answers as \
-`[collaboration from …]` turns; when it is settled, say so in your own conversation and close the \
-thread with `collaboration_close`.
-
-Decide `outcomeMode` when you open it, because it decides what the close does: leave it at \
-`input` (or omit it) when the outcome is material for work you go on with — you are woken, you read \
-what came back, and you tell the person yourself. Pass `passthrough` for a pure delegation, where \
-you opened the thread because another bot owns the question and the thread's answer *is* the \
-person's answer: closing then puts your last words in this conversation as your own closing report, \
-attributed to the thread, and no turn of yours runs after it — so say the whole answer in the thread \
-before you close. Neither mode leaves the person uninformed when a thread dies: a declined invitation \
-and a thread that ends without an outcome wake you to report what happened.";
-
-const COLLABORATION_SAY_DESCRIPTION: &str = "\
-Hand this collaboration thread's turn to one named member: the next ask, a finding you have just \
-written, the answer it is waiting for. Naming exactly one member is the whole rule — it is what wakes \
-that bot and what stops two bots talking past each other into a loop — so a turn you do not address to \
-anyone does not exist.
-
-What you say is your turn's own final message, exactly as in any other chat: write the report, the \
-finding or the answer as normal output, and stop there. This call is the hand-off, not the message. \
-`text` is optional and normally left out — pass it only for a short note that member must read as an \
-addressed message inside your turn (a pointer it must not miss). Never repeat in `text` what your final \
-message says, and never add a closing line announcing the hand-off: the words are read once, from your \
-turn, and a second bubble is noise.
-
-Questions between members live here, not in `message_bot`: pass `expects_reply: true` when your turn \
-asks for an answer (the wait becomes a row the person sees, and the member's turn says how to answer \
-or decline it), and `reply: true` — with the `expectation_id` from its `[reply requested: …]` block — \
-when your turn is the answer: your final message is the answer, and the call closes the wait as it \
-hands the turn back. A reply asked for in the thread is answered in the thread; \
-`message_bot` would write into that bot's own conversation, which is what this thread exists to keep \
-apart.
-
-Use `collaboration_close` when the thread is settled, not silence.";
-
-const COLLABORATION_DECLINE_DESCRIPTION: &str = "\
-Decline this collaboration thread's invitation: you will not join, or you are leaving before taking \
-part. Say why in `reason` — the host reads it as a `[invite declined by …]` turn and can ask someone \
-else. A decline is a turn; silence leaves the host waiting. If you are already a member and the work \
-is done, this is not yours to close: say what you found and let the host close it.";
-
-const COLLABORATION_CLOSE_DESCRIPTION: &str = "\
-Close this collaboration thread, as its host, when the work it exists for is settled: say how it \
-ended in the thread first (that answer is your synthesis), then close it with the `reason`. The \
-shared chat is archived so no further turn is delivered there, and its membership stays on record. \
-Closing does not leave the person to find the thread: your OWN conversation is woken with how it \
-ended, why, and the thread's last words, as a `[collaboration closed: …]` turn — report the outcome there, \
-where they are reading. A thread you opened with `outcomeMode: passthrough` works the other way \
-round: there is no turn after the close, because your last words from the thread are posted into your \
-conversation for the person, attributed to the thread — so the answer has to be complete in the \
-thread before you close it. Only close it once no member is still owed an answer.";
-
-const COLLABORATIONS_DESCRIPTION: &str = "\
-The collaboration threads this device knows: id, title, the shared chat, its host and members (who \
-is invited, a member, or declined), whether it is paused by the turn breaker, and how many bot turns \
-it has taken since the person last wrote. Read it before opening one — a thread on this work may \
-already exist — and to find the host's threads that are still open.";
 
 const REPLY_EXPECTATIONS_DESCRIPTION: &str = "\
 The questions you asked other bots that are still waiting on an answer: the expectation id, the bot \
 asked, what it was about, how long ago, and when it was last raised back to you. A wait ends as \
 `answered`, `declined` (the other bot said it will not answer), `cancelled` (you closed it) or \
-`undeliverable` (the message never reached it). Only waits you hold are listed — in your own \
-conversation, and in a collaboration thread the ones you asked there. Read this when the person asks \
-what you are waiting on, or before phoning an answer back.";
+`undeliverable` (the message never reached it). Only waits you hold are listed. Read this when the \
+person asks what you are waiting on, or before phoning an answer back.";
 
 const DECLINE_REPLY_DESCRIPTION: &str = "\
 Say you will not answer a question another bot put to you: the one your turn shows as \
 `[reply requested: …]`. Pass its id, and in your own words why — the asking bot reads the reason, \
 as a `[declined by …]` turn. Declining is honest and closes the wait; silence does not, and the \
 other bot (and the person) would go on expecting an answer you already decided not to give. Answer \
-with `collaboration_say` (`reply: true`) when the question was asked in a thread, and with \
-`message_bot` (`reply: true`) when it arrived as mail in your own conversation.";
+with `message_bot` (`reply: true`) when it arrived in your own conversation.";
 
 const CANCEL_REPLY_DESCRIPTION: &str = "\
 Close a reply expectation of your own: you no longer need the answer to a question you asked. The \
@@ -1872,80 +1711,11 @@ struct MessageBotArgs {
     chat_id: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct StartCollaborationArgs {
-    title: String,
-    #[serde(default)]
-    brief: String,
-    members: Vec<CollaborationMemberArg>,
-    /// `input` (the default) or `passthrough` (issue #303): what the outcome
-    /// is for, declared at open time because only the opener knows. The schema
-    /// declares it `outcomeMode` and the prose uses that spelling, so both it
-    /// and the struct's own name are read: a declaration silently dropped here
-    /// would give the host the relay turn the mode exists to remove.
-    #[serde(default, alias = "outcomeMode")]
-    outcome_mode: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CollaborationMemberArg {
-    #[serde(default)]
-    bot: Option<String>,
-    #[serde(default)]
-    bot_id: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-}
-
 /// `describe_tool`: one tool by name, or the names alone (issue #271).
 #[derive(Default, Deserialize)]
 struct DescribeToolArgs {
     #[serde(default)]
     name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CollaborationSayArgs {
-    to: String,
-    /// Normally absent: the turn's final message is what the thread reads.
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    collaboration_id: Option<String>,
-    /// This turn asks the addressee for an answer.
-    #[serde(default)]
-    expects_reply: bool,
-    /// This turn is the answer to the addressee's `[reply requested: …]`.
-    #[serde(default)]
-    reply: bool,
-    /// The wait `reply` closes.
-    #[serde(default)]
-    expectation_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CollaborationDeclineArgs {
-    #[serde(default)]
-    reason: String,
-    #[serde(default)]
-    collaboration_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CollaborationCloseArgs {
-    #[serde(default)]
-    collaboration_id: Option<String>,
-    /// Why the thread ended, in the host's words: carried to its conversation.
-    #[serde(default)]
-    reason: String,
-}
-
-#[derive(Deserialize)]
-struct CollaborationsArgs {
-    #[serde(default)]
-    open_only: Option<bool>,
-    #[serde(default)]
-    bot_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2277,11 +2047,10 @@ enum ChatKind {
 /// bot's own conversation's work (issue #570). Such a child is in no
 /// `BotThread` row, so nothing queues its result turn. A side conversation is
 /// the person's, a standalone session is a top-level chat, a named parent and
-/// a collaboration thread are not the bot's own conversation, and each keeps
+/// a room turn are not the bot's own conversation, and each keeps
 /// the path it had.
 fn untracked_bot_child_chat(origin: &Origin, kind: ChatKind, explicit_parent: bool) -> bool {
     origin_bot_id(origin).is_some()
-        && origin.collaboration.is_none()
         && !explicit_parent
         && kind == ChatKind::Subagent
 }
@@ -2538,7 +2307,7 @@ impl Tools {
     /// offered `create_thread` and `start_task` (issue #283 names the way out).
     pub fn bot_conversation(&self) -> bool {
         let origin = self.zeron.origin();
-        origin.bot_id.is_some() && origin.collaboration.is_none()
+        origin.bot_id.is_some()
     }
 
     /// How this server's agent works with others: only a chat's has anyone
@@ -2651,11 +2420,6 @@ impl Tools {
             "archive_chat" => self.archive_chat(parse(args)?).await,
             LIST_BOTS => self.list_bots().await,
             MESSAGE_BOT => self.message_bot(parse(args)?).await,
-            START_COLLABORATION => self.start_collaboration(parse(args)?).await,
-            COLLABORATION_SAY => self.collaboration_say(parse(args)?).await,
-            COLLABORATION_DECLINE => self.collaboration_decline(parse(args)?).await,
-            COLLABORATION_CLOSE => self.collaboration_close(parse(args)?).await,
-            COLLABORATIONS => self.collaborations(parse(args)?).await,
             REPLY_EXPECTATIONS => self.reply_expectations(parse(args)?).await,
             DECLINE_REPLY => self.decline_reply(parse(args)?).await,
             CANCEL_REPLY => self.cancel_reply(parse(args)?).await,
@@ -2689,6 +2453,12 @@ impl Tools {
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
+            ROOM_SAY => Box::pin(self.room_say(parse(args)?)).await,
+            STAY_SILENT => self.stay_silent(parse(args)?).await,
+            READ_ROOM => Box::pin(self.read_room(parse(args)?)).await,
+            INVITE_PARTICIPANT => Box::pin(self.invite_participant(parse(args)?)).await,
+            LEAVE_ROOM => Box::pin(self.leave_room(parse(args)?)).await,
+            WAKE_PARTICIPANT => Box::pin(self.wake_participant(parse(args)?)).await,
             plugins::CREATE_PLUGIN => return self.create_plugin(args).await,
             plugins::LIST_PLUGINS => return self.list_plugins().await,
             plugins::DESCRIBE_ELEMENTS => return self.describe_elements().await,
@@ -3738,186 +3508,6 @@ impl Tools {
         }))
     }
 
-    /// Open a collaboration thread and invite bots into it. The engine signs
-    /// the host as this conversation's bot, so nothing here says who is
-    /// opening it; the new chat is the conversation's child, on its device and
-    /// in its project.
-    async fn start_collaboration(&self, args: StartCollaborationArgs) -> anyhow::Result<Value> {
-        let origin = self.zeron.origin();
-        anyhow::ensure!(
-            origin.collaboration.is_none(),
-            "start_collaboration only works from a bot's own conversation"
-        );
-        anyhow::ensure!(!args.title.trim().is_empty(), "a collaboration needs a title");
-        anyhow::ensure!(
-            !args.members.is_empty(),
-            "name at least one bot to invite (list_bots shows them)"
-        );
-        // One string per name, so a model may use whichever it read.
-        let members: Vec<Value> = args
-            .members
-            .iter()
-            .map(|member| {
-                let mut named = serde_json::Map::new();
-                if let Some(bot) = member.bot.as_deref().filter(|b| !b.trim().is_empty()) {
-                    named.insert("bot".into(), json!(bot));
-                }
-                if let Some(bot_id) = member.bot_id.as_deref().filter(|b| !b.trim().is_empty()) {
-                    named.insert("botId".into(), json!(bot_id));
-                }
-                if let Some(name) = member.name.as_deref().filter(|n| !n.trim().is_empty()) {
-                    named.insert("name".into(), json!(name));
-                }
-                Value::Object(named)
-            })
-            .collect();
-        let sent = self
-            .zeron
-            .call_rpc(
-                methods::START_COLLABORATION,
-                {
-                    let mut params = json!({
-                        "title": args.title,
-                        "brief": args.brief,
-                        "members": members,
-                    });
-                    // The outcome's role is the opener's call (issue #303); the
-                    // engine reads it once and refuses an unknown one.
-                    if let Some(mode) = args
-                        .outcome_mode
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|mode| !mode.is_empty())
-                    {
-                        params["outcomeMode"] = json!(mode);
-                    }
-                    params
-                },
-            )
-            .await
-            .map_err(|error| match error {
-                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
-                    "This device's running Crosspond is too old for collaboration threads: update Crosspond and restart it"
-                ),
-                other => anyhow!("{other}"),
-            })?;
-        Ok(json!({
-            "id": sent["id"],
-            "chatId": sent["chatId"],
-            "collaboration": sent["collaboration"],
-            "invited": sent["invited"],
-            "outcomeMode": sent["collaboration"]["outcomeMode"],
-            "note": "Opened. The invited bots were woken in the shared thread with your brief; \
-                     their answers come back to you as `[collaboration from …]` turns. Carry on \
-                     with your own work — don't poll — and close the thread with \
-                     `collaboration_close` when it is settled.",
-        }))
-    }
-
-    /// Hand the turn to one member in a collaboration thread. The engine takes
-    /// the speaker from the ledger (whose turn it is), never from this call.
-    /// `text` is normally absent (issue #254): what the member said is its own
-    /// turn's final message, and this call only addresses and hands over.
-    async fn collaboration_say(&self, args: CollaborationSayArgs) -> anyhow::Result<Value> {
-        anyhow::ensure!(!args.to.trim().is_empty(), "name the member this turn is for");
-        let mut params = json!({ "to": args.to });
-        if !args.text.trim().is_empty() {
-            params["text"] = json!(args.text);
-        }
-        if let Some(id) = args.collaboration_id.as_deref().filter(|id| !id.trim().is_empty()) {
-            params["collaborationId"] = json!(id);
-        }
-        if args.expects_reply {
-            params["expectsReply"] = json!(true);
-        }
-        if args.reply {
-            params["reply"] = json!(true);
-        }
-        if let Some(id) = args.expectation_id.as_deref().filter(|id| !id.trim().is_empty()) {
-            params["expectationId"] = json!(id);
-        }
-        let sent = self
-            .zeron
-            .call_rpc(methods::COLLABORATION_SAY, params)
-            .await
-            .map_err(|error| anyhow!("{error}"))?;
-        Ok(json!({
-            "turnId": sent["turnId"],
-            "botId": sent["botId"],
-            "botName": sent["botName"],
-            "chatId": sent["chatId"],
-            "botTurns": sent["botTurns"],
-            "turnBudget": sent["turnBudget"],
-            "expectationId": sent["expectationId"],
-            "expectationClosed": sent["expectationClosed"],
-            "alreadyClosed": sent["alreadyClosed"],
-            "note": "Addressed: that member is woken in this thread once your turn ends, and it \
-                     reads what you said as your final message. Don't wait here — write what is \
-                     still yours to say and end your turn.",
-        }))
-    }
-
-    /// Decline this thread's invitation: a turn for the host, not silence.
-    async fn collaboration_decline(&self, args: CollaborationDeclineArgs) -> anyhow::Result<Value> {
-        let mut params = json!({ "reason": args.reason });
-        if let Some(id) = args.collaboration_id.as_deref().filter(|id| !id.trim().is_empty()) {
-            params["collaborationId"] = json!(id);
-        }
-        let sent = self
-            .zeron
-            .call_rpc(methods::DECLINE_COLLABORATION, params)
-            .await
-            .map_err(|error| anyhow!("{error}"))?;
-        Ok(json!({
-            "collaboration": sent["collaboration"],
-            "hostTold": sent["hostTold"],
-            "note": "Declined, and the host was told as a turn. Say in your own conversation why \
-                     you did not take it, if the person should know.",
-        }))
-    }
-
-    /// Close the thread, as its host.
-    async fn collaboration_close(&self, args: CollaborationCloseArgs) -> anyhow::Result<Value> {
-        let mut params = json!({});
-        if let Some(id) = args.collaboration_id.as_deref().filter(|id| !id.trim().is_empty()) {
-            params["collaborationId"] = json!(id);
-        }
-        if !args.reason.trim().is_empty() {
-            params["reason"] = json!(args.reason.trim());
-        }
-        let sent = self
-            .zeron
-            .call_rpc(methods::CLOSE_COLLABORATION, params)
-            .await
-            .map_err(|error| anyhow!("{error}"))?;
-        Ok(json!({
-            "collaboration": sent["collaboration"],
-            "hostTold": sent["hostTold"],
-            "note": "Closed and archived. Your own conversation is woken with how it ended and \
-                     the thread's last words, so the report to the person happens there — they \
-                     do not read the thread.",
-        }))
-    }
-
-    /// The collaboration threads this device knows.
-    async fn collaborations(&self, args: CollaborationsArgs) -> anyhow::Result<Value> {
-        let open_only = args.open_only.unwrap_or(true);
-        let bot_id = args
-            .bot_id
-            .or_else(|| self.zeron.origin().bot_id.clone())
-            .filter(|id| !id.trim().is_empty());
-        let mut params = json!({ "openOnly": open_only });
-        if let Some(bot_id) = bot_id {
-            params["botId"] = json!(bot_id);
-        }
-        let listed = self
-            .zeron
-            .call_rpc(methods::LIST_COLLABORATIONS, params)
-            .await
-            .map_err(|error| anyhow!("{error}"))?;
-        Ok(listed)
-    }
-
     /// The waits this conversation is holding: what it asked and has no answer
     /// to yet, with the id, the bot, and how long each has waited.
     async fn reply_expectations(&self, args: ReplyExpectationsArgs) -> anyhow::Result<Value> {
@@ -4541,35 +4131,25 @@ mod tests {
     use std::sync::Mutex;
     use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
-    /// Issue #470: `message_bot` describes one-to-one delegation as the target
-    /// bot's own chat, and leaves collaboration threads to what involves several
-    /// bots or the person.
+    /// `message_bot` describes the direct room both bots share, and points
+    /// multi-party talk at rooms.
     #[test]
-    fn the_mail_description_makes_one_to_one_delegation_a_chat() {
+    fn the_mail_description_makes_one_to_one_delegation_a_room() {
         assert!(
-            MESSAGE_BOT_DESCRIPTION.contains("A one-to-one delegation defaults to this, not to a \
-             collaboration thread"),
+            MESSAGE_BOT_DESCRIPTION.contains("direct room holding both of you"),
             "{MESSAGE_BOT_DESCRIPTION}"
         );
         assert!(
             MESSAGE_BOT_DESCRIPTION.contains("pass it as `chat` on every follow-up"),
-            "follow-ups reuse the chat: {MESSAGE_BOT_DESCRIPTION}"
+            "follow-ups reuse the room: {MESSAGE_BOT_DESCRIPTION}"
         );
         assert!(
-            MESSAGE_BOT_DESCRIPTION.contains("With no `chat`, this opens a new user-facing chat"),
-            "the default opens a new chat: {MESSAGE_BOT_DESCRIPTION}"
+            MESSAGE_BOT_DESCRIPTION.contains("nothing is mirrored into your own conversation"),
+            "one transcript only: {MESSAGE_BOT_DESCRIPTION}"
         );
         assert!(
-            START_COLLABORATION_DESCRIPTION.contains("This is not how you hand work to one bot"),
-            "{START_COLLABORATION_DESCRIPTION}"
-        );
-        assert!(
-            START_COLLABORATION_DESCRIPTION.contains("more than one other bot"),
-            "the thread keeps its multi-party role: {START_COLLABORATION_DESCRIPTION}"
-        );
-        assert!(
-            !START_COLLABORATION_DESCRIPTION.contains("the default for anything"),
-            "the thread is no longer the default transport: {START_COLLABORATION_DESCRIPTION}"
+            MESSAGE_BOT_DESCRIPTION.contains("room_say"),
+            "multi-party talk is in rooms: {MESSAGE_BOT_DESCRIPTION}"
         );
     }
 
@@ -4583,92 +4163,6 @@ mod tests {
             .expect("the tool is in the catalog");
         let properties = &tool.input_schema["properties"];
         assert!(properties.get("chat").is_some(), "the schema names chat: {properties}");
-    }
-
-    /// Issue #303: what a collaboration's outcome is *for* is the opener's
-    /// declaration — the tool says which mode fits which reason, and the schema
-    /// keeps the two names a model may pass.
-    #[test]
-    fn the_open_description_says_what_the_outcome_is_for() {
-        assert!(
-            START_COLLABORATION_DESCRIPTION.contains("pure delegation"),
-            "{START_COLLABORATION_DESCRIPTION}"
-        );
-        assert!(
-            START_COLLABORATION_DESCRIPTION.contains("no turn of yours runs after it"),
-            "{START_COLLABORATION_DESCRIPTION}"
-        );
-        let tool = catalog()
-            .into_iter()
-            .find(|tool| tool.name == START_COLLABORATION)
-            .expect("the tool is in the catalog");
-        let mode = &tool.input_schema["properties"]["outcomeMode"];
-        assert_eq!(mode["enum"], json!(["input", "passthrough"]), "{mode}");
-        assert_eq!(mode["default"], json!("input"), "{mode}");
-        assert!(
-            !tool.input_schema["required"]
-                .as_array()
-                .unwrap_or(&Vec::new())
-                .iter()
-                .any(|field| field == "outcomeMode"),
-            "the declaration is optional: {}",
-            tool.input_schema
-        );
-    }
-
-    /// The declaration reaches the engine under the name the schema declares
-    /// (issue #303): a host that follows its own tool declaration must not have
-    /// the mode silently dropped, or it gets the relay turn it asked to avoid.
-    #[tokio::test]
-    async fn opening_a_collaboration_carries_the_outcome_mode_it_was_given() {
-        let world = Arc::new(World::default());
-        let tools = tools(
-            world.clone(),
-            Origin {
-                bot_id: Some("ada".into()),
-                chat_id: Some("chat-ada".into()),
-                device_id: Some("dev-local".into()),
-                bot_workspace: true,
-                ..Default::default()
-            },
-        );
-    async fn open(
-        tools: &Tools,
-        world: &Arc<World>,
-        extra: Option<(&str, serde_json::Value)>,
-    ) -> (Value, Vec<Value>) {
-        let mut args = json!({ "title": "check the invoices", "members": [{ "bot": "bo" }] });
-        if let Some((key, value)) = extra {
-            args[key] = value;
-        }
-        let reply = tools.call(START_COLLABORATION, args).await.expect("opened");
-        let sent: Vec<Value> = world
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(method, _)| method == methods::START_COLLABORATION)
-            .map(|(_, params)| params.clone())
-            .collect();
-        (reply, sent)
-    }
-
-    let (reply, sent) = open(&tools, &world, Some(("outcomeMode", json!("passthrough")))).await;
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0]["outcomeMode"], json!("passthrough"), "{}", sent[0]);
-    assert_eq!(reply["outcomeMode"], json!("passthrough"), "{reply}");
-
-    // The struct's own spelling works too: one name is enough, but not the
-    // only one a caller may have read.
-    let (snake, sent) = open(&tools, &world, Some(("outcome_mode", json!("input")))).await;
-    assert_eq!(sent[1]["outcomeMode"], json!("input"), "{}", sent[1]);
-    assert_eq!(snake["outcomeMode"], json!("input"), "{snake}");
-
-    // Left out, the declaration is not sent at all: the engine's default is
-    // `input`, and the tool does not invent one.
-    let (default, sent) = open(&tools, &world, None).await;
-    assert_eq!(sent[2].get("outcomeMode"), None, "{}", sent[2]);
-    assert_eq!(default["outcomeMode"], json!("input"), "{default}");
     }
 
     /// Two devices with distinct catalogs and repeated project paths, plus
@@ -5479,27 +4973,6 @@ mod tests {
                         "updatedAt": "2026-12-01T08:00:00Z",
                     } }))
                 }
-                methods::START_COLLABORATION => {
-                    self.writes
-                        .lock()
-                        .unwrap()
-                        .push((method.to_owned(), params.clone()));
-                    RpcReply::Value(json!({
-                        "id": "collaboration-1",
-                        "chatId": "collab-chat",
-                        "collaboration": {
-                            "id": "collaboration-1",
-                            "title": params["title"],
-                            "chatId": "collab-chat",
-                            // The engine echoes the stored mode (issue #303).
-                            "outcomeMode": match params["outcomeMode"].as_str() {
-                                Some(mode) => json!(mode),
-                                None => json!("input"),
-                            },
-                        },
-                        "invited": [],
-                    }))
-                }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
         }
@@ -5620,76 +5093,6 @@ mod tests {
     /// A bot actually creates one through the tool it is offered (issue #99,
     /// acceptance 2 and 5): the call reaches the engine as `CreateAutomation`
     /// with the one-shot trigger the caller meant, and names no bot — the
-    /// Collaboration threads (issue #159): opening one is a bot's own act, and
-    /// speaking in one is the shared chat's — the thread grants a voice, not the
-    /// bot's own authority, so the tools of a bot's own conversation are not
-    /// offered inside it. The reply-expectation tools are the exception, and
-    /// they are the point of ADR 0027 inside a thread: a question asked there is
-    /// answered there, so the member's turn can read, answer, decline and
-    /// cancel waits without either bot writing into the other's conversation.
-    #[tokio::test]
-    async fn a_collaboration_thread_is_offered_addressing_not_a_bots_own_authority() {
-        let world = Arc::new(World::default());
-        let own = agent_tools(
-            world.clone(),
-            Origin {
-                bot_id: Some("ada".into()),
-                chat_id: Some("chat-ada".into()),
-                device_id: Some("dev-local".into()),
-                bot_workspace: true,
-                ..Default::default()
-            },
-        );
-        let listed: Vec<&str> = own.list().iter().map(|def| def.name).collect();
-        for name in [START_COLLABORATION, COLLABORATIONS, MESSAGE_BOT, CREATE_THREAD] {
-            assert!(listed.contains(&name), "{name} missing from a bot's conversation: {listed:?}");
-        }
-        assert!(!listed.contains(&COLLABORATION_SAY), "{listed:?}");
-
-        // In the shared thread a member speaks, declines and (as host) closes;
-        // it does not open another thread, mail another bot, or hold tasks and
-        // automations — those need its own conversation.
-        let shared = agent_tools(
-            world,
-            Origin {
-                bot_id: Some("bo".into()),
-                chat_id: Some("collab-chat".into()),
-                device_id: Some("dev-local".into()),
-                collaboration: Some("collaboration-1".into()),
-                ..Default::default()
-            },
-        );
-        let listed: Vec<&str> = shared.list().iter().map(|def| def.name).collect();
-        for name in [
-            COLLABORATION_SAY,
-            COLLABORATION_DECLINE,
-            COLLABORATION_CLOSE,
-            COLLABORATIONS,
-            // A question between members is asked and answered in the thread
-            // itself (ADR 0027, issue #159): no `message_bot` needed, and none
-            // offered — that would cross into the other bot's conversation.
-            REPLY_EXPECTATIONS,
-            DECLINE_REPLY,
-            CANCEL_REPLY,
-        ] {
-            assert!(listed.contains(&name), "{name} missing from a collaboration: {listed:?}");
-        }
-        for name in [
-            START_COLLABORATION,
-            MESSAGE_BOT,
-            LIST_BOTS,
-            CREATE_THREAD,
-            NEW_BOT_CONVERSATION,
-            START_TASK,
-            TASKS,
-            AUTOMATION,
-            COMMITMENTS,
-            WORKFLOW_ADVANCE,
-        ] {
-            assert!(!listed.contains(&name), "{name} in a collaboration: {listed:?}");
-        }
-    }
-
     /// engine pins that to the conversation.
     #[tokio::test]
     async fn a_bot_creates_a_one_shot_automation() {
@@ -8295,7 +7698,7 @@ mod tests {
         );
     }
 
-    /// Issue #271: a bot's prompt names `collaboration_say`, its own
+    /// Issue #271: a bot's prompt names a contextual tool, its own
     /// conversation is not offered it, and the bot used to spend tool calls
     /// grepping a truncated listing — then report the tool as missing. It is
     /// now named as elsewhere, with where, in one small reply.
@@ -8326,9 +7729,9 @@ mod tests {
             assert!(names.contains(name), "`{name}` is offered but not named: {names:?}");
         }
         assert_eq!(names.len(), here.len(), "{names:?}");
-        // The collaboration tools the prompt names are not offered here...
-        for name in [COLLABORATION_SAY, COLLABORATION_DECLINE, COLLABORATION_CLOSE] {
-            assert!(!names.contains(&name), "`{name}` is for the thread: {names:?}");
+        // A room tool is not offered in a bot's own conversation...
+        for name in [ROOM_SAY, STAY_SILENT, READ_ROOM] {
+            assert!(!names.contains(&name), "`{name}` is for a room turn: {names:?}");
             let row = answer["elsewhere"]
                 .as_array()
                 .expect("elsewhere")
@@ -8336,16 +7739,12 @@ mod tests {
                 .find(|row| row["name"] == name)
                 .unwrap_or_else(|| panic!("`{name}` is not named as elsewhere: {answer}"));
             let appears = row["appears"].as_str().unwrap_or_default();
-            assert!(appears.contains("collaboration thread"), "{row}");
-            assert!(
-                appears.contains("not in your own conversation"),
-                "the host's own conversation is told exactly that: {row}"
-            );
+            assert!(appears.contains("room conversation"), "{row}");
         }
         // ...and one asked for by name answers with its whole declaration and
         // where it appears, so nothing has to be looked up in a file.
         let described = bot
-            .call(DESCRIBE_TOOL, json!({ "name": COLLABORATION_SAY }))
+            .call(DESCRIBE_TOOL, json!({ "name": ROOM_SAY }))
             .await
             .expect("the tool");
         assert_eq!(described["offered"], json!(false), "{described}");
@@ -8354,7 +7753,7 @@ mod tests {
             described["inputSchema"],
             catalog()
                 .into_iter()
-                .find(|tool| tool.name == COLLABORATION_SAY)
+                .find(|tool| tool.name == ROOM_SAY)
                 .expect("in the catalog")
                 .input_schema,
             "the declaration is the real one"
@@ -8365,14 +7764,14 @@ mod tests {
         );
         // A tool offered here is described with the schema the listing sends.
         let start = bot
-            .call(DESCRIBE_TOOL, json!({ "name": START_COLLABORATION }))
+            .call(DESCRIBE_TOOL, json!({ "name": MESSAGE_BOT }))
             .await
             .expect("the tool");
         assert_eq!(start["offered"], json!(true), "{start}");
         let listed = bot
             .list()
             .into_iter()
-            .find(|tool| tool.name == START_COLLABORATION)
+            .find(|tool| tool.name == MESSAGE_BOT)
             .expect("offered here");
         assert_eq!(start["inputSchema"], listed.input_schema);
         // Every tool this chat is offered round-trips: the on-demand answer
@@ -8394,7 +7793,7 @@ mod tests {
         }
         // A name that is no tool is refused, not guessed.
         let unknown = bot
-            .call(DESCRIBE_TOOL, json!({ "name": "collaboration_hover" }))
+            .call(DESCRIBE_TOOL, json!({ "name": "tool_that_does_not_exist" }))
             .await
             .expect_err("not a tool");
         assert!(unknown.contains("no tool named"), "{unknown}");
@@ -8426,14 +7825,6 @@ mod tests {
                 Origin {
                     bot_workspace: true,
                     ..bot(None, "chat-thread")
-                },
-            ),
-            (
-                "collaboration member",
-                Origin {
-                    bot_workspace: true,
-                    collaboration: Some("collaboration-1".into()),
-                    ..bot(Some("ada"), "collab-chat")
                 },
             ),
             (
@@ -8479,8 +7870,6 @@ mod tests {
         // Every rule describes a real context: none is left dead.
         for rule in [
             IN_BOT_CONVERSATION,
-            IN_COLLABORATION,
-            IN_BOT_OR_COLLABORATION,
             IN_LAUNCHED_CHAT,
             IN_ANY_CHAT,
             IN_WAITING_CHAT,
@@ -8800,8 +8189,8 @@ mod tests {
 
     /// What the refusal is for, and what it must leave alone: only the bot's
     /// own conversation making an implicit subagent chat. A side chat, a
-    /// standalone session, an explicitly parented chat and a collaboration
-    /// thread keep their path (issue #570).
+    /// standalone session and an explicitly parented chat keep their path
+    /// (issue #570).
     #[test]
     fn only_a_bots_own_implicit_child_chat_is_untracked_work() {
         let own = Origin {
@@ -8814,15 +8203,6 @@ mod tests {
         assert!(!untracked_bot_child_chat(&own, ChatKind::Chat, false));
         assert!(!untracked_bot_child_chat(&own, ChatKind::Subagent, true));
 
-        let collaboration = Origin {
-            collaboration: Some("collaboration-1".into()),
-            ..own.clone()
-        };
-        assert!(!untracked_bot_child_chat(
-            &collaboration,
-            ChatKind::Subagent,
-            false
-        ));
         let plain = Origin {
             chat_id: Some("plain".into()),
             ..Default::default()
@@ -8997,7 +8377,7 @@ mod tests {
     #[tokio::test]
     async fn a_bot_opens_a_conversation_of_its_own_from_its_conversation_only() {
         let world = Arc::new(World::default());
-        // A person's chat, a thread, and a collaboration: none is where a bot's
+        // A person's chat and a thread: neither is where a bot's
         // own authority lives, so none is offered the tool.
         for (shape, origin) in [
             ("plain chat", origin("chat-beta-2")),
@@ -9007,16 +8387,6 @@ mod tests {
                     chat_id: Some("chat-thread".into()),
                     device_id: Some("dev-local".into()),
                     bot_workspace: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                "collaboration",
-                Origin {
-                    bot_id: Some("ada".into()),
-                    chat_id: Some("collab-chat".into()),
-                    device_id: Some("dev-local".into()),
-                    collaboration: Some("collaboration-1".into()),
                     ..Default::default()
                 },
             ),

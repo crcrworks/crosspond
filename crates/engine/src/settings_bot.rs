@@ -101,9 +101,9 @@ the rest of this file is what a person may ask you about while they do.
   GitHub issues so they are captured even when not implemented right away. Say
   the assumptions in one or two lines. Ask only when a missing detail is truly
   blocking or risky — an expensive or destructive choice, not an ordinary
-  preference. The bot appears in the sidebar at once, and the engine already
-  asked it for one hello, so do not send one yourself. Never make a second bot
-  to fix the first: change the one you made.
+  preference. The bot appears in the sidebar at once; no chat is made for it at
+  birth — it joins a room when someone invites it. Never make a second bot to
+  fix the first: change the one you made.
 - **Read or change the shared bot default** (`read_bot_model_default`,
   `set_bot_model_default`): the initial binding a new bot with nothing pinned
   receives at creation on this device. `set: false` is no default at all, so
@@ -229,9 +229,10 @@ description: Create a new Crosspond bot from what the person asked for — name,
 
 # Create a bot
 
-A bot is a persistent identity: a name, a home folder, one conversation, and a
-model binding. Making one is a conversation, not a form, and a first version is
-cheap to refine: make the smallest useful bot now rather than interviewing.
+A bot is a persistent identity: a name, a home folder, and a model binding.
+Making one is a conversation, not a form, and a first version is cheap to
+refine: make the smallest useful bot now rather than interviewing. No default
+chat is made for it: a room is an independent chat the bot is invited into.
 
 ## Defaults that are yours to choose
 
@@ -284,14 +285,14 @@ Call `create_bot` with those details:
   which the engine registers as a project first (`add_project` is the same
   path when the folder is not part of making a bot).
 
-It answers with the bot's id and the id of its conversation. There is nothing
-left to set up: the engine made the conversation and already asked the new bot
-for one hello in it, so do not send one yourself.
+It answers with the bot's row; `conversationChatId` is null because no default
+chat is made at birth. Say where to find it, and that it joins a room when
+invited.
 
 - Tell the person the name, the harness, what it will actually run — the
   shared bot default copied in at creation when nothing is pinned (read it, do
   not assume) — and the assumptions in one or two lines. The row is in the sidebar as soon as the call
-  answers, and the new bot's own greeting is what shows it works.
+  answers.
 
 ## After
 
@@ -600,6 +601,7 @@ pub fn ensure(
     let mut bot = Bot {
         id: ID.to_string(),
         name: NAME.to_string(),
+        description: None,
         device_id: device_id.to_string(),
         home: Some(home.to_string_lossy().into_owned()),
         backend: binding.clone(),

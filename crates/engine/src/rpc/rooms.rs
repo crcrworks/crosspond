@@ -234,7 +234,7 @@ impl EngineRpc {
     /// Wake an invited bot once, in the room itself (issue #917, Unit 3): the
     /// invitation carries title, purpose, participants and recent context; it
     /// opens no reply expectation and silence is never followed up.
-    fn wake_invited(
+    pub(super) fn wake_invited(
         &self,
         room: &Chat,
         target: &Bot,
@@ -255,6 +255,9 @@ impl EngineRpc {
             },
             body,
         ));
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.note_participant_invited(&room.id, &target.id);
+        }
         Ok(Some(turn.id))
     }
 
@@ -282,6 +285,10 @@ impl EngineRpc {
             text: String,
             #[serde(default)]
             message_id: Option<String>,
+            /// What this utterance answers, when it is a reply to another
+            /// entry in the room (strong cue: a reply to a bot wakes it).
+            #[serde(default)]
+            reply_to: Option<zeron_proto::ReplyTarget>,
         }
         let p: Params = super::parse_params(params)?;
         let text = p.text.trim().to_string();
@@ -303,12 +310,6 @@ impl EngineRpc {
             self.workspace
                 .set_chat_participants(&room.id, &room.participants)
                 .map_err(failed)?;
-            if let Some(store) = self.doc_host.collaborations()
-                && !store.is_migrated_chat(&room.id)
-                && let Some(row) = store.by_chat(&room.id)
-            {
-                store.accept(&row.id, &sender.id);
-            }
         }
 
         let message_id = non_empty(p.message_id.as_deref())
@@ -319,12 +320,34 @@ impl EngineRpc {
             .doc()
             .read_entries_shared()
             .is_ok_and(|entries| entries.iter().any(|entry| entry.id == message_id));
+        if !already
+            && room.is_explicit_room()
+            && let Some(decider) = self.doc_host.room_decider()
+            && !decider.allow_bot_speech(&room.id, &sender.id, &message_id, &text)
+        {
+            // Verbatim duplicate of a recent bot utterance: suppressed as a
+            // silent turn, never written twice (issue #917, Unit 4).
+            let participants = room.effective_participants();
+            let participant = participants.iter().find(|p| p.bot_id == sender.id).cloned();
+            return RpcReply::value(&json!({
+                "messageId": message_id,
+                "chatId": room.id,
+                "botId": sender.id,
+                "botName": display_name(&sender),
+                "participant": participant,
+                "participants": participants,
+                "mentions": [],
+                "unresolved": [],
+                "suppressed": "duplicate",
+            }));
+        }
+        let reply_to_id = p.reply_to.as_ref().map(|reply| reply.id.clone());
         if !already {
             let now = Utc::now();
             let entry = zeron_doc::SessionMessageEntry {
                 answers: None,
                 speaker_bot_id: Some(sender.id.clone()),
-                reply_to: None,
+                reply_to: p.reply_to.clone(),
                 id: message_id.clone(),
                 role: zeron_doc::MessageRole::Assistant,
                 parts: vec![zeron_doc::MessagePart::Text {
@@ -348,8 +371,15 @@ impl EngineRpc {
         // Strong cue: `@handle` naming an active participant wakes that bot
         // directly in this room — no decision model, no separate chat, no copy.
         // A retried call (same messageId) already wrote its one entry; it must
-        // not enqueue the same mention wake again.
-        let handles = if already {
+        // not enqueue the same mention wake again. A paused room wakes no bot
+        // for a bot's message, mentions included (issue #917, Unit 4).
+        let paused = !already
+            && room.is_explicit_room()
+            && self
+                .doc_host
+                .room_decider()
+                .is_some_and(|decider| decider.is_paused(&room.id));
+        let handles = if already || paused {
             Vec::new()
         } else {
             bot_mention::mentions_in(&text)
@@ -413,11 +443,20 @@ impl EngineRpc {
                 let label = TurnLabel::Mention {
                     chat: title.clone(),
                 };
-                let body = zeron_proto::room::mention_turn_body(
+                let trigger = zeron_proto::room::mention_turn_body(
                     &text,
                     title.as_deref(),
                     &display_name(&sender),
                 );
+                let body = match self.doc_host.room_decider() {
+                    Some(decider) => decider.wake_body_for(
+                        &room,
+                        &bot.id,
+                        &trigger,
+                        std::slice::from_ref(&message_id),
+                    ),
+                    None => trigger,
+                };
                 let turn =
                     turns.enqueue(NewTurn::plain(bot.id.clone(), room.id.clone(), label, body));
                 sent_mentions.push(json!({
@@ -431,6 +470,21 @@ impl EngineRpc {
 
         if let Some(name) = joined_name {
             self.room_audit(&room.id, &format!("{name} joined the room"));
+        }
+        if !already
+            && room.is_explicit_room()
+            && let Some(decider) = self.doc_host.room_decider()
+        {
+            let had_mention = !bot_mention::mentions_in(&text).is_empty();
+            decider.on_bot_message(
+                &room.id,
+                &sender.id,
+                &display_name(&sender),
+                &message_id,
+                &text,
+                reply_to_id.as_deref(),
+                had_mention,
+            );
         }
         let participants = room.effective_participants();
         let participant = participants.iter().find(|p| p.bot_id == sender.id).cloned();
@@ -569,12 +623,6 @@ impl EngineRpc {
         let mut invitation_turn = None;
         if changed {
             let inviter_display = self.actor_display(invited_by.as_deref().unwrap_or("person"));
-            if let Some(store) = self.doc_host.collaborations()
-                && !store.is_migrated_chat(&room.id)
-                && let Some(legacy) = store.by_chat(&room.id)
-            {
-                store.set_member_invited(&legacy.id, &target.id, &target_name);
-            }
             self.room_audit(
                 &room.id,
                 &format!("{inviter_display} invited {target_name}"),
@@ -586,6 +634,114 @@ impl EngineRpc {
             "participant": row,
             "participants": room.participants,
             "invitationTurnId": invitation_turn,
+        }))
+    }
+
+    /// `ReadRoom {chatId?, fromChatId?, botId?, limit?}` → the room header,
+    /// rolling summary and only the bounded delta since this participant's
+    /// cursor (advancing it). Conversation turns read the room through this
+    /// instead of the full transcript.
+    pub(super) fn read_room(&self, params: Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            limit: Option<usize>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let caller = self.room_caller(p.from_chat_id.as_deref())?;
+        let room = self.room_chat(p.chat_id.as_deref(), caller.as_deref())?;
+        let bot =
+            self.bot_for_room_call(&room, caller.as_deref(), non_empty(p.bot_id.as_deref()))?;
+        let Some(decider) = self.doc_host.room_decider() else {
+            return Err(refused("the room decision service is not wired here"));
+        };
+        let view = decider.read_room_context(&room, &bot.id, p.limit);
+        RpcReply::value(&serde_json::to_value(view).map_err(|error| refused(error.to_string()))?)
+    }
+
+    /// `WakeParticipant {chatId?, fromChatId?, bot | botId | name}` → wakes one
+    /// active participant in the room directly (the `wake_participant` tool).
+    /// It carries the same delta/summary header as any room wake and bypasses
+    /// the decision model.
+    pub(super) fn wake_participant(&self, params: Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+            #[serde(default)]
+            bot: Option<String>,
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let caller = self.room_caller(p.from_chat_id.as_deref())?;
+        let room = self.room_chat(p.chat_id.as_deref(), caller.as_deref())?;
+        let inviter =
+            self.bot_for_room_call(&room, caller.as_deref(), non_empty(p.bot_id.as_deref()))?;
+        let target = self.resolve_bot(p.bot.as_deref(), p.bot_id.as_deref(), p.name.as_deref())?;
+        if target.id == inviter.id {
+            return Err(RpcError::BadParams(
+                "wake_participant names another participant, not yourself".into(),
+            ));
+        }
+        if !room.is_active_participant(&target.id) {
+            return Err(refused(format!(
+                "{} is not an active participant of room {}",
+                display_name(&target),
+                room.id
+            )));
+        }
+        if target.is_archived() {
+            return Err(refused(format!(
+                "{} is archived: it cannot be woken",
+                display_name(&target)
+            )));
+        }
+        if target.device_id != self.doc_host.device_id() {
+            return Err(refused(format!(
+                "{} runs on {} — it cannot be woken from this device",
+                display_name(&target),
+                target.device_id
+            )));
+        }
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(refused("the turn queue is not wired here"));
+        };
+        let title = non_empty(room.title.as_deref()).map(str::to_owned);
+        let trigger = format!(
+            "{} asked you to consider speaking in the room.",
+            display_name(&inviter)
+        );
+        let body = match self.doc_host.room_decider() {
+            Some(decider) => decider.wake_body_for(&room, &target.id, &trigger, &[]),
+            None => trigger,
+        };
+        let turn = turns.enqueue(NewTurn::plain(
+            target.id.clone(),
+            room.id.clone(),
+            TurnLabel::Mention { chat: title },
+            body,
+        ));
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.note_explicit_wake(&room.id, &display_name(&inviter), &target.id, &turn.id);
+        }
+        RpcReply::value(&json!({
+            "chatId": room.id,
+            "botId": target.id,
+            "botName": display_name(&target),
+            "turnId": turn.id,
         }))
     }
 
@@ -635,14 +791,11 @@ impl EngineRpc {
         self.workspace
             .set_chat_participants(&room.id, &participants)
             .map_err(failed)?;
-        if let Some(store) = self.doc_host.collaborations()
-            && !store.is_migrated_chat(&room.id)
-            && let Some(legacy) = store.by_chat(&room.id)
-        {
-            store.set_member_declined(&legacy.id, &bot.id);
-        }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &bot.id);
+        }
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.clear_actor(&room.id, &bot.id);
         }
         self.doc_host.clear_room_speaker_if(&room.id, &bot.id);
         let mut note = format!("{name} left the room");
@@ -706,14 +859,11 @@ impl EngineRpc {
         self.workspace
             .set_chat_participants(&room.id, &participants)
             .map_err(failed)?;
-        if let Some(store) = self.doc_host.collaborations()
-            && !store.is_migrated_chat(&room.id)
-            && let Some(legacy) = store.by_chat(&room.id)
-        {
-            store.set_member_declined(&legacy.id, &bot.id);
-        }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &bot.id);
+        }
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.clear_actor(&room.id, &bot.id);
         }
         self.doc_host.clear_room_speaker_if(&room.id, &bot.id);
         let mut note = format!("{name} declined the invitation");
@@ -772,12 +922,6 @@ impl EngineRpc {
             self.workspace
                 .set_chat_participants(&room.id, &participants)
                 .map_err(failed)?;
-            if let Some(store) = self.doc_host.collaborations()
-                && !store.is_migrated_chat(&room.id)
-                && let Some(legacy) = store.by_chat(&room.id)
-            {
-                store.accept(&legacy.id, &bot.id);
-            }
             self.room_audit(&room.id, &format!("{name} joined the room"));
         }
         room.participants = participants;
@@ -811,7 +955,12 @@ impl EngineRpc {
             reason: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
-        if !matches!(zeron_rpc::caller(), Caller::Local) {
+        // The person's app is Local on the host and Peer when a phone drives
+        // the host through the device relay; an agent (a bot) may not kick.
+        if !matches!(
+            zeron_rpc::caller(),
+            Caller::Local | Caller::Peer { .. }
+        ) {
             return Err(refused(
                 "Only the person kicks a bot from a room: a bot may leave instead",
             ));
@@ -846,14 +995,11 @@ impl EngineRpc {
         self.workspace
             .set_chat_participants(&room.id, &participants)
             .map_err(failed)?;
-        if let Some(store) = self.doc_host.collaborations()
-            && !store.is_migrated_chat(&room.id)
-            && let Some(legacy) = store.by_chat(&room.id)
-        {
-            store.set_member_declined(&legacy.id, &target.id);
-        }
         if let Some(turns) = self.doc_host.bot_turns() {
             turns.drop_for_chat_bot(&room.id, &target.id);
+        }
+        if let Some(decider) = self.doc_host.room_decider() {
+            decider.clear_actor(&room.id, &target.id);
         }
         let legacy_owner =
             !room.is_explicit_room() && room.bot_id.as_deref() == Some(target.id.as_str());
