@@ -71,6 +71,9 @@ export type Props = {
 	-- has no box to hang one from (ds/menu_at, a link in a paragraph).
 	-- False back when it didn't open (none to show, or another took it).
 	hook: ((open_at: (x: number, y: number) -> boolean) -> ())?,
+	-- The box fills the window (ds/menu_at's host): its laid-out size is
+	-- the window's, where the host gives no ui.window.size.
+	window: boolean?,
 	[any]: any,
 }
 
@@ -1024,15 +1027,34 @@ local ContextMenu = ui.component(function(props: Props): Node
 		end,
 	}
 
+	-- The window's size in layout points: ui.window.size where the host
+	-- gives it, else the full-window host box's own laid-out size.
+	local function window_size(): { width: number, height: number }
+		local win = ui.window.size:get()
+		if win.width > 0 and win.height > 0 then
+			return win
+		end
+		if props.window then
+			local el = self_ref:peek()
+			local w, h = if el then el.width or 0 else 0, if el then el.height or 0 else 0
+			if w > 0 and h > 0 then
+				return { width = w, height = h }
+			end
+		end
+		return { width = 0, height = 0 }
+	end
 	-- Where the panel opens: right of the click, its top at it; short of
 	-- room on the right it flips to the left, and short of room below it
 	-- moves up (as AppKit's context menus do).
 	local function pos(): { x: number, y: number }
-		local win = ui.window.size:get()
+		local win = window_size()
 		local r = panel_boxes:get()[token]
 		local width = if r and r.w > 0 then r.w + 2 else if type(props.width) == "number" then props.width :: number else 232
 		local height = if r and r.h > 0 then r.h + 2 else 0
 		local a = anchor:get()
+		if win.width <= 0 or win.height <= 0 then
+			return { x = a.x + 1, y = a.y }
+		end
 		local x = a.x + 1
 		if x + width > win.width and a.x - width >= 0 then
 			x = a.x - width
@@ -1103,11 +1125,11 @@ local ContextMenu = ui.component(function(props: Props): Node
 
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "items" and k ~= "open" and k ~= "ring" and k ~= "label" and k ~= "width" and k ~= "children" and k ~= "hook" then
+		if k ~= "items" and k ~= "open" and k ~= "ring" and k ~= "label" and k ~= "width" and k ~= "children" and k ~= "hook" and k ~= "window" then
 			box[k] = v
 		end
 	end
-	box.relative = true
+	box.relative = not props.window
 	box.ref = self_ref
 	box.context_menu = function(e: PointerEvent): { Node }?
 		-- From the keys (the Menu key, Shift+F10), zgx asks at the foot of

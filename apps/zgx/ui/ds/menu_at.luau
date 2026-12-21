@@ -70,11 +70,12 @@ function M.Host(_props: {}?): Node
 			return pending
 		end,
 		hook = opener,
+		window = true,
 		absolute = true,
 		left = 0,
 		top = 0,
-		w = 0,
-		h = 0,
+		right = 0,
+		bottom = 0,
 		pointer_events = "none",
 	}
 end
