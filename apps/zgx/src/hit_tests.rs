@@ -86,7 +86,7 @@ fn the_pointer_reaches_the_page_the_title_bar_and_the_composer() {
     check(
         &mut app,
         "the panel open",
-        &["#titlebar >> role:button \"Panel\"", "role:textbox \"Message\"", "#panel-expand", "#panel-open-files"],
+        &["#titlebar >> role:button \"Panel\"", "role:textbox \"Message\"", "#panel-expand", "#panel-room-invite"],
         &mut wrong,
     );
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

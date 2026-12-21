@@ -234,7 +234,7 @@ fn the_panels_strip_settles_where_a_fresh_one_stands() {
     app.frames(20);
     app.click("#titlebar >> role:button \"Panel\"");
     app.frames(40);
-    app.click("#panel-open-files");
+    app.click("#panel-room-actions >> role:button \"Files\"");
     app.frames(60);
     let fresh = strip_rest(&mut app);
     // (Inside the panel card's 1-point edge.)
@@ -334,7 +334,7 @@ fn a_window_resize_keeps_the_chat_and_the_panel_at_half_each() {
     app.frames(20);
     app.click("#titlebar >> role:button \"Panel\"");
     app.frames(40);
-    app.click("#panel-open-files");
+    app.click("#panel-room-actions >> role:button \"Files\"");
     assert!(app.wait_until(|app| app.find("#shell-files >> role:treeitem \"README.md\"").is_some()));
     app.click("#shell-files >> role:treeitem \"README.md\"");
     app.frames(60);
@@ -447,7 +447,7 @@ fn a_narrow_panel_keeps_its_tree_beside_the_file() {
     app.frames(20);
     app.click("#titlebar >> role:button \"Panel\"");
     app.frames(40);
-    app.click("#panel-open-files");
+    app.click("#panel-room-actions >> role:button \"Files\"");
     assert!(app.wait_until(|app| app.find("#shell-files >> role:treeitem \"README.md\"").is_some()));
     app.click("#shell-files >> role:treeitem \"README.md\"");
     app.frames(60);

@@ -206,14 +206,14 @@ fn command_w_closes_the_right_panel_tab_before_the_focused_split_chat() {
     assert_eq!(panes(&mut app), 2);
     app.click("#titlebar >> role:button \"Panel\"");
     app.frames(40);
-    app.click("#panel-open-files");
+    app.click("#panel-room-actions >> role:button \"Files\"");
     app.frames(30);
-    assert!(app.find("#panel-strip >> role:tab").is_some());
+    assert!(app.find("#panel-strip >> role:tab \"Files\"").is_some());
     app.click("#chat-composer >> role:textbox");
     app.frames(10);
     assert!(app.host.run_command("shell.close"));
     app.frames(30);
-    assert!(app.find("#panel-strip >> role:tab").is_none(), "the panel tab closed");
+    assert!(app.find("#panel-strip >> role:tab \"Files\"").is_none(), "the panel tab closed");
     assert_eq!(panes(&mut app), 2, "both split chats remain open");
     // Once the panel has no tab, the same command closes the focused split.
     assert!(app.host.run_command("shell.close"));

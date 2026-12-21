@@ -100,9 +100,9 @@ fn every_resize_edge_shows_its_cursor_alone_and_in_a_split() {
     // A panel tab, in the title bar's band: the hand. (The bar is a strip
     // of no height its controls hang from: a box its size stood in front of
     // everything along the window's top.)
-    app.click("#panel-open-files");
+    app.click("#panel-room-actions >> role:button \"Files\"");
     app.frames(40);
-    let tab = app.target("#panel-strip >> role:tab").expect("a panel tab");
+    let tab = app.target("#panel-strip >> role:tab \"Files\"").expect("a panel tab");
     let scene = app.ui.scene.borrow();
     let r = scene.visible_bounds(tab).expect("the tab shows");
     assert_eq!(app.ui.input.cursor_at(&scene, r.x + r.width / 2., r.y + r.height / 2.), Some(Cursor::Pointer), "a panel tab under the title bar's band");
