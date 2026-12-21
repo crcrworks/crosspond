@@ -132,11 +132,21 @@ type PanelProps = {
 	shown: (() -> boolean)?,
 	-- Focus left this level's subtree (a layer menu closes on it).
 	on_focus_out: (() -> ())?,
+	-- A panel's box by its report key (a submenu's size, to place it).
+	box_of: ((key: any) -> { x: number, y: number, w: number, h: number }?)?,
 }
 -- The items the keys stop at, in order: each its element (once mounted),
 -- whether it can be chosen, and a submenu's open state.
 -- A submenu's trigger also keeps its panel's box, once built.
-type Stop = { entry: Entry, el: Element?, enabled: boolean, open: State<boolean>?, panel: Element? }
+type Stop = {
+	entry: Entry,
+	el: Element?,
+	enabled: boolean,
+	open: State<boolean>?,
+	panel: Element?,
+	-- A submenu's keyed open flag (true: it opens from the keys, first item lit).
+	set_keyed: ((on: boolean) -> ())?,
+}
 
 -- A level, as a component: made below, once its builder (which makes its
 -- submenus' levels with it) is defined.
@@ -280,6 +290,9 @@ local function build_panel(props: PanelProps): Node
 			-- others); the trigger keeps the focus, so the keys stay with
 			-- this panel until → goes in.
 			if not s.open:peek() then
+				if s.set_keyed then
+					s.set_keyed(false)
+				end
 				s.open:set(true)
 			end
 			if sub_at ~= i then
@@ -384,6 +397,9 @@ local function build_panel(props: PanelProps): Node
 		local e = s.entry
 		if s.open then
 			sub_at = i
+			if from_keys and s.set_keyed then
+				s.set_keyed(true)
+			end
 			s.open:set(true)
 			return
 		end
@@ -667,11 +683,15 @@ local function build_panel(props: PanelProps): Node
 			end
 			row = ui.row(look)
 		elseif e.submenu then
-			-- A submenu: zgx's own, so this panel stays live beside it (its
-			-- rows still take the pointer) and it opens beside its row,
-			-- flipping to the other side short of room.
+			-- A submenu: its own non-modal layer beside this row, flipping to
+			-- the other side short of room (no focus scope, so a second
+			-- right-click elsewhere stays live).
 			local open = ui.use_state(false)
+			local keyed_sub = ui.use_state(false)
 			stop.open = open
+			stop.set_keyed = function(on: boolean)
+				keyed_sub:set(on)
+			end
 			local sub_entries = e.submenu
 			local sub_key = new_key()
 			look.bg = function()
@@ -688,15 +708,45 @@ local function build_panel(props: PanelProps): Node
 				table.insert(trigger_props, t)
 			end
 			local trigger = ui.menu_item(trigger_props :: any)
-			row = ui.submenu(glass({
-				open = open,
-				label = e.label,
-				trigger = trigger,
-				-- Close beside the panel, as a submenu sits: 2 from its edge (the
-				-- row it opens from sits 5 inside it, its inset and border).
-				placement = { side = "right", align = "start", offset = 7 },
+			local function submenu_pos(): { x: number, y: number }
+				local win = ui.window.size:get()
+				local el = stop.el
+				local r = if el then ui.window_rect(el) else nil
+				local mr = if props.box_of then props.box_of(sub_key) else nil
+				local width = if mr and mr.w > 0 then mr.w + 2 else 232
+				local height = if mr and mr.h > 0 then mr.h + 2 else 0
+				if not r then
+					return { x = 0, y = 0 }
+				end
+				local gap = 7
+				local x = r.x + r.width + gap
+				local left = r.x - width - gap
+				if x + width > win.width and left >= 0 then
+					x = left
+				end
+				x = math.clamp(x, 0, math.max(0, win.width - width))
+				local y = math.clamp(r.y, 0, math.max(0, win.height - height))
+				return { x = x, y = y }
+			end
+			local sub_outer = glass({
 				w = WIDTH,
-				Panel {
+				role = "menu",
+				label = e.label,
+				absolute = true,
+				on_press = function(): boolean
+					return true
+				end,
+				left = function(): number
+					return submenu_pos().x
+				end,
+				top = function(): number
+					return submenu_pos().y
+				end,
+			})
+			table.insert(sub_outer, ui.show(function(): boolean
+				return open:get()
+			end, function(): Node
+				return Panel {
 					entries = sub_entries,
 					chain = chain,
 					report = props.report,
@@ -704,8 +754,9 @@ local function build_panel(props: PanelProps): Node
 					shown = function(): boolean
 						return open:get()
 					end,
+					box_of = props.box_of,
 					keyed = function(): boolean
-						return false
+						return keyed_sub:get()
 					end,
 					back = function()
 						open:set(false)
@@ -717,8 +768,20 @@ local function build_panel(props: PanelProps): Node
 						stop.panel = el
 					end,
 					entered = cancel_wait,
-				},
-			}) :: any)
+				}
+			end))
+			local submenu = ui.layer {
+				open = open,
+				placement = { x = "start", y = "start" },
+				pointer_events = "none",
+				ui.column(sub_outer),
+			}
+			row = ui.div {
+				w_full = true,
+				shrink = 0,
+				trigger,
+				submenu,
+			}
 		else
 			local row_props = table.clone(look)
 			row_props.role = "menuitem"
@@ -790,9 +853,12 @@ local function build_panel(props: PanelProps): Node
 			if props.placed then
 				props.placed(el)
 			end
-			-- (A submenu's panel is built with its menu, closed: zgx focuses
-			-- its first item as it opens.)
-			if props.still or back then
+			if props.still then
+				return
+			end
+			-- A submenu reached by the pointer keeps the focus on its trigger
+			-- row; opened from the keys, its first item is lit.
+			if back and not keyed() then
 				return
 			end
 			-- From the keys: the first item lit; from the pointer, nothing
@@ -1011,6 +1077,9 @@ local ContextMenu = ui.component(function(props: Props): Node
 			report_key = token,
 			shown = function(): boolean
 				return open:get()
+			end,
+			box_of = function(key: any): { x: number, y: number, w: number, h: number }?
+				return panel_boxes:get()[key]
 			end,
 			on_focus_out = function()
 				if open:get() and not reopening then
