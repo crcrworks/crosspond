@@ -36,6 +36,11 @@ local function rows(entries: { Entry }): { Node }
 	return out
 end
 
+-- Closes a menu open now, if any (an outside click dismisses it only).
+function M.dismiss(): boolean
+	return ContextMenu.dismiss()
+end
+
 function M.show(e: PointerEvent, entries: { Entry }?): { Node }?
 	if not entries or #entries == 0 then
 		return nil
@@ -65,11 +70,12 @@ function M.Host(_props: {}?): Node
 			return pending
 		end,
 		hook = opener,
+		window = true,
 		absolute = true,
 		left = 0,
 		top = 0,
-		w = 0,
-		h = 0,
+		right = 0,
+		bottom = 0,
 		pointer_events = "none",
 	}
 end
