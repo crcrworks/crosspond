@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use zeron_proto::commitment::CommitmentWake;
 use zeron_proto::reply_expectation::{
     DEFAULT_CHECK_MINUTES, ReplyExpectation, ReplyExpectationClosing, ReplyExpectationStatus,
-    ReplyResolution, collaboration_owed_body, owed_body,
+    ReplyResolution, owed_body, room_owed_body,
 };
 use zeron_proto::view::session_stale;
 use zeron_proto::{SessionStatus, TurnLabel};
@@ -567,29 +567,23 @@ impl Supervisor {
         if bot.is_archived() {
             return false;
         }
-        // Where the wait is raised: the chat it was asked in (issue #159). Mail
-        // asks in the asker's own conversation, so there the two coincide; a
-        // question asked in a collaboration thread is raised *in that thread*,
-        // where the answer will arrive and where `collaboration_say` is
-        // offered. Raising it in the asker's own conversation instead would
-        // copy the thread's words out of the shared transcript — the one thing
-        // a collaboration exists to prevent.
-        let thread = self
-            .doc_host
-            .collaborations()
-            .and_then(|store| store.by_chat(&row.sender_chat_id));
-        let chat_id = match thread.as_ref() {
-            Some(thread) if thread.is_open() => row.sender_chat_id.clone(),
-            Some(thread) => {
-                // A closed thread takes no turns and its words are history: the
-                // wait is raised nowhere rather than leaked out of it.
-                tracing::info!(expectation = %row.id, collaboration = %thread.id,
-                    "a thread wait outlived its thread; not raised in the owner's conversation");
+        // Where the wait is raised: an explicit room asks in that room, where
+        // the answer will arrive and where the room tools are offered. A mail
+        // wait asks in the owner's existing user-facing chat; a wait is never a
+        // reason to open one (issue #699).
+        let room = self
+            .workspace
+            .chat(&row.sender_chat_id)
+            .ok()
+            .flatten()
+            .filter(|chat| chat.is_explicit_room());
+        let chat_id = match room.as_ref() {
+            Some(room) if !room.archived => row.sender_chat_id.clone(),
+            Some(room) => {
+                tracing::info!(expectation = %row.id, chat = %room.id,
+                    "a room wait outlived its archive; not raised in the owner's conversation");
                 return false;
             }
-            // Nothing more specific: an existing user-facing chat the person
-            // already reads the bot in — a wait is never a reason to open one
-            // (issue #699).
             None => match crate::bots::addressed_chat(&self.workspace, &bot) {
                 Ok(Some(chat_id)) => chat_id,
                 Ok(None) => {
@@ -618,8 +612,8 @@ impl Supervisor {
                 }
             })
             .unwrap_or_else(|| row.recipient_bot_id.clone());
-        let body = match thread.as_ref() {
-            Some(_) => collaboration_owed_body(row, &recipient, now),
+        let body = match room.as_ref() {
+            Some(_) => room_owed_body(row, &recipient, now),
             None => owed_body(row, &recipient, now),
         };
         let turn = turns.enqueue(NewTurn::plain(

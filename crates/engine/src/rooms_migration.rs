@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use zeron_proto::Chat;
 
 use crate::automations::AutomationStore;
-use crate::collaborations::CollaborationStore;
+use crate::collaborations::LegacyCollaborations;
 use crate::tasks::TaskStore;
 use crate::workflows::WorkflowStore;
 use crate::workspace_host::WorkspaceHost;
@@ -65,11 +65,12 @@ fn room_resolver(chats: Vec<Chat>) -> impl Fn(&str) -> Option<String> {
 /// before any bot turn is delivered or any room wake is routed.
 pub fn migrate(
     workspace: &WorkspaceHost,
-    collaborations: &CollaborationStore,
+    store_root: &std::path::Path,
     tasks: &TaskStore,
     workflows: &WorkflowStore,
     automations: &AutomationStore,
 ) -> Result<Migrated, EngineError> {
+    let collaborations = LegacyCollaborations::load(store_root);
     let mut out = Migrated::default();
     // Collaborations first: their ledger carries the member statuses and the
     // closed flag that become participants/archive state. Any collaboration

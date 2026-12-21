@@ -1,7 +1,6 @@
 -- The right panel on a room (issue #917): a room with explicit participants,
 -- its participants card (invite, leave, kick, open a bot), and its work card
--- (a task and a running thread). Mounted on its own, as bot_pane_fixture.luau
--- mounts the legacy bot pane.
+-- (a task and a running thread).
 
 ui.theme.strict("warn")
 local ds = require("@ds")

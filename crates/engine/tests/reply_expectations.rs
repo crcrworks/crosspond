@@ -742,10 +742,11 @@ async fn a_thread_wait_is_raised_in_the_thread() {
     })
     .await;
     let asked = rig
-        .as_agent(
-            &collab_chat,
+        .rpc(
             methods::COLLABORATION_SAY,
             json!({
+                "fromChatId": collab_chat,
+                "fromBotId": "bo",
                 "to": "Ada",
                 "text": "which seed should I reproduce against?",
                 "expectsReply": true,
@@ -785,20 +786,32 @@ async fn a_thread_wait_is_raised_in_the_thread() {
         .into_iter()
         .find(|prompt| prompt.contains(&raised))
         .expect("the wake");
-    // It ran in the thread — the collaboration prompt, not the bot's own
-    // conversation — carrying the thread's question and its own answer path.
-    assert!(owed.starts_with("You are Bo"), "{owed}");
+    // It ran in the room — the light room prompt, not the bot's own
+    // conversation — carrying the room's question and its own answer path.
     assert!(
-        owed.contains("This is a collaboration thread"),
-        "the wake is in the shared thread: {owed}"
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("You are Bo") && prompt.contains("This is a room conversation")),
+        "Bo's room session uses the room profile: {:?}",
+        rig.ran()
+    );
+    assert!(
+        collab_chat == rig.core.workspace.chat(&collab_chat).unwrap().unwrap().id
+            && rig
+                .core
+                .workspace
+                .chat(&collab_chat)
+                .unwrap()
+                .unwrap()
+                .is_active_participant("bo")
     );
     assert!(
         owed.contains("which seed should I reproduce against?"),
-        "the wake carries the thread's question: {owed}"
+        "the wake carries the room's question: {owed}"
     );
     assert!(
-        owed.contains("`collaboration_say`"),
-        "the wake names the thread's own answer path: {owed}"
+        owed.contains("`room_say`") && owed.contains("`wake_participant`"),
+        "the wake names the room's own answer path: {owed}"
     );
 
     // The `[owed]` turn was queued in the thread itself...

@@ -1,6 +1,7 @@
 # 0089 — A chat without a bot is a plain workspace session
 
 - Status: Accepted (implemented: `zeron_proto::Chat::is_plain_session`,
+- Amended by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — a plain chat is a zero-bot room, and all top-level chats share the room model.
   `zeron_proto::projectless::ChatCwd`, `repos::resolve_chat_cwd`, workspace
   view `SessionRow::is_plain_session`)
 - Date: 2026-12-17

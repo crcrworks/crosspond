@@ -1,6 +1,7 @@
 # 0047 — A bot tree's chat row archives from its corner, as any chat row does
 
 - Status: accepted
+- Superseded by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — bot tree chat rows no longer exist; room rows archive from their corner.
 - Date: 2026-12-03
 - Issue: #223
 - Builds on: [ADR 0044](0044-the-sidebars-tree-sits-on-one-grid-and-plus-opens-the-empty-chat.md)

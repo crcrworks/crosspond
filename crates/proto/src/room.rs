@@ -240,16 +240,11 @@ impl crate::Chat {
     }
 
     /// Whether a run in this chat is a room conversation turn (issue #917,
-    /// Unit 5): an explicit, non-archived room, not a collaboration, whose run
-    /// speaks as an active participant. Both the light prompt and the light
-    /// MCP tool surface gate on this one predicate so they never disagree.
-    pub fn is_room_conversation(
-        &self,
-        in_collaboration: bool,
-        speaker_bot_id: Option<&str>,
-    ) -> bool {
-        !in_collaboration
-            && !self.archived
+    /// Unit 5): an explicit, non-archived room whose run speaks as an active
+    /// participant. Both the light prompt and the light MCP tool surface gate
+    /// on this one predicate so they never disagree.
+    pub fn is_room_conversation(&self, speaker_bot_id: Option<&str>) -> bool {
+        !self.archived
             && self.is_explicit_room()
             && speaker_bot_id.is_some_and(|bot_id| self.is_active_participant(bot_id))
     }
@@ -463,19 +458,15 @@ mod tests {
             ]
         }));
         assert!(room.is_explicit_room());
-        assert!(room.is_room_conversation(false, Some("ada")));
-        assert!(room.is_room_conversation(false, Some("bo")));
+        assert!(room.is_room_conversation(Some("ada")));
+        assert!(room.is_room_conversation(Some("bo")));
         assert!(
-            !room.is_room_conversation(false, None),
+            !room.is_room_conversation(None),
             "a plain-slot run with no active speaker is not the light room turn"
         );
-        assert!(!room.is_room_conversation(false, Some("stranger")));
-        assert!(
-            !room.is_room_conversation(true, Some("ada")),
-            "a collaboration keeps its own profile"
-        );
+        assert!(!room.is_room_conversation(Some("stranger")));
         let plain = chat_with(serde_json::json!({}));
-        assert!(!plain.is_room_conversation(false, Some("ada")));
+        assert!(!plain.is_room_conversation(Some("ada")));
     }
 
     #[test]

@@ -405,9 +405,6 @@ pub(crate) struct Supervisor {
     /// The reply-expectation ledger, when this assembly has one: a message
     /// that can never be delivered closes the wait it opened.
     pub(crate) expectations: Option<crate::reply_expectations::ReplyExpectationStore>,
-    /// The collaboration ledger, when this assembly has one: a turn handed to
-    /// a shared thread stamps whose turn it is (issue #159).
-    pub(crate) collaborations: Option<crate::collaborations::CollaborationStore>,
 }
 
 impl Supervisor {
@@ -455,21 +452,6 @@ impl Supervisor {
                 tracing::info!(turn = %turn.id, chat = %turn.chat_id,
                     "a claimed bot turn never reached its chat: queued again");
                 self.turns.unclaim(&turn.id);
-            }
-        }
-        // A thread closed while the engine was down never reached its host: the
-        // outcome is a turn in the host's own conversation (issue #185), so the
-        // rows still owing one are told now — at boot, before any run can claim
-        // the thread and change what its last words are.
-        if let Some(store) = &self.collaborations {
-            for row in store.closed_untold() {
-                // A migrated collaboration is an ordinary room now: its ledger
-                // row is read-only history and its room transcript is the one
-                // record, so no outcome is transferred to a host chat.
-                if store.is_migrated_chat(&row.chat_id) {
-                    continue;
-                }
-                self.doc_host.tell_host_of_closed_collaboration(&row.id);
             }
         }
     }
@@ -562,33 +544,6 @@ impl Supervisor {
         if claimed.is_none() {
             return Handed::Gone; // settled meanwhile
         }
-        // A collaboration thread's run speaks as the member this turn is for
-        // (issue #159): stamp the speaker before the run is assembled, since
-        // that is where `ZERON_BOT_ID` and the prompt read it from. The first
-        // turn a guest takes is what joins it to the thread; one that declined
-        // is not woken here again.
-        let mut in_collaboration = false;
-        if let Some(store) = &self.collaborations
-            && !store.is_migrated_chat(&turn.chat_id)
-            && let Some(row) = store.by_chat(&turn.chat_id)
-        {
-            in_collaboration = true;
-            if row
-                .member(&turn.bot_id)
-                .is_some_and(|member| member.status == zeron_proto::collaboration::MemberStatus::Declined)
-            {
-                tracing::info!(turn = %turn.id, bot = %turn.bot_id,
-                    "collaboration turn dropped: the member declined the thread");
-                self.turns.settle(&turn.id);
-                return Handed::Gone;
-            }
-            store.set_speaker(&row.id, &turn.bot_id);
-            // The invitation turn is how a guest decides, so it does not join
-            // by reading it: the first turn it *sends* does (or it declines).
-            if !matches!(turn.label, zeron_proto::TurnLabel::Invitation { .. }) {
-                store.accept(&row.id, &turn.bot_id);
-            }
-        }
         // A room's participant rows are its membership (issue #917, Unit 1): a
         // left or kicked bot is not woken, and the turn's bot is stamped as the
         // room's speaker so its run and its assistant entries are attributed
@@ -613,7 +568,7 @@ impl Supervisor {
             // the row `invited`. Speech joins it when the turn settles with
             // words in the room (`DocHost::settle_room_join_from_speech`).
         }
-        if !in_collaboration && (!chat.participants.is_empty() || chat.bot_id.is_none()) {
+        if !chat.participants.is_empty() || chat.bot_id.is_none() {
             self.doc_host.set_room_speaker(&turn.chat_id, &turn.bot_id);
         }
         // Broken across lines here so the label reads as its own block; the
@@ -621,16 +576,19 @@ impl Supervisor {
         let mut text = turn.label.message(&turn.body);
         // A question that expects an answer carries the expectation id as data,
         // after the body has been quoted: the sender's words can never forge
-        // this block (issue #79). In a collaboration thread the block names
-        // that thread's own tool to answer with (issue #159).
+        // this block (issue #79). A room turn answers in the room itself; a
+        // legacy collaboration label keeps the old wording for existing rows.
         if let Some(id) = turn.expectation_id.as_deref() {
-            let (from, in_collaboration) = match &turn.label {
-                TurnLabel::Message { from } => (from.clone(), false),
-                TurnLabel::Collaboration { from } => (from.clone(), true),
-                _ => (String::new(), false),
+            let (from, in_room, legacy_collaboration) = match &turn.label {
+                TurnLabel::Message { from } => (from.clone(), false, false),
+                TurnLabel::Room { .. } => (String::new(), true, false),
+                TurnLabel::Collaboration { from } => (from.clone(), false, true),
+                _ => (String::new(), false, false),
             };
             text.push_str("\n\n");
-            text.push_str(&if in_collaboration {
+            text.push_str(&if in_room {
+                zeron_proto::reply_expectation::room_request_block(id, &from)
+            } else if legacy_collaboration {
                 zeron_proto::reply_expectation::collaboration_request_block(id, &from)
             } else {
                 zeron_proto::reply_expectation::request_block(id, &from)

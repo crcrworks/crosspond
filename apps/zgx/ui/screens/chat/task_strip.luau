@@ -6,11 +6,11 @@
 -- into one ambiguous row. The task is the primary row; its threads are quiet
 -- ones beneath it.
 --
--- A click on a task opens its detail in the right sidepane (`panel/bot_view`,
--- the pane's `ops`/`settings`/task view), opening the pane if it was shut. A
--- click on a thread opens its child chat, as the tray's rows and the archive's
--- do (`lanes.open`). A finished task is not listed: `tasks.active` lists only
--- what is still owed.
+-- A click on a task opens the conversation's right panel (its room panel lists
+-- the task and its threads), opening the panel if it was shut. A click on a
+-- thread opens its child chat, as the tray's rows and the archive's do
+-- (`lanes.open`). A finished task is not listed: `tasks.active` lists only what
+-- is still owed.
 --
 --   local bound = Bind { chat = <a chat id> }   -- the deck's `work` props
 --
@@ -25,7 +25,6 @@ local status = require("@ds/status")
 local dock = require("@ds/composer_dock")
 local BotThreadsStore = require("@account/bot_threads")
 local TasksStore = require("@account/tasks")
-local BotView = require("@app/screens/panel/bot_view")
 local PanelState = require("@app/screens/panel/state")
 local lanes = require("@app/screens/chat/lanes")
 
@@ -85,18 +84,10 @@ local function thread_word(t: BotThreadsStore.Thread): string
 	return locale.s("chat.child_strip.queued")
 end
 
--- Open a task's detail in the right sidepane, opening it if it was shut. The
--- view is kept per conversation, and also for the chat it is clicked from: a
--- thread's lane beside a pane has that pane keyed by its own chat (ADR 0029).
--- Whatever tab is in front of the pane — a lane's, a browser's, a terminal's,
--- the archive's, a plugin's — is stepped aside for it: the panel draws a tab
--- over the pane, so a task clicked with one in front would otherwise set a
--- view nobody sees. Stepped aside, not closed: the tab keeps its place and its
--- state, a click away, and the pane is what shows (issue #130).
-local function open_task(chat: string, id: string)
+-- Open the conversation's right panel for a task: the room panel shows the
+-- task and its threads. Whatever tab is in front is stepped aside, not closed.
+local function open_task(chat: string, _id: string)
 	local conversation = TasksStore.conversation_of(chat) or chat
-	BotView.show(chat, BotView.task(id))
-	BotView.show(conversation, BotView.task(id))
 	for _, key in { `chat:{chat}`, `chat:{conversation}` } do
 		if PanelState.of(key).active ~= nil then
 			PanelState.activate(key, nil)

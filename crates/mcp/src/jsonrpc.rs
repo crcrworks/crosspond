@@ -51,7 +51,7 @@ more than prose, show one with it before your final reply, and don't restate it 
 an image file with `show_image`.\n\
 \n\
 Your tool list is this chat's complete surface for its context: a tool your instructions name \
-but your list lacks is one that appears in another context (a collaboration thread, a bot's \
+but your list lacks is one that appears in another context (a room conversation, a bot's \
 own conversation, a task's review thread), not a missing feature. `describe_tool` names every \
 tool, says where the ones not offered here appear, and gives one tool's full declaration — ask \
 it instead of re-listing tools or searching files for a schema.";
@@ -105,7 +105,7 @@ runtime suggests its own tool.";
 const START_A_THREAD: &str =
     "Start a thread with `create_thread` (or `start_task` when the work is one task to see through)";
 
-/// What every other run uses instead: a thread and a collaboration run are
+/// What every other run uses instead: a thread and a room run are
 /// offered no `create_thread` of their own, so the chat they work in delegates
 /// with `create_chat`, the tool [`SIDE_CHATS_ONLY`] already names.
 const OPEN_A_CHAT: &str = "Delegate through `create_chat`";
@@ -774,7 +774,7 @@ mod tests {
     /// they are off. A harness whose switch Crosspond does have, and one with
     /// no such tool, are told nothing extra. The way out names only the tools
     /// the run is offered: a bot's own conversation starts a thread, and a
-    /// thread (or a collaboration run) opens a chat.
+    /// thread (or a room run) opens a chat.
     #[test]
     fn a_harness_that_keeps_its_subagents_is_told_they_are_not_threads() {
         let antigravity = instructions(

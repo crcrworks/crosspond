@@ -1,6 +1,7 @@
 # 0058 — A collaboration's outcome says what it is for
 
 Status: accepted (issue #303).
+- Superseded by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — rooms are one shared transcript and close is archive; nothing is copied to a host conversation.
 Relates to: [0036](0036-a-collaboration-is-a-shared-thread-whose-runs-speak-as-a-member.md) (the host's four duties and
 the integrate step), issue #185 (the close wakes the host's own conversation),
 issue #159 (collab content does not leak into DMs).

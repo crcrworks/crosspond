@@ -458,10 +458,6 @@ struct DocHostInner {
     /// Room decision wakes (issue #917, Unit 4): routing without a mention,
     /// batching, loop limit, duplicate guard and metrics.
     room_decider: OnceLock<crate::room_decision::WeakRoomDecider>,
-    /// Collaboration threads (engine assembly): the shared transcripts bots
-    /// were invited into, read by the run's identity and by addressing
-    /// (issue #159).
-    collaborations: OnceLock<crate::collaborations::CollaborationStore>,
     /// Whose turn a room's current run is (issue #917): set before the turn
     /// queue hands a room's turn over, read while the run assembles its
     /// identity and writes its utterance's `speakerBotId`.
@@ -1636,63 +1632,6 @@ impl ChatDocHandle {
         Ok(true)
     }
 
-    /// Record mail this chat's bot sent to another bot (issue #580), in the
-    /// sender's transcript: a `system` row whose `BotMail` part carries the
-    /// words, who they went to and which chat they landed in. The mirror of
-    /// #112's incoming speaker card, so a person can audit what their bot
-    /// actually said and open the chat the exchange happens in.
-    ///
-    /// Idempotent by `key` (the queued turn's id): a crashed send that is
-    /// retried writes one row, not two.
-    #[allow(dead_code)] // kept for reading old mirrors; new writes stopped (issue #917 Unit 2)
-    #[allow(clippy::too_many_arguments)] // the attribution is the row: each is named
-    pub(crate) fn push_bot_mail(
-        &self,
-        key: &str,
-        bot_id: &str,
-        bot_name: &str,
-        to_bot_id: &str,
-        to_bot_name: &str,
-        chat_id: &str,
-        chat_title: &str,
-        mail: &str,
-        text: &str,
-    ) -> Result<bool, DocError> {
-        if self
-            .doc
-            .read_entries_shared()?
-            .iter()
-            .any(|entry| entry.id == key)
-        {
-            return Ok(false);
-        }
-        self.doc.push_message(&SessionMessageEntry {
-            answers: None,
-            speaker_bot_id: Some(bot_id.to_owned()),
-            reply_to: None,
-            id: key.to_string(),
-            role: MessageRole::System,
-            parts: vec![MessagePart::BotMail {
-                id: format!("{key}-mail"),
-                bot_id: bot_id.to_owned(),
-                bot_name: bot_name.to_owned(),
-                to_bot_id: to_bot_id.to_owned(),
-                to_bot_name: to_bot_name.to_owned(),
-                chat_id: chat_id.to_owned(),
-                chat_title: chat_title.to_owned(),
-                mail: mail.to_owned(),
-                text: text.to_owned(),
-            }],
-            created_at: now_ms(),
-            device_id: self.device_id.clone(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        })?;
-        self.publish_messages();
-        Ok(true)
-    }
-
     /// A turn ended with nothing in the transcript to say so (its reply never
     /// reached this disk, or it never got to run): write that it failed, so
     /// the chat doesn't just stop at the user's message. Idempotent per `key`.
@@ -1877,7 +1816,6 @@ impl DocHost {
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
                 room_decider: OnceLock::new(),
-                collaborations: OnceLock::new(),
                 room_speakers: Mutex::new(HashMap::new()),
                 bot_threads: OnceLock::new(),
                 spawn_intents: OnceLock::new(),
@@ -2280,18 +2218,6 @@ impl DocHost {
     /// shortens its waits).
     pub fn bot_turns(&self) -> Option<crate::bot_turns::BotTurns> {
         self.inner.bot_turns.get().cloned()
-    }
-
-    /// Wire the collaboration ledger (engine assembly): a thread is written
-    /// here when it opens, and its membership is what a run in it reads to know
-    /// whose turn it is (issue #159).
-    pub fn set_collaborations(&self, collaborations: crate::collaborations::CollaborationStore) {
-        let _ = self.inner.collaborations.set(collaborations);
-    }
-
-    /// The collaboration ledger, when this assembly has one.
-    pub fn collaborations(&self) -> Option<crate::collaborations::CollaborationStore> {
-        self.inner.collaborations.get().cloned()
     }
 
     /// Wire the store of threads bots started (engine assembly): `SpawnBotThread`
@@ -2752,27 +2678,6 @@ impl DocHost {
         self.inner.task_ledger.get().cloned()
     }
 
-    /// The bot a collaboration chat's next run speaks as (issue #159, ADR
-    /// 0036): the member the ledger says has the turn, while the thread is
-    /// open. `None` for every other chat, whose identity is its own row's.
-    ///
-    /// Identity follows the bot, not the chat. A run in a collaboration takes
-    /// its prompt, binding, home folder, attached skills and MCP servers from
-    /// this bot; the shared chat's own `botId` stays the host, which is what
-    /// the person's thread list shows.
-    pub(crate) fn collaboration_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
-        let workspace = self.workspace()?;
-        let store = self.inner.collaborations.get()?;
-        if store.is_migrated_chat(chat_id) {
-            return None;
-        }
-        let row = store
-            .by_chat(chat_id)
-            .filter(zeron_proto::Collaboration::is_open)?;
-        let bot_id = row.speaker_bot_id?;
-        workspace.bot(&bot_id).ok().flatten()
-    }
-
     /// Record whose turn is currently running in a room (issue #917): the turn
     /// queue stamps it before delivery, so the run assembles that bot's
     /// identity and its assistant entries carry `speakerBotId`.
@@ -2810,9 +2715,6 @@ impl DocHost {
     /// The bot a run of `chat_id` speaks as when it is not a collaboration
     /// member: a room's active speaker, else the chat's legacy `bot_id`.
     pub(crate) fn run_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
-        if let Some(bot) = self.collaboration_speaker(chat_id) {
-            return Some(bot);
-        }
         // With several room actors live, the last-delivered speaker is not a
         // safe fallback for a caller that carries no actor identity: choose the
         // oldest live participant deterministically. A run token's actor (the
@@ -2875,15 +2777,6 @@ impl DocHost {
     /// The id stamped on a bot utterance written in `chat_id`: the turn's
     /// speaker in a collaboration or room, else the chat's owning `bot_id`.
     pub(crate) fn speaker_bot_id(&self, chat_id: &str) -> Option<String> {
-        if let Some(store) = self.inner.collaborations.get()
-            && !store.is_migrated_chat(chat_id)
-            && let Some(row) = store
-                .by_chat(chat_id)
-                .filter(zeron_proto::Collaboration::is_open)
-            && let Some(speaker) = row.speaker_bot_id
-        {
-            return Some(speaker);
-        }
         if let Some(speaker) = lock(&self.inner.room_speakers).get(chat_id) {
             return Some(speaker.clone());
         }
@@ -3101,7 +2994,7 @@ impl DocHost {
         let Some(workspace) = self.workspace() else {
             return Ok(());
         };
-        let Some(mut chat) = workspace.chat(chat_id)? else {
+        let Some(chat) = workspace.chat(chat_id)? else {
             return Ok(());
         };
         let Some(index) = chat
@@ -3162,226 +3055,6 @@ impl DocHost {
             .is_some_and(|sessions| sessions.turn_in_flight(chat_id))
     }
 
-    /// Hand a closed collaboration's outcome to its host, in the host's *own*
-    /// conversation (issue #185). ADR 0036 gives the host four duties —
-    /// create, invite, integrate, close — and only the last three had
-    /// machinery: the synthesis was written inside the thread, which the
-    /// person does not watch, and nothing woke the conversation they *are*
-    /// reading. This writes one `[collaboration closed: …]` turn there,
-    /// carrying who ended the thread, why, where its record is, and the
-    /// thread's last words.
-    ///
-    /// What "hand it over" means is the host's own declaration (issue #303):
-    /// a thread opened `input` is woken to integrate the outcome, and one
-    /// opened `passthrough` has its outcome posted here in the host's own
-    /// voice instead — the closer's words, attributed — so a pure delegation
-    /// closes without a turn spent re-telling it. Either way the ending is
-    /// never silent: trouble falls back to the wake.
-    ///
-    /// Idempotent per row (`hostTold`), so a close, the thread's turn end and
-    /// a boot reconcile can all ask and the host is told once. It declines
-    /// while the thread's own run is still in flight: the run that closes a
-    /// thread says how it ended *after* the closing tool call, so the words to
-    /// carry are the finished ones, and the turn's end is what asks again.
-    pub(crate) fn tell_host_of_closed_collaboration(&self, collaboration_id: &str) -> bool {
-        let Some(store) = self.collaborations() else {
-            return false;
-        };
-        let Some(row) = store.get(collaboration_id) else {
-            return false;
-        };
-        if row.is_open() || row.host_told {
-            return false;
-        }
-        // A migrated collaboration is an ordinary room (issue #917, Unit 3):
-        // the ledger row is read-only history and nothing is copied to a host
-        // chat.
-        if store.is_migrated_chat(&row.chat_id) {
-            return false;
-        }
-        if self.turn_in_flight(&row.chat_id) {
-            return false;
-        }
-        let Some(turns) = self.bot_turns() else {
-            return false;
-        };
-        // A collaboration held in an explicit room already has one shared
-        // transcript (issue #917, Unit 2): copying its outcome or closing
-        // words into the host's separate chat would duplicate them. The
-        // passthrough ending is already the room's last words; an `input`
-        // room wakes its host once inside the room itself with a pointer, not
-        // a copy.
-        let in_room = self
-            .workspace()
-            .and_then(|workspace| workspace.chat(&row.chat_id).ok().flatten())
-            .is_some_and(|chat| chat.is_explicit_room());
-        if in_room {
-            // The room already holds every member's words and the closer's
-            // synthesis. Closing archives it, so no further wake can be
-            // delivered there and nothing is copied to the host's separate
-            // chat (issue #917, Unit 2). An unarchived room (an ending read
-            // before the archive lands) still wakes its host in place once.
-            let archived = self
-                .workspace()
-                .and_then(|workspace| workspace.chat(&row.chat_id).ok().flatten())
-                .is_some_and(|chat| chat.archived);
-            if !archived && row.outcome_mode == zeron_proto::collaboration::OutcomeMode::Input {
-                let body = format!(
-                    "The collaboration in this room closed. Its record is the room's \
-                     transcript above, not a copy in another chat. Write in the room if the \
-                     person needs a short report."
-                );
-                let _ = turns.enqueue(crate::bot_turns::NewTurn::plain(
-                    row.host_bot_id.clone(),
-                    row.chat_id.clone(),
-                    zeron_proto::TurnLabel::CollaborationClosed {
-                        thread: row.title.clone(),
-                    },
-                    body,
-                ));
-            }
-            store.mark_host_told(&row.id);
-            tracing::info!(collaboration = %row.id, chat = %row.chat_id,
-                "a room collaboration closed in its own transcript; no outcome was copied");
-            return true;
-        }
-        let reachable = self.workspace().is_some_and(|workspace| {
-            workspace
-                .chat(&row.host_chat_id)
-                .ok()
-                .flatten()
-                .is_some_and(|chat| chat.device_id == self.device_id() && !chat.archived)
-        });
-        if !reachable {
-            // Nothing here can wake that conversation (it moved, or the person
-            // put it away): one report is owed, and one is all this can say.
-            tracing::warn!(collaboration = %row.id, chat = %row.host_chat_id,
-                "a closed collaboration's host conversation is not here to be told");
-            store.mark_host_told(&row.id);
-            return false;
-        }
-        let closing = self.collaboration_closing_words(&row);
-        // Issue #303: a `passthrough` thread's outcome *is* the person-facing
-        // answer, so it is posted into the host's own conversation as the
-        // host's closing words, quoting the thread it came from — and no run
-        // follows it. The host would otherwise spend a turn re-telling what the
-        // person can read in the thread already. An ending with no outcome (a
-        // thread nobody closed, a stopped or failed last turn, no words at
-        // all) keeps the wake below: silence is not an acceptable end.
-        if let Some(outcome) = crate::collaborations::passthrough_surface(&row, &closing) {
-            match self.open(&row.host_chat_id) {
-                Ok(handle) => {
-                    let message_id = format!("collab-outcome-{}", row.id);
-                    match handle.push_engine_message(
-                        &message_id,
-                        &outcome,
-                        Some(&row.host_bot_id),
-                    ) {
-                        Ok(_) => {
-                            store.mark_host_told(&row.id);
-                            tracing::info!(collaboration = %row.id, chat = %row.host_chat_id,
-                                message = %message_id,
-                                "a passthrough collaboration's outcome was posted to its host's conversation");
-                            return true;
-                        }
-                        Err(error) => {
-                            tracing::warn!(collaboration = %row.id, chat = %row.host_chat_id, %error,
-                                "a passthrough outcome could not be posted; the host is woken instead");
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(collaboration = %row.id, chat = %row.host_chat_id, %error,
-                        "a passthrough outcome could not be posted; the host is woken instead");
-                }
-            }
-        }
-        let turn = turns.enqueue(crate::bot_turns::NewTurn {
-            bot_id: row.host_bot_id.clone(),
-            chat_id: row.host_chat_id.clone(),
-            label: zeron_proto::TurnLabel::CollaborationClosed {
-                thread: row.title.clone(),
-            },
-            body: crate::collaborations::closed_body(&row, &closing),
-            reply_to: None,
-            expectation_id: None,
-        });
-        store.mark_host_told(&row.id);
-        tracing::info!(collaboration = %row.id, turn = %turn.id, chat = %row.host_chat_id,
-            "a closed collaboration's outcome was handed to its host's conversation");
-        true
-    }
-
-    /// Every closed thread this conversation hosts still owing it a report is
-    /// told now, in one pass: the turn it was waiting for is over (finished,
-    /// or stopped by the person).
-    fn tell_hosts_of_this_chats_threads(&self, chat_id: &str) {
-        let Some(store) = self.collaborations() else {
-            return;
-        };
-        for row in store.closed_untold() {
-            if row.host_chat_id == chat_id {
-                self.tell_host_of_closed_collaboration(&row.id);
-            }
-        }
-    }
-
-    /// The thread's last words, speaker-named, oldest first: the host's own
-    /// closing speech — its synthesis — with at most one turn of context
-    /// before it (issue #185). Empty when the transcript cannot be read.
-    fn collaboration_closing_words(
-        &self,
-        row: &zeron_proto::Collaboration,
-    ) -> Vec<(String, String)> {
-        let Ok(handle) = self.open(&row.chat_id) else {
-            return Vec::new();
-        };
-        let Ok(entries) = handle.doc().read_entries() else {
-            return Vec::new();
-        };
-        let name = |bot_id: &str| {
-            row.member(bot_id)
-                .map(|member| member.name.clone())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| bot_id.to_string())
-        };
-        let speaking: Vec<(String, String)> = entries
-            .iter()
-            .filter(|entry| entry.role == zeron_doc::MessageRole::Assistant)
-            .filter_map(|entry| {
-                let text = entry
-                    .parts
-                    .iter()
-                    .filter_map(|part| match part {
-                        zeron_doc::MessagePart::Text { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let text = text.trim();
-                if text.is_empty() {
-                    return None;
-                }
-                let speaker = entry
-                    .speaker_bot_id
-                    .clone()
-                    .unwrap_or_else(|| row.host_bot_id.clone());
-                Some((name(&speaker), crate::collaborations::closing_excerpt(text)))
-            })
-            .collect();
-        // The closing run's answer is the synthesis; its own earlier words (the
-        // tool call before it) give it the context it just lost.
-        let host = name(&row.host_bot_id);
-        let hosted: Vec<(String, String)> = speaking
-            .iter()
-            .filter(|(speaker, _)| *speaker == host)
-            .cloned()
-            .collect();
-        let tail = if hosted.is_empty() { speaking } else { hosted };
-        let keep = tail.len().saturating_sub(2);
-        tail.into_iter().skip(keep).collect()
-    }
-
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:
     /// identity, its own instructions (its main conversation only), its memory
     /// and how to answer. `None` for every chat a person started, and for one
@@ -3403,18 +3076,6 @@ impl DocHost {
         let bots = self.inner.bots.get()?;
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
-        // A collaboration thread is a shared transcript, and its runs speak for
-        // the member whose turn it is (issue #159, ADR 0036): identity follows
-        // the bot, not the chat. Until a turn is addressed here there is no
-        // bot run to prompt (a title run, for one).
-        let collaboration = self.inner.collaborations.get().and_then(|store| {
-            if store.is_migrated_chat(chat_id) {
-                return None;
-            }
-            store
-                .by_chat(chat_id)
-                .filter(zeron_proto::Collaboration::is_open)
-        });
         let explicit_actor = actor
             .map(str::trim)
             .filter(|bot| !bot.is_empty())
@@ -3424,32 +3085,29 @@ impl DocHost {
                     .flatten()
             });
         let room_speaker = explicit_actor.or_else(|| self.room_speaker(chat_id));
-        let in_room = chat.is_room_conversation(
-            collaboration.is_some(),
-            room_speaker.as_ref().map(|bot| bot.id.as_str()),
-        );
-        let (bot_id, collaboration) = match (collaboration, room_speaker) {
-            (Some(row), _) => (row.speaker_bot_id.clone()?, Some(row)),
-            (None, Some(bot)) => (bot.id, None),
-            (None, None) => (chat.bot_id.clone()?, None),
+        let in_room = chat.is_room_conversation(room_speaker.as_ref().map(|bot| bot.id.as_str()));
+        let bot_id = match room_speaker {
+            Some(bot) => bot.id,
+            None => chat.bot_id.clone()?,
         };
         // A thread that runs as a subbot speaks as that subbot (ADR 0046): its
         // own name, instructions and memory, under the capability its parent
         // bot allows. The worker is the bot itself, so a chat that names no
         // subbot reads exactly as it did before the entity existed.
-        let bot = match collaboration.is_some() || in_room {
-            true => workspace.bot(&bot_id).ok().flatten()?,
-            false => self.run_bot(chat_id)?,
+        let bot = if in_room {
+            workspace.bot(&bot_id).ok().flatten()?
+        } else {
+            self.run_bot(chat_id)?
         };
         if bot.is_archived() {
             return None;
         }
-        // Nobody's own conversation: the collaboration section below is what
-        // tells it how to work here, so the main-conversation instructions
+        // Nobody's own conversation: the room section below is what tells it
+        // how to work here, so the main-conversation instructions
         // (create_thread, mail) stay out. Every user-facing chat of the bot is
         // one (issue #180): the person talks to it there, so those runs get
         // the same instructions.
-        let main_conversation = collaboration.is_none()
+        let main_conversation = !in_room
             && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
@@ -3541,12 +3199,7 @@ impl DocHost {
             false => None,
         };
         let spawn_home = self.spawn_home(chat_id);
-        let (prompt, problems) = if collaboration.is_some() {
-            // A collaboration thread is a room the bot was invited into, not a
-            // worker it started (issue #159, ADR 0036): the thread-started
-            // boilerplate is replaced by the shared-transcript one.
-            bots.prompt_in_collaboration(&bot, &projects)
-        } else if in_room {
+        let (prompt, problems) = if in_room {
             // A room conversation turn gets the light profile (issue #917,
             // Unit 5, §4.4): short identity, short memory index, room tools,
             // never the full work-turn prompt.
@@ -3615,16 +3268,10 @@ impl DocHost {
                 );
             }
         }
-        Some(match collaboration {
-            Some(row) => format!(
-                "{prompt}\n\n{}",
-                zeron_proto::collaboration::prompt(&row, &bot_id)
-            ),
-            None if in_room => format!(
-                "{prompt}\n\n{}",
-                zeron_proto::room::prompt(&chat, &bot_id)
-            ),
-            None => prompt,
+        Some(if in_room {
+            format!("{prompt}\n\n{}", zeron_proto::room::prompt(&chat, &bot_id))
+        } else {
+            prompt
         })
     }
 
@@ -7844,9 +7491,6 @@ impl DocHost {
         if !sessions.turn_in_flight(&handle.chat_id)
             && !sessions.holds_background_work(&handle.chat_id)
         {
-            // A thread of this conversation waiting to be told how it ended is
-            // owed the report the stopped turn would have carried.
-            self.tell_hosts_of_this_chats_threads(&handle.chat_id);
             return Ok(!delegated.is_empty());
         }
         handle
@@ -7865,10 +7509,6 @@ impl DocHost {
                 Err(err)
             }
         };
-        // The host's turn was stopped, not finished: what its own threads
-        // were waiting to report still reaches the conversation, queued for
-        // its next turn instead of never (issue #269).
-        self.tell_hosts_of_this_chats_threads(&handle.chat_id);
         interrupted
     }
 

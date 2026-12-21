@@ -8,9 +8,9 @@
 //! and then on a slow tick, every turn the engine thinks is in flight is
 //! checked against what is actually running it.
 //! A turn whose agent process is gone, or that has shown no sign of life past
-//! the engine's patience, is settled as failed with a reason — the transcript,
-//! the session row and (for a thread) the collaboration ledger all say what
-//! became of it. A chat can never hang in Loading forever.
+//! the engine's patience, is settled as failed with a reason — the transcript
+//! and the session row both say what became of it. A chat can never hang in
+//! Loading forever.
 //!
 //! This is not the liveness heartbeat ([`HEARTBEAT_CHECK`]) and not the
 //! quiesce watchdog: those answer "is the engine alive" and "did the agent go
@@ -19,7 +19,6 @@
 
 use super::*;
 use std::sync::atomic::Ordering;
-use zeron_proto::collaboration::TurnFailureKind;
 
 /// How long a turn may show no sign of life before it is settled as failed.
 /// Generous on purpose: a real turn answers with something — reasoning, a
@@ -129,7 +128,6 @@ impl SessionsEngine {
             // … and the runtime goes with it, so a hung driver cannot hold the
             // process (or the chat's lease) after its turn is over.
             run.token.cancel();
-            self.note_collaboration_turn_failure(&run.chat_id, TurnFailureKind::Failed, &reason);
             settled.push(SettledTurn {
                 chat_id: run.chat_id,
                 reason,
@@ -155,7 +153,6 @@ impl SessionsEngine {
             if self.settle_abandoned_turn(
                 &chat_id,
                 DoneStatus::Errored,
-                Some(TurnFailureKind::Failed),
                 &reason,
             ) {
                 settled.push(SettledTurn { chat_id, reason });
@@ -170,8 +167,7 @@ impl SessionsEngine {
     ///
     /// Not every caller of this is a person's Stop — a config restart, a
     /// deleted space and a shutdown tear down too — so this settles the row
-    /// and leaves the thread's word to the person's Stop, written where it is
-    /// issued ([`Self::note_collaboration_stop`]).
+    /// without inventing a person's verdict.
     pub fn settle_stopped_turn(&self, chat_id: &str) -> bool {
         if lock(&self.inner.runs).contains_key(chat_id) || !self.turn_in_flight(chat_id) {
             return false;
@@ -179,21 +175,17 @@ impl SessionsEngine {
         self.settle_abandoned_turn(
             chat_id,
             DoneStatus::Interrupted,
-            None,
             "the turn was stopped, and nothing was left running it",
         )
     }
 
     /// Settle a turn with no run left to settle it: publish its end, stamp
     /// whatever stream was left open, leave the reason in the transcript, and
-    /// put the session row to Idle. `kind` writes the turn's end on the
-    /// collaboration thread it speaks in, when the caller knows it ended
-    /// without a hand-off.
+    /// put the session row to Idle.
     fn settle_abandoned_turn(
         &self,
         chat_id: &str,
         status: DoneStatus,
-        kind: Option<TurnFailureKind>,
         note: &str,
     ) -> bool {
         if !self.turn_in_flight(chat_id) {
@@ -234,39 +226,6 @@ impl SessionsEngine {
         };
         self.inner
             .set_status_with_completion(chat_id, settled, false, None, Some(status));
-        if let Some(kind) = kind {
-            self.note_collaboration_turn_failure(chat_id, kind, note);
-        }
         true
-    }
-
-    /// When `chat_id` speaks in a collaboration thread, write down that its
-    /// turn ended without a hand-off (issue #269): the thread says what
-    /// became of it instead of reading as running. Elsewhere, nothing.
-    pub(crate) fn note_collaboration_turn_failure(
-        &self,
-        chat_id: &str,
-        kind: TurnFailureKind,
-        reason: &str,
-    ) {
-        let Some(host) = self.inner.doc_host() else {
-            return;
-        };
-        let Some(store) = host.collaborations() else {
-            return;
-        };
-        if store.is_migrated_chat(chat_id) {
-            return;
-        }
-        if store
-            .note_chat_turn_failure(chat_id, kind, reason)
-            .is_some()
-        {
-            tracing::info!(
-                chat = %chat_id,
-                kind = kind.as_str(),
-                "a collaboration turn ended without a hand-off"
-            );
-        }
     }
 }

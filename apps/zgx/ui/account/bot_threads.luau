@@ -5,13 +5,11 @@
 -- and the right sidebar's archive (ADR 0016).
 --
 --   bot_threads.of(chat)             a chat's threads, oldest first (a read)
---   bot_threads.follow(chat, stamp)  read them once now — the collaborations
---                                    the chat hosts with them (issue #253) —
---                                    and again whenever `stamp` (a value the
---                                    chat's own row and its children move)
---                                    changes: the engine has no stream for
---                                    threads, and a timer would be the polling
---                                    this UI doesn't do
+--   bot_threads.follow(chat, stamp)  read them once now and again whenever
+--                                    `stamp` (a value the chat's own row and
+--                                    its children move) changes: the engine has
+--                                    no stream for threads, and a timer would
+--                                    be the polling this UI doesn't do
 --   bot_threads.all(chat)            every thread, newest first: the
 --                                    archive's list, settled or not
 --   bot_threads.is_open(t)           a thread whose turn has not settled it
@@ -23,12 +21,9 @@
 --
 -- A thread is `{ id, bot, subbot?, chat, parent, turn, title, brief, device,
 -- status, harness?, model?, chip_chat?, chip_turn?, created, updated, settled,
--- result?, kind?, members? }`
--- (`chat`: the child chat a click opens; `status`: "queued", "running",
--- "awaitingInput", then "completed", "failed" or "cancelled"; a
--- collaboration is the same row with `kind` "collaboration", `members` its
--- bot count and "open" while its chat is), or `bot_threads.seed` /
--- `seed_collaborations` for a fixture.
+-- result? }` (`chat`: the child chat a click opens; `status`: "queued",
+-- "running", "awaitingInput", then "completed", "failed" or "cancelled"), or
+-- `bot_threads.seed` for a fixture.
 
 local sessions = require("@account/sessions")
 
@@ -58,22 +53,12 @@ export type Thread = {
 	updated: number,
 	settled: number,
 	result: string?,
-	-- What it is: nothing for a thread the bot started, "collaboration" for a
-	-- shared thread its conversation hosts (issue #253).
-	kind: string?,
-	-- How many bots are in a collaboration (nothing for a thread).
-	members: number?,
 }
 
 local threads = ui.state("bot_threads", {} :: { [string]: { Thread } })
--- The collaboration threads a conversation hosts, as the same rows: they live
--- in a ledger of their own (`ListCollaborations`, issue #159) and a closed
--- one's chat is archived, so the thread read never lists them (issue #253).
-local collaborations = ui.state("bot_collaborations", {} :: { [string]: { Thread } })
 -- The stamp each chat's threads were last read (or asked for) at: a plain
 -- table, since nothing drawn reads it (the rows published do).
 local asked: { [string]: string } = {}
-local asked_collaborations: { [string]: string } = {}
 -- Which read each chat last started, so a slow answer for an older stamp
 -- cannot overwrite a newer one (a remote read can land after a retry).
 local reads: { [string]: number } = {}
@@ -94,77 +79,11 @@ function M.is_open(t: Thread): boolean
 	return t.status ~= "completed" and t.status ~= "failed" and t.status ~= "cancelled"
 end
 
--- A collaboration the host conversation opened, as a thread row: the child
--- chat a click opens, its brief and title, and how many bots are in it. Its
--- state is the chat's own while it is open (a bot working, awaiting input),
--- the breaker's when it paused, and done once it closed — the row stays, and
--- the engine archived the chat, so it reads as the history it is.
-local function collaboration_row(c: any, host: string): Thread
-	local live: any = nil
-	for _, k in sessions.children(host) do
-		if k.id == c.chat then
-			live = k
-		end
-	end
-	local status = "open"
-	if c.open ~= true then
-		status = "completed"
-	elseif type(c.failure) == "table" and c.failure.kind == "stopped" then
-		-- The person stopped the turn (issue #269): the thread is still theirs
-		-- to pick back up, and it stops reading as running.
-		status = "cancelled"
-	elseif type(c.failure) == "table" and c.failure.kind == "failed" then
-		-- The engine settled a turn nothing was running: failed, with why in
-		-- the thread's own transcript.
-		status = "failed"
-	elseif c.paused then
-		status = "awaitingInput"
-	elseif live and live.status == "working" then
-		status = "running"
-	elseif live and live.status == "input" then
-		status = "awaitingInput"
-	end
-	return {
-		id = c.id or "",
-		bot = c.host or "",
-		chat = c.chat or "",
-		parent = c.hostChat or host,
-		turn = "",
-		title = c.title or "",
-		brief = c.brief or "",
-		device = "",
-		status = status,
-		kind = "collaboration",
-		members = if type(c.members) == "table" then #c.members else 0,
-		created = c.created or 0,
-		updated = if live and (live.updated or 0) > 0 then live.updated else c.created or 0,
-		settled = c.closed or 0,
-	}
-end
-
 function M.of(chat: string?): { Thread }
 	if chat == nil then
 		return {}
 	end
-	local mine = threads:get()[chat] or {}
-	local shared = collaborations:get()[chat] or {}
-	if #shared == 0 then
-		return mine
-	end
-	-- (Both keep creation-ascending, as a read returns them: one merge keeps
-	-- the order the pane's lists and the archive read.)
-	local out: { Thread } = {}
-	local i, j = 1, 1
-	while i <= #mine or j <= #shared do
-		if j > #shared or (i <= #mine and (mine[i].created or 0) <= (shared[j].created or 0)) then
-			table.insert(out, mine[i])
-			i += 1
-		else
-			table.insert(out, shared[j])
-			j += 1
-		end
-	end
-	return out
+	return threads:get()[chat] or {}
 end
 
 -- The open ones, newest first: the pane's Running list (ADR 0016). The
@@ -207,21 +126,6 @@ function M.seed(chat: string, list: { Thread })
 	failures[chat] = 0
 end
 
--- The collaboration threads of `chat`, seeded as the engine's
--- `ListCollaborations` would list them: for a fixture (or a gallery page)
--- with no engine behind it. A seeded chat reads nothing more.
-function M.seed_collaborations(chat: string, list: { any })
-	local stamped: { Thread } = {}
-	for _, c in ipairs(list) do
-		table.insert(stamped, collaboration_row(c, chat))
-	end
-	table.sort(stamped, function(a: Thread, b: Thread): boolean
-		return a.created < b.created
-	end)
-	collaborations:set_key(chat, stamped)
-	asked_collaborations[chat] = M.stamp(chat)
-end
-
 -- A failed read reads again soon, a few times with backoff: what the row
 -- already showed is not lost meanwhile.
 local function retry_later(chat: string)
@@ -247,8 +151,7 @@ local function retry_later(chat: string)
 	end)
 end
 
--- Read `chat`'s threads — and the collaborations it hosts — once per
--- `stamp`, and keep what comes back.
+-- Read `chat`'s threads once per `stamp`, and keep what comes back.
 function M.follow(chat: string?, stamp: string)
 	if chat == nil or chat == "" then
 		return
@@ -295,28 +198,6 @@ function M.follow(chat: string?, stamp: string)
 					asked[chat] = ""
 				end
 				retry_later(chat)
-			end)
-		end
-	end
-	if asked_collaborations[chat] ~= stamp then
-		asked_collaborations[chat] = stamp
-		local ok, promise = pcall(ui.call, "sessions.collaborations", { chat = chat })
-		if ok then
-			promise:after(function(answer: any)
-				local list: { Thread } = {}
-				if type(answer) == "table" and type(answer.collaborations) == "table" then
-					for _, c in answer.collaborations do
-						table.insert(list, collaboration_row(c, chat))
-					end
-				end
-				table.sort(list, function(a: Thread, b: Thread): boolean
-					return a.created < b.created
-				end)
-				collaborations:set_key(chat, list)
-			end, function()
-				if asked_collaborations[chat] == stamp then
-					asked_collaborations[chat] = ""
-				end
 			end)
 		end
 	end

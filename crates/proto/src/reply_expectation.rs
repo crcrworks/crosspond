@@ -278,6 +278,26 @@ pub fn collaboration_request_block(id: &str, sender: &str) -> String {
     )
 }
 
+/// The same block inside a room (issue #917): the answer stays in the room's
+/// single transcript and is handed to the asking participant with `room_say`
+/// (which wakes them on `@handle`) or the room's `wake_participant`.
+pub fn room_request_block(id: &str, sender: &str) -> String {
+    let sender = sender.trim();
+    let sender = if sender.is_empty() {
+        "The participant that asked"
+    } else {
+        sender
+    };
+    format!(
+        "[reply requested: {id}]\n\
+         {sender} is waiting for an answer to this. Answer in this room: write your answer \
+         with `room_say` (mentioning that participant with `@handle` wakes them), or answer \
+         with the reply tool your context offers (`reply: true`, `expectationId: \"{id}\"`) — \
+         that closes the wait once. If you will not answer, say so with `decline_reply` \
+         (`expectationId: \"{id}\"`, and why). Silence is not a decline: it keeps the wait open."
+    )
+}
+
 /// A turn's text with the block [`request_block`] appended cut off: what a
 /// reader is shown of a bot's mail (issue #112).
 ///
@@ -364,6 +384,25 @@ pub fn collaboration_owed_body(
          or you no longer need it — then close the wait with `cancel_reply` (its id is above) so \
          the person's waiting row goes. To press it, address that member again here with \
          `collaboration_say`.",
+    );
+    body
+}
+
+/// The `[owed]` body for a wait asked in a room (issue #917): the same facts,
+/// but the answer arrives in the room's shared transcript and the way to press
+/// the participant is the room's own `wake_participant` / `@handle`.
+pub fn room_owed_body(
+    row: &ReplyExpectation,
+    recipient_name: &str,
+    now: DateTime<Utc>,
+) -> String {
+    let mut body = owed_facts(row, recipient_name, now);
+    body.push_str(
+        "It has not answered, and silence is not a decline. Do not wait inside your turn: carry \
+         on with your own work. Either it answers later in this room, or you no longer need \
+         it — then close the wait with `cancel_reply` (its id is above) so the person's waiting \
+         row goes. To press it, wake that participant again here with `wake_participant` or an \
+         `@handle` in `room_say`.",
     );
     body
 }

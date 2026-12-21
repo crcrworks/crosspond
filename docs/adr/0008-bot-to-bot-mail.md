@@ -1,6 +1,7 @@
 # ADR 0008: Bot-to-bot mail is loose, asynchronous, and goes through the turn queue
 
 - Status: Accepted (implemented: `message_bot` / `list_bots`, the `[reply from …]`
+- Amended by: [0092](0092-a-room-is-the-chat-and-collaboration-and-bot-mail-are-retired.md) — BotMail mirrors are no longer written; bot-to-bot messages live once in a room.
   and `[undelivered to …]` labels, and the identity env for a bot's own
   conversation)
 - Date: 2026-11-29

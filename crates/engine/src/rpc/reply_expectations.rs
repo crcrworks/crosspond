@@ -63,10 +63,11 @@ impl EngineRpc {
         let mut caller_bot = None;
         if let Some(calling) = super::bot_threads::calling_chat() {
             let shared = self
-                .doc_host
-                .collaborations()
-                .and_then(|store| store.by_chat(&calling))
-                .is_some();
+                .workspace
+                .chat(&calling)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.is_explicit_room());
             if !shared {
                 caller_bot = Some(self.caller_bot(&calling)?.id);
             }
