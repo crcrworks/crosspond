@@ -1658,15 +1658,18 @@ M.Panel = ui.component(function(props: Props): Node
 	local function closed(): boolean
 		return not showing()
 	end
-	-- (A panel shown on a chat starts on what that chat is — its room pane,
-	-- or a bot's surface — not on a new-tab home asked for earlier: an old
-	-- `panel_sessions` entry may still carry `home = true` from before the
-	-- chat had one. "+" asks for the home again, and leaving or reopening
-	-- the panel starts over on the chat.)
+	-- (A panel the shell opens on a chat starts on what that chat is — its
+	-- room pane, or a bot's surface — not on a new-tab home asked for
+	-- earlier: an old `panel_sessions` entry may still carry `home = true`
+	-- from before the chat had one. "+" asks for the home again, and leaving
+	-- or reopening the panel starts over on the chat. A standalone panel
+	-- mounted on its home (a fixture with no shell open state) is left as
+	-- it was seeded.)
 	local opened_on: string? = nil
 	ui.effect(function()
 		local k = key:get()
-		if not k or not showing() then
+		local open = files ~= nil and files:get() == true
+		if not k or not open then
 			opened_on = nil
 			return
 		end
