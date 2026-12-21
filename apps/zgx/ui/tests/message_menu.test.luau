@@ -1,6 +1,7 @@
--- A message's right-click menu (issue #709): Reply and Mark unread, and no
--- Reply drawn directly on its lane. Mark unread marks the chat unread from
--- that message and draws the transcript's unread separator above it.
+-- A message's right-click menu (issue #709): Reply, Copy and Mark unread, and
+-- no Reply drawn directly on its lane. Copy copies the message's words; Mark
+-- unread marks the chat unread from that message and draws the transcript's
+-- unread separator above it.
 --
 -- On ui/chat_fixture.luau (s2, the Short chat).
 
@@ -37,14 +38,23 @@ local function pick(app: any, name: string)
 	app:frames(5)
 end
 
-test("a message's right-click menu has Reply and Mark unread, in that order", function()
+test("a message's right-click menu has Reply, Copy and Mark unread, in that order", function()
 	local app = open("s2")
 	menu(app, '~"Hi! What shall we work on?"')
-	expect(table.concat(names(app), " | ")).to_be("Reply | Mark unread")
+	expect(table.concat(names(app), " | ")).to_be("Reply | Copy message | Mark unread")
 	pick(app, "Reply")
 	app:frames(20)
 	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
 	expect(app:has('.composer-reply >> ~"“Hi! What shall we work on?”"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("Copy in the message menu copies the message's words", function()
+	local app = open("s2")
+	menu(app, '~"Hi! What shall we work on?"')
+	pick(app, "Copy message")
+	expect(app:clipboard()).to_be("Hi! What shall we work on?")
+	expect(app:has('role:button "Copy message"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -66,5 +76,15 @@ test("Mark unread marks the chat from the message and draws the unread separator
 	local sep, said = box(".message-unread-separator"), box('#transcript >> ~"Hi! What shall we work on?"')
 	expect(sep.y < said.y).to_be(true)
 	expect(sep.y > box('#transcript >> ~"Hello there"').y).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a person's settled message offers Delete in its menu", function()
+	local app = open("s2")
+	menu(app, '~"Hello there"')
+	expect(table.concat(names(app), " | ")).to_be("Reply | Copy message | Mark unread | Delete message")
+	pick(app, "Delete message")
+	app:frames(20)
+	expect(app:has('~"Delete this message?"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

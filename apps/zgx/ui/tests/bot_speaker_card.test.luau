@@ -39,6 +39,35 @@ test("a bot's reply is a speaker card, named by its header", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("a card's time sits in its header beside the name, with no bottom Copy button", function()
+	local app = open()
+	local tree: string = app:tree(".message-bot-speech[1]")
+	local function y_in(text: string, needle: string): number?
+		for line in string.gmatch(text, "[^\n]+") do
+			if string.find(line, needle, 1, true) then
+				local _, y = line:match(" ([%d%.%-]+),([%d%.%-]+) (%d+)x(%d+)")
+				return tonumber(y)
+			end
+		end
+		return nil
+	end
+	local stamp = y_in(tree, '"9:05 AM"')
+	local name = y_in(tree, '"Ada"')
+	local body = y_in(tree, '"The parser fix is in')
+	expect(stamp ~= nil and name ~= nil and body ~= nil).to_be(true)
+	expect((stamp :: number) >= (name :: number)).to_be(true)
+	expect((stamp :: number) < (body :: number)).to_be(true)
+	app:hover('~"The parser fix is in"')
+	app:frames(10)
+	expect(app:count('role:button "Copy message"')).to_be(0)
+	-- The person's prompt has its time above its bubble.
+	expect(app:has('#transcript >> "9:02 AM"')).to_be(true)
+	local prompt = y_in(app:tree("#transcript"), '"Morning, Ada')
+	local prompt_stamp = y_in(app:tree("#transcript"), '"9:02 AM"')
+	expect(prompt ~= nil and prompt_stamp ~= nil and prompt_stamp < prompt).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("its work and its status are inside the card, and it is one working state", function()
 	local app = open()
 	app:set_state("test_bot_card_streaming", true)

@@ -52,7 +52,7 @@ export type Message = {
 	sent: Sent?,
 }
 
-return ui.component(function(props: { m: Message, footer: (() -> Node)?, open_chat: ((chat: string, title: string) -> ())? }): Node
+return ui.component(function(props: { m: Message, time: (() -> string?)?, open_chat: ((chat: string, title: string) -> ())? }): Node
 	local function bot(): Bot
 		return props.m.bot or props.m.speaker or {}
 	end
@@ -126,6 +126,7 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)?, open_ch
 	return SpeakerCard {
 		speaker = speaker(),
 		id = props.m.id,
+		time = props.time,
 		-- Mail's header is its whole attribution, so it passes no note at all
 		-- (a `nil` note keeps the header to avatar and name).
 		note = if props.m.mail ~= nil then nil else note,
@@ -183,6 +184,5 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)?, open_ch
 				},
 			}
 		end,
-		footer = props.footer,
 	}
 end)
