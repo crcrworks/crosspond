@@ -358,10 +358,12 @@ async fn an_archived_bot_keeps_its_threads_setting_without_a_worker_row() {
 
 /// The settings page of a bot that wrote no template of its own (issue #307's
 /// acceptance run, on the engine the app talks to): its listing has no worker
-/// (issue #639), and the seeded `development` template — the one its threads
-/// fall back to (issue #420) — declares the roles its rows bind.
+/// (issue #639), and the seeded `development` file in its own home — the one
+/// its threads fall back to (issue #420) — declares the roles its rows bind
+/// (issue #987: the roles are shown because that file is the bot's own, not
+/// because the engine has a bundled fallback).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_with_no_yaml_of_its_own_shows_the_bundled_roles() {
+async fn a_bot_with_seeded_development_shows_its_roles() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat = rig.bot("ada", "Ada").await;
@@ -425,6 +427,130 @@ async fn a_bot_with_no_yaml_of_its_own_shows_the_bundled_roles() {
         words.contains(&"reviewer — from development".to_string()),
         "{words:?}"
     );
+    // The engine's own bot-scoped listing agrees: the seeded file is the bot's
+    // workflow, so its roles (including the entry gate's decision role) show.
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let names: Vec<&str> = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .filter_map(|row| row["role"].as_str())
+        .collect();
+    for role in ["implementer", "reviewer", "triage"] {
+        assert!(names.contains(&role), "{role} missing from {listed}");
+    }
+    rig.core.shutdown().await;
+}
+
+/// Issue #987: a bot's role listing is scoped to the workflows its own home
+/// owns. A bot with no workflow files shows no roles even though the engine's
+/// bundled `development` still answers runs and even when account/bot role
+/// bindings exist; a bot with only a custom workflow shows only that
+/// workflow's roles, and resolution for a shown role is unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bots_role_listing_shows_only_roles_from_its_own_workflows() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let _bob_chat = rig.bot("bob", "Bob").await;
+    rig.create_subbot(json!({
+        "subbotId": "shared-impl",
+        "name": "shared-impl",
+        "scope": "shared",
+        "memory": "off",
+    }))
+    .await
+    .expect("createSubbot");
+    // Bindings that would otherwise put `implementer` into a view: one
+    // account-level seed and one of Bob's own overrides.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "subbot": "shared-impl" }),
+    )
+    .await
+    .expect("account seed");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "bot": "bob", "subbot": "shared-impl" }),
+    )
+    .await
+    .expect("Bob's override");
+
+    // Bob owns no workflow: drop the seeded pair with its folder.
+    let bob_workflows = rig.home_of("bob").join("workflows");
+    std::fs::remove_dir_all(&bob_workflows).unwrap();
+    // Ada owns a custom workflow only: remove the seeded development pair and
+    // write `studio`, which declares a role of its own.
+    let ada_workflows = rig.home_of("ada").join("workflows");
+    for name in ["development.yaml", "development.md"] {
+        let path = ada_workflows.join(name);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::write(
+        ada_workflows.join("studio.yaml"),
+        "title: Studio\nentry: critique\nterminal: shipped\nstages:\n  - critique\n  - shipped\nloops:\n  - edge: critique-shipped\ncontracts:\n  - stage: critique\n    role: critic\n  - stage: shipped\n",
+    )
+    .unwrap();
+
+    let bob = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "bob" }))
+        .await
+        .expect("Bob's roles");
+    assert_eq!(
+        bob["roles"],
+        json!([]),
+        "a bot with no workflow shows no roles, even with bindings: {bob}"
+    );
+
+    let ada = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("Ada's roles");
+    let rows = ada["roles"].as_array().expect("roles");
+    assert_eq!(rows.len(), 1, "only studio's role is shown: {ada}");
+    assert_eq!(rows[0]["role"], json!("critic"), "{ada}");
+    assert_eq!(rows[0]["templates"], json!(["studio"]), "{ada}");
+    for hidden in ["implementer", "reviewer", "triage"] {
+        assert!(
+            !rows.iter().any(|row| row["role"] == hidden),
+            "bundled development's {hidden} leaked into Ada's view: {ada}"
+        );
+    }
+
+    // A shown role still resolves through the bot's binding and its subbot.
+    rig.create_subbot(json!({
+        "subbotId": "ada-critic",
+        "name": "critic",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "memory": "off",
+    }))
+    .await
+    .expect("createSubbot");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "critic", "bot": "ada", "subbot": "ada-critic" }),
+    )
+    .await
+    .expect("bind critic");
+    let ada = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("Ada's roles again");
+    let critic = ada["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "critic")
+        .cloned()
+        .expect("critic listed");
+    assert_eq!(critic["overrideSubbotId"], json!("ada-critic"), "{ada}");
+    assert_eq!(critic["resolved"]["subbotId"], json!("ada-critic"), "{ada}");
     rig.core.shutdown().await;
 }
 

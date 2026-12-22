@@ -765,6 +765,37 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+/// Issue #987: a bot whose own workflows declare no roles shows no role rows
+/// in the shared detail card — only the Workflow roles part and its empty
+/// state. Umi's `roles.list { bot }` answer is empty in the fixture; Ada's has
+/// rows.
+#[test]
+fn a_bot_with_no_workflow_shows_no_role_rows() {
+    let (mut app, _calls) = page();
+    app.click("#settings-bots-toggle-Umi");
+    app.frames(30);
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-model-part-roles").is_some(),
+        "the Workflow roles part is missing: {}",
+        app.tree()
+    );
+    for role in ["implementer", "reviewer", "triage"] {
+        assert!(
+            app.find(&format!("#panel-bot-info-role-{role}")).is_none(),
+            "workflow-less bot shows role {role}: {}",
+            app.tree()
+        );
+    }
+    let tree = app.tree();
+    assert!(
+        tree.contains("No workflow names a role yet"),
+        "the empty state is missing: {tree}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 /// ADR 0091: the shared detail card's very first row is the bot's dedicated
 /// Decision Model, separate from the Conversation and Threads pickers in the
 /// Model group below. Unset, it says so and names the reviewer fallback; a

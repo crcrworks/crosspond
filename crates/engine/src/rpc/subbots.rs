@@ -747,10 +747,14 @@ impl EngineRpc {
     /// reads, using **only** that bot's own binding (issue #641). Without `bot`
     /// the listing is the account's seeds, with `resolved` absent.
     ///
-    /// The templates are read from the bots on this device's home folders, so a
-    /// workflow a bot wrote is as much an answer as the bundled one. A role no
-    /// template names any more still lists, saying so, which is the only way a
-    /// leftover binding can be found and cleared.
+    /// A bot's view is scoped to the workflows that bot actually owns: the
+    /// loadable files in its own `workflows/` folder, not the device-wide union
+    /// of every bot's templates and not the engine's bundled `development`
+    /// fallback (a bot whose file is missing or deleted still *offers*
+    /// `development`, but it does not own its roles). A role no template names
+    /// any more still lists in the account view, saying so, which is the only
+    /// way a leftover binding can be found and cleared; a bot with no own
+    /// workflow at all has no role rows.
     pub(super) fn list_role_bindings(
         &self,
         params: serde_json::Value,
@@ -783,6 +787,10 @@ impl EngineRpc {
 
     /// Every role the templates name, with the account's seed, this bot's own
     /// binding and the resolved model — and the leftover bindings after them.
+    ///
+    /// With `bot_id` the role set is that bot's own workflow files only
+    /// (`bundled == false` entries in its home library); without it the
+    /// account view folds every bot's templates as before.
     fn role_binding_views(&self, bot_id: Option<&str>) -> Vec<serde_json::Value> {
         use std::collections::BTreeMap;
         let bindings = self.workspace.read_role_bindings().unwrap_or_default();
@@ -792,9 +800,14 @@ impl EngineRpc {
         let mut named: BTreeMap<String, (String, Vec<String>, bool)> = BTreeMap::new();
         let bots = self.workspace.read_bots().unwrap_or_default();
         let store = self.bot_store();
-        for bot in &bots {
-            let library = crate::workflows::TemplateLibrary::for_bot_home(&store.home(&bot.id));
+        let mut collect = |library: &crate::workflows::TemplateLibrary, owned_only: bool| {
             for entry in library.entries() {
+                // The engine's bundled fallback is not a workflow this bot has:
+                // a bot with no `workflows/` file still runs `development`, but
+                // its settings must not show that template's roles (issue #987).
+                if owned_only && entry.bundled {
+                    continue;
+                }
                 for contract in &entry.template.contracts {
                     for (role, decision) in [
                         (contract.role.as_deref(), false),
@@ -817,7 +830,24 @@ impl EngineRpc {
                     }
                 }
             }
+        };
+        match bot_id {
+            Some(id) => {
+                if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
+                    let library =
+                        crate::workflows::TemplateLibrary::for_bot_home(&store.home(&bot.id));
+                    collect(&library, true);
+                }
+            }
+            None => {
+                for bot in &bots {
+                    let library =
+                        crate::workflows::TemplateLibrary::for_bot_home(&store.home(&bot.id));
+                    collect(&library, false);
+                }
+            }
         }
+        drop(collect);
         // The role names to answer: every one the templates ask for, then any
         // this bot or the account has a row for that no template names now.
         let scope_bot = bot_id.and_then(|id| bots.iter().find(|bot| bot.id == id));
@@ -829,11 +859,19 @@ impl EngineRpc {
                 role, templates, *decision, bot_id, scope_bot, &bindings,
             ));
         }
+        // A bot that owns no workflow has no role rows at all: leftover or
+        // account bindings must not put roles back into a workflow-less bot's
+        // settings (issue #987).
+        if bot_id.is_some() && named.is_empty() {
+            return out;
+        }
         for binding in &bindings {
             let in_scope = match (bot_id, binding.bot_id.as_deref()) {
+                // A bot's view never adds account-level leftovers for roles its
+                // own workflows do not declare; they stay in the account view.
                 (Some(id), Some(owner)) => owner.eq_ignore_ascii_case(id),
-                (Some(_), None) | (None, None) => true,
-                (None, Some(_)) => false,
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
             };
             if !in_scope
                 || seen
