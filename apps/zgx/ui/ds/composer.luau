@@ -2360,15 +2360,27 @@ return ui.component(function(props: Props): Node
 					if m.keys(e) then
 						return true
 					end
-					-- Up on the first line goes to the start of the whole draft;
-					-- deeper lines keep zgx's line-by-line movement.
+					-- Up on the first visual line goes to the start of the whole
+					-- draft; deeper lines (including a wrapped first line's later
+					-- rows) keep zgx's line-by-line movement.
 					if e.key == "ArrowUp" and not (e.shift or e.alt or e.ctrl or e.meta or e.cmd) then
 						local el = field:peek()
 						if el then
 							local _, focus = el:selection_bytes()
 							if focus and not string.find(string.sub(value:peek(), 1, focus), "\n", 1, true) then
-								el:set_selection_bytes(0, 0)
-								return true
+								local first_line = true
+								local line = ui.theme.get("zeron.composer.line")
+								local x, y, w = el.x, el.y, el.width
+								if type(line) == "number" and x and y and w then
+									local top = y + line * 0.5
+									local left = ui.editor.offset_at(el, x, top)
+									local right = ui.editor.offset_at(el, x + w, top)
+									first_line = left == 0 and right ~= nil and focus <= right
+								end
+								if first_line then
+									el:set_selection_bytes(0, 0)
+									return true
+								end
 							end
 						end
 					end
