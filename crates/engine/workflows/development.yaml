@@ -12,12 +12,10 @@
 # contracts, named `paths` a run may take, named `outcomes` a judged stage may be
 # given, and the transitions the engine takes itself. Validation is shape only:
 # names over the ledger's own facts, never a predicate.
+#
+# The title and description live in `development.md`'s YAML frontmatter; an old
+# file that still carries them here keeps loading as a fallback.
 
-title: Development
-description: >-
-  Code work in a repository: new features, bug fixes, performance work,
-  research ("why"), refactoring, parallel attempts, prototypes, specs, evals
-  and visual parity; triage routes the run to the path it needs.
 entry: triage
 terminal: done
 stages:

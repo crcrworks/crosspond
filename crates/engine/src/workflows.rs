@@ -158,23 +158,41 @@ pub fn development_skill_checksum() -> &'static str {
     })
 }
 
+/// The shipped `development` procedure body, without its YAML frontmatter: what
+/// `workflow_skill` hands a bot and what a template entry keeps as `skill`.
+/// The frontmatter carries the template's `title` and `description`; the body
+/// is the markdown from its heading onward.
+pub fn development_skill_body() -> &'static str {
+    static BODY: OnceLock<&'static str> = OnceLock::new();
+    *BODY.get_or_init(|| {
+        parse_procedure(DEVELOPMENT_SKILL)
+            .unwrap_or_else(|error| panic!("the shipped development.md does not load: {error}"))
+            .1
+    })
+}
+
 /// The bundled `development` workflow: the default offered to a caller with no
 /// bot home (the app, a bare assembly), and the copy a bot whose own file is
 /// missing or does not load is answered from (issue #420, ADR 0072).
 ///
-/// It is the shipped `development.yaml`, parsed — the engine keeps no second
-/// copy of the stage list. A parse failure here is the engine's own broken
-/// build, so it panics rather than carrying something half-known; the shipped
-/// pair is covered by a test.
+/// It is the shipped `development.yaml` plus the frontmatter of the shipped
+/// `development.md`, parsed — the engine keeps no second copy of the stage
+/// list or its title and description. A parse failure here is the engine's own
+/// broken build, so it panics rather than carrying something half-known; the
+/// shipped pair is covered by a test.
 pub fn development_template() -> WorkflowTemplate {
     static TEMPLATE: OnceLock<WorkflowTemplate> = OnceLock::new();
     TEMPLATE
         .get_or_init(|| {
-            let (template, _) =
-                parse_template(DEVELOPMENT_YAML, DEFAULT_WORKFLOW).unwrap_or_else(|error| {
-                    panic!("the shipped development.yaml does not load: {error}")
-                });
-            template
+            let (frontmatter, _) = parse_procedure(DEVELOPMENT_SKILL).unwrap_or_else(|error| {
+                panic!("the shipped development.md does not load: {error}")
+            });
+            let raw = parse_raw_template(DEVELOPMENT_YAML).unwrap_or_else(|error| {
+                panic!("the shipped development.yaml does not load: {error}")
+            });
+            build_template(raw, DEFAULT_WORKFLOW, frontmatter.as_ref()).unwrap_or_else(|error| {
+                panic!("the shipped development.yaml does not load: {error}")
+            })
         })
         .clone()
 }
@@ -340,6 +358,55 @@ fn strip_seed_marker(text: &str) -> &str {
         Some(rest) => rest.split_once('\n').map(|(_, body)| body).unwrap_or(""),
         None => text,
     }
+}
+
+/// The metadata a procedure's YAML frontmatter may declare. `title` and
+/// `description` are the same two fields a template's YAML used to carry; the
+/// file's stem stays the id.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct RawFrontmatter {
+    title: Option<String>,
+    description: Option<String>,
+}
+
+/// Split a leading YAML frontmatter block (`---` ... `---`) from a markdown
+/// procedure. A document with no closed leading block has no frontmatter and is
+/// returned whole.
+fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
+    let Some(first_end) = text.find('\n') else {
+        return (None, text);
+    };
+    if text[..first_end].trim_end_matches('\r') != "---" {
+        return (None, text);
+    }
+    let rest = &text[first_end + 1..];
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\n', '\r']) == "---" {
+            return (Some(&rest[..offset]), &rest[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    (None, text)
+}
+
+/// The procedure's frontmatter and body. The seed marker sits before the
+/// frontmatter in a seeded home, so it is stripped first; an older seeded file
+/// with no frontmatter keeps its whole body, and the template's YAML fields
+/// still answer as the fallback.
+fn parse_procedure(text: &str) -> Result<(Option<RawFrontmatter>, &str), String> {
+    let text = strip_seed_marker(text);
+    let (frontmatter, body) = split_frontmatter(text);
+    let frontmatter = match frontmatter {
+        Some(front) if !front.trim().is_empty() => Some(
+            serde_yaml_ng::from_str::<RawFrontmatter>(front).map_err(|error| {
+                format!("its procedure frontmatter is not valid YAML ({error})")
+            })?,
+        ),
+        _ => None,
+    };
+    Ok((frontmatter, body))
 }
 
 /// The checksum a template file records, when an engine seeded it.
@@ -567,7 +634,7 @@ impl TemplateLibrary {
         Self {
             entries: vec![TemplateEntry {
                 template: development_template(),
-                skill: Some(DEVELOPMENT_SKILL.to_string()),
+                skill: Some(development_skill_body().to_string()),
                 skill_file: Some(format!("{DEFAULT_WORKFLOW}.md")),
                 bundled: true,
                 seeded_from: None,
@@ -739,12 +806,14 @@ impl TemplateLibrary {
 /// One file as a template, validated (issue #145): parseable, an id from its
 /// name, an entry and a terminal stage that exist, edges whose two halves are
 /// stages, and contracts on stages that exist. The procedure is a sibling
-/// document, and a seeded file records the engine checksum it came from (issue
-/// #420).
+/// document whose YAML frontmatter may carry `title` and `description` (falling
+/// back to an old template's own fields), and a seeded file records the engine
+/// checksum it came from (issue #420).
 fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     let text =
         std::fs::read_to_string(file).map_err(|error| format!("it could not be read ({error})"))?;
-    let (template, declared_skill) = parse_template(&text, id)?;
+    let raw = parse_raw_template(&text)?;
+    let declared_skill = declared_skill(&raw);
     // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
     // default. A path would let a template read anything, so only a file name
     // is accepted.
@@ -756,7 +825,14 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     }
     let skill_text = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
     let skill_seeded_from = skill_text.as_deref().and_then(seed_marker);
-    let skill = skill_text.map(|text| strip_seed_marker(&text).to_string());
+    let (frontmatter, skill) = match skill_text.as_deref() {
+        Some(procedure) => {
+            let (frontmatter, body) = parse_procedure(procedure)?;
+            (frontmatter, Some(body.to_string()))
+        }
+        None => (None, None),
+    };
+    let template = build_template(raw, id, frontmatter.as_ref())?;
     Ok(TemplateEntry {
         template,
         skill,
@@ -767,31 +843,62 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     })
 }
 
-/// The template one YAML document declares (issue #145, #420), plus the
-/// procedure file it names. One parser serves a bot's file and the engine's
-/// shipped `development.yaml`, so the copy a bot is seeded with and the copy the
-/// engine falls back to are validated exactly the same way.
-fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<String>), String> {
-    let raw: RawTemplate = serde_yaml_ng::from_str(text)
-        .map_err(|error| format!("it is not valid workflow YAML ({error})"))?;
-    let declared_skill = raw
-        .skill
+fn parse_raw_template(text: &str) -> Result<RawTemplate, String> {
+    serde_yaml_ng::from_str(text)
+        .map_err(|error| format!("it is not valid workflow YAML ({error})"))
+}
+
+fn declared_skill(raw: &RawTemplate) -> Option<String> {
+    raw.skill
         .as_deref()
         .map(str::trim)
         .filter(|skill| !skill.is_empty())
-        .map(str::to_string);
-    let title = raw
-        .title
-        .as_deref()
+        .map(str::to_string)
+}
+
+/// The template one YAML document declares (issue #145, #420), plus the
+/// procedure file it names. Tests use this YAML-only entry point; a file on disk
+/// goes through [`load_template_file`], which also reads its procedure's
+/// frontmatter.
+#[cfg(test)]
+fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<String>), String> {
+    let raw = parse_raw_template(text)?;
+    let declared_skill = declared_skill(&raw);
+    let template = build_template(raw, id, None)?;
+    Ok((template, declared_skill))
+}
+
+/// Build one template from its parsed YAML and, when its procedure has a
+/// frontmatter block, that metadata: frontmatter wins over the old YAML
+/// `title`/`description`, which in turn win over the defaults (title is the id,
+/// description is the title).
+fn build_template(
+    raw: RawTemplate,
+    id: &str,
+    frontmatter: Option<&RawFrontmatter>,
+) -> Result<WorkflowTemplate, String> {
+    let title = frontmatter
+        .and_then(|frontmatter| frontmatter.title.as_deref())
         .map(str::trim)
         .filter(|title| !title.is_empty())
+        .or_else(|| {
+            raw.title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+        })
         .unwrap_or(id)
         .to_string();
-    let description = raw
-        .description
-        .as_deref()
+    let description = frontmatter
+        .and_then(|frontmatter| frontmatter.description.as_deref())
         .map(str::trim)
         .filter(|description| !description.is_empty())
+        .or_else(|| {
+            raw.description
+                .as_deref()
+                .map(str::trim)
+                .filter(|description| !description.is_empty())
+        })
         .map(str::to_string)
         .unwrap_or_else(|| title.clone());
     let template = WorkflowTemplate {
@@ -942,7 +1049,7 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
             .collect::<Result<Vec<WorkflowTransition>, String>>()?,
     };
     validate_template(&template)?;
-    Ok((template, declared_skill))
+    Ok(template)
 }
 
 /// The structural checks a template has to pass to be offered (issue #145):
@@ -5359,6 +5466,143 @@ transitions:
         assert_eq!(untitled.description, "lint");
     }
 
+    /// The procedure's YAML frontmatter is the first place a template's title
+    /// and description come from; an old YAML file keeps answering as the
+    /// fallback, and a template with neither still defaults to id/title. The
+    /// procedure handed to a bot excludes the frontmatter.
+    #[test]
+    fn a_template_reads_title_and_description_from_procedure_frontmatter() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let yaml = "title: Legacy title\ndescription: Legacy description\n\
+                    entry: run\nterminal: done\nstages: [run, done]\n";
+        std::fs::write(workflows.join("lint.yaml"), yaml).unwrap();
+        std::fs::write(
+            workflows.join("lint.md"),
+            "---\ntitle: Frontmatter title\ndescription: Frontmatter description\n---\n\
+             # Lint\n\nUse it.\n",
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert!(library.rejected().is_empty(), "{:?}", library.rejected());
+        let entry = library.get("lint").expect("the lint template");
+        assert_eq!(entry.template.title, "Frontmatter title");
+        assert_eq!(entry.template.description, "Frontmatter description");
+        assert_eq!(entry.skill.as_deref(), Some("# Lint\n\nUse it.\n"));
+
+        // Each field falls back independently: a frontmatter with only a title
+        // still takes the old YAML description.
+        std::fs::write(
+            workflows.join("lint.md"),
+            "---\ntitle: Only frontmatter title\n---\n# Lint\n",
+        )
+        .unwrap();
+        let entry = TemplateLibrary::for_bot_home(dir.path())
+            .get("lint")
+            .unwrap()
+            .clone();
+        assert_eq!(entry.template.title, "Only frontmatter title");
+        assert_eq!(entry.template.description, "Legacy description");
+        assert_eq!(entry.skill.as_deref(), Some("# Lint\n"));
+
+        // A procedure without frontmatter keeps its old YAML metadata and its
+        // whole body.
+        std::fs::write(workflows.join("lint.md"), "# Old lint\n").unwrap();
+        let entry = TemplateLibrary::for_bot_home(dir.path())
+            .get("lint")
+            .unwrap()
+            .clone();
+        assert_eq!(entry.template.title, "Legacy title");
+        assert_eq!(entry.template.description, "Legacy description");
+        assert_eq!(entry.skill.as_deref(), Some("# Old lint\n"));
+
+        // With neither, title is the id and description is the title.
+        std::fs::write(
+            workflows.join("lint.yaml"),
+            "entry: run\nterminal: done\nstages: [run, done]\n",
+        )
+        .unwrap();
+        std::fs::remove_file(workflows.join("lint.md")).unwrap();
+        let entry = TemplateLibrary::for_bot_home(dir.path())
+            .get("lint")
+            .unwrap()
+            .clone();
+        assert_eq!(entry.template.title, "lint");
+        assert_eq!(entry.template.description, "lint");
+        assert!(entry.skill.is_none());
+    }
+
+    /// A seeded procedure's marker sits before its frontmatter, so the marker
+    /// is stripped before the block is parsed. An older seeded home — old YAML
+    /// metadata plus a procedure with no frontmatter — still loads as it was.
+    #[test]
+    fn a_seeded_procedure_marker_precedes_frontmatter_and_old_seeds_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("development.yaml"),
+            format!(
+                "{SEED_MARKER}0ldyaml\ntitle: Old title\ndescription: Old description\n\
+                 entry: run\nterminal: done\nstages: [run, done]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            workflows.join("development.md"),
+            format!("{SEED_MARKER}0ldskill\n# Old procedure\n"),
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert!(library.rejected().is_empty(), "{:?}", library.rejected());
+        let entry = library.get("development").expect("the old seed");
+        assert_eq!(entry.template.title, "Old title");
+        assert_eq!(entry.template.description, "Old description");
+        assert_eq!(entry.skill.as_deref(), Some("# Old procedure\n"));
+        assert_eq!(entry.seeded_from.as_deref(), Some("0ldyaml"));
+        assert_eq!(entry.skill_seeded_from.as_deref(), Some("0ldskill"));
+
+        // New seed shape: marker, then frontmatter, then the body.
+        std::fs::write(
+            workflows.join("development.yaml"),
+            format!(
+                "{SEED_MARKER}newyaml\nentry: run\nterminal: done\nstages: [run, done]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            workflows.join("development.md"),
+            format!(
+                "{SEED_MARKER}newskill\n---\ntitle: New title\ndescription: New description\n---\n\
+                 # New procedure\n"
+            ),
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert!(library.rejected().is_empty(), "{:?}", library.rejected());
+        let entry = library.get("development").expect("the new seed");
+        assert_eq!(entry.template.title, "New title");
+        assert_eq!(entry.template.description, "New description");
+        assert_eq!(entry.skill.as_deref(), Some("# New procedure\n"));
+        assert_eq!(entry.seeded_from.as_deref(), Some("newyaml"));
+        assert_eq!(entry.skill_seeded_from.as_deref(), Some("newskill"));
+
+        // Malformed frontmatter refuses the file by name rather than silently
+        // falling back to a default.
+        std::fs::write(
+            workflows.join("development.md"),
+            "---\ntitle: [unclosed\n---\n# Procedure\n",
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let rejected = library
+            .rejection("development")
+            .expect("the broken frontmatter is named");
+        assert!(rejected.error.contains("frontmatter"), "{}", rejected.error);
+        assert!(rejected.error.contains("YAML"), "{}", rejected.error);
+    }
+
     #[test]
     fn a_run_resolves_by_id_prefix_and_task() {
         let dir = tempfile::tempdir().unwrap();
@@ -5942,17 +6186,31 @@ transitions:
         assert!(DEVELOPMENT_YAML.contains("entry: triage"));
         assert!(DEVELOPMENT_YAML.contains("mergeMode: auto"));
         assert!(DEVELOPMENT_YAML.contains("edge: review-fix"));
+        // The title and description moved to the procedure's frontmatter: the
+        // shipped YAML carries neither, and the markdown starts with both.
+        assert!(!DEVELOPMENT_YAML.contains("title:"));
+        assert!(!DEVELOPMENT_YAML.contains("description:"));
+        assert!(DEVELOPMENT_SKILL.starts_with("---\ntitle: Development\n"));
+        assert!(DEVELOPMENT_SKILL.contains("\ndescription: >-\n"));
+        assert!(DEVELOPMENT_SKILL.contains("\n---\n# Development workflow\n"));
         // The shipped YAML and the shipped markdown are the engine's copy, and
         // the seeded text is that same YAML behind a marker (issue #420).
         let seeded = seeded_template_text();
         assert!(seeded.starts_with(SEED_MARKER), "{seeded}");
         assert!(seeded.contains(development_checksum()), "{seeded}");
         assert!(seeded.ends_with(DEVELOPMENT_YAML), "the asset, unchanged");
-        let (template, skill) = parse_template(&seeded, DEFAULT_WORKFLOW).expect("the seed loads");
-        assert_eq!(template, development_template(), "the seed is the fallback");
+        let raw = parse_raw_template(&seeded).expect("the seed loads");
         // The shipped YAML names no `skill:`, so the procedure beside it is the
         // `<id>.md` default — the same rule a bot's own file follows.
-        assert!(skill.is_none());
+        assert!(declared_skill(&raw).is_none());
+        let (frontmatter, body) =
+            parse_procedure(DEVELOPMENT_SKILL).expect("the shipped procedure loads");
+        let template = build_template(raw, DEFAULT_WORKFLOW, frontmatter.as_ref())
+            .expect("the seed is valid");
+        assert_eq!(template, development_template(), "the seed is the fallback");
+        assert_eq!(body, development_skill_body());
+        assert!(body.starts_with("# Development workflow\n"), "{body}");
+        assert!(!body.starts_with("---"), "{body}");
         // A seed marker that names another engine is reported, not silently
         // accepted: the file still loads (the person may have edited it), and
         // the view says the engine's copy has moved.
@@ -5969,7 +6227,7 @@ transitions:
         let entry = library.get("development").expect("the bot's copy");
         assert!(!entry.bundled);
         assert_eq!(entry.seeded_from.as_deref(), Some("0ld"));
-        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        assert_eq!(entry.skill.as_deref(), Some(development_skill_body()));
         let listed = library.view();
         assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(false));
         assert_eq!(
@@ -5994,7 +6252,7 @@ transitions:
         let library = TemplateLibrary::for_bot_home(dir.path());
         assert_eq!(
             library.get("development").unwrap().skill.as_deref(),
-            Some(DEVELOPMENT_SKILL),
+            Some(development_skill_body()),
             "the marker is not part of the procedure a bot reads"
         );
         let listed = library.view();
@@ -6032,7 +6290,7 @@ transitions:
         let entry = library.get("development").expect("the seeded copy");
         assert_eq!(entry.template, development_template());
         assert!(!entry.bundled);
-        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        assert_eq!(entry.skill.as_deref(), Some(development_skill_body()));
         assert_eq!(
             entry.skill_seeded_from.as_deref(),
             Some(development_skill_checksum())
@@ -6090,7 +6348,7 @@ transitions:
         let library = TemplateLibrary::for_bot_home(dir.path());
         let entry = library.get("development").expect("the engine's copy");
         assert!(entry.bundled);
-        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        assert_eq!(entry.skill.as_deref(), Some(development_skill_body()));
         assert_eq!(
             library.view()["templates"][0]["bundled"],
             serde_json::json!(true)
@@ -6260,7 +6518,7 @@ transitions:
         let entry = library.get("development").expect("the fallback");
         assert!(entry.bundled, "the engine's copy answered");
         assert_eq!(entry.template, development_template());
-        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        assert_eq!(entry.skill.as_deref(), Some(development_skill_body()));
         let listed = library.view();
         assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(true));
         assert_eq!(

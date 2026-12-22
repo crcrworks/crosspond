@@ -3035,6 +3035,28 @@ mod tests {
             "{edited}"
         );
 
+        // The title and description a procedure's frontmatter carries feed the
+        // same index line; the YAML needs neither field.
+        std::fs::write(
+            workflows.join("frontmatter.yaml"),
+            "entry: inspect\nterminal: done\nstages: [inspect, done]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            workflows.join("frontmatter.md"),
+            "---\ntitle: Frontmatter Audit\ndescription: Use when the metadata lives in markdown.\n---\n# Audit\n",
+        )
+        .unwrap();
+        let frontmatter = store.prompt(&bot, true).unwrap();
+        assert!(
+            frontmatter.contains("- `frontmatter` — Frontmatter Audit"),
+            "{frontmatter}"
+        );
+        assert!(
+            frontmatter.contains("Use when the metadata lives in markdown."),
+            "{frontmatter}"
+        );
+
         // Thread, collaboration and subbot prompts do not list workflows: a
         // thread walking a run reads its procedure through `workflow_skill`.
         let thread = store.prompt(&bot, false).unwrap();

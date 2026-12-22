@@ -1,3 +1,10 @@
+---
+title: Development
+description: >-
+  Code work in a repository: new features, bug fixes, performance work,
+  research ("why"), refactoring, parallel attempts, prototypes, specs, evals
+  and visual parity; triage routes the run to the path it needs.
+---
 # Development workflow
 
 One procedure for a task of code work, in the shape of the work it turns out to
