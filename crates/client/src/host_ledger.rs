@@ -335,11 +335,21 @@ fn decode_list<T: DeserializeOwned>(method: &str, key: &str, value: Value) -> Re
 }
 
 impl Client {
-    /// One unary host call; `None` in Demo mode, which has no engine and so no
-    /// device-local ledger.
-    async fn host_call(&self, device_id: &str, method: &str, params: Value) -> Result<Option<Value>> {
+    /// One unary host call. The demo host answers the bot ledgers with its
+    /// fixture rows (and `NewBotChat` / `OpenBotConversation`), so the same
+    /// typed calls work offline; a live host goes through its relay.
+    async fn host_call(
+        &self,
+        device_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>> {
         match self.inner.backend() {
-            Backend::Demo(_) => Ok(None),
+            Backend::Demo(_) => self
+                .inner
+                .host_rpc(device_id, method, params)
+                .await
+                .map(Some),
             Backend::Live(live) => live.relay.call(device_id, method, params).await.map(Some),
         }
     }

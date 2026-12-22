@@ -124,6 +124,8 @@ object Routes {
     const val WELCOME = "welcome?step={step}"
     const val TERMINAL = "terminal/{chat}?id={id}"
     const val SUBAGENT = "subagent/{parent}/{doc}?title={title}&running={running}"
+    const val BOT = "bot/{id}"
+    const val BOT_INFO = "bot-info/{bot}?chat={chat}"
     fun chat(id: String) = "chat/$id"
     fun providers(target: String?) = "providers" + (target?.let { "?target=${Uri.encode(it)}" } ?: "")
     fun accounts(target: String, signIn: Boolean) = "accounts/${Uri.encode(target)}?signin=$signIn"
@@ -131,6 +133,9 @@ object Routes {
     fun terminal(chat: String, id: String?) = "terminal/${Uri.encode(chat)}" + (id?.let { "?id=${Uri.encode(it)}" } ?: "")
     fun subagent(parent: String, doc: String, title: String, running: Boolean) =
         "subagent/${Uri.encode(parent)}/${Uri.encode(doc)}?title=${Uri.encode(title)}&running=$running"
+    fun bot(id: String) = "bot/${Uri.encode(id)}"
+    fun botInfo(botId: String, chatId: String?) =
+        "bot-info/${Uri.encode(botId)}" + (chatId?.let { "?chat=${Uri.encode(it)}" } ?: "")
 }
 
 @Composable
@@ -171,6 +176,12 @@ private fun MainNav(model: AppModel) {
             "archived" -> nav.navigate(Routes.ARCHIVED)
             "chat" -> open(route.removePrefix("chat:"))
             "welcome" -> nav.navigate(Routes.welcome(parts.getOrNull(1)))
+            "bot" -> nav.navigate(Routes.bot(route.removePrefix("bot:")))
+            "bot-info" -> {
+                val rest = route.removePrefix("bot-info:")
+                val (botId, chatId) = rest.split(':', limit = 2).let { it[0] to it.getOrNull(1) }
+                nav.navigate(Routes.botInfo(botId, chatId))
+            }
             // Cloud pages straight away (screenshots, tests): `cloud` · `cloud:billing` ·
             // `cloud:repos` · `billing` · `providers[:cloud|:<device id>]` · `accounts:<target>`.
             "cloud", "billing", "providers", "accounts" -> {
@@ -225,6 +236,7 @@ private fun MainNav(model: AppModel) {
             onOpenAccounts = { target, signIn -> nav.navigate(Routes.accounts(target.encode(), signIn)) },
             onOpenBilling = { if (wide) shell.settings = Routes.BILLING else nav.navigate(Routes.BILLING) },
             onShowCompanions = if (beside) ({ section -> shell.toggleCompanions(id, section) }) else null,
+            onOpenBotInfo = { botId, chatId -> nav.navigate(Routes.botInfo(botId, chatId)) },
         )
     }
 
@@ -253,6 +265,7 @@ private fun MainNav(model: AppModel) {
                 Home(
                     model,
                     open,
+                    onOpenBot = { botId -> nav.navigate(Routes.bot(botId)) },
                     onSettings = { nav.navigate(Routes.SETTINGS) },
                     onSearch = { nav.navigate(Routes.SEARCH) },
                     onNew = { nav.navigate(Routes.NEW) },
@@ -277,6 +290,7 @@ private fun MainNav(model: AppModel) {
                             Home(
                                 model,
                                 open,
+                                onOpenBot = { botId -> nav.navigate(Routes.bot(botId)) },
                                 selected = shell.selected,
                                 onSettings = { shell.settings = Routes.SETTINGS },
                                 onSearch = { shell.searching = true },
@@ -308,6 +322,32 @@ private fun MainNav(model: AppModel) {
         composable(Routes.CHAT) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
             Session(id, onBack = { nav.popBackStack() })
+        }
+        composable(Routes.BOT, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val botId = entry.arguments?.getString("id") ?: return@composable
+            BotDashboardScreen(
+                model = model,
+                botId = botId,
+                onBack = { nav.popBackStack() },
+                onOpenChat = { chat -> open(chat) },
+                onOpenInfo = { bot, chat -> nav.navigate(Routes.botInfo(bot, chat)) },
+            )
+        }
+        composable(
+            Routes.BOT_INFO,
+            arguments = listOf(
+                navArgument("bot") { type = NavType.StringType },
+                navArgument("chat") { type = NavType.StringType; nullable = true },
+            ),
+        ) { entry ->
+            val botId = entry.arguments?.getString("bot") ?: return@composable
+            BotInfoScreen(
+                model = model,
+                botId = botId,
+                chatId = entry.arguments?.getString("chat"),
+                onBack = { nav.popBackStack() },
+                onOpenChat = { chat -> open(chat) },
+            )
         }
         composable(
             Routes.TERMINAL,
@@ -521,6 +561,7 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
 private fun Home(
     model: AppModel,
     open: (String) -> Unit,
+    onOpenBot: (String) -> Unit = {},
     selected: String? = null,
     onSettings: () -> Unit,
     onSearch: () -> Unit,
@@ -544,6 +585,7 @@ private fun Home(
             SessionsScreen(
                 model,
                 onOpen = open,
+                onOpenBot = onOpenBot,
                 onArchived = onArchived,
                 selected = selected,
                 onSearch = onSearch,
