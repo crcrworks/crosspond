@@ -1687,7 +1687,9 @@ impl SessionsEngine {
                 // orphaned steer re-dispatched as a fresh run still gets the
                 // block exactly once, from `drive_run`.
                 let delivered = match request.reply_to.as_ref() {
-                    Some(reply) => reply.ahead_of(delivered),
+                    Some(reply) => {
+                        ahead_unless_native(delivered, &reply.prompt_block(), harness_id)
+                    }
                     None => delivered.to_owned(),
                 };
                 // Warm dispatch uses the same mailbox as explicit steering.
@@ -2386,7 +2388,7 @@ impl SessionsEngine {
         // The mailbox is past `drive_run`, so the reply block a fresh run
         // would add has to be added here (issue #110).
         let delivered = match reply {
-            Some(reply) => reply.ahead_of(delivered),
+            Some(reply) => ahead_unless_native(delivered, &reply.prompt_block(), harness_id),
             None => delivered.to_owned(),
         };
         // A steer runs on the configuration live now; record it with the
@@ -5456,6 +5458,20 @@ fn with_bot_prompt(bot_prompt: Option<&str>, words: &str) -> String {
     }
 }
 
+/// `block` ahead of `prompt` in the usual `\n---\n\n` shape — unless the
+/// prompt is a native command, which only works leading what the harness
+/// receives (`/compact` behind any block is ordinary model input, so a
+/// reply quote or a bot prompt in front of it silently kills the command).
+/// `ReplyTarget::ahead_of`'s shape, for the delivery paths that must not
+/// bury a command (issue #64's block, kept off native commands).
+fn ahead_unless_native(prompt: &str, block: &str, harness_id: HarnessId) -> String {
+    if native_command(prompt, harness_id) {
+        prompt.to_owned()
+    } else {
+        format!("{block}\n---\n\n{prompt}")
+    }
+}
+
 /// A stable-within-this-process fingerprint of a bot's assembled prompt. The
 /// map it is compared through is in memory, so this never crosses a restart.
 fn bot_prompt_fingerprint(prompt: &str) -> u64 {
@@ -6525,9 +6541,13 @@ async fn drive_run(
                 Some(&resume_state.user_message_id),
             )
         };
-        controls.turn.set_recovery_prompt(
-            recovery.map(|prompt| with_bot_prompt(bot_prompt.as_deref(), &prompt)),
-        );
+        controls.turn.set_recovery_prompt(recovery.map(|prompt| {
+            if native_command(&prompt, harness_id) {
+                prompt
+            } else {
+                with_bot_prompt(bot_prompt.as_deref(), &prompt)
+            }
+        }));
     }
     // Antigravity connects a session's MCP servers once, when the session is
     // created: `session/resume` reattaches the conversation without listing
@@ -6551,6 +6571,7 @@ async fn drive_run(
     };
     if harness_id == HarnessId::Antigravity
         && request.mcp.is_some()
+        && !native_command(&request.prompt, harness_id)
         && let Some(resume) = request.resume.as_deref()
         && resume_is_stale(session_record.as_deref(), &offered_tools)
     {
@@ -6772,7 +6793,14 @@ async fn drive_run(
                 if let Some(prompt) = bot_prompt.as_deref() {
                     let fingerprint = bot_prompt_fingerprint(prompt);
                     let sent = lock(&inner.bot_prompts).get(&prompt_key).copied();
-                    if wire_request.resume.is_none() || sent != Some(fingerprint) {
+                    // A native command (`/compact`, a picked `/name`) works
+                    // only leading the prompt: the bot's prompt ahead of it
+                    // would hand the harness ordinary model input instead.
+                    // Skip the block — and don't record it sent, so the next
+                    // ordinary turn still carries it into the session.
+                    if !native_command(&wire_request.prompt, harness_id)
+                        && (wire_request.resume.is_none() || sent != Some(fingerprint))
+                    {
                         wire_request.prompt = with_bot_prompt(Some(prompt), &wire_request.prompt);
                         lock(&inner.bot_prompts).insert(prompt_key, fingerprint);
                     }
@@ -6788,7 +6816,11 @@ async fn drive_run(
                 // formatting in it, and never written into the doc (which
                 // keeps the words as they were said).
                 if let Some(reply) = wire_request.reply_to.as_ref() {
-                    wire_request.prompt = reply.ahead_of(&wire_request.prompt);
+                    wire_request.prompt = ahead_unless_native(
+                        &wire_request.prompt,
+                        &reply.prompt_block(),
+                        harness_id,
+                    );
                 }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
@@ -10534,6 +10566,49 @@ mod tests {
             &format!("{selected} the parser"),
             HarnessId::ClaudeCode
         ));
+    }
+
+    /// A block put ahead of a native command (a reply quote, a bot prompt)
+    /// buries its leading `/name`: the harness receives ordinary model input
+    /// and `/compact` does nothing. The delivery paths that prepend blocks
+    /// (`ahead_unless_native`, and `drive_run`'s bot-prompt guard above it)
+    /// must leave a typed or picked command leading, so the prompt the
+    /// harness gets still reads as that command.
+    #[test]
+    fn blocks_ahead_never_bury_a_native_command() {
+        use zeron_proto::invocation::{Invocation, harness_prompt, leading_command};
+        for harness in [HarnessId::Pi, HarnessId::ClaudeCode, HarnessId::Opencode] {
+            for prompt in [
+                "/compact".to_string(),
+                "  /compact now".to_string(),
+                format!(
+                    "{} now",
+                    Invocation::Command {
+                        name: "compact".into()
+                    }
+                    .link()
+                ),
+            ] {
+                let delivered = ahead_unless_native(&prompt, "[reply] quoted", harness);
+                let wire = harness_prompt(&delivered, harness);
+                assert_eq!(
+                    leading_command(&wire).map(|(name, _)| name),
+                    Some("compact"),
+                    "{harness:?}: {wire:?}"
+                );
+            }
+            // Ordinary words still carry the block ahead of them.
+            assert_eq!(
+                ahead_unless_native("hello", "[reply] quoted", harness),
+                "[reply] quoted\n---\n\nhello",
+                "{harness:?}"
+            );
+            // A leading path is ordinary work, not a command: it carries it.
+            assert!(
+                ahead_unless_native("/tmp/app/main.rs panics", "[reply] quoted", harness)
+                    .starts_with("[reply]")
+            );
+        }
     }
 
     #[test]
