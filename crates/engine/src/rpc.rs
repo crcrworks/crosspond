@@ -20,7 +20,7 @@
 //!   `SignOut`, `ListOrgs`, `AccessToken`, `StepUp`, `DeleteAccount`) are gone
 //!   with the account (ADR 0083).
 //! - Repos (§3.5): `ListRepos`, `AddRepo {path}`, `CloneRepo {url}`,
-//!   `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
+//!   `RegisterProject {url, bot?}`, `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
 //!   `ListFolders {path?}`, `CreateWorktree {repoPath, branch}`, `DeleteWorktree
 //!   {repoPath, worktreePath}`; `WatchCheckoutDiffs` → stream of `CheckoutDiff[]`
 //! - Workspace files: lazy directory listing, recursive path search, bounded text
@@ -72,6 +72,7 @@ mod device_stats;
 mod direct_hosts_rpc;
 mod remote_plugins;
 mod presets;
+mod projects;
 mod usage;
 mod input_requests;
 mod reply_expectations;
@@ -3027,9 +3028,10 @@ fn forward_deadline(method: &str) -> std::time::Duration {
     }
     use std::time::Duration;
     match method {
-        methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
-            Duration::from_secs(15 * 60)
-        }
+        methods::CLONE_REPO
+        | methods::REGISTER_PROJECT
+        | methods::FETCH_ALL
+        | methods::APPLY_UPDATE => Duration::from_secs(15 * 60),
         methods::INSTALL_HARNESS | methods::ADD_ACP_AGENT => Duration::from_secs(15 * 60),
         methods::LIST_ACP_REGISTRY => Duration::from_secs(60),
         // An agent started, then asked for a session (its own timeouts).
@@ -3160,6 +3162,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_REPOS
             | methods::ADD_REPO
             | methods::CLONE_REPO
+            | methods::REGISTER_PROJECT
             // Answered by the Cloud device, which holds the GitHub grant.
             | methods::LIST_GITHUB_REPOS
             | methods::CREATE_REPO
@@ -6340,6 +6343,7 @@ impl RpcService for EngineRpc {
                 };
                 RpcReply::value(&serde_json::json!({ "repos": repos }))
             }
+            methods::REGISTER_PROJECT => Box::pin(self.register_project(params)).await,
             methods::CLONE_REPO => {
                 #[derive(Deserialize)]
                 struct P {

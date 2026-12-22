@@ -212,7 +212,9 @@ impl EngineRpc {
         let caller_chat = super::bot_threads::calling_chat().unwrap_or_default();
         let mut links = Vec::new();
         for project in &p.projects {
-            let space = self.project_for_new_bot(project, &caller_chat)?;
+            let space = self
+                .project_for_new_bot(project, &caller_chat, &id)
+                .await?;
             links.push(zeron_proto::BotProject {
                 space_id: space.id,
                 role: None,
@@ -250,15 +252,18 @@ impl EngineRpc {
 
     /// The project a new bot is linked to, named as `NewBot.projects` names
     /// one: an existing project's id, unique id prefix or exact name; else a
-    /// folder path (ADR 0057, issue #304). A folder registered here is this
-    /// device's, its provenance the settings conversation that is making the
-    /// bot, and its git state is left to the owning device's SpacesSync — the
-    /// same row a `createSpace` the person's app makes leaves behind. A path
-    /// that is no folder either is refused in the words a link call uses.
-    fn project_for_new_bot(
+    /// folder path (ADR 0057, issue #304), or a GitHub repository URL (full or
+    /// `owner/repo`) which is cloned (or reused) and registered for the new
+    /// bot. A folder registered here is this device's, its provenance the
+    /// settings conversation that is making the bot, and its git state is left
+    /// to the owning device's SpacesSync — the same row a `createSpace` the
+    /// person's app makes leaves behind. A path that is no folder either is
+    /// refused in the words a link call uses.
+    async fn project_for_new_bot(
         &self,
         entry: &str,
         chat: &str,
+        bot_id: &str,
     ) -> Result<zeron_proto::Space, RpcError> {
         let key = entry.trim();
         match self.resolve_project(Some(key), None) {
@@ -275,6 +280,24 @@ impl EngineRpc {
                 && super::agent_gate::folder_key(&space.path) == super::agent_gate::folder_key(key)
         }) {
             return Ok(existing.clone());
+        }
+        let looks_like_url = key.contains("://")
+            || key.starts_with("git@")
+            || (key.matches('/').count() == 1
+                && !key.starts_with('/')
+                && !key.starts_with('~')
+                && !key.starts_with('.')
+                && !key.contains('\\')
+                && !key.chars().any(char::is_whitespace));
+        if crate::repos::parse_github_repo_url(key).is_some() || looks_like_url {
+            let home = crate::bots::BotStore::new(self.repos.data_dir())
+                .ensure_home(bot_id)
+                .map_err(failed)?;
+            let created_by = Some(chat).filter(|chat| !chat.is_empty());
+            let (space, _, _) = self
+                .project_from_repo_url(key, Some(home), created_by)
+                .await?;
+            return Ok(space);
         }
         if key.is_empty() || !folder.is_absolute() || !folder.is_dir() {
             return Err(RpcError::Failed(format!(

@@ -3398,7 +3398,12 @@
       "private": "私有",
       "on_device": "在 {device} 上",
       "from_github": "来自 GitHub",
-      "add_cloud_project": "添加项目"
+      "add_cloud_project": "添加项目",
+      "adding_repo": "正在添加 {repo}…",
+      "from_github_url": "从 GitHub URL",
+      "add_from_url": "添加项目 {repo}",
+      "add_from_url_generic": "从 URL 添加项目",
+      "not_github_url": "{url} 不是 GitHub 仓库 URL：请使用 https://github.com/owner/repo 或 owner/repo"
     },
     "updates": {
       "available": "有可用更新",

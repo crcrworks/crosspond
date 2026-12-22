@@ -3368,7 +3368,12 @@
       "private": "Private",
       "on_device": "On {device}",
       "from_github": "From GitHub",
-      "add_cloud_project": "Add project"
+      "add_cloud_project": "Add project",
+      "adding_repo": "Adding {repo}…",
+      "from_github_url": "From GitHub URL",
+      "add_from_url": "Add project {repo}",
+      "add_from_url_generic": "Add project from URL",
+      "not_github_url": "{url} is not a GitHub repository URL: use https://github.com/owner/repo or owner/repo"
     },
     "updates": {
       "available": "Update available",

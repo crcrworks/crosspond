@@ -448,6 +448,17 @@ impl EngineRpc {
             params["chatId"] = json!(chat);
             return Ok(params);
         }
+        if method == methods::REGISTER_PROJECT {
+            let Some(chat) = chat.as_deref() else {
+                return Err(refused(format!(
+                    "Only an agent running in a Crosspond chat registers a project: the row records which chat added it ({no_chat})"
+                )));
+            };
+            // Provenance is the engine's, not the caller's: whatever the params
+            // said, the row records the chat this call runs in.
+            params["createdByChatId"] = json!(chat);
+            return Ok(params);
+        }
         let command = matches!(
             method,
             methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS

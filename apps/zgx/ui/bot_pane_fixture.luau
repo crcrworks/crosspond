@@ -163,6 +163,32 @@ projects_stub.release_home = function(device: string)
 	note(`release_home:{device}`)
 end
 local made = 0
+projects_stub.add_url = function(device: string, url: string): any
+	note(`add_url:{device}:{url}`)
+	local owner, name = string.match(url, "github%.com/([^/]+)/([^/]+)")
+	if not owner then
+		owner, name = string.match(url, "^([^/]+)/([^/]+)$")
+	end
+	if not owner or not name then
+		return answer({ refused = { message = "not a GitHub repository URL" } })
+	end
+	name = string.gsub(name, "%.git$", "")
+	local repo = `{owner}/{name}`
+	for _, p in sessions.now:get().projects do
+		if p.github and string.lower(p.github) == string.lower(repo) then
+			return answer({ id = p.id, name = p.name, path = p.path, alreadyRegistered = true, cloned = false })
+		end
+	end
+	made += 1
+	local id = `made{made}`
+	local path = `{HOME}/repos/{name}`
+	ui.after(0, function()
+		local rows = table.clone(sessions.now:get().projects)
+		table.insert(rows, { id = id, name = name, device = device, path = path, git = true, github = repo })
+		sessions.now:set_key({ "projects" }, rows)
+	end)
+	return answer({ id = id, name = name, path = path, alreadyRegistered = false, cloned = true })
+end
 projects_stub.create = function(device: string, path: string, git: boolean, repo: string?): any
 	-- (The project arriving a beat after the answer, as the engine tells the
 	-- sessions: the same way round as the app's own list.)

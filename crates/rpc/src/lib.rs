@@ -1111,6 +1111,10 @@ pub mod methods {
     pub const LIST_REPOS: &str = "ListRepos";
     pub const ADD_REPO: &str = "AddRepo";
     pub const CLONE_REPO: &str = "CloneRepo";
+    /// `RegisterProject {url, bot?}` → `{project, alreadyRegistered, cloned,
+    /// linkedBotId?}`: clone (or reuse) a GitHub repository, register it as a
+    /// project on this device, and link it to the target bot when named.
+    pub const REGISTER_PROJECT: &str = "RegisterProject";
     pub const CREATE_REPO: &str = "CreateRepo";
     pub const LIST_BRANCHES: &str = "ListBranches";
     pub const LIST_REFS: &str = "ListRefs";
@@ -1930,6 +1934,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // folder on this device (`Mutate`; the engine's gate checks and
             // attributes it, ADR 0057).
             | methods::MUTATE
+            | methods::REGISTER_PROJECT
             | methods::QUEUE_MESSAGE
             | methods::QUEUE_COMMAND
             // A bot may list pending approval cards under its own conversation
