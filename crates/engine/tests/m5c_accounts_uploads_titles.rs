@@ -1917,7 +1917,7 @@ async fn fallback_title_is_retried_on_the_next_turn_for_other_harnesses() {
             .chat(chat_id)
             .ok()
             .flatten()
-            .filter(|c| c.title.as_deref() == Some("sort the invoices by cli"))
+            .filter(|c| c.title.as_deref() == Some("sort the invoices by"))
     })
     .await;
     assert_eq!(chat.title_auto, Some(true), "fallback title is not settled");

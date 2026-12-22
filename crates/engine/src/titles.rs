@@ -750,21 +750,77 @@ fn cheapest_model(models: &[Model]) -> Option<String> {
     small.or(models.last()).map(|m| m.id.clone())
 }
 
+/// Whether `c` ends a title clause/sentence; a shortened title stops before
+/// it instead of carrying a dangling separator.
+fn is_title_break(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '、' | '。' | '，' | '．' | ',' | '.' | '!' | '?' | '！' | '？' | ';' | '；' | ':'
+                | '：' | '・' | '—' | '–' | '…'
+        )
+}
+
+/// Whether `c` belongs to a Latin/ASCII word token rather than CJK text.
+/// Used only as a last natural boundary for mixed titles such as
+/// `なぜか毎回#842がTaskに…` when no whitespace or punctuation break exists.
+fn is_latin_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '#' | '_' | '-' | '+' | '@' | '\'')
+}
+
+/// Shorten `text` to at most `max` characters at a natural boundary.
+///
+/// Prefers the last whitespace or clause punctuation inside the limit, then
+/// the last ASCII-word ↔ non-ASCII transition (so mixed Japanese/Latin text
+/// does not cut a Latin word in half). Returns `None` when no natural break
+/// exists; callers decide whether to keep the full text (model output) or
+/// mark a hard cut (the emergency prompt fallback). Never silently cuts a
+/// word or sentence at an arbitrary character.
+fn shorten_title(text: &str, max: usize) -> Option<String> {
+    let text = text.trim();
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return Some(text.to_owned());
+    }
+    let head = &chars[..max];
+    let boundary = head
+        .iter()
+        .rposition(|c| is_title_break(*c))
+        .or_else(|| {
+            head.windows(2)
+                .rposition(|w| is_latin_word_char(w[0]) != is_latin_word_char(w[1]))
+                .map(|i| i + 1)
+        })?;
+    let cut: String = chars[..boundary].iter().collect();
+    let cut = cut.trim_end_matches(is_title_break).trim();
+    (!cut.is_empty()).then(|| cut.to_owned())
+}
+
 /// The prompt's first seven words, capped at [`MAX_TITLE_CHARS`] — the
 /// emergency title when a title model cannot write one. Kept as
 /// `titleAuto=true` by the caller so a later turn can replace it with a real
 /// summary.
 fn fallback_title(prompt: &str) -> String {
-    prompt
+    let excerpt = prompt
         .split_whitespace()
         .take(7)
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if let Some(title) = shorten_title(&excerpt, MAX_TITLE_CHARS) {
+        return title;
+    }
+    // No natural break inside the excerpt (an unbroken run of characters):
+    // stay within the sidebar budget, but mark the cut with an ellipsis so it
+    // reads as an excerpt rather than a word sliced in half.
+    let mut title: String = excerpt
+        .trim()
         .chars()
-        .take(MAX_TITLE_CHARS)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+        .take(MAX_TITLE_CHARS.saturating_sub(1))
+        .collect();
+    let trimmed = title.trim_end().to_owned();
+    title = trimmed;
+    title.push('…');
+    title
 }
 
 /// The first-naming fallback title for `prompt`, or `None` when the prompt
@@ -1010,21 +1066,20 @@ fn looks_like_error_notice(text: &str) -> bool {
         .any(|prefix| lower.starts_with(prefix))
 }
 
-/// First line, stripped of quote/heading dressing, capped at
-/// [`MAX_TITLE_CHARS`].
+/// First line, stripped of quote/heading dressing, shortened to
+/// [`MAX_TITLE_CHARS`] at a natural boundary. A model title with no boundary
+/// inside the budget is kept whole (the sidebar fades overflow) rather than
+/// cut mid-word.
 fn clean_title(raw: &str) -> String {
     if looks_like_error_notice(raw) {
         return String::new();
     }
     let first = raw.trim().lines().next().unwrap_or("");
-    first
+    let stripped = first
         .trim_start_matches(['"', '\'', '#', ' ', '\t'])
-        .trim_end_matches(['"', '\'', ' ', '\t'])
-        .chars()
-        .take(MAX_TITLE_CHARS)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+        .trim_end_matches(['"', '\'', ' ', '\t']);
+    shorten_title(stripped, MAX_TITLE_CHARS)
+        .unwrap_or_else(|| stripped.trim().to_owned())
 }
 
 /// One line of whitespace-collapsed summary text, capped at
@@ -1809,9 +1864,15 @@ mod tests {
         assert_eq!(clean_title("# Add Dark Mode  "), "Add Dark Mode");
         assert_eq!(clean_title("   "), "");
         let long = clean_title("This is a much longer chat title than the sidebar can show");
-        assert_eq!(long.chars().count(), MAX_TITLE_CHARS, "{long}");
-        let japanese = clean_title("請求書を顧客別に整理して四半期の集計を作る長いタイトル");
-        assert_eq!(japanese.chars().count(), MAX_TITLE_CHARS, "{japanese}");
+        assert_eq!(long, "This is a much longer");
+        assert!(long.chars().count() <= MAX_TITLE_CHARS, "{long}");
+        // A Japanese title with punctuation shortens at the clause break.
+        let japanese = clean_title("請求書を顧客別に整理して、四半期の集計を作る長いタイトル");
+        assert_eq!(japanese, "請求書を顧客別に整理して");
+        // With no natural break at all, keep the model's title whole rather
+        // than slicing a sentence in half (the sidebar fades overflow).
+        let unbroken = clean_title("請求書を顧客別に整理して四半期の集計を作る長いタイトル");
+        assert_eq!(unbroken, "請求書を顧客別に整理して四半期の集計を作る長いタイトル");
     }
     #[test]
     fn title_instructions_follow_the_conversation_language() {
@@ -1979,6 +2040,33 @@ mod tests {
     }
 
     #[test]
+    fn titles_shorten_at_natural_boundaries_not_mid_word() {
+        // Issue #951 screenshot-shaped Japanese prompts: none may end in the
+        // middle of a word/sentence just because the 24-char budget ran out.
+        assert_eq!(
+            fallback_title("settingsのuiから、今ってdesicio..."),
+            "settingsのuiから"
+        );
+        assert_eq!(
+            fallback_title("なぜか毎回#842がTaskに紐づいてしまうんですけど"),
+            "なぜか毎回#842がTask"
+        );
+        assert_eq!(
+            fallback_title("Development Workflowで、今いつから変えたか確認したい"),
+            "Development Workflowで"
+        );
+        // Model titles over the budget stop at a word boundary too.
+        assert_eq!(
+            clean_title("Fix the invoice sorting by client name"),
+            "Fix the invoice sorting"
+        );
+        // An unbroken fallback stays bounded and is visibly marked as cut.
+        let unbroken = fallback_title(&"x".repeat(100));
+        assert_eq!(unbroken.chars().count(), MAX_TITLE_CHARS);
+        assert!(unbroken.ends_with('…'), "{unbroken}");
+    }
+
+    #[test]
     fn fallback_titles_are_short_and_recognisable() {
         assert_eq!(
             fallback_title("one two three four five six seven eight"),
@@ -1986,7 +2074,7 @@ mod tests {
         );
         assert_eq!(
             fallback_title("これは とても 長い 日本語 の メッセージ です さらに 長く 続きます"),
-            "これは とても 長い 日本語 の メッセージ で"
+            "これは とても 長い 日本語 の メッセージ"
         );
         assert!(fallback_title("   ").is_empty());
     // The Name fallback path writes nothing at all for an empty prompt.
