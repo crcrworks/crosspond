@@ -56,10 +56,44 @@ export type RunThread = {
 	chatId: string,
 }
 
+export type RunStep = {
+	from: string?,
+	to: string,
+}
+
+export type RunPath = {
+	name: string,
+	entry: string?,
+	stages: { string }?,
+}
+
+export type RunTransition = {
+	from: string,
+	to: string,
+	on: string?,
+	outcome: string?,
+	path: string?,
+}
+
+export type RunTemplate = {
+	id: string?,
+	title: string?,
+	entry: string?,
+	terminal: string?,
+	stages: { string }?,
+	paths: { RunPath }?,
+	transitions: { RunTransition }?,
+}
+
 export type Run = {
 	id: string,
 	chatId: string?,
 	threads: { RunThread }?,
+	-- (Where the run walks: its named route, the stages it has crossed, and the
+	-- template frozen with the run — what the task detail's graph draws.)
+	path: string?,
+	history: { RunStep }?,
+	template: RunTemplate?,
 	stage: string,
 	summary: string,
 	-- Who says done (ADR 0058): `confirm` waits for the person's own verdict
