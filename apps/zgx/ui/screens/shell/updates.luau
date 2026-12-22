@@ -5,6 +5,8 @@
 -- other device's (src/updates.rs), and so is every agent on every device.
 --
 --   Updates.Button {}    the button and its panel
+--   Updates.Card {}      the card at the sidebar's foot, with the version, its
+--                        action and its skip
 --   Updates.width()      how much of the bar it takes (0 with nothing to say)
 --
 -- What each row offers is as the shipping app's agent list has it
@@ -208,6 +210,22 @@ local function shown(): boolean
 	return #rows:get() > 0
 end
 
+-- What the sidebar's card says: what still wants doing (an update already
+-- done has nothing to offer and nothing to skip).
+local card_rows = ui.computed(function(): { any }
+	local out: { any } = {}
+	for _, r in rows:get() do
+		if r.phase ~= "updated" then
+			table.insert(out, r)
+		end
+	end
+	return out
+end)
+
+local function card_shown(): boolean
+	return #card_rows:get() > 0
+end
+
 -- What the stack shows: each thing once (Crosspond on three devices is one Crosspond),
 -- three at most.
 local marks = ui.computed(function(): { any }
@@ -376,6 +394,11 @@ local function failed(what: string, err: any)
 	}
 end
 
+-- The host's action (a test fixture stands in for it).
+function M.call(name: string, args: any): any
+	return ui.call(name, args)
+end
+
 -- What pressing its action does.
 local function act(r: any, close: () -> ())
 	local a = r.action
@@ -397,17 +420,17 @@ local function act(r: any, close: () -> ())
 			asked_this_run = true
 			restarted_from:set(about_now and about_now.app_version)
 		end
-		ui.call("about.apply", {}):after(function() end, function(err: any)
+		M.call("about.apply", {}):after(function() end, function(err: any)
 			asked_this_run = false
 			restarted_from:set(nil)
 			failed(name, err)
 		end)
 	elseif r.kind == "zeron" then
-		ui.call("updates.apply_zeron", { device = r.device }):after(function() end, function(err: any)
+		M.call("updates.apply_zeron", { device = r.device }):after(function() end, function(err: any)
 			failed(name, err)
 		end)
 	else
-		ui.call("updates.run", { device = r.device, harness = r.harness, action = a }):after(function() end, function(err: any)
+		M.call("updates.run", { device = r.device, harness = r.harness, action = a }):after(function() end, function(err: any)
 			failed(name, err)
 		end)
 	end
@@ -415,11 +438,11 @@ end
 
 -- A row's action, quiet in a list of them: solid only where it's the one thing
 -- to do (a restart to finish; a list of one).
-local function action_button(r: any, close: () -> ()): Node
-	local primary = r.action == "restart" or (#rows:peek() == 1 and (r.action == "update" or r.action == "retry"))
+local function action_button(r: any, close: () -> (), id: string?, solid: boolean?): Node
+	local primary = solid or r.action == "restart" or (#rows:peek() == 1 and (r.action == "update" or r.action == "retry"))
 	local enabled = r.connected or r.action == "steps" or r.action == "copy"
 	return ui.button {
-		id = `update-action-{r.id}`,
+		id = id or `update-action-{r.id}`,
 		label = `{label_of(r)} · {name_of(r)}`,
 		disabled = not enabled,
 		h = ACTION_H,
@@ -902,6 +925,156 @@ local function tile(at: number): Node
 	})
 end
 
+-- The sidebar's card: what's waiting, its version in words, the action it
+-- offers, and a × that skips it as the panel's Skip does (kept until a newer
+-- version, with Undo in the toast).
+local function card_dismiss(list: { any }): Node?
+	local skippable = false
+	for _, r in list do
+		if skip_token(r) ~= nil then
+			skippable = true
+			break
+		end
+	end
+	if not skippable then
+		return nil
+	end
+	return ds.IconButton {
+		id = "updates-card-dismiss",
+		icon = "close",
+		label = ui.t("shell.updates.skip"),
+		tooltip = locale.s("shell.updates.skip_hint"),
+		size = "sm",
+		tone = "quiet",
+		on_click = function()
+			skip(rows:peek())
+		end,
+	}
+end
+
+-- What the card says now: it's made again as this changes (a short list).
+local function card_signature(): string
+	local parts: { string } = {}
+	for _, r in card_rows:get() do
+		table.insert(parts, table.concat({
+			r.id,
+			r.phase or "",
+			r.action or "",
+			r.message or "",
+			r.installed or "",
+			r.latest or "",
+			tostring(r.connected),
+			tostring(r.active),
+			tostring(if r.kind == "zeron" and not r.here then running_on(r.device, false) else 0),
+		}, "\0"))
+	end
+	return table.concat(parts, "\n")
+end
+
+local function card_body(open_review: () -> ()): Node
+	local list = card_rows:peek()
+	local first = list[1]
+	-- What the card shows by name: this Mac's Crosspond first, else the first
+	-- thing that has something to do.
+	local primary = first
+	if #list > 1 then
+		for _, r in list do
+			if r.action then
+				primary = r
+				break
+			end
+		end
+	end
+	local title = if #list == 1 then name_of(first) else locale.s("shell.updates.button", { n = #list })
+	local detail = if #list == 1 then line_of(first) else line_of(primary)
+	local action: Node? = nil
+	if #list == 1 then
+		if first.action then
+			action = action_button(first, function() end, `updates-card-action-{first.id}`, true)
+		end
+	elseif can_update_all() then
+		action = ui.button {
+			id = "updates-card-update-all",
+			label = ui.t("shell.updates.update_all"),
+			h = ACTION_H,
+			px = ui.raw(10, "an action's inset"),
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rounded = "$radius.full",
+			bg = "$text.primary",
+			color = "$background",
+			hover = { opacity = 0.85 },
+			cursor = "pointer",
+			on_click = function()
+				open_review()
+			end,
+			ui.text { ui.t("shell.updates.update_all"), text_size = "$font.size.xs", weight = "$font.weight.medium" },
+		}
+	elseif primary.action then
+		action = action_button(primary, function() end, `updates-card-action-{primary.id}`, true)
+	end
+	return ui.column {
+		id = "updates-card",
+		role = "group",
+		label = locale.s("shell.updates.title"),
+		w_full = true,
+		shrink = 0,
+		p = "$space.2",
+		gap = "$space.2",
+		rounded = "$radius.lg",
+		bg = "$zeron.tone.accent.wash",
+		border = 1,
+		border_color = "$zeron.tone.accent.edge",
+		color = "$zeron.tone.accent.ink",
+		ui.row {
+			w_full = true,
+			gap = "$zeron.space.tight",
+			items = "center",
+			ui.div { shrink = 0, mark_of(primary, 20) },
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = ui.raw(1, "a name and its line, one thing"),
+				ds.FadeText {
+					title,
+					literal = true,
+					w_full = true,
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+					truncate = true,
+				},
+				ds.FadeText {
+					detail,
+					literal = true,
+					w_full = true,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+					tabular = true,
+				},
+			},
+			if primary.active then ui.div { shrink = 0, status.StatusIcon { kind = "working", size = 14 } } else nil,
+			card_dismiss(list),
+		},
+		if action then ui.row { w_full = true, items = "center", justify = "end", action } else nil,
+	}
+end
+
+M.Card = ui.component(function(): Node
+	local reviewing = ui.use_state(false)
+	return ui.div {
+		w_full = true,
+		shrink = 0,
+		ui.show(card_shown, ui.presence(card_signature, function(_: string): Node
+			return card_body(function()
+				reviewing:set(true)
+			end)
+		end)),
+		review(reviewing),
+	}
+end)
+
 M.Button = ui.component(function(): Node
 	local open = ui.use_state(false)
 	local reviewing = ui.use_state(false)
@@ -961,5 +1134,6 @@ M.Button = ui.component(function(): Node
 end)
 
 M.shown = shown
+M.card_shown = card_shown
 
 return M
