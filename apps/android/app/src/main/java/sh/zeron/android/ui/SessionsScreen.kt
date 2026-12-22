@@ -323,10 +323,13 @@ fun SessionsScreen(
                 }
                 if (ws == null) return@LazyColumn
                 val front = ws.front
+                // Bot conversations and their threads belong to the Bots section,
+                // never the ordinary Pinned / section / Chats lists (iOS
+                // `listsAmongChats`).
+                val pinned = front.pinned.filter(::listsAmongChats)
+                val recent = front.recent.filter(::listsAmongChats)
                 when (filter) {
                     Filter.All -> {
-                        val pinned = front.pinned.filter(::listsAmongChats)
-                        val recent = front.recent.filter(::listsAmongChats)
                         botsSection(
                             bots = bots,
                             collapsed = "bots" in collapsedGroups,
@@ -391,13 +394,13 @@ fun SessionsScreen(
                     }
                     Filter.NeedsYou -> group("f", null, frontRows(ws).filter { it.indicator == ChatIndicator.AWAITING_INPUT }, actions)
                     Filter.Working -> group("f", null, frontRows(ws).filter { it.indicator == ChatIndicator.WORKING || it.indicator == ChatIndicator.WAITING }, actions)
-                    Filter.Pinned -> group("f", null, front.pinned, actions)
+                    Filter.Pinned -> group("f", null, pinned, actions)
                 }
                 val empty = when (filter) {
-                    Filter.All -> front.pinned.isEmpty() && front.sections.isEmpty() && front.recent.isEmpty()
+                    Filter.All -> pinned.isEmpty() && front.sections.all { it.sessions.none(::listsAmongChats) } && recent.isEmpty()
                     Filter.NeedsYou -> counts.second == 0
                     Filter.Working -> counts.first == 0
-                    Filter.Pinned -> front.pinned.isEmpty()
+                    Filter.Pinned -> pinned.isEmpty()
                 }
                 if (empty) item("empty") { EmptyState(filter) }
             }
@@ -443,7 +446,7 @@ fun SessionsScreen(
             model.renameSection(section.id, name)
         }
     }
-    if (reorder && ws != null) ReorderPinsSheet(model, ws.front.pinned) { reorder = false }
+    if (reorder && ws != null) ReorderPinsSheet(model, ws.front.pinned.filter(::listsAmongChats)) { reorder = false }
 }
 
 /** What a session row can do, shared by every group on the page. */
