@@ -4131,7 +4131,8 @@
         "tools": "Zeron 工具",
         "skills": "技能",
         "memory": "记忆",
-        "automations": "自动化"
+        "automations": "自动化",
+        "workflows": "工作流"
       },
       "limits": {
         "note": "这个机器人能分出多少线程。这里设的值属于它自己；没设的项按设备默认，设备默认在「设置 → 机器人」里改。受限的是同时挂起的数量，不是一轮里启动了几个。",
@@ -4302,6 +4303,14 @@
         "unresolved": "尚未解析",
         "its_subbot": "子机器人自己的模型",
         "bot_itself": "机器人自己"
+      },
+      "workflows": {
+        "note": "这个机器人可以附加到任务的工作流。关闭 Development 后，它不会再出现在这个机器人的模板列表和任务启动里；文件仍保留在主目录，重新打开即可恢复。",
+        "development": "Development 工作流",
+        "development_description": "把内置的 Development 工作流（triage → implement → review → fix → merge-proposal → merge → done）提供给这个机器人的任务。",
+        "summary_on": "Development 已开启",
+        "summary_off": "Development 已关闭",
+        "failed": "Development 工作流设置没有改变"
       }
     },
     "bot_browser": {

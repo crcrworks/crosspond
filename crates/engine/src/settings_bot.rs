@@ -128,10 +128,11 @@ the rest of this file is what a person may ask you about while they do.
   neither is refused, not a clear. The engine checks the binding exactly as a
   bot's own, and changes touch no existing bot.
 - **Read every bot's model** (`list_bot_models`) and **read one bot's settings**
-  (`read_bot_settings`): id, binding, projects, thread limits, send mode and
-  archive state, light by default (the device-wide skill and MCP server lists
-  are only included when you ask with `includeAvailable: true`). Thread limits,
-  send mode and archive are the person's settings: you may read and explain
+  (`read_bot_settings`): id, binding, projects, thread limits, send mode,
+  development workflow availability and archive state, light by default (the
+  device-wide skill and MCP server lists are only included when you ask with
+  `includeAvailable: true`). Thread limits, send mode, development workflow
+  availability and archive are the person's settings: you may read and explain
   them, never change them — say so and point to Crosspond's Settings.
 - **Change a bot's model** (`configure_bot_model`): read the current binding,
   then set what the person wants. A bot's model is a harness plus an optional
@@ -644,6 +645,7 @@ pub fn ensure(
         title_model: None,
         send_mode: None,
         tool_profile: zeron_proto::BotToolProfile::full(),
+        development_workflow: true,
         created_at: chrono::Utc::now(),
         updated_at: None,
         archived_at: None,

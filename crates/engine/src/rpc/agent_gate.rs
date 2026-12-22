@@ -261,6 +261,7 @@ impl EngineRpc {
         methods::SET_BOT_SKILLS,
         methods::SET_BOT_TOOL_PROFILE,
         methods::SET_BOT_MCP_SERVERS,
+        methods::SET_BOT_DEVELOPMENT_WORKFLOW,
         methods::LINK_BOT_PROJECT,
         methods::UNLINK_BOT_PROJECT,
     ];

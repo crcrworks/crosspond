@@ -1185,7 +1185,7 @@ impl BotStore {
         // stays on demand through `workflow_skill`. Only the bot's own
         // conversation chooses a workflow, so only there is the index due.
         if main_conversation {
-            let library = crate::workflows::TemplateLibrary::for_bot_home(&home);
+            let library = crate::workflows::TemplateLibrary::for_bot(bot, &home);
             let listing = workflows_listing(&library);
             if !listing.is_empty() {
                 out.push_str(&listing);
@@ -2007,6 +2007,7 @@ mod tests {
             title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            development_workflow: true,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -3153,6 +3154,37 @@ mod tests {
             .find(|line| line.starts_with("- `development` — Development"))
             .unwrap_or_else(|| panic!("bundled development is listed: {bundled}"));
         assert!(line.contains("bundled"), "the copy is named: {line}");
+    }
+
+    /// Issue #999: a bot with the `development` workflow turned off does not
+    /// carry it in its prompt's workflow index, while its other templates still
+    /// show and turning the setting back on restores it.
+    #[test]
+    fn the_prompt_omits_development_when_the_bot_has_it_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let workflows = home.join(crate::workflows::WORKFLOWS_DIR);
+        std::fs::write(
+            workflows.join("audit.yaml"),
+            "title: Audit\nentry: inspect\nterminal: done\nstages: [inspect, done]\n",
+        )
+        .unwrap();
+        let mut bot = bot_of("ada");
+        bot.development_workflow = false;
+        let prompt = store.prompt(&bot, true).unwrap();
+        assert!(!prompt.contains("- `development`"), "{prompt}");
+        assert!(prompt.contains("- `audit` — Audit"), "{prompt}");
+        assert!(prompt.contains("## Your workflows"), "{prompt}");
+
+        // No other workflow: the section is absent rather than empty.
+        std::fs::remove_file(workflows.join("audit.yaml")).unwrap();
+        let bare = store.prompt(&bot, true).unwrap();
+        assert!(!bare.contains("## Your workflows"), "{bare}");
+
+        bot.development_workflow = true;
+        let restored = store.prompt(&bot, true).unwrap();
+        assert!(restored.contains("- `development` — Development"), "{restored}");
     }
 
     /// Issue #838: every interpolated workflow value is flattened to one line

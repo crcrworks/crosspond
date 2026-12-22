@@ -231,6 +231,10 @@ export type Bot = {
 	-- #659): absent is the default core-only profile. The Settings bot is
 	-- always full, as the engine keeps it.
 	toolProfile: BotToolProfile?,
+	-- Whether this bot offers the engine's `development` workflow (issue
+	-- #999): true by default, including on rows written before the setting
+	-- existed. Written through `SetBotDevelopmentWorkflow`.
+	developmentWorkflow: boolean?,
 }
 
 export type Now = {
@@ -486,6 +490,13 @@ end
 -- `WatchBots`.
 function M.set_bot_mcp_servers(bot: string, servers: { string }): any
 	return ui.call("sessions.set_bot_mcp_servers", { bot = bot, mcpServers = servers })
+end
+
+-- Whether a bot offers the engine's `development` workflow (issue #999),
+-- written through `SetBotDevelopmentWorkflow`; the bot's row comes back
+-- through `WatchBots`.
+function M.set_bot_development_workflow(bot: string, enabled: boolean): any
+	return ui.call("sessions.set_bot_development_workflow", { bot = bot, enabled = if enabled then "true" else "false" })
 end
 
 -- The bot's optional zeron tool profile (issue #659), written through

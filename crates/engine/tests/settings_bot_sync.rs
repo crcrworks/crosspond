@@ -64,6 +64,7 @@ fn ordinary(id: &str, device: &str) -> Bot {
         title_model: None,
         send_mode: None,
         tool_profile: Default::default(),
+        development_workflow: true,
         created_at: chrono::Utc::now(),
         updated_at: None,
         archived_at: None,

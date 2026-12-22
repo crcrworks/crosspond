@@ -307,6 +307,16 @@ local function uses_mcp_server(bot: sessions.Bot?, id: string): boolean
 	return false
 end
 
+-- Whether this bot offers the engine's `development` workflow (issue #999):
+-- absent on a row written before the setting existed means enabled.
+local function development_workflow_enabled(bot: sessions.Bot?): boolean
+	if bot == nil then
+		return true
+	end
+	local value: any = (bot :: any).developmentWorkflow
+	return value ~= false
+end
+
 local function binding_of(id: string): sessions.BotBinding?
 	local b = live_bot(id)
 	return if b and type(b.backend) == "table" then b.backend else nil
@@ -2240,6 +2250,81 @@ local ToolProfileCard = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
+-- Whether this bot offers the engine's `development` workflow (issue #999).
+-- Turning it off hides the template from this bot's task starts and template
+-- list without deleting the seeded files in its home.
+local DevelopmentWorkflowCard = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	local on = ui.use_state(true)
+	local seen = ui.use_state("")
+	ui.effect(function()
+		local now = live:get()
+		local want = if now == nil then "" else tostring(development_workflow_enabled(now))
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		on:set(development_workflow_enabled(now))
+	end)
+	local label = locale.s("panel.bot_info.workflows.development")
+	local function write(value: boolean)
+		local now = live:peek()
+		if now == nil then
+			on:set(true)
+			return
+		end
+		sessions.set_bot_development_workflow(now.id, value):after(function() end, function(err: any)
+			local latest = live_bot(props.bot)
+			on:set(development_workflow_enabled(latest))
+			toast.show {
+				title = locale.s("panel.bot_info.workflows.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.workflows.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.row {
+			id = "panel-bot-info-development-workflow",
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			py = "$space.1",
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.text { label, w_full = true, text_size = "$font.size.sm", color = "$text.primary" },
+				ui.text {
+					locale.t("panel.bot_info.workflows.development_description"),
+					w_full = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			},
+			ds.Switch {
+				value = on,
+				label = label,
+				on_change = function(value: boolean)
+					write(value)
+				end,
+			},
+		},
+	}
+end)
+
 -- The bot's settings groups (the pane's own, and the Dashboard's
 -- `M.Settings`): one stack of cards, read from the bot's row, the MCP
 -- servers and the skills its agent declares.
@@ -2322,6 +2407,20 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 					part("panel-bot-info-model-part-roles", locale.s("panel.bot_info.model_part.roles")),
 					BotRoles { bot = bot.id },
 				}
+			end),
+			-- Whether this bot offers the engine's `development` workflow (issue
+			-- #999): its own setting, on the bot row, so a disabled bot's task
+			-- starts and template list never offer `development`.
+			grouped("workflows", locale.s("panel.bot_info.group.workflows"), function(): string
+				local b = if bot ~= nil then live_bot(bot.id) else nil
+				return if development_workflow_enabled(b)
+					then locale.s("panel.bot_info.workflows.summary_on")
+					else locale.s("panel.bot_info.workflows.summary_off")
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return DevelopmentWorkflowCard { bot = bot.id }
 			end),
 			-- How much it may fan out (issue #406): each cap its own value or this
 			-- device's default. The summary says the three, so a folded group

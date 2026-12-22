@@ -64,6 +64,9 @@ impl EngineRpc {
             title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            // New bots offer the engine's `development` workflow until the
+            // person turns it off (issue #999).
+            development_workflow: true,
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -607,6 +610,29 @@ impl EngineRpc {
         }
         self.workspace
             .set_bot_mcp_servers(&bot.id, &servers)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotDevelopmentWorkflow {botId, enabled}` → the bot row: whether this
+    /// bot offers the engine's `development` workflow (issue #999), written
+    /// whole. Turning it off leaves the bot's `workflows/` files in place, so
+    /// turning it back on restores the seeded or edited pair; the next read of
+    /// its templates, prompt or task start follows the row at once.
+    pub(super) fn set_bot_development_workflow(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            enabled: bool,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        self.workspace
+            .set_bot_development_workflow(&bot.id, p.enabled)
             .map_err(failed)?;
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }

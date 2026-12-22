@@ -107,6 +107,24 @@ ui.command {
 	end,
 }
 
+-- Ada with the development workflow turned off (issue #999): the Workflows
+-- group's switch reads off and its summary says so.
+ui.command {
+	id = "test.bots_settings_no_development",
+	title = "Ada without the development workflow",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.developmentWorkflow = false
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
 -- Ada with a per-bot title model override: the settings card's Title Model
 -- group reads it as fixed, and clearing inherits the device/Auto path again.
 ui.command {

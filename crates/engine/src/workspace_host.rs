@@ -1335,6 +1335,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_tool_profile(bot_id, profile))??)
     }
 
+    /// Whether this bot offers the `development` workflow (issue #999),
+    /// written whole (`SetBotDevelopmentWorkflow`).
+    pub fn set_bot_development_workflow(
+        &self,
+        bot_id: &str,
+        enabled: bool,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_development_workflow(bot_id, enabled))??)
+    }
+
     /// The MCP servers a bot may use, written whole (`SetBotMcpServers`).
     pub fn set_bot_mcp_servers(
         &self,
@@ -4158,6 +4168,7 @@ mod tests {
             title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            development_workflow: true,
             created_at: chrono::Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap(),
             updated_at: None,
             archived_at: None,

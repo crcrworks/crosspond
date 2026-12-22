@@ -160,21 +160,16 @@ impl EngineRpc {
         let library = self.template_library(p.chat_id.as_deref());
         let named = p.workflow.as_deref().map(str::trim).unwrap_or_default();
         let template = if named.is_empty() {
-            Some(
-                library
-                    .get(workflows::DEFAULT_WORKFLOW)
-                    .map(|entry| entry.template.clone())
-                    .unwrap_or_else(workflows::development_template),
-            )
+            library
+                .get(workflows::DEFAULT_WORKFLOW)
+                .map(|entry| entry.template.clone())
+                .ok_or_else(|| RpcError::Failed(library.unknown(workflows::DEFAULT_WORKFLOW)))?
         } else {
-            Some(
-                library
-                    .get(named)
-                    .map(|entry| entry.template.clone())
-                    .ok_or_else(|| RpcError::Failed(library.unknown(named)))?,
-            )
+            library
+                .get(named)
+                .map(|entry| entry.template.clone())
+                .ok_or_else(|| RpcError::Failed(library.unknown(named)))?
         };
-        let template = template.unwrap_or_else(workflows::development_template);
         // What the entry stage declares runs before the run exists: the task's
         // issue is filed from the words it is about to be started with, so a
         // start the forge refuses leaves no half-open run behind.
@@ -3669,9 +3664,9 @@ impl EngineRpc {
             Some(id) => library
                 .get(id)
                 .ok_or_else(|| RpcError::BadParams(library.unknown(id)))?,
-            None => library.get(workflows::DEFAULT_WORKFLOW).ok_or_else(|| {
-                RpcError::Failed("the bundled development template is missing".into())
-            })?,
+            None => library
+                .get(workflows::DEFAULT_WORKFLOW)
+                .ok_or_else(|| RpcError::BadParams(library.unknown(workflows::DEFAULT_WORKFLOW)))?,
         };
         // A template whose procedure file is missing says so by name rather
         // than serving an empty document as if it were the procedure.
@@ -3817,8 +3812,9 @@ impl EngineRpc {
     }
 
     /// The templates the bot behind `chat` offers (issue #145): the bundled
-    /// ones plus the YAML in its home. A caller with no chat, or a chat with no
-    /// bot (the app assembling a run by hand), gets the engine's own copy.
+    /// ones plus the YAML in its home, minus `development` when the bot has it
+    /// turned off (issue #999). A caller with no chat, or a chat with no bot
+    /// (the app assembling a run by hand), gets the engine's own copy.
     fn template_library(&self, chat: Option<&str>) -> TemplateLibrary {
         let bot = chat.and_then(|chat| {
             self.workspace
@@ -3828,7 +3824,13 @@ impl EngineRpc {
                 .and_then(|chat| chat.bot_id)
         });
         match bot {
-            Some(bot_id) => TemplateLibrary::for_bot_home(&self.bot_store().home(&bot_id)),
+            Some(bot_id) => {
+                let home = self.bot_store().home(&bot_id);
+                match self.workspace.bot(&bot_id) {
+                    Ok(Some(bot)) => TemplateLibrary::for_bot(&bot, &home),
+                    _ => TemplateLibrary::for_bot_home(&home),
+                }
+            }
             None => TemplateLibrary::bundled(),
         }
     }

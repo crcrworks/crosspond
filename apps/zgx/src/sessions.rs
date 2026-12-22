@@ -69,6 +69,9 @@
 //!   sessions.set_bot_mcp_servers({ bot, mcpServers })
 //!                                  the MCP servers attached to a bot, whole
 //!                                  (`SetBotMcpServers`)
+//!   sessions.set_bot_development_workflow({ bot, enabled })
+//!                                  whether a bot offers the `development`
+//!                                  workflow (`SetBotDevelopmentWorkflow`)
 //!   sessions.set_bot_decision_model({ bot, clear? | harness, model?, reasoning? })
 //!                                  the dedicated model a bot's workflow
 //!                                  judged stages decide with
@@ -1260,6 +1263,16 @@ pub(crate) fn delete_action_for_tests(host: &ScriptHost) {
     delete_action(host, SESSIONS.with(Rc::clone));
 }
 
+/// `SetBotDevelopmentWorkflow`'s params from the bot settings switch: the bot
+/// and whether it offers the engine's `development` workflow.
+fn bot_development_workflow_params(args: &Value) -> Json {
+    let enabled = args.field("enabled").map(text).as_deref() == Some("true");
+    json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+        "enabled": enabled,
+    })
+}
+
 /// `SetBotMcpServers`'s params from the pane's args: the bot and its whole
 /// attachment list (`mcpServers`), defaulting to none rather than all.
 fn bot_mcp_servers_params(args: &Value) -> Json {
@@ -1643,6 +1656,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("sessions.set_bot_mcp_servers", move |args| async move {
         let params = bot_mcp_servers_params(&args);
         let answer = engine::get().call("SetBotMcpServers", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // Whether a bot offers the engine's `development` workflow (issue #999):
+    // the bot settings switch writes `SetBotDevelopmentWorkflow`, and the
+    // updated row arrives through `WatchBots`.
+    host.async_action("sessions.set_bot_development_workflow", move |args| async move {
+        let params = bot_development_workflow_params(&args);
+        let answer = engine::get().call("SetBotDevelopmentWorkflow", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
     // The optional zeron MCP tool categories a bot is offered (issue #659):
@@ -2971,6 +2992,13 @@ impl Sessions {
                     } else {
                         Value::Nil
                     },
+                ),
+                // Whether this bot offers the `development` workflow (issue
+                // #999): absent on older rows and peers means enabled, said as
+                // a boolean so the settings switch reads one shape.
+                (
+                    "developmentWorkflow",
+                    Value::Bool(b["developmentWorkflow"].as_bool().unwrap_or(true)),
                 ),
                 (
                     "archived_at",
@@ -4444,6 +4472,55 @@ mod tests {
                 "toolProfile": { "profile": "default", "categories": ["themes"] },
             })
         );
+    }
+
+    /// Issue #999: the bot settings switch mirrors `SetBotDevelopmentWorkflow`
+    /// with the bot id and a boolean `enabled`, false unless explicitly true.
+    #[test]
+    fn bot_development_workflow_action_builds_the_engine_params() {
+        use serde_json::json;
+
+        let off = Value::from_json(r#"{"bot":"ada","enabled":"false"}"#).expect("args");
+        assert_eq!(
+            super::bot_development_workflow_params(&off),
+            json!({ "botId": "ada", "enabled": false })
+        );
+        let on = Value::from_json(r#"{"bot":"ada","enabled":"true"}"#).expect("args");
+        assert_eq!(
+            super::bot_development_workflow_params(&on),
+            json!({ "botId": "ada", "enabled": true })
+        );
+        let missing = Value::from_json(r#"{"bot":"ada"}"#).expect("args");
+        assert_eq!(
+            super::bot_development_workflow_params(&missing),
+            json!({ "botId": "ada", "enabled": false })
+        );
+    }
+
+    /// Issue #999: a bot row carries its development workflow setting as a
+    /// boolean; an older row that omits it reads as enabled.
+    #[test]
+    fn a_bot_row_keeps_its_development_workflow_setting() {
+        use serde_json::json;
+
+        let s = super::Sessions::default();
+        s.heard(
+            Slot::Bots,
+            json!([
+                { "id": "ada", "name": "Ada", "deviceId": "mac", "developmentWorkflow": false },
+                { "id": "bob", "name": "Bob", "deviceId": "mac" },
+            ]),
+        );
+        let (bots, _) = s.bots_values();
+        let rows = bots.list();
+        assert!(matches!(
+            rows[0].field("developmentWorkflow"),
+            Some(Value::Bool(false))
+        ));
+        assert!(matches!(
+            rows[1].field("developmentWorkflow"),
+            Some(Value::Bool(true))
+        ));
     }
 
     /// A bot row as scripts read it keeps the MCP servers attached to it

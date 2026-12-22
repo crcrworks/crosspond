@@ -1942,6 +1942,10 @@ impl RegistryDoc {
                     serde_json::to_value(&bot.tool_profile)?
                 },
             ),
+            // Whether the bot offers the `development` workflow (issue #999):
+            // written whole so an upsert re-asserts it; an absent field on an
+            // older row reads as enabled.
+            ("developmentWorkflow", json!(bot.development_workflow)),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -2319,6 +2323,28 @@ impl RegistryDoc {
                         serde_json::to_value(profile)?
                     },
                 ),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// Whether this bot offers the `development` workflow (issue #999),
+    /// written whole. `false` when no such row.
+    pub fn set_bot_development_workflow(
+        &mut self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<bool, DocError> {
+        let Some(key) = self.local_bot_row_key(id) else {
+            return Ok(false);
+        };
+        self.write(
+            KIND_BOTS,
+            &key,
+            OpKind::Update,
+            fields([
+                ("developmentWorkflow", json!(enabled)),
                 ("updatedAt", json!(Self::now_ms())),
             ]),
         );

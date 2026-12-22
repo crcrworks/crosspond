@@ -591,6 +591,11 @@ pub struct RejectedTemplate {
 pub struct TemplateLibrary {
     entries: Vec<TemplateEntry>,
     rejected: Vec<RejectedTemplate>,
+    /// Set by [`TemplateLibrary::for_bot`] when the bot's row has the
+    /// `development` workflow turned off (issue #999): the entry and any
+    /// rejected file under that id are absent, and a caller asking for it gets
+    /// a refusal naming the setting rather than "no such workflow".
+    development_disabled: bool,
 }
 
 /// The YAML one file declares (issue #145). The id is the file's stem; `skill`
@@ -741,6 +746,7 @@ impl TemplateLibrary {
                 kept: false,
             }],
             rejected: Vec::new(),
+            development_disabled: false,
         }
     }
 
@@ -753,6 +759,24 @@ impl TemplateLibrary {
     pub fn for_bot_home(home: &Path) -> Self {
         let mut library = Self::bundled();
         library.load_dir(&home.join(WORKFLOWS_DIR));
+        library
+    }
+
+    /// What one bot offers: [`Self::for_bot_home`] minus `development` when the
+    /// bot's own setting turns it off (issue #999). The home's files are left
+    /// untouched, so turning it back on restores the seeded or edited copy; a
+    /// bot's other workflows stay offered either way.
+    pub fn for_bot(bot: &zeron_proto::Bot, home: &Path) -> Self {
+        let mut library = Self::for_bot_home(home);
+        if !bot.development_workflow {
+            library.development_disabled = true;
+            library
+                .entries
+                .retain(|entry| !entry.template.id.eq_ignore_ascii_case(DEFAULT_WORKFLOW));
+            library
+                .rejected
+                .retain(|rejected| !rejected.id.eq_ignore_ascii_case(DEFAULT_WORKFLOW));
+        }
         library
     }
 
@@ -796,6 +820,12 @@ impl TemplateLibrary {
     /// there but unusable, and the list of what else this bot offers otherwise.
     pub fn unknown(&self, id: &str) -> String {
         let id = id.trim();
+        if self.development_disabled && id.eq_ignore_ascii_case(DEFAULT_WORKFLOW) {
+            return format!(
+                "workflow `{DEFAULT_WORKFLOW}` is disabled for this bot: turn on \"Development workflow\" \
+                 in the bot's settings to offer it again"
+            );
+        }
         if let Some(rejected) = self.rejection(id) {
             return format!(
                 "workflow `{id}` is not offered: {} does not load — {}",
@@ -8039,6 +8069,7 @@ transitions:
             title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            development_workflow: true,
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -8349,6 +8380,69 @@ skill: procedure.md
         assert_eq!(
             TemplateLibrary::for_bot_home(empty.path()).ids(),
             ["development"]
+        );
+    }
+
+    /// Issue #999: a bot's `development` workflow is a per-bot setting. Turning
+    /// it off hides the seeded or bundled entry (and any refused file under
+    /// that id) without touching the home; other workflows stay offered, and
+    /// naming `development` says it is disabled rather than unknown.
+    #[test]
+    fn a_bot_with_development_disabled_is_not_offered_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        seed_development(home).unwrap();
+        let workflows = home.join(WORKFLOWS_DIR);
+        std::fs::write(
+            workflows.join("studio.yaml"),
+            "title: Studio\nentry: critique\nterminal: shipped\nstages:\n  - critique\n  - shipped\nloops:\n  - edge: critique-shipped\ncontracts:\n  - stage: critique\n    role: critic\n  - stage: shipped\n",
+        )
+        .unwrap();
+
+        let mut bot = test_bot("ada");
+        let enabled = TemplateLibrary::for_bot(&bot, home);
+        assert_eq!(enabled.ids(), ["development", "studio"]);
+        assert!(enabled.get("development").is_some());
+
+        bot.development_workflow = false;
+        let disabled = TemplateLibrary::for_bot(&bot, home);
+        assert_eq!(disabled.ids(), ["studio"]);
+        assert!(disabled.get("development").is_none());
+        assert!(disabled.get("Studio").is_some(), "other workflows stay offered");
+        let refused = disabled.unknown("development");
+        assert!(refused.contains("disabled for this bot"), "{refused}");
+        assert!(refused.contains("Development workflow"), "{refused}");
+        let view = disabled.view();
+        let ids: Vec<&str> = view["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|template| template["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["studio"], "{view}");
+
+        // The home is untouched: turning it back on restores the seeded copy.
+        assert!(workflows.join("development.yaml").is_file());
+        bot.development_workflow = true;
+        let again = TemplateLibrary::for_bot(&bot, home);
+        assert_eq!(again.ids(), ["development", "studio"]);
+
+        // A home with no file at all loses the bundled fallback too, while the
+        // bot's own workflow still loads.
+        let bare = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(bare.path().join(WORKFLOWS_DIR)).unwrap();
+        std::fs::write(
+            bare.path().join(WORKFLOWS_DIR).join("studio.yaml"),
+            "title: Studio\nentry: critique\nterminal: shipped\nstages:\n  - critique\n  - shipped\nloops:\n  - edge: critique-shipped\ncontracts:\n  - stage: critique\n    role: critic\n  - stage: shipped\n",
+        )
+        .unwrap();
+        bot.development_workflow = false;
+        let bare_disabled = TemplateLibrary::for_bot(&bot, bare.path());
+        assert_eq!(bare_disabled.ids(), ["studio"]);
+        assert!(
+            bare_disabled.unknown("development").contains("disabled for this bot"),
+            "{}",
+            bare_disabled.unknown("development")
         );
     }
 

@@ -585,7 +585,7 @@ impl Tools {
             Ok(json!({
                 "templates": reply["templates"],
                 "rejected": reply["rejected"],
-                "note": "The workflows this bot can attach to a task: `development` (seeded into your home; `bundled` says when the engine's copy answered instead) plus every other `workflows/<id>.yaml` in its home. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
+                "note": "The workflows this bot can attach to a task: every `workflows/<id>.yaml` in its home, plus `development` (seeded into your home; `bundled` says when the engine's copy answered instead) when this bot's settings offer it. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
             }))
         })
     }

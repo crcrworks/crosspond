@@ -1212,7 +1212,7 @@ impl Tools {
             })?;
         Ok(json!({
             "bot": bot,
-            "note": "Read-only. Thread limits and send mode are the person's settings: a bot cannot raise its own limits or choose how its turns are driven, and archiving is the person's too. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. Change them only in Crosspond's Settings. `toolProfile` shows which optional plugin/template/theme categories the bot is offered; change it with configure_bot_capabilities.",
+            "note": "Read-only. Thread limits, send mode, archiving and `developmentWorkflow` are the person's settings: a bot cannot raise its own limits, choose how its turns are driven, archive itself or turn its development workflow on or off — change them only in Crosspond's Settings. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. `toolProfile` shows which optional plugin/template/theme categories the bot is offered; change it with configure_bot_capabilities. `developmentWorkflow` says whether the bot offers the built-in `development` workflow (true by default).",
         }))
     }
 

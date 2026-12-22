@@ -286,6 +286,21 @@ sessions.set_bot_send_mode = function(bot: string, mode: string?): any
 	sessions.now:set_key({ "bots" }, rows)
 	return answer(bot)
 end
+-- Whether a bot offers the engine's `development` workflow (issue #999):
+-- noted and written onto its row, as `WatchBots` brings it back.
+sessions.set_bot_development_workflow = function(bot: string, enabled: boolean): any
+	note(`development_workflow:{bot}:{if enabled then "true" else "false"}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if b.id == bot then
+			row.developmentWorkflow = enabled
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
 -- A bot's own thread limits (issue #406): written on its flat row
 -- (`threadLimits`), as `WatchBots` brings it back — a field nil is a cap handed
 -- back to this device's default. The row is merged field by field, as the
@@ -722,6 +737,21 @@ ui.command {
 -- Ada with a dedicated decision model (ADR 0091): the shared detail card's
 -- Decision Model group reads it as set, and clearing it shows the reviewer
 -- fallback again.
+ui.command {
+	id = "test.bot_pane_no_development",
+	title = "Ada with the development workflow off",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.developmentWorkflow = false
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
 ui.command {
 	id = "test.bot_pane_decision_model",
 	title = "Ada with a dedicated decision model",

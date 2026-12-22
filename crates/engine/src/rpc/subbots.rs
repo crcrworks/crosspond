@@ -835,14 +835,14 @@ impl EngineRpc {
             Some(id) => {
                 if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
                     let library =
-                        crate::workflows::TemplateLibrary::for_bot_home(&store.home(&bot.id));
+                        crate::workflows::TemplateLibrary::for_bot(bot, &store.home(&bot.id));
                     collect(&library, true);
                 }
             }
             None => {
                 for bot in &bots {
                     let library =
-                        crate::workflows::TemplateLibrary::for_bot_home(&store.home(&bot.id));
+                        crate::workflows::TemplateLibrary::for_bot(bot, &store.home(&bot.id));
                     collect(&library, false);
                 }
             }

@@ -1077,7 +1077,16 @@ person.
   `<home>/workflows/<id>.yaml`, parsed into the same type, with the procedure as
   a sibling markdown (`<id>.md`, or the file's `skill:`); `TemplateLibrary`
   offers the bundled one plus every file that loads, keeps the rest with their
-  reasons, and a bot's file shadows the bundled template of the same id. Loading
+  reasons, and a bot's file shadows the bundled template of the same id. Whether
+  a bot offers `development` is its own setting on the bot row
+  (`developmentWorkflow`, default true including on rows written before it
+  existed; `SetBotDevelopmentWorkflow` toggles it, and the bot detail card in
+  Settings → Bot carries the switch): `TemplateLibrary::for_bot` hides the
+  `development` entry (and any rejected file under that id) when it is off,
+  leaving the bot's `workflows/` files untouched and other workflows offered, so
+  `workflow_templates`, `workflow_skill`, `start_task`, `workflow_state` start
+  and the prompt's workflow index all agree, and a disabled bot with only the
+  seeded pair shows no workflow roles (issue #987). Loading
   validates shape only — parseable, spelled as declared, entry and terminal
   declared, edge halves naming stages, contracts on declared stages — never a
   graph (ADR 0030). The skill is served at runtime by `GetWorkflowSkill`; the

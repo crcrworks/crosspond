@@ -64,6 +64,7 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
             "sessions.set_bot_send_mode",
             "sessions.set_bot_mcp_servers",
             "sessions.set_bot_tool_profile",
+            "sessions.set_bot_development_workflow",
         ] {
             let seen = seen.clone();
             let refuses = refuse && name == "sessions.set_bot_binding";

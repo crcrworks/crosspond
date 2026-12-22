@@ -477,6 +477,7 @@ pub fn effective_bot(subbot: Option<&Subbot>, bot: &Bot) -> Result<Bot, EngineEr
         title_model: bot.title_model.clone(),
         send_mode: bot.send_mode,
         tool_profile: bot.tool_profile.clone(),
+        development_workflow: bot.development_workflow,
         // A subbot binds no roles of its own: roles are the parent bot's
         // (ADR 0046 §5), and a run of a subbot is already the actor.
         created_at: subbot.created_at,
@@ -552,6 +553,7 @@ mod tests {
             title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            development_workflow: true,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
