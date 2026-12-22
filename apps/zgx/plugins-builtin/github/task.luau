@@ -132,10 +132,19 @@ return function(zeron: any, watch: any, pulls: any)
 				end,
 				pointer_events = "none",
 			},
+			ui.div {
+				class = "github-pr-chip-icon",
+				w = 10,
+				h = 10,
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				Icon { name = "pull-request", size = 10 },
+			},
 			ui.text {
 				function(): string
 					local n = now()
-					return if n then `#{n.number}` else ""
+					return if n then tostring(n.number) else ""
 				end,
 				literal = true,
 				shrink = 0,
@@ -216,8 +225,17 @@ return function(zeron: any, watch: any, pulls: any)
 					opacity = "$zeron.badge.wash",
 					pointer_events = "none",
 				},
+				ui.div {
+					class = "github-issue-chip-icon",
+					w = 10,
+					h = 10,
+					shrink = 0,
+					items = "center",
+					justify = "center",
+					Icon { name = "issue", size = 10 },
+				},
 				ui.text {
-					`#{props.issue.number or 0}`,
+					`{props.issue.number or 0}`,
 					literal = true,
 					shrink = 0,
 					tabular = true,
