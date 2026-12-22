@@ -776,9 +776,11 @@ end
 
 -- The sidebar's Bots / Chats tabs (issue #748): which side shows, the
 -- automatic move to a chat's side when a chat is opened from elsewhere, and
--- each side's unread / state badge while it is not the one showing. Kept out
--- of the sidebar's own function so its locals stay within Luau's limit; the
--- sidebar keeps only what it builds and the three predicates it asks.
+-- each side's unread / state badge (the Chats state dot only while Chats is
+-- not the one showing; the Bots tab keeps only its unread count, shown even
+-- while Bots is active, issues #890 and #947). Kept out of the sidebar's own
+-- function so its locals stay within Luau's limit; the sidebar keeps only
+-- what it builds and the three predicates it asks.
 local function SidebarTabs(
 	props: Props,
 	index: any,
@@ -858,10 +860,12 @@ local function SidebarTabs(
 			tab_state:set("chats")
 		end
 	end)
-	-- What each side says while it is not the one showing: its unread total
-	-- (every row's count added up) and its most pressing state, in the
-	-- sidebar's URGENCY order (approval > input > failed > …). A row running
-	-- threads is working, even when its own state is at rest.
+	-- What each side says: its unread total (every row's count added up) and
+	-- its most pressing state, in the sidebar's URGENCY order (approval >
+	-- input > failed > …). A row running threads is working, even when its
+	-- own state is at rest. The Chats side shows both only while it is not
+	-- the one showing; the Bots side always shows its unread count (issue
+	-- #947) and no state indicator (issue #890).
 	type TabBadge = { unread: number, status: status.Kind? }
 	local function add_badge(seen: { [string]: boolean }, unread: number, best: status.Kind?, s: any): (number, status.Kind?)
 		if s.id ~= nil then
@@ -905,16 +909,21 @@ local function SidebarTabs(
 		return { unread = unread, status = best }
 	end)
 	-- A tab's trailing marks: its state's dot (the sidebar row's hue and
-	-- pulse, its long name a tooltip) and its unread count in the accent
-	-- pill, only while each has something to say. The Bots tab keeps only its
-	-- unread count (issue #890): no running or state indicator.
-	local function tab_trail(badge_state: any, which: string, with_state: boolean): Node
+	-- pulse, its long name a tooltip; Chats only) and its unread count in the
+	-- accent pill, only while each has something to say. The Bots tab keeps
+	-- only its unread count (issue #890) and shows it even while Bots is
+	-- active (issue #947); Chats keeps its unread pill to the inactive side.
+	local function tab_trail(badge_state: any, which: string, with_state: boolean, unread_active: boolean): Node
 		local function away(): boolean
 			return tab_choice() ~= which
 		end
+		local function unread_shown(): boolean
+			local b = badge_state:get()
+			return b.unread > 0 and (unread_active or away())
+		end
 		local function has_any(): boolean
 			local b = badge_state:get()
-			return away() and (b.unread > 0 or (with_state and b.status ~= nil))
+			return unread_shown() or (away() and with_state and b.status ~= nil)
 		end
 		return ui.show(has_any, ui.row {
 			shrink = 0,
@@ -939,9 +948,7 @@ local function SidebarTabs(
 					}
 				end)
 				else nil,
-			ui.show(function(): boolean
-				return away() and badge_state:get().unread > 0
-			end, SessionRow.unread(function(): number
+			ui.show(unread_shown, SessionRow.unread(function(): number
 				return badge_state:get().unread
 			end)),
 		})
@@ -952,8 +959,8 @@ local function SidebarTabs(
 		fill = true,
 		label = locale.t("ds.sidebar.tabs"),
 		options = {
-			{ value = "bots", label = locale.t("ds.sidebar.tab_bots"), trail = tab_trail(bot_badge, "bots", false) },
-			{ value = "chats", label = locale.t("ds.sidebar.tab_chats"), trail = tab_trail(chat_badge, "chats", true) },
+			{ value = "bots", label = locale.t("ds.sidebar.tab_bots"), trail = tab_trail(bot_badge, "bots", false, true) },
+			{ value = "chats", label = locale.t("ds.sidebar.tab_chats"), trail = tab_trail(chat_badge, "chats", true, false) },
 		},
 	}
 	local function bar_shown(): boolean

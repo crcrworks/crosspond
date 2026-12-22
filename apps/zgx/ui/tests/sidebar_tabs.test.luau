@@ -1,10 +1,11 @@
 -- The sidebar's Bots / Chats tabs (issue #748): one side shows at a time, in
 -- the full height between the tabs and the foot; the inactive tab carries the
 -- other side's unread count (and the Chats side its most pressing state; the
--- Bots side keeps only its unread count, issue #890); no bots means no tabs;
--- selecting a chat from elsewhere brings its side's tab forward. Search is an
--- icon to the tabs' right, New chat sits under the tabs on the Chats side,
--- and neither tab has a section heading above its list (issue #890).
+-- Bots side keeps only its unread count, issue #890, and shows it while Bots
+-- is active too, issue #947); no bots means no tabs; selecting a chat from
+-- elsewhere brings its side's tab forward. Search is an icon to the tabs'
+-- right, New chat sits under the tabs on the Chats side, and neither tab has
+-- a section heading above its list (issue #890).
 
 local SIDE = "#shell-sidebar"
 
@@ -92,19 +93,23 @@ test("the sidebar tabs: with bots, Bots is the default and Chats is one click aw
 	expect(app:error()).to_be(nil)
 end)
 
-test("the sidebar tabs: the inactive tab badges unread and the most pressing state", function()
+test("the sidebar tabs: unread badges and the inactive tab's most pressing state", function()
 	local app = with_bots()
 	-- (Ordinary chats: Fix the build works, Ship the release asks for input,
 	-- so Chats' dot is the more pressing input.)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> role:group "Awaiting Input"')).to_be(true)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> role:group "Working"')).to_be(false)
-	-- (Bots is active, so its own badges are not repeated.)
+	-- (Bots is active: it carries no state dot at all (issue #890), but its
+	-- unread count is shown even while active — Wiki articles' 2 unread,
+	-- issue #947.)
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "Awaiting Input"')).to_be(false)
-	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "2 unread messages"')).to_be(false)
-	-- (Unread messages add up on the inactive side.)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "2 unread messages" >> "2"')).to_be(true)
+	-- (Unread messages add up on the inactive side, and Bots' own total shows
+	-- while it is active too.)
 	app:command("fixture.unread")
 	app:frames(30)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> "3 unread messages" >> "3"')).to_be(true)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "122 unread messages" >> "99+"')).to_be(true)
 	app:click('#sidebar-tabs >> role:radio "Chats"')
 	app:frames(30)
 	-- (Now Chats is active; the bot side's unread messages (Sora's 120 and
@@ -113,7 +118,17 @@ test("the sidebar tabs: the inactive tab badges unread and the most pressing sta
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "122 unread messages" >> "99+"')).to_be(true)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> "Awaiting Input"')).to_be(false)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> "3 unread messages"')).to_be(false)
+	-- (Back on Bots: its unread count stays visible and it has no state dot,
+	-- while the inactive Chats side shows both again.)
+	app:click('#sidebar-tabs >> role:radio "Bots"')
+	app:frames(30)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "122 unread messages" >> "99+"')).to_be(true)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "Awaiting Input"')).to_be(false)
+	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> "3 unread messages" >> "3"')).to_be(true)
+	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> role:group "Awaiting Input"')).to_be(true)
 	-- (Buttons in the chat list still select and focus normally.)
+	app:click('#sidebar-tabs >> role:radio "Chats"')
+	app:frames(30)
 	app:click(`{SIDE} >> #sidebar >> role:button "Write the docs"`)
 	app:frames(30)
 	expect(app:state("shell_selected")).to_be("a2")
