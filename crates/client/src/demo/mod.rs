@@ -1114,7 +1114,7 @@ impl DemoHost {
                 client
                     .registry_write(|doc| doc.upsert_chat(&chat))
                     .map_err(|e| ClientError::Internal(e.to_string()))?;
-                serde_json::json!({ "chatId": new_id })
+                serde_json::json!({ "chatId": new_id, "chat": chat })
             }
             _ => return Ok(None),
         };

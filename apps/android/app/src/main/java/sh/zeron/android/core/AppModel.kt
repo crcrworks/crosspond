@@ -685,6 +685,9 @@ class AppModel(private val app: Application) {
         newestEmptyChat(bot.botId, bot.deviceId, chats)?.let { return it.id }
         return try {
             val conversation = client.newBotConversation(bot.deviceId, bot.botId, null)
+            // The client holds the row from the reply, so the first look finds
+            // it. The wait only covers an older host that answers `chatId`
+            // alone and leaves the row to registry sync.
             refreshWorkspace()
             for (i in 0 until 12) {
                 if (client.sessionRow(conversation.chatId) != null) break

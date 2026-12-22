@@ -493,8 +493,9 @@ pub mod methods {
     /// an existing user-facing chat of the bot, and `message_bot` with no
     /// `chat` opens one.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
-    /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
-    /// user-facing chat of a bot (issue #180). The chat runs the bot's own
+    /// `NewBotChat {botId, title?, chatId?}` → `{chatId, chat}`: one more
+    /// user-facing chat of a bot (issue #180), with the chat row it made so
+    /// the caller can open it before registry sync lands (issue #963). The chat runs the bot's own
     /// identity and keeps its own transcript, session and turn order. It is
     /// the person's deliberate way to a chat — since issue #425's Phase 3 there
     /// is no "main conversation" it has to relate to, and

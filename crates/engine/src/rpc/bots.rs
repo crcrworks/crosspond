@@ -1063,8 +1063,10 @@ impl EngineRpc {
         }
     }
 
-    /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
-    /// user-facing chat of `bot` (issue #180).
+    /// `NewBotChat {botId, title?, chatId?}` → `{chatId, chat}`: one more
+    /// user-facing chat of `bot` (issue #180). The reply carries the chat's row
+    /// so a device whose registry sync lags can hold it and open the chat at
+    /// once (issue #963).
     ///
     /// The chat belongs to the bot — its `botId`, and [`BotChatKind::Chat`] so
     /// every device can tell it from a worker thread — and runs the bot's own
@@ -1100,7 +1102,14 @@ impl EngineRpc {
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
         let chat_id = self.make_bot_chat(&bot, p.title, p.chat_id, None)?;
-        RpcReply::value(&serde_json::json!({ "chatId": chat_id }))
+        let chat = self
+            .workspace
+            .chat(&chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!("chat {chat_id} has no row after it was made"))
+            })?;
+        RpcReply::value(&serde_json::json!({ "chatId": chat_id, "chat": chat }))
     }
 
     /// `NewBotConversation {title?, chatId?}` → `{chatId, created}`: one more
