@@ -191,7 +191,7 @@ impl EngineRpc {
         // An entry stage that is judged (development's `triage` gate, issue
         // #810) opens its review as soon as the run exists: the gate is the
         // first thing a run needs, not something the work chat has to ask for.
-        let run = self.open_entry_review(&store, &run);
+        let run = self.open_entry_review(&store, &run).await;
         tracing::info!(run = %run.id, task = %run.task_id, workflow = %run.workflow,
             stage = %run.stage, "a workflow run was started");
         RpcReply::value(&json!({ "run": self.workflow_view(&run) }))
@@ -347,7 +347,7 @@ impl EngineRpc {
         // not woken.
         let mut driven = Driven::default();
         let from = run.stage.clone();
-        self.enter_stage(&store, &advanced, &from, false, &mut driven);
+        self.enter_stage(&store, &advanced, &from, false, &mut driven).await;
         let advanced = store.get(&advanced.id).unwrap_or(advanced);
         self.settle_task(&advanced);
         RpcReply::value(&json!({
@@ -531,7 +531,7 @@ impl EngineRpc {
                 verdict.id
             )));
         }
-        match self.open_review(&store, &run, p.subbot.as_deref())? {
+        match self.open_review(&store, &run, p.subbot.as_deref()).await? {
             ReviewOpen::AlreadyOpen { run, thread } => RpcReply::value(&json!({
                 "thread": thread,
                 "run": self.workflow_view(&run),
@@ -762,14 +762,110 @@ impl EngineRpc {
 
     /// Tend a run's entry stage as soon as it exists (issue #810): a judged
     /// entry (`triage`) has no deliverable to wait for, so its reviewer is
-    /// opened and briefed before the work chat does anything else.
-    pub(super) fn open_entry_review(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
+    /// opened and briefed before the work chat does anything else. A task
+    /// started through `start_task` is written before its first drain cuts the
+    /// worktree, so the reviewer waits for that checkout before it is built
+    /// (issue #959).
+    pub(super) async fn open_entry_review(
+        &self,
+        store: &WorkflowStore,
+        run: &WorkflowRun,
+    ) -> WorkflowRun {
+        let current = store.get(&run.id).unwrap_or_else(|| run.clone());
+        let template = workflows::template_of(&current);
+        let current = if template.is_judged(&current.stage)
+            && evidence_complete(&template, &current)
+        {
+            self.entry_checkout_ready(store, &current).await
+        } else {
+            current
+        };
         let mut driven = Driven::default();
-        self.enter_stage(store, run, "", false, &mut driven);
-        store.get(&run.id).unwrap_or_else(|| run.clone())
+        self.enter_stage(store, &current, "", false, &mut driven).await;
+        store.get(&current.id).unwrap_or(current)
     }
 
-    fn open_review(
+    /// Wait for the drain to cut the task thread's worktree before the entry
+    /// review is opened. Bounded: a repository that cannot cut one (no commits,
+    /// not git) or a failed materialization opens the review in the run's
+    /// current checkout rather than stranding `triage` (issue #959).
+    async fn entry_checkout_ready(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+        const POLL: std::time::Duration = std::time::Duration::from_millis(25);
+        if !self.entry_worktree_pending(run).await {
+            return run.clone();
+        }
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            tokio::time::sleep(POLL).await;
+            let current = store.get(&run.id).unwrap_or_else(|| run.clone());
+            let still_shared = current
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|cwd| !cwd.is_empty())
+                .is_some_and(|cwd| {
+                    crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd)).is_none()
+                });
+            if !still_shared {
+                return current;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!(run = %current.id, cwd = ?current.cwd,
+                    "the entry review opened before the task's worktree was materialized; using the run's current checkout");
+                return current;
+            }
+        }
+    }
+
+    /// Whether this run's task thread is a project checkout whose drain will cut
+    /// a worktree: a git repository with a commit to branch from. Other checkouts
+    /// never move at the drain, so waiting for them would only delay the review.
+    async fn entry_worktree_pending(&self, run: &WorkflowRun) -> bool {
+        let Some(cwd) = run
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+        else {
+            return false;
+        };
+        if crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd)).is_some() {
+            return false;
+        }
+        let Some(chat_id) = run.chat_id.as_deref() else {
+            return false;
+        };
+        let Some(thread) = self
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(chat_id))
+        else {
+            return false;
+        };
+        let Some(workspace) = thread.workspace.as_ref() else {
+            return false;
+        };
+        let Some(space) = self.workspace.space(&workspace.space_id).ok().flatten() else {
+            return false;
+        };
+        let repo = std::path::Path::new(&space.path);
+        if !(space.git_detected || repo.join(".git").exists()) {
+            return false;
+        }
+        let base = self
+            .workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .and_then(|row| row.branch)
+            .filter(|branch| !branch.trim().is_empty())
+            .unwrap_or_else(|| "HEAD".to_string());
+        self.repos.resolves_to_commit(repo, &base).await.unwrap_or(false)
+            || self.repos.resolves_to_commit(repo, "HEAD").await.unwrap_or(false)
+    }
+
+    async fn open_review(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
@@ -832,26 +928,18 @@ impl EngineRpc {
             }
             // The run's checkout can move after the thread was first made
             // (a task's worktree is cut on the drain, issue #297): re-point the
-            // reviewer's chat at the checkout the work actually happened in
-            // before briefing it again.
+            // reviewer's chat, branch, source context and thread workspace at
+            // the checkout the work actually happened in before briefing it
+            // again (issue #959).
             if let Some(cwd) = run
                 .cwd
                 .as_deref()
                 .map(str::trim)
                 .filter(|cwd| !cwd.is_empty())
-                && self
-                    .workspace
-                    .chat(&existing.chat_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|row| row.cwd)
-                    .as_deref()
-                    != Some(cwd)
             {
-                if let Err(error) = self.workspace.set_chat_cwd(&existing.chat_id, cwd) {
-                    tracing::warn!(run = %run.id, chat = %existing.chat_id, %error,
-                        "the reviewer chat's checkout was not updated");
-                }
+                self.doc_host
+                    .restamp_chat_checkout(&existing.chat_id, cwd, None)
+                    .await;
             }
             let stage = run.stage.as_str();
             let briefed = existing.briefed_stage.as_deref() == Some(stage)
@@ -948,6 +1036,7 @@ impl EngineRpc {
         config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         config.access = zeron_proto::AccessMode::Supervised;
         config.plan = false;
+        let review_cwd = run.cwd.clone().or_else(|| parent.cwd.clone());
         self.workspace
             .create_chat_hosted(
                 &review_chat_id,
@@ -955,7 +1044,7 @@ impl EngineRpc {
                 Some(&parent.device_id),
                 Some(&parent.device_id),
                 Some(config),
-                run.cwd.clone().or_else(|| parent.cwd.clone()),
+                review_cwd.clone(),
                 Some(parent_chat_id.clone()),
                 Some(zeron_proto::ChildKind::Subagent),
             )
@@ -981,6 +1070,18 @@ impl EngineRpc {
         if let Err(error) = built {
             let _ = self.workspace.delete_chat(&review_chat_id);
             return Err(error);
+        }
+        // Stamp the reviewer's branch and source context from its checkout now,
+        // so the row is right before its first dispatch (and on the same
+        // checkout the run works in — issue #959).
+        if let Some(cwd) = review_cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+        {
+            self.doc_host
+                .restamp_chat_checkout(&review_chat_id, cwd, None)
+                .await;
         }
         let assigned = match store.begin_review(
             &run.id,
@@ -1062,7 +1163,7 @@ impl EngineRpc {
                 return driven;
             }
             if template.is_judged(&run.stage) {
-                match self.open_review(store, run, None) {
+                match self.open_review(store, run, None).await {
                     Ok(opened) => {
                         driven.review_opened = true;
                         driven.stage = Some(opened.run().stage.clone());
@@ -1222,7 +1323,7 @@ impl EngineRpc {
                 driven.from = Some(run.stage.clone());
                 driven.edge = step.edge.clone();
                 driven.stage = Some(moved.stage.clone());
-                self.enter_stage(store, &moved, &run.stage, true, driven);
+                self.enter_stage(store, &moved, &run.stage, true, driven).await;
                 // The task the run walks follows it (issue #339): a run that
                 // just reached its terminal stage closes its task here, at the
                 // step that made it so.
@@ -1301,7 +1402,7 @@ impl EngineRpc {
     /// none declared), and otherwise the run's own chat woken with the brief —
     /// only when the engine is the one that moved it, so a hand-driven advance
     /// does not talk to the caller that just made it.
-    fn enter_stage(
+    async fn enter_stage(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
@@ -1335,7 +1436,7 @@ impl EngineRpc {
             return;
         }
         if template.is_judged(&run.stage) && evidence_complete(&template, run) {
-            match self.open_review(store, run, None) {
+            match self.open_review(store, run, None).await {
                 Ok(_) => driven.review_opened = true,
                 Err(error) => self.attention(store, run, &error.to_string(), false, driven),
             }

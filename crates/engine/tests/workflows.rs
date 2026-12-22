@@ -4681,6 +4681,432 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     );
 }
 
+/// Issue #959: a workflow task started in a project opens its triage reviewer
+/// before the drain has cut the thread's worktree, so the reviewer is born in
+/// the shared checkout and reads whatever branch sits there. The reviewer must
+/// stand in the run's linked worktree, like the implementer's thread does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_reviewer_for_a_project_task_stands_in_the_threads_worktree() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let project_path = project.to_string_lossy().into_owned();
+    let worktrees = dir.path().join("worktrees");
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": project_path,
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the importer",
+            "brief": "Make the importer accept the sample file.",
+            "workflow": "development",
+            "criteria": ["the importer accepts the sample file"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task thread's chat")
+        .to_string();
+    let reviewer_chat = started["run"]["threads"]
+        .as_array()
+        .expect("run threads")
+        .iter()
+        .find(|thread| thread["role"] == "reviewer")
+        .expect("the triage reviewer thread is open")["chatId"]
+        .as_str()
+        .expect("a reviewer chat")
+        .to_string();
+
+    // The drain cuts the implementer's worktree and stamps every checkout
+    // field; the reviewer's row must follow it.
+    rig.wait_for("the task thread's worktree is cut and stamped", |rig| {
+        let Some(row) = rig.core.workspace.chat(&worker_chat).ok().flatten() else {
+            return false;
+        };
+        let Some(cwd) = row.cwd.filter(|cwd| *cwd != project_path) else {
+            return false;
+        };
+        let workspace = rig
+            .core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&worker_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path);
+        row.source_context.as_ref().map(|context| context.cwd.as_str()) == Some(cwd.as_str())
+            && workspace.as_deref() == Some(cwd.as_str())
+    })
+    .await;
+    let worker_row = rig
+        .core
+        .workspace
+        .chat(&worker_chat)
+        .unwrap()
+        .unwrap();
+    let worker_cwd = worker_row.cwd.clone().expect("the worker's cwd");
+    assert_ne!(worker_cwd, project_path, "the worker left the shared checkout");
+    let branch = worker_row.branch.clone().expect("the worker's branch");
+    assert!(branch.starts_with("zeron/"), "the worktree branch: {branch}");
+    let worker_context = worker_row
+        .source_context
+        .as_ref()
+        .expect("the worker's source context");
+    assert_eq!(worker_context.cwd, worker_cwd);
+    assert_eq!(worker_context.branch, branch);
+    assert_eq!(
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&worker_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path)
+            .as_deref(),
+        Some(worker_cwd.as_str()),
+        "the worker's BotThread workspace.path follows the worktree"
+    );
+
+    let reviewer_row = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_eq!(
+        reviewer_row.cwd.as_deref(),
+        Some(worker_cwd.as_str()),
+        "the triage reviewer must stand in the thread's worktree ({worker_cwd}), \
+         not the shared checkout ({project_path})"
+    );
+    let reviewer_context = reviewer_row
+        .source_context
+        .as_ref()
+        .expect("the reviewer's source context");
+    assert_eq!(reviewer_context.cwd, worker_cwd);
+    assert_eq!(reviewer_context.branch, branch);
+    assert_eq!(
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&reviewer_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path)
+            .as_deref(),
+        Some(worker_cwd.as_str()),
+        "the reviewer's BotThread workspace.path follows the worktree"
+    );
+    // And the reviewer's turn runs in that worktree, not the shared checkout.
+    rig.wait_for("the reviewer's brief was dispatched", |rig| {
+        rig.cwds().iter().any(|(prompt, cwd)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("the importer accepts the sample file")
+                && *cwd == worker_cwd
+        })
+    })
+    .await;
+}
+
+/// Issue #959: an existing reviewer thread re-pointed at a moved run checkout
+/// gets the checkout's cwd, branch, source context and BotThread workspace path,
+/// not only its cwd.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_reviewer_is_restamped_when_the_runs_checkout_moves() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let project_path = project.to_string_lossy().into_owned();
+    let worktrees = dir.path().join("worktrees");
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": project_path,
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the importer",
+            "brief": "Make the importer accept the sample file.",
+            "workflow": "development",
+            "criteria": ["the importer accepts the sample file"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"]
+        .as_str()
+        .expect("a run id")
+        .to_string();
+    let reviewer_chat = started["run"]["threads"]
+        .as_array()
+        .expect("run threads")
+        .iter()
+        .find(|thread| thread["role"] == "reviewer")
+        .expect("the triage reviewer thread is open")["chatId"]
+        .as_str()
+        .expect("a reviewer chat")
+        .to_string();
+
+    // The initial triage review was opened in the task's own worktree.
+    let initial = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_ne!(
+        initial.cwd.as_deref(),
+        Some(project_path.as_str()),
+        "the initial reviewer must not stand in the shared checkout"
+    );
+    let moved = worktrees.join("pond").join("second");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    git(&[
+        "worktree",
+        "add",
+        "-b",
+        "zeron/second",
+        &moved.to_string_lossy(),
+        "HEAD",
+    ]);
+    let moved_path = moved.to_string_lossy().into_owned();
+    rig.store()
+        .set_cwd(&run_id, &moved_path, chrono::Utc::now())
+        .expect("move the run's checkout");
+    rig.rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("re-open the existing review");
+
+    let row = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(moved_path.as_str()),
+        "the reviewer chat follows the run's checkout"
+    );
+    assert_eq!(
+        row.branch.as_deref(),
+        Some("zeron/second"),
+        "the reviewer branch follows the run's checkout"
+    );
+    let context = row
+        .source_context
+        .as_ref()
+        .expect("the reviewer's source context");
+    assert_eq!(context.cwd, moved_path);
+    assert_eq!(context.branch, "zeron/second");
+    assert_eq!(
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&reviewer_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path)
+            .as_deref(),
+        Some(moved_path.as_str()),
+        "the reviewer's BotThread workspace.path follows the run's checkout"
+    );
+}
+
+/// Issue #959: when the drain cannot cut the task's worktree, `triage` still
+/// opens its reviewer in bounded time instead of waiting forever for a checkout
+/// that will never appear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_reviewer_opens_when_the_worktree_cannot_be_cut() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let project_path = project.to_string_lossy().into_owned();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": project_path,
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    // A worktree root that contains the repository makes `git worktree add`
+    // refuse, so the drain cannot cut a checkout for this task.
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": dir.path() }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let tools = rig.tools(&chat);
+    let started_at = std::time::Instant::now();
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the importer",
+            "brief": "Make the importer accept the sample file.",
+            "workflow": "development",
+            "criteria": ["the importer accepts the sample file"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    assert!(
+        started_at.elapsed() < Duration::from_secs(15),
+        "triage must not stall when the worktree cannot be cut"
+    );
+    let reviewer_chat = started["run"]["threads"]
+        .as_array()
+        .expect("run threads")
+        .iter()
+        .find(|thread| thread["role"] == "reviewer")
+        .expect("the triage reviewer thread is still open")["chatId"]
+        .as_str()
+        .expect("a reviewer chat")
+        .to_string();
+    let row = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(project_path.as_str()),
+        "the reviewer falls back to the run's current checkout"
+    );
+}
+
 /// A stage's declared forge steps run at its gate (issue #292): the pull
 /// request before the work is reviewed, the reviewer's verdict on that pull
 /// request before the run walks past it. The engine takes the stage's declared

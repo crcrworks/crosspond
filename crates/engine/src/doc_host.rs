@@ -8800,26 +8800,36 @@ impl DocHost {
                     }
                     // A pre-existing row (the client's createChat raced ahead)
                     // still carries the repo folder — repoint it at the fresh
-                    // worktree, and stamp the actual `zeron/<name>` branch so
-                    // the footer and the title-rename flow see it.
+                    // worktree, with its branch, source context and thread
+                    // workspace path. A task's run is written at `start_task`
+                    // time, when the thread still stood in the project's primary
+                    // folder; this drain just cut the worktree it works in, so
+                    // the run and any review thread it already opened follow it
+                    // (ADR 0060, issue #317; issue #959).
                     if let Some(wt) = &fresh_worktree {
-                        if let Err(err) = ws.set_chat_cwd(chat_id, &wt.path) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree cwd stamp failed");
-                        }
-                        if let Err(err) = ws.set_chat_branch(chat_id, &wt.branch) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree branch stamp failed");
-                        }
-                        // A task's run is written at `start_task` time, when the
-                        // thread still stood in the project's primary folder;
-                        // this drain just cut the worktree it works in. The run
-                        // takes the new path too, so its reviewer, its fan-out
-                        // children and a revived turn land where the work is
-                        // (ADR 0060, issue #317).
+                        let mut others = Vec::new();
+                        let mut run_store = None;
                         if let Some(store) = self.workflows()
                             && let Some(run) = store.of_chat(chat_id)
-                            && let Err(err) = store.set_cwd(&run.id, &wt.path, chrono::Utc::now())
                         {
-                            tracing::warn!(chat = %chat_id, run = %run.id, error = %err, "workflow run cwd stamp failed");
+                            for thread in &run.threads {
+                                if thread.chat_id != chat_id.as_str() {
+                                    others.push(thread.chat_id.clone());
+                                }
+                            }
+                            run_store = Some((store, run.id.clone()));
+                        }
+                        self.restamp_chat_checkout(chat_id, &wt.path, Some(&wt.branch))
+                            .await;
+                        if let Some((store, run_id)) = run_store
+                            && let Err(err) =
+                                store.set_cwd(&run_id, &wt.path, chrono::Utc::now())
+                        {
+                            tracing::warn!(chat = %chat_id, run = %run_id, error = %err, "workflow run cwd stamp failed");
+                        }
+                        for target in others {
+                            self.restamp_chat_checkout(&target, &wt.path, Some(&wt.branch))
+                                .await;
                         }
                     }
                 }
@@ -9290,6 +9300,38 @@ impl DocHost {
                     Some("held until the agent update finishes".into()),
                 ))
             }
+        }
+    }
+
+    /// Repoint a chat at the checkout a worktree materialization just cut: its
+    /// cwd, branch, source context, and the bot thread row's recorded workspace
+    /// folder. Best-effort like the other drain stamps: a failed write is logged
+    /// and the rest of the drain proceeds.
+    pub(crate) async fn restamp_chat_checkout(
+        &self,
+        chat_id: &str,
+        cwd: &str,
+        branch: Option<&str>,
+    ) {
+        if let Some(workspace) = self.workspace() {
+            if let Err(err) = workspace.set_chat_cwd(chat_id, cwd) {
+                tracing::warn!(chat = %chat_id, error = %err, "chat cwd stamp failed");
+            }
+            if let Some(branch) = branch.map(str::trim).filter(|branch| !branch.is_empty())
+                && let Err(err) = workspace.set_chat_branch(chat_id, branch)
+            {
+                tracing::warn!(chat = %chat_id, error = %err, "chat branch stamp failed");
+            }
+        }
+        self.stamp_source_context(chat_id, cwd).await;
+        if let Some(threads) = self.bot_threads()
+            && let Some(row) = threads.of_child(chat_id)
+        {
+            threads.update_thread(&row.thread_id, |thread| {
+                if let Some(workspace) = thread.workspace.as_mut() {
+                    workspace.path = Some(cwd.to_string());
+                }
+            });
         }
     }
 
