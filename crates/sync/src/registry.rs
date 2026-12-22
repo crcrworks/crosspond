@@ -171,11 +171,13 @@ pub trait RegistryTransport: Send + Sync + 'static {
 
 struct WsTextConnector {
     url: Arc<dyn UrlProvider>,
+    device_id: String,
 }
 
 impl TextConnector for WsTextConnector {
     fn connect(&self) -> BoxFuture<'static, Result<TextPipe, SyncError>> {
         let provider = self.url.clone();
+        let peer = format!("registry device={}", self.device_id);
         Box::pin(async move {
             let url = provider.url().await?;
             let ws = crate::dial::connect_ws_pinned(&url, provider.tls())
@@ -183,7 +185,7 @@ impl TextConnector for WsTextConnector {
                 .map_err(|e| SyncError::WebSocket(e.to_string()))?;
             let (out_tx, out_rx) = mpsc::channel(64);
             let (in_tx, in_rx) = mpsc::channel(64);
-            tokio::spawn(crate::socket::pump(
+            tokio::spawn(crate::socket::pump_with_peer(
                 ws,
                 out_rx,
                 in_tx,
@@ -192,6 +194,7 @@ impl TextConnector for WsTextConnector {
                     WsMessage::Text(text) if text != "pong" => Some(text),
                     _ => None,
                 },
+                peer,
             ));
             Ok(TextPipe {
                 tx: out_tx,
@@ -315,7 +318,10 @@ impl RegistryClient {
         device_id: &str,
         tuning: RegistryTuning,
     ) -> Result<Self, SyncError> {
-        let connector = Arc::new(WsTextConnector { url: provider });
+        let connector = Arc::new(WsTextConnector {
+            url: provider,
+            device_id: device_id.to_owned(),
+        });
         Self::connect_with_transport(connector, doc, device_id, tuning, None).await
     }
 
@@ -330,7 +336,10 @@ impl RegistryClient {
         tuning: RegistryTuning,
         transport: Arc<dyn RegistryTransport>,
     ) -> Result<Self, SyncError> {
-        let connector = Arc::new(WsTextConnector { url: provider });
+        let connector = Arc::new(WsTextConnector {
+            url: provider,
+            device_id: device_id.to_owned(),
+        });
         Self::connect_with_transport(connector, doc, device_id, tuning, Some(transport)).await
     }
 
