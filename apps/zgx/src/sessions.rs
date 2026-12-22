@@ -4513,8 +4513,14 @@ mod tests {
         );
         let (bots, _) = s.bots_values();
         let rows = bots.list();
-        assert_eq!(rows[0].field("developmentWorkflow"), Some(Value::Bool(false)));
-        assert_eq!(rows[1].field("developmentWorkflow"), Some(Value::Bool(true)));
+        assert!(matches!(
+            rows[0].field("developmentWorkflow"),
+            Some(Value::Bool(false))
+        ));
+        assert!(matches!(
+            rows[1].field("developmentWorkflow"),
+            Some(Value::Bool(true))
+        ));
     }
 
     /// A bot row as scripts read it keeps the MCP servers attached to it
