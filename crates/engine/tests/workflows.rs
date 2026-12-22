@@ -10597,6 +10597,174 @@ async fn a_bots_decision_model_decides_every_judged_stage() {
     );
 }
 
+/// The device-wide common Decision Model (Settings → Bot): when set, every
+/// bot's judged stages run it, winning over a legacy per-bot value and the
+/// reviewer role. Clearing it leaves a legacy per-bot value to decide as it
+/// did before the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_common_decision_model_decides_every_bot_and_clears_back_to_legacy() {
+    let rig = Rig::new();
+    let ada_chat = rig.chat("ada").await;
+    let umi_chat = rig.chat("umi").await;
+    let kai_chat = rig.chat("kai").await;
+    for bot in ["ada", "umi", "kai"] {
+        rig.rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({
+                "botId": bot,
+                "model": { "harness": "mock", "model": "mock-1", "reasoning": "minimal" },
+            }),
+        )
+        .await
+        .expect("set the bot's legacy decision model");
+    }
+    let saved = rig
+        .rpc(
+            methods::SET_DECISION_MODEL,
+            json!({
+                "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+            }),
+        )
+        .await
+        .expect("set the common decision model");
+    assert_eq!(saved["model"]["model"], "mock-2", "{saved}");
+    let read = rig
+        .rpc(methods::GET_DECISION_MODEL, json!({}))
+        .await
+        .expect("read the common decision model");
+    assert_eq!(read["model"]["model"], "mock-2", "{read}");
+    assert!(
+        rig.rpc(
+            methods::SET_DECISION_MODEL,
+            json!({ "model": { "harness": "mock", "model": "not-offered" } }),
+        )
+        .await
+        .is_err(),
+        "the common setting is checked exactly as a bot's binding"
+    );
+
+    // Every bot uses the common value, over its legacy per-bot value and the
+    // reviewer role.
+    for (bot, chat) in [("ada", &ada_chat), ("umi", &umi_chat)] {
+        let tools = rig.tools_as(chat, Some(bot));
+        let started = call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "criteria": ["the common decision model judges triage"],
+            }),
+        )
+        .await;
+        let triage = started["run"]["threads"]
+            .as_array()
+            .expect("threads")
+            .iter()
+            .find(|thread| thread["role"] == "triage")
+            .expect("the triage decision thread");
+        let decision_chat = triage["chatId"].as_str().expect("a chat").to_string();
+        let config = rig
+            .core
+            .workspace
+            .chat(&decision_chat)
+            .unwrap()
+            .unwrap()
+            .config
+            .clone()
+            .expect("a configuration");
+        assert_eq!(
+            config.model.as_deref(),
+            Some("mock-2"),
+            "{bot}'s judged stage did not use the common decision model"
+        );
+        assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+    }
+
+    let cleared = rig
+        .rpc(methods::SET_DECISION_MODEL, json!({ "clearModel": true }))
+        .await
+        .expect("clear the common decision model");
+    assert!(cleared["model"].is_null(), "{cleared}");
+    let read = rig
+        .rpc(methods::GET_DECISION_MODEL, json!({}))
+        .await
+        .expect("read the cleared common decision model");
+    assert!(read["model"].is_null(), "{read}");
+
+    // Clearing returns each bot to its legacy per-bot value (read-through).
+    let kai_tools = rig.tools_as(&kai_chat, Some("kai"));
+    let started = call(
+        &kai_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "development",
+            "criteria": ["the legacy per-bot value still decides"],
+        }),
+    )
+    .await;
+    let triage = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "triage")
+        .expect("the triage decision thread");
+    let decision_chat = triage["chatId"].as_str().expect("a chat").to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .unwrap()
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(config.model.as_deref(), Some("mock-1"));
+    assert_eq!(config.reasoning, Some(ReasoningLevel::Minimal));
+}
+
+/// The device-wide common Title Model round-trips through its RPC, is checked
+/// exactly as a bot's binding, and clears back to unset (legacy per-bot,
+/// device Thread naming, then Auto).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_common_title_model_round_trips_and_is_checked() {
+    let rig = Rig::new();
+    let saved = rig
+        .rpc(
+            methods::SET_TITLE_MODEL,
+            json!({
+                "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+            }),
+        )
+        .await
+        .expect("set the common title model");
+    assert_eq!(saved["model"]["model"], "mock-2", "{saved}");
+    let read = rig
+        .rpc(methods::GET_TITLE_MODEL, json!({}))
+        .await
+        .expect("read the common title model");
+    assert_eq!(read["model"]["model"], "mock-2", "{read}");
+    assert!(
+        rig.rpc(
+            methods::SET_TITLE_MODEL,
+            json!({ "model": { "harness": "mock", "model": "not-offered" } }),
+        )
+        .await
+        .is_err(),
+        "the common title model is checked exactly as a bot's binding"
+    );
+    let cleared = rig
+        .rpc(methods::SET_TITLE_MODEL, json!({ "clearModel": true }))
+        .await
+        .expect("clear the common title model");
+    assert!(cleared["model"].is_null(), "{cleared}");
+    let read = rig
+        .rpc(methods::GET_TITLE_MODEL, json!({}))
+        .await
+        .expect("read the cleared common title model");
+    assert!(read["model"].is_null(), "{read}");
+}
+
 /// A decision role bound to a model this device cannot run is refused by name
 /// when the stage opens its decision thread; the stage stays where it is with
 /// the refusal recorded, and the reviewer fallback is not silently used.

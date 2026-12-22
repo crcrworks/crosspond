@@ -81,6 +81,20 @@ pub mod methods {
     /// replies with the device's fresh `ListHarnesses` catalog.
     pub const GET_TITLE_SETTINGS: &str = "GetTitleSettings";
     pub const SET_TITLE_SETTINGS: &str = "SetTitleSettings";
+    /// The device-wide Decision Model every bot's workflow judged stages decide
+    /// with (Settings → Bot): `GetDecisionModel {}` → `{model?}`, set or cleared
+    /// with `SetDecisionModel {model?, clearModel?}`. A checked binding, like a
+    /// bot's own; unset leaves each bot's legacy per-bot value, then the stage's
+    /// decision role or reviewer resolution, in charge.
+    pub const GET_DECISION_MODEL: &str = "GetDecisionModel";
+    pub const SET_DECISION_MODEL: &str = "SetDecisionModel";
+    /// The device-wide Title Model every bot's automatic chat titles use
+    /// (Settings → Bot): `GetTitleModel {}` → `{model?}`, set or cleared with
+    /// `SetTitleModel {model?, clearModel?}`. A checked binding, like a bot's
+    /// own; unset leaves each bot's legacy per-bot value, then the device's
+    /// Thread naming setting and Auto, in charge.
+    pub const GET_TITLE_MODEL: &str = "GetTitleModel";
+    pub const SET_TITLE_MODEL: &str = "SetTitleModel";
     /// Whether agents' commits on this device credit Crosspond
     /// (`{enabled, cloud}`; set with `{enabled}`).
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";

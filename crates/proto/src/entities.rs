@@ -787,17 +787,25 @@ pub struct Bot {
     /// into it.
     #[serde(default, skip_serializing_if = "crate::BotThreads::is_empty")]
     pub threads: crate::BotThreads,
-    /// The dedicated model that decides this bot's workflow judged stages
-    /// (`triage`, `review`, `merge-proposal`, …), when the person sets one.
-    /// Absent is the existing reviewer-role resolution: the stage's decision
-    /// role's binding, else the reviewer role's binding, else the bot itself
+    /// The legacy per-bot Decision Model that decides this bot's workflow
+    /// judged stages (`triage`, `review`, `merge-proposal`, …). Settings → Bot
+    /// now edits the device-wide common Decision Model (`GetDecisionModel` /
+    /// `SetDecisionModel`), which wins for every bot when set; this row value
+    /// is kept readable (and written only through the legacy
+    /// `SetBotDecisionModel`) so existing rows and older peers keep deciding as
+    /// they did while the common setting is unset. Absent then falls through to
+    /// the stage's decision role, else the reviewer role, else the bot itself
     /// with its thread model (the legacy `worker` fallback). A stage-specific
-    /// `decisionRole` binding still overrides this model.
+    /// `decisionRole` binding still overrides either model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_model: Option<BotBinding>,
-    /// The harness/model this bot's automatic chat titles use, when the person
-    /// pins one for the bot. Absent inherits the device's title settings, then
-    /// Auto (the chat's session harness and selected model).
+    /// The legacy per-bot harness/model this bot's automatic chat titles use.
+    /// Settings → Bot now edits the device-wide common Title Model
+    /// (`GetTitleModel` / `SetTitleModel`), which wins for every bot when set;
+    /// this row value is kept readable (and written only through the legacy
+    /// `SetBotTitleModel`) so existing rows keep titling as they did while the
+    /// common setting is unset. Absent then inherits the device's title
+    /// settings, then Auto (the chat's session harness and selected model).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_model: Option<BotBinding>,
     /// What a message sent while one of this bot's turns runs does (issue

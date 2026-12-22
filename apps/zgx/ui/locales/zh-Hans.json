@@ -1861,6 +1861,19 @@
         "bot_none": "Agent 默认",
         "bot_failed": "机器人默认值未能更改"
       },
+      "common": {
+        "title": "所有机器人共用",
+        "terms": "共用 共通 所有 机器人 决策 标题 模型 workflow titles",
+        "description": "本设备上所有机器人共用同一个值。只有在这里未设置时，机器人原有的单独设置才继续生效；在这里选择后会替换所有机器人的设置。",
+        "decision_model": "决策模型",
+        "decision_model_description": "每个机器人的评审 workflow 阶段作判断时使用的模型。未设置时，各阶段使用自己的 decision role 或 reviewer 回退。",
+        "decision_model_none": "Reviewer 回退",
+        "decision_model_failed": "决策模型没有改变",
+        "title_model": "标题模型",
+        "title_model_description": "每个机器人自动生成聊天标题时使用的 harness 和模型。未设置时，标题跟随本设备的线程命名设置，再使用聊天自己的 agent 和所选模型。",
+        "title_model_none": "设备设置",
+        "title_model_failed": "标题模型没有改变"
+      },
       "table": {
         "title": "所有机器人",
         "description": "每个机器人拥有自己的对话模型、线程模型和 workflow 角色绑定。展开一行查看与机器人侧栏共享的完整详情卡片。",

@@ -1719,7 +1719,15 @@ impl EngineRpc {
                         )
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                         let mut source = resolved.explanation(&answered);
-                        if let Some(decision) = bot.decision_model.as_ref() {
+                        // The device-wide common Decision Model wins over every
+                        // bot's legacy per-bot value. A legacy per-bot value is
+                        // still honored while the common setting is unset, so
+                        // existing rows keep deciding as they did.
+                        let common_decision = self.registry.decision_model();
+                        if let Some(decision) = common_decision
+                            .as_ref()
+                            .or(bot.decision_model.as_ref())
+                        {
                             resolved.binding = crate::bots::effective_binding(decision, None);
                             source = format!(
                                 "decision model → {}/{}",
