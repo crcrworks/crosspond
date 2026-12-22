@@ -308,6 +308,20 @@ impl EngineRpc {
         if let Some(threads) = self.doc_host.bot_threads() {
             threads.release(&thread.thread_id);
         }
+        // A workflow that declares forge publish steps is starting without a
+        // project in a folder that is not a GitHub checkout (issue #991): say
+        // so in the reply, without refusing a legitimate local run.
+        let warning = match run.as_ref() {
+            Some(run) => {
+                self.publish_setup_warning(
+                    prepared.template.as_ref(),
+                    thread.workspace.is_some(),
+                    run.cwd.as_deref(),
+                )
+                .await
+            }
+            None => None,
+        };
         // The container: both the thread and (when it walks one) the run.
         new.title = prepared.title;
         new.workflow = prepared.workflow;
@@ -343,11 +357,15 @@ impl EngineRpc {
         tracing::info!(task = %task.task_id, bot = %task.bot_id, thread = %thread.thread_id,
             workflow = task.workflow.as_deref().unwrap_or("none"),
             "a task was started");
-        RpcReply::value(&json!({
+        let mut reply = json!({
             "task": self.task_view(&task),
             "thread": thread,
             "run": run.as_ref().map(|run| self.workflow_view(run)),
-        }))
+        });
+        if let Some(warning) = warning {
+            reply["warning"] = json!(warning);
+        }
+        RpcReply::value(&reply)
     }
 
     /// `ListTasks {botId?, chatId?, open?}` → `{tasks}`, newest first: what a

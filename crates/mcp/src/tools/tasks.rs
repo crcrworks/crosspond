@@ -124,12 +124,16 @@ impl Tools {
         } else {
             "Started: the task and its thread. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do (do not poll). Close the task with `update_task` — `done` or `cancelled` — when it is settled; closing keeps its threads."
         };
-        Ok(json!({
+        let mut result = json!({
             "task": task,
             "thread": reply.get("thread").cloned().unwrap_or(Value::Null),
             "run": reply.get("run").cloned().unwrap_or(Value::Null),
             "note": note,
-        }))
+        });
+        if let Some(warning) = reply.get("warning").filter(|warning| !warning.is_null()) {
+            result["warning"] = warning.clone();
+        }
+        Ok(result)
     }
 
     /// The tasks this bot holds, newest first: the sidepane's list, as the bot
