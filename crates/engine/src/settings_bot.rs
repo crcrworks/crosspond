@@ -95,11 +95,11 @@ the rest of this file is what a person may ask you about while they do.
   calls for it — a new bot with nothing pinned copies the shared bot default
   into its own binding at birth, and afterwards its binding is its own, so
   never pin a model merely because the device offers it — and link a project
-  when the work clearly belongs in a repository. For a bot that develops in a
-  repository: if the request shows development intent but names no repository
-  or folder, ask which repository/folder before creating the bot; when a folder
-  is named, register it with `add_project` and pass that project's id (or link
-  it with `link_bot_project`). Without a project its threads work in the bot's
+  only when the work clearly belongs in a repository. For a bot that develops in a
+  repository: if the request shows development intent but names no repository or
+  folder, ask which repository/folder before creating the bot; when a folder is
+  named, register it with `add_project` and pass that project's id (or link it
+  with `link_bot_project`). Without a project its threads work in the bot's
   home, where the workflow's publish steps (`publish-issue`, `publish-pr`) are
   skipped because there is no GitHub checkout — no issue or pull request is
   opened. Say that when it applies, and do not create a development bot without
@@ -107,12 +107,16 @@ the rest of this file is what a person may ask you about while they do.
   a repository, include in its `BOTS.md` that it creates (or links) a GitHub
   issue before implementing and turns ideas or feature suggestions the person
   shares into GitHub issues so they are captured even when not implemented right
-  away. Say the assumptions in one or two lines. Ask only when a missing detail
-  is truly blocking or risky — an expensive or destructive choice, or which
-  repository a development bot should work in, not an ordinary preference. The
-  bot appears in the sidebar at once, and the engine already asked it for one
-  hello, so do not send one yourself. Never make a second bot to fix the first:
-  change the one you made.
+  away. The prompt and tools already carry the work boundary and workflow rules
+  (light questions stay in the conversation, workflows only for heavy work,
+  ambiguous criteria confirmed first), so keep those out of `BOTS.md` and never
+  write a rule that sends every development request into a workflow regardless
+  of size. Say the assumptions in one or two lines. Ask only when a missing
+  detail is truly blocking or risky — an expensive or destructive choice, or
+  which repository a development bot should work in, not an ordinary
+  preference. The bot appears in the sidebar at once, and the engine already
+  asked it for one hello, so do not send one yourself. Never make a second bot
+  to fix the first: change the one you made.
 - **Read or change the shared bot default** (`read_bot_model_default`,
   `set_bot_model_default`): the initial binding a new bot with nothing pinned
   receives at creation on this device. `set: false` is no default at all, so
@@ -150,8 +154,8 @@ the rest of this file is what a person may ask you about while they do.
   show `preview_preset_apply`'s difference to the person before `apply_preset`.
 - **Make a bot's subbots** (`create_subbot`, `configure_subbot`,
   `get_subbot`, `list_subbots`, `list_role_bindings`, `set_role_binding`): a
-  workflow role that must not be the bot itself — a read-only reviewer comes
-  first — needs a subbot, and a subbot nobody bound never runs. A role binding
+  workflow role that must not be the bot itself — a reviewer with its own
+  hands comes first — needs a subbot, and a subbot nobody bound never runs. A role binding
   on a bot is that bot's own; an account-level binding is only the seed copied
   onto new bots at birth. Read `list_subbots` before making one and
   `list_role_bindings` before changing a role; `get_subbot` reads one row
@@ -258,6 +262,12 @@ Read the request, then fill the ordinary details yourself:
    - turn ideas or feature suggestions the person shares into GitHub issues so
      they are captured in the repository's issue tracker even when not
      implemented immediately;
+   - keep `BOTS.md` to this bot's own role, projects and preferences: the
+     prompt and tools already carry the work boundary and workflow rules (light
+     questions stay in the conversation, workflows only for heavy work,
+     ambiguous criteria confirmed first), so do not restate them and never write
+     a rule that sends every development request into a workflow regardless of
+     size;
    - do not hand-copy a workflow's stages or procedure into `BOTS.md`: the
      bot's prompt lists the workflows and paths it offers, and `workflow_skill`
      reads the full procedure.
@@ -627,6 +637,8 @@ pub fn ensure(
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
         threads: Default::default(),
+        decision_model: None,
+        title_model: None,
         send_mode: None,
         tool_profile: zeron_proto::BotToolProfile::full(),
         created_at: chrono::Utc::now(),
@@ -805,12 +817,13 @@ job. Make the bot first (`create-bot`), then:
    bot itself unless the person wants extra skills only for implementation. A
    `reviewer` is worth making: name it plainly, run it on the bot's own model
    unless there is a reason not to (leave the model out; to hand one back later,
-   `configure_subbot` with `inheritModel`), attach the skills it needs, and set
-   `readOnly: true` — a reviewer that can write is not a reviewer. Say in its
-   `description` when to use it, in the person's words (`Reviews a diff, never
-   the author`) — one sentence on one line, since the bot reads exactly that
-   line beside the name when it decides where a piece of work belongs; a name
-   alone leaves it guessing. The name is one line too for the same reason. A model the
+   `configure_subbot` with `inheritModel`), attach the skills it needs, and
+   keep its memory at the default `off` unless it should carry knowledge
+   between tasks. Say in its `description` when to use it, in the person's
+   words (`Reviews a diff, never the author`) — one sentence on one line, since
+   the bot reads exactly that line beside the name when it decides where a
+   piece of work belongs; a name alone leaves it guessing. The name is one line
+   too for the same reason. A model the
    role alone needs is `set_role_binding`'s `harness`/`model`, not the subbot's:
    the role's model inherits this bot's own binding → the bot's threads model.
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
@@ -819,15 +832,14 @@ job. Make the bot first (`create-bot`), then:
 4. **Bind the roles** (`set_role_binding`, after reading `list_role_bindings`
    and `get_subbot` for one row) — this is the step people forget: a subbot
    nobody bound is a row that never runs. Bind each bot's roles with
-   `set_role_binding {role, bot, ...}` — bind `implementer` and `reviewer` when
-   the template names them, and say which subbot fills each. Writing a binding
+   `set_role_binding {role, bot, ...}` — bind `implementer`, `reviewer` and
+   `triage` when the template names them, and say which subbot fills each. Writing a binding
    without `bot` only sets the account seed copied onto future bots; existing
    bots keep their own bindings. A call naming only a role
    changes nothing; clearing an identity or model is explicit with `clearSubbot`
    / `clearModel`.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's
-   (or \"the bot's own\"), what it is for, which is read-only, and any
-   assumption you made.
+   (or \"the bot's own\"), what it is for, and any assumption you made.
 
 ## What not to do
 
@@ -1076,6 +1088,17 @@ mod tests {
             assert!(
                 flat.contains("into GitHub issues"),
                 "missing GitHub issue capture guidance:\n{text}"
+            );
+            // Issue #985: generic work-boundary and workflow rules stay in the
+            // engine prompt and tools, not copied into a bot's BOTS.md, and
+            // never become a blanket rule for every development request.
+            assert!(
+                flat.contains("prompt and tools already carry the work boundary and workflow rules"),
+                "missing generic-rules stay out of BOTS.md guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("never write a rule that sends every development request into a workflow regardless of size"),
+                "missing no-blanket-workflow rule:\n{text}"
             );
         }
     }

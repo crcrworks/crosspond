@@ -390,6 +390,7 @@ mod tests {
                         ..Default::default()
                     }],
                     truncated: false,
+                    ..Default::default()
                 }),
                 ..Default::default()
             })

@@ -171,6 +171,9 @@ const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
 /// than this — the page's paint-then-refresh pair and Refresh mashing must
 /// not multiply provider calls (Anthropic's usage endpoint 429s eagerly).
 const FORCED_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// A cached usage snapshot older than this is not trusted to exclude a title
+/// candidate: the limit may have reset since the last probe.
+const USAGE_SNAPSHOT_MAX_AGE_MS: i64 = 60 * 60 * 1000;
 /// How long a Claude login swap waits for Claude Code to finish saving a
 /// refresh it has in flight (its token POST alone may take 30s).
 const CLAUDE_REFRESH_LOCK_WAIT: Duration = Duration::from_secs(45);
@@ -1108,6 +1111,28 @@ impl AgentAccounts {
         self.published(listed)
     }
 
+    /// Whether `harness`'s active login(s) are known from the cached usage
+    /// snapshot to be out of quota. Never probes the network: an empty cache,
+    /// a stale snapshot, a reset-passed window, or any unknown/healthy active
+    /// account returns `false` (do not exclude).
+    pub(crate) async fn cached_harness_depleted(
+        &self,
+        harness: HarnessId,
+        model: Option<&str>,
+    ) -> bool {
+        let prefix = format!("{}:", harness_slug(harness));
+        let has_cached = lock(&self.inner.usage)
+            .keys()
+            .any(|key| key.starts_with(&prefix));
+        if !has_cached {
+            return false;
+        }
+        let Ok(snapshot) = self.list(false).await else {
+            return false;
+        };
+        cached_harness_usage_depleted(&snapshot.accounts, harness, model, now_ms())
+    }
+
     /// Caller holds [`Inner::ops`].
     async fn list_locked(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
         let mut warnings: Vec<AgentAccountWarning> = Vec::new();
@@ -1324,7 +1349,11 @@ impl AgentAccounts {
         if let Some(login) = antigravity {
             accounts.push(login.account());
         }
-        Ok(AgentAccountsSnapshot { accounts, warnings })
+        Ok(AgentAccountsSnapshot {
+            accounts,
+            warnings,
+            api_key_providers: api_keys::pi_api_key_providers(&self.inner.config.pi_agent_dir),
+        })
     }
 
     // ── swap ────────────────────────────────────────────────────────────────
@@ -5487,6 +5516,89 @@ fn usage_key(harness: HarnessId, account_key: &str) -> String {
     format!("{}:{account_key}", harness_slug(harness))
 }
 
+fn antigravity_usage_group(model: &str) -> &'static str {
+    let id = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if id.contains("gemini") {
+        "Gemini "
+    } else {
+        "Claude & GPT "
+    }
+}
+
+/// Whether every active account of `harness` is definitely exhausted by the
+/// cached snapshot. Conservative: any active row with no fresh snapshot, a
+/// reset-passed window, or a non-exhausted window keeps the harness eligible.
+pub(crate) fn cached_harness_usage_depleted(
+    accounts: &[AgentAccount],
+    harness: HarnessId,
+    model: Option<&str>,
+    now_ms: i64,
+) -> bool {
+    let active: Vec<&AgentAccount> = accounts
+        .iter()
+        .filter(|account| account.harness == harness && account.active)
+        .collect();
+    if active.is_empty() {
+        return false;
+    }
+    active
+        .iter()
+        .all(|account| cached_account_depletion(account, harness, model, now_ms) == Some(true))
+}
+
+fn cached_account_depletion(
+    account: &AgentAccount,
+    harness: HarnessId,
+    model: Option<&str>,
+    now_ms: i64,
+) -> Option<bool> {
+    let fetched = account.usage_fetched_at?;
+    if now_ms.saturating_sub(fetched) > USAGE_SNAPSHOT_MAX_AGE_MS {
+        return None;
+    }
+    if account.usage_windows.is_empty() {
+        return None;
+    }
+    let current: Vec<&AgentUsageWindow> = account
+        .usage_windows
+        .iter()
+        .filter(|window| {
+            window
+                .resets_at
+                .is_none_or(|reset| reset.timestamp_millis() > now_ms)
+        })
+        .collect();
+    if current.is_empty() {
+        return None;
+    }
+    if harness == HarnessId::Antigravity {
+        let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+            // Without the selected model we cannot tell which group's window
+            // applies; only exclude when every still-current window is spent
+            // and no reset-passed window left the picture incomplete.
+            if current.len() != account.usage_windows.len() {
+                return None;
+            }
+            return Some(current.iter().all(|window| window.used_fraction >= 1.0));
+        };
+        let group = antigravity_usage_group(model);
+        let mine: Vec<&AgentUsageWindow> = current
+            .iter()
+            .copied()
+            .filter(|window| window.label.starts_with(group))
+            .collect();
+        if mine.is_empty() {
+            return None;
+        }
+        return Some(mine.iter().any(|window| window.used_fraction >= 1.0));
+    }
+    Some(current.iter().any(|window| window.used_fraction >= 1.0))
+}
+
 /// A short digest of a slot's credential blob — tells "same token that was
 /// rejected" from "the CLI refreshed / the user re-logged in". Never the
 /// secret itself: this lands in the usage cache file.
@@ -7491,6 +7603,229 @@ mod probe_tests {
         assert_eq!(entry.fetched_at, Some(5));
         // The fingerprint is a digest, never the credential blob.
         assert!(!json.contains("accessToken"));
+    }
+}
+
+#[cfg(test)]
+mod cached_title_usage_tests {
+    use super::*;
+
+    fn window(label: &str, used_fraction: f32, resets_at: Option<DateTime<Utc>>) -> AgentUsageWindow {
+        AgentUsageWindow {
+            label: label.into(),
+            used_fraction,
+            resets_at,
+        }
+    }
+
+    fn account(
+        id: &str,
+        harness: HarnessId,
+        active: bool,
+        usage_fetched_at: Option<i64>,
+        usage_windows: Vec<AgentUsageWindow>,
+    ) -> AgentAccount {
+        AgentAccount {
+            id: id.into(),
+            harness,
+            email: None,
+            plan_label: None,
+            active,
+            usage_windows,
+            usage_fetched_at,
+            usage_error: None,
+            codex_reset_credits: None,
+            display_name: None,
+            organization: None,
+            auth_kind: None,
+            switchable: true,
+            saved_at: None,
+            provider: None,
+        }
+    }
+
+    #[test]
+    fn cached_usage_excludes_only_fresh_definite_exhaustion() {
+        let now = 1_800_000_000_000;
+        let exhausted = account(
+            "a",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(cached_harness_usage_depleted(
+            std::slice::from_ref(&exhausted),
+            HarnessId::ClaudeCode,
+            Some("claude-opus-5"),
+            now,
+        ));
+
+        // Stale snapshots are not trusted.
+        let stale = account(
+            "a",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now - USAGE_SNAPSHOT_MAX_AGE_MS - 1),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[stale],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // A reset-passed window is no longer evidence of depletion.
+        let reset = account(
+            "a",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window(
+                "Session",
+                1.0,
+                Some(DateTime::<Utc>::from_timestamp_millis(now - 1).unwrap()),
+            )],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[reset],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // Unknown latitude is never excluded.
+        let unknown = account("a", HarnessId::ClaudeCode, true, None, Vec::new());
+        assert!(!cached_harness_usage_depleted(
+            &[unknown],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // Inactive rows do not count.
+        let inactive = account(
+            "a",
+            HarnessId::ClaudeCode,
+            false,
+            Some(now),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[inactive],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // Multiple active accounts: one healthy/unknown keeps the harness eligible.
+        let healthy = account(
+            "b",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window("Session", 0.5, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[exhausted.clone(), healthy],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+        let exhausted_b = account(
+            "b",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(cached_harness_usage_depleted(
+            &[exhausted, exhausted_b],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+    }
+
+    #[test]
+    fn antigravity_usage_is_checked_by_the_selected_models_group() {
+        let now = 1_800_000_000_000;
+        let gemini_spent = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![
+                window("Gemini Session", 1.0, None),
+                window("Claude & GPT Session", 0.0, None),
+            ],
+        );
+        assert!(cached_harness_usage_depleted(
+            std::slice::from_ref(&gemini_spent),
+            HarnessId::Antigravity,
+            Some("google/gemini-3.7-flash-high"),
+            now,
+        ));
+        assert!(
+            !cached_harness_usage_depleted(
+                std::slice::from_ref(&gemini_spent),
+                HarnessId::Antigravity,
+                Some("anthropic/claude-sonnet-4"),
+                now,
+            ),
+            "an exhausted Gemini window must not exclude a Claude model"
+        );
+
+        // No selected model: partial group exhaustion is not enough; only all
+        // reported windows spent excludes.
+        let mixed = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![
+                window("Gemini Session", 1.0, None),
+                window("Gemini Week", 0.5, None),
+            ],
+        );
+        assert!(!cached_harness_usage_depleted(
+            std::slice::from_ref(&mixed),
+            HarnessId::Antigravity,
+            None,
+            now,
+        ));
+        let all_spent = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![
+                window("Gemini Session", 1.0, None),
+                window("Gemini Week", 1.0, None),
+            ],
+        );
+        assert!(cached_harness_usage_depleted(
+            &[all_spent],
+            HarnessId::Antigravity,
+            None,
+            now,
+        ));
+
+        // A selected group the snapshot does not report is unknown -> keep.
+        let other_group_only = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![window("Claude & GPT Session", 1.0, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[other_group_only],
+            HarnessId::Antigravity,
+            Some("google/gemini-3.7-flash-high"),
+            now,
+        ));
     }
 }
 

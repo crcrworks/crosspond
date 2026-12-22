@@ -3,6 +3,14 @@ name: TestFlight
 run-name: TestFlight (${{ inputs.audience || 'internal' }}) from ${{ github.ref_name }} by @${{ github.actor }}
 
 on:
+  # release.yml calls this on a v* tag after publishing, with audience internal.
+  workflow_call:
+    inputs:
+      audience:
+        description: 'TestFlight audience'
+        type: string
+        default: internal
+  # Manual dispatches stay for external testers and ad-hoc builds from main.
   workflow_dispatch:
     inputs:
       audience:
@@ -16,19 +24,23 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: testflight-release
-  cancel-in-progress: false
-
 jobs:
   upload:
-    if: github.ref == 'refs/heads/main'
+    # A dispatch is main-only; a call from release.yml sees the caller's push
+    # event and v* tag ref (a reusable workflow inherits the caller's github context).
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     # Xcode 27.1 (the iOS 27.1 SDK): built with an older SDK the app runs in
     # compatibility mode on iPhone Duo, without its vertical bars or layouts.
     # macos-latest tops out at Xcode 26; the xcode-27 image has 27.1.
     runs-on: xcode-27
-    # App Store Connect credentials live in this environment (main only).
+    # App Store Connect credentials live in this environment (main and v* tags).
     environment: apple-release
+    # Keep uploads serialized whether they come from a dispatch or release.yml.
+    concurrency:
+      group: testflight-release
+      cancel-in-progress: false
     # Cold Rust core build (release profile, thin LTO) + archive + processing.
     timeout-minutes: 90
     env:
@@ -96,7 +108,11 @@ jobs:
           # Apple's list lags an upload by minutes or more, so the next number can't
           # come from it alone: a rerun, or a run soon after, would reuse one Apple
           # has already taken. Each run and attempt has a higher floor of its own.
-          build_floor="$((GITHUB_RUN_NUMBER * 10 + GITHUB_RUN_ATTEMPT))"
+          # Use the run id, not the run number: in a reusable workflow the run
+          # number is the caller's (release.yml), and release.yml and a manual
+          # TestFlight dispatch number their runs independently, so equal run
+          # numbers could pick the same floor while Apple's list still lags.
+          build_floor="$((GITHUB_RUN_ID * 10 + GITHUB_RUN_ATTEMPT))"
           build_number="$((latest_build + 1))"
           if [ "$build_floor" -gt "$build_number" ]; then
             build_number="$build_floor"

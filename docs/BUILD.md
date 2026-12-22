@@ -244,3 +244,36 @@ The full command log, exit codes and any deviations are recorded in
 - `cargo check --workspace --locked` is this fork's pipeline gate
   (`config/repos/crosspond.json`), not a step of the repository's own CI —
   `.github/workflows/ci.yml` is a suite router and runs no `cargo check`.
+
+## 9. Build disk usage
+
+A fresh debug build (`cargo build --locked -p zeron`) plus a release engine
+build (`cargo build --release --locked -p zeron --bin zeron-engine`) measured
+7.02 GiB of `target/` with stock Cargo (rustc/cargo 1.100):
+
+| Category | Size | Share |
+| --- | ---: | ---: |
+| `target/debug/incremental` | 2.26 GiB | 32.2% |
+| `target/debug` excluding incremental | 2.76 GiB | 39.3% |
+| `target/release` | 2.00 GiB | 28.5% |
+| other target profiles/targets | 0 GiB | 0% |
+
+The single largest category was the dev profile's incremental tree. It is now
+off by default (`incremental = false` in the root `Cargo.toml`'s
+`[profile.dev]`), which removes it from builds and from the `test` profile that
+inherits `dev`. For a session that wants fast edit-rebuild cycles, opt back in
+explicitly with `CARGO_INCREMENTAL=1`; its cache is then under
+`target/debug/incremental`, and `rm -rf target/debug/incremental` reclaims it
+without rebuilding the rest of `target/`.
+
+Check a checkout's categories at any time:
+
+```sh
+scripts/disk-usage.sh
+```
+
+Run it after a clean build when comparing numbers. `cargo clean` removes this
+checkout's `target/` only; generated web bundles (`edge/dist`, `edge/public`,
+`apps/*/dist`) and `node_modules` are reported separately and can be removed by
+diagnosing what created them rather than by blanket cleanup outside the
+checkout.

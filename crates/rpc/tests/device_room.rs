@@ -629,6 +629,39 @@ async fn client_disconnect_tears_down_virtual_conn() {
 }
 
 #[tokio::test]
+async fn direct_cache_fails_closed_for_targets_it_does_not_serve() {
+    let tls = zeron_sync::direct::pinned_client_config(&"a".repeat(64)).unwrap();
+    let mut config = LinkCacheConfig::new(
+        "https://127.0.0.1:1",
+        Arc::new(StaticToken("test-user".into())),
+    );
+    config.direct_tls = Some(tls.clone());
+    config.direct_device_id = Some("host-b".into());
+    let links = LinkCache::new(config);
+    assert!(links.serves_device("host-b"));
+    let err = match links.client("device-c").await {
+        Err(err) => err,
+        Ok(_) => panic!("a direct cache must not dial its paired host for device-c"),
+    };
+    assert!(err.to_string().contains("does not serve"), "{err}");
+
+    // Unknown paired host id: fail closed for every target until it is learnt.
+    let mut unknown = LinkCacheConfig::new(
+        "https://127.0.0.1:1",
+        Arc::new(StaticToken("test-user".into())),
+    );
+    unknown.direct_tls = Some(tls);
+    let links = LinkCache::new(unknown);
+    let err = match links.client("host-b").await {
+        Err(err) => err,
+        Ok(_) => panic!("an unknown direct host serves no target"),
+    };
+    assert!(err.to_string().contains("does not serve"), "{err}");
+    assert!(links.set_direct_device_id("host-b"));
+    assert!(links.serves_device("host-b"));
+}
+
+#[tokio::test]
 async fn host_offline_fails_fast_and_cools_down() {
     let relay = FakeRelay::start().await;
     let links = cache(&relay.edge_url());

@@ -4,7 +4,7 @@ import UIKit
 /// or a workspace file (encoded to a canonical `zeron-file:` link on send).
 /// The two kinds never share a token — see `MentionIndex`.
 enum MentionCandidate {
-    case bot(handle: String, name: String, detail: String)
+    case bot(id: String, handle: String, name: String, detail: String)
     case file(FileMatch)
 }
 
@@ -106,8 +106,22 @@ struct MentionIndex {
     }
 }
 
+/// A mention row's bot avatar: the bot's seed-drawn wash (the same face it
+/// wears on desktop and in the rest of mobile), or the name monogram when no
+/// bot id is known.
+enum MentionAvatar {
+    static func image(id: String, handle: String, name: String, side: CGFloat) -> UIImage {
+        guard !id.isEmpty else {
+            let colors = Palette.projectDots
+            let tone = colors.isEmpty ? 0 : abs(handle.hashValue) % colors.count
+            return ProjectTile.image(name: name, colorIndex: tone, side: side)
+        }
+        return BotWash.avatarImage(seed: id, side: side)
+    }
+}
+
 /// Glass list of matching bots and files above the composer: one surface,
-/// `BOTS` and `FILES` headings, monogram rows for bots and file rows.
+/// `BOTS` and `FILES` headings, washed bot avatars and file rows.
 final class MentionSuggestions: UIView {
     var onPick: ((MentionCandidate) -> Void)?
     private let card = Glass.surface(radius: 18)
@@ -150,8 +164,8 @@ final class MentionSuggestions: UIView {
                 stack.addArrangedSubview(Self.heading(kind))
             }
             switch candidate {
-            case let .bot(handle, name, detail):
-                stack.addArrangedSubview(botRow(index: i, handle: handle, name: name, detail: detail))
+            case let .bot(id, handle, name, detail):
+                stack.addArrangedSubview(botRow(index: i, id: id, handle: handle, name: name, detail: detail))
             case let .file(file):
                 stack.addArrangedSubview(fileRow(index: i, file: file))
             }
@@ -178,11 +192,9 @@ final class MentionSuggestions: UIView {
         return wrap
     }
 
-    private func botRow(index: Int, handle: String, name: String, detail: String) -> UIButton {
+    private func botRow(index: Int, id: String, handle: String, name: String, detail: String) -> UIButton {
         var c = UIButton.Configuration.plain()
-        var colors = Palette.projectDots
-        let tone = colors.isEmpty ? 0 : abs(handle.hashValue) % colors.count
-        c.image = ProjectTile.image(name: name, colorIndex: tone, side: 26)
+        c.image = MentionAvatar.image(id: id, handle: handle, name: name, side: 26)
         c.imagePadding = 9
         c.baseForegroundColor = Palette.text
         var title = AttributedString("@" + handle)
@@ -196,7 +208,7 @@ final class MentionSuggestions: UIView {
         }
         c.titleAlignment = .leading
         c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
-        let candidate = MentionCandidate.bot(handle: handle, name: name, detail: detail)
+        let candidate = MentionCandidate.bot(id: id, handle: handle, name: name, detail: detail)
         let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.onPick?(candidate) })
         b.contentHorizontalAlignment = .leading
         b.accessibilityIdentifier = "mention-\(index)"

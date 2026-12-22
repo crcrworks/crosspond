@@ -4526,15 +4526,20 @@ impl Harness for AcpHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run(crate::isolated_title_request(request), controls)
-            .await
+        self.run_spawned(
+            crate::isolated_title_request(request),
+            controls,
+            None,
+            true,
+        )
+        .await
     }
     async fn run(
         &self,
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_spawned(request, controls, None).await
+        self.run_spawned(request, controls, None, false).await
     }
 
     /// An ACP agent asks no model anything until `session/prompt`: launched
@@ -4601,7 +4606,7 @@ impl Harness for AcpHarness {
             }
             None => None,
         };
-        self.run_spawned(request, controls, spawned).await
+        self.run_spawned(request, controls, spawned, false).await
     }
 
     async fn discard_warm(&self, key: &str) {
@@ -4618,6 +4623,7 @@ impl AcpHarness {
         request: RunRequest,
         controls: RunControls,
         spawned: Option<Spawned>,
+        title_run: bool,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let access = self.access_for(&request).ok_or_else(|| {
             HarnessError::Protocol(format!(
@@ -4730,6 +4736,11 @@ impl AcpHarness {
         })
         .boxed();
         Ok(if self.spec.id == HarnessId::Antigravity {
+            let events = if title_run {
+                antigravity_title_quota_errors(events)
+            } else {
+                events
+            };
             antigravity_eligibility::explain_refusals(
                 system_message::strip_system_message_echoes(events),
                 eligibility_home,
@@ -5875,6 +5886,68 @@ fn resume_suggests_load(harness: HarnessId, error: &HarnessError) -> bool {
             HarnessError::Protocol(message)
                 if message.to_ascii_lowercase().contains("load it with session/load")
         )
+}
+
+/// Antigravity returns its quota warning as ordinary assistant text with
+/// `stopReason: "end_turn"` (measured: `⚠ Individual quota reached…`). A title
+/// run must treat that notice as a failed title, not as a title: the engine's
+/// title collector only discards `Errored` runs. Normal chat runs keep the
+/// warning text visible as before.
+fn antigravity_title_quota_notice(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    (trimmed.starts_with('⚠')
+        && lower.contains("quota")
+        && ["reached", "exceeded", "exhausted", "limit"]
+            .iter()
+            .any(|word| lower.contains(word)))
+    .then(|| trimmed.to_owned())
+}
+
+fn antigravity_title_quota_errors(
+    stream: BoxStream<'static, Result<AgentEvent, HarnessError>>,
+) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
+    futures::stream::unfold((stream, String::new()), |(mut stream, mut text)| async move {
+        loop {
+            let item = stream.next().await?;
+            match item {
+                Ok(AgentEvent::TextDelta { text: delta }) => {
+                    text.push_str(&delta);
+                    return Some((
+                        Ok(AgentEvent::TextDelta { text: delta }),
+                        (stream, text),
+                    ));
+                }
+                Ok(AgentEvent::Done {
+                    status,
+                    result,
+                    error,
+                    session_id,
+                }) => {
+                    let (status, error) = if status == DoneStatus::Completed
+                        && let Some(message) = antigravity_title_quota_notice(&text)
+                    {
+                        (DoneStatus::Errored, Some(message))
+                    } else {
+                        (status, error)
+                    };
+                    text.clear();
+                    return Some((
+                        Ok(AgentEvent::Done {
+                            status,
+                            result,
+                            error,
+                            session_id,
+                        }),
+                        (stream, text),
+                    ));
+                }
+                Ok(event) => return Some((Ok(event), (stream, text))),
+                Err(error) => return Some((Err(error), (stream, text))),
+            }
+        }
+    })
+    .boxed()
 }
 
 /// `agy_acp_server` catches `AntigravityCancelledError` on `session/cancel`
@@ -10373,6 +10446,20 @@ mod tests {
             HarnessId::Antigravity,
             &HarnessError::Protocol("session/resume: connection reset by peer".into()),
         ));
+    }
+
+    #[test]
+    fn antigravity_title_quota_notice_matches_the_measured_warning_only() {
+        assert!(
+            antigravity_title_quota_notice(
+                "⚠ Individual quota reached. Please try again later."
+            )
+            .is_some()
+        );
+        assert!(antigravity_title_quota_notice("⚠️ Individual quota reached").is_some());
+        assert!(antigravity_title_quota_notice("Here is your title").is_none());
+        assert!(antigravity_title_quota_notice("⚠ Something else failed").is_none());
+        assert!(antigravity_title_quota_notice("Quota dashboard").is_none());
     }
 
     #[test]

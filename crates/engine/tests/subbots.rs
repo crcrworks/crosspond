@@ -228,6 +228,7 @@ impl Rig {
                 !request
                     .prompt
                     .contains("This is your own conversation with your person")
+                    && !request.prompt.contains("A thread you started completed")
             })
             .next_back()
             .unwrap_or_else(|| panic!("no run carried {needle}: {:?}", self.ran()))
@@ -459,7 +460,13 @@ async fn a_thread_that_names_no_subbot_is_the_worker_unchanged() {
         .expect("spawn as the worker");
     assert!(named.get("subbotId").is_none(), "{named}");
 
-    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    rig.wait_for("both threads ran", |rig| {
+        let ran = rig.ran();
+        ["tidy the pond notes", "tidy the shed notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
     for (brief, worker) in [
         ("tidy the pond notes", rig.run_containing("tidy the pond notes")),
         ("tidy the shed notes", rig.run_containing("tidy the shed notes")),
@@ -502,7 +509,6 @@ async fn an_own_subbot_runs_in_its_own_home_with_its_own_identity() {
         memory: Default::default(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
-        read_only: true,
         done_at: None,
         created_at: chrono::Utc::now(),
         updated_at: None,
@@ -528,7 +534,6 @@ async fn an_own_subbot_runs_in_its_own_home_with_its_own_identity() {
     assert_eq!(created["scope"], json!("own"));
     assert_eq!(created["ownerBotId"], json!("ada"));
     assert_eq!(created["deviceId"], json!(rig.core.device_id));
-    assert_eq!(created["readOnly"], json!(true));
     assert_eq!(created["model"]["binding"]["model"], json!("mock-narrow"));
     // Its home is bot-shaped, made when the row is: `BOTS.md`, `MEMORY.md` and
     // `memory/` are plain files there, exactly like a bot's.
@@ -704,7 +709,13 @@ async fn memory_writes_follow_the_actor() {
     let worker_chat = worker_thread["childChatId"].as_str().unwrap().to_string();
     let subbot_chat = subbot_thread["childChatId"].as_str().unwrap().to_string();
 
-    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    rig.wait_for("both threads ran", |rig| {
+        let ran = rig.ran();
+        ["tidy the pond notes", "review the pond notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
     assert_eq!(
         rig.run_containing("tidy the pond notes").cwd,
         rig.home_of("ada").to_string_lossy(),
@@ -775,14 +786,29 @@ async fn memory_policy_decides_what_a_subbot_remembers() {
     .unwrap();
     std::fs::write(bot_home.join("memory/pond.md"), "# Pond\nThe bot's own pond.\n").unwrap();
 
-    // Inheriting is the default: a subbot nobody configured remembers with the
-    // bot, reading the same index any thread of the bot reads.
+    // A subbot nobody configured keeps no memory: the default is `off`, the
+    // narrowest reading.
+    let plain = rig
+        .create_subbot(json!({
+            "subbotId": "ada-plain",
+            "name": "plain",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(plain["memory"], json!("off"), "{plain}");
+    assert!(!rig.home_of("ada-plain").join("MEMORY.md").exists());
+
+    // Inheriting is an explicit choice: the subbot remembers with the bot,
+    // reading the same index any thread of the bot reads.
     let drafter = rig
         .create_subbot(json!({
             "subbotId": "ada-drafter",
             "name": "drafter",
             "scope": "own",
             "ownerBotId": "ada",
+            "memory": "inherit",
         }))
         .await
         .expect("createSubbot");
@@ -795,7 +821,6 @@ async fn memory_policy_decides_what_a_subbot_remembers() {
             "name": "implementer",
             "scope": "shared",
             "memory": "own",
-            "readOnly": false,
         }))
         .await
         .expect("createSubbot");
@@ -807,7 +832,6 @@ async fn memory_policy_decides_what_a_subbot_remembers() {
             "scope": "own",
             "ownerBotId": "ada",
             "memory": "off",
-            "readOnly": true,
         }))
         .await
         .expect("createSubbot");
@@ -837,7 +861,13 @@ async fn memory_policy_decides_what_a_subbot_remembers() {
             .await
             .expect("spawn");
     }
-    rig.wait_for("all three threads ran", |rig| rig.ran().len() >= 3).await;
+    rig.wait_for("all three threads ran", |rig| {
+        let ran = rig.ran();
+        ["draft the pond notes", "implement the pond notes", "review the pond notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
 
     // Inheriting: the bot's index reaches the run, and the site-knowledge split
     // is not imposed — the memory is simply the bot's.
@@ -1126,7 +1156,7 @@ async fn a_subbot_says_when_to_use_it() {
     let kept = rig
         .rpc(
             methods::CONFIGURE_SUBBOT,
-            json!({ "subbotId": "ada-reviewer", "readOnly": true }),
+            json!({ "subbotId": "ada-reviewer", "skills": [] }),
         )
         .await
         .expect("configureSubbot");
@@ -1243,9 +1273,8 @@ async fn a_subbot_says_when_to_use_it() {
 }
 
 /// The bot's own conversation is told which specialists it may hand work to
-/// (issue #452): each subbot's name, what it is for and whether its runs are
-/// read-only, so naming one on `create_thread` is a choice rather than a guess
-/// from its name. The listing is the bot's own (`ListSubbots {botId}`): its own
+/// (issue #452): each subbot's name and what it is for, so naming one on
+/// `create_thread` is a choice rather than a guess from its name. The listing is the bot's own (`ListSubbots {botId}`): its own
 /// subbots and the shared ones, never a retired one, and never its `worker`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bots_conversation_lists_the_subbots_it_may_run() {
@@ -1266,7 +1295,6 @@ async fn a_bots_conversation_lists_the_subbots_it_may_run() {
         "name": "reviewer",
         "description": "Reviews a diff, never the author.",
         "scope": "shared",
-        "readOnly": true,
     }))
     .await
     .expect("createSubbot");
@@ -1343,7 +1371,7 @@ async fn a_bots_conversation_lists_the_subbots_it_may_run() {
         "{prompt}"
     );
     assert!(
-        prompt.contains("- `reviewer` — Reviews a diff, never the author. (read-only)"),
+        prompt.contains("- `reviewer` — Reviews a diff, never the author.\n"),
         "{prompt}"
     );
     assert!(!prompt.contains("old reviewer"), "a retired subbot starts no run: {prompt}");
@@ -1382,12 +1410,12 @@ async fn a_bots_conversation_lists_the_subbots_it_may_run() {
     rig.core.shutdown().await;
 }
 
-/// `readOnly` is a capability, not a label: a run that resolves to a read-only
-/// subbot executes read-only, whether the thread was spawned as it or runs as a
-/// `worker` that was narrowed — and the chat row it runs under says so too, so a
-/// steer rebuilt from the row is narrowed with it.
+/// The bot's own threads setting is what narrows runs read-only (the subbot
+/// capability flag was removed): a bot whose threads are read-only runs every
+/// thread read-only, whether the bot itself or a named subbot acts, and nothing
+/// that reaches the chat widens it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_read_only_subbot_runs_read_only() {
+async fn a_bots_read_only_threads_setting_narrows_its_subbot_runs() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let _chat = rig.bot("ada", "Ada").await;
@@ -1396,11 +1424,11 @@ async fn a_read_only_subbot_runs_read_only() {
         "name": "reviewer",
         "scope": "own",
         "ownerBotId": "ada",
-        "readOnly": true,
     }))
     .await
     .expect("createSubbot");
 
+    // Default threads: neither the bot nor a subbot run is narrowed.
     let spawned = rig
         .spawn(json!({ "botId": "ada", "brief": "review the fix", "subbot": "reviewer" }))
         .await
@@ -1409,37 +1437,20 @@ async fn a_read_only_subbot_runs_read_only() {
     let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
     assert_eq!(
         row.config.expect("the child's config").sandbox,
-        zeron_proto::SandboxLevel::ReadOnly,
-        "a read-only subbot's thread is born read-only"
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "an ordinary subbot thread keeps the bot's sandbox"
     );
-
     rig.wait_for("the reviewer ran", |rig| {
         rig.ran().iter().any(|request| request.prompt.contains("review the fix"))
     })
     .await;
     assert_eq!(
         rig.run_containing("review the fix").sandbox,
-        zeron_proto::SandboxLevel::ReadOnly,
-        "the run itself is narrowed, not just the row"
-    );
-
-    // The bot's own threads are untouched: naming no subbot still runs with the
-    // bot's workspace-write sandbox.
-    rig.spawn(json!({ "botId": "ada", "brief": "tidy the pond notes" }))
-        .await
-        .expect("spawn as the worker");
-    rig.wait_for("the worker ran", |rig| {
-        rig.ran().iter().any(|request| request.prompt.contains("tidy the pond notes"))
-    })
-    .await;
-    assert_eq!(
-        rig.run_containing("tidy the pond notes").sandbox,
         zeron_proto::SandboxLevel::WorkspaceWrite,
-        "an ordinary thread keeps the bot's sandbox"
     );
 
-    // A bot's own threads setting read-only narrows what a thread that names
-    // no subbot runs (issue #639).
+    // A bot's own threads setting read-only narrows what its threads run,
+    // including a named subbot (issue #639).
     rig.rpc(
         methods::SET_BOT_THREADS,
         json!({ "botId": "ada", "readOnly": true }),
@@ -1448,15 +1459,26 @@ async fn a_read_only_subbot_runs_read_only() {
     .expect("narrow the bot's threads");
     rig.spawn(json!({ "botId": "ada", "brief": "sweep the shed notes" }))
         .await
-        .expect("spawn as the configured worker");
-    rig.wait_for("the configured worker ran", |rig| {
-        rig.ran().iter().any(|request| request.prompt.contains("sweep the shed notes"))
+        .expect("spawn as the bot");
+    rig.spawn(json!({ "botId": "ada", "brief": "review it once more", "subbot": "reviewer" }))
+        .await
+        .expect("spawn as the reviewer again");
+    rig.wait_for("both narrowed runs ran", |rig| {
+        let ran = rig.ran();
+        ["sweep the shed notes", "review it once more"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
     })
     .await;
     assert_eq!(
         rig.run_containing("sweep the shed notes").sandbox,
         zeron_proto::SandboxLevel::ReadOnly,
-        "a read-only worker narrows its threads too"
+        "a read-only bot narrows its own threads"
+    );
+    assert_eq!(
+        rig.run_containing("review it once more").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "a read-only bot narrows its subbot's threads too"
     );
 
     // Nothing that reaches the chat widens it again: the dispatch clamp is the
@@ -1471,15 +1493,15 @@ async fn a_read_only_subbot_runs_read_only() {
     )
     .await
     .expect("loosen the chat row");
-    rig.spawn(json!({ "botId": "ada", "brief": "review it once more", "subbot": "reviewer" }))
+    rig.spawn(json!({ "botId": "ada", "brief": "review it a third time", "subbot": "reviewer" }))
         .await
         .expect("spawn again");
     rig.wait_for("the reviewer ran again", |rig| {
-        rig.ran().iter().any(|request| request.prompt.contains("review it once more"))
+        rig.ran().iter().any(|request| request.prompt.contains("review it a third time"))
     })
     .await;
     assert_eq!(
-        rig.run_containing("review it once more").sandbox,
+        rig.run_containing("review it a third time").sandbox,
         zeron_proto::SandboxLevel::ReadOnly,
         "a loosened row does not loosen the run"
     );
@@ -1567,7 +1589,6 @@ async fn the_worker_name_is_reserved_in_any_case() {
         memory: Default::default(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
-        read_only: false,
         done_at: None,
         created_at: chrono::Utc::now(),
         updated_at: None,
@@ -1600,7 +1621,6 @@ async fn a_retired_worker_named_row_does_not_shadow_the_bots_worker() {
         memory: Default::default(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
-        read_only: false,
         done_at: Some(chrono::Utc::now()),
         created_at: chrono::Utc::now(),
         updated_at: None,
