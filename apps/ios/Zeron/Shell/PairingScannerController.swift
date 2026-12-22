@@ -420,7 +420,7 @@ final class PairingScannerController: UIViewController, AVCaptureMetadataOutputO
         // here for a query to find twice.)
         showPanel(
             title: denied ? "Camera Access Is Off" : "Camera Access Needed",
-            body: "Scanning a pairing code uses the camera. Allow camera access for Zeron in Settings, or enter the pairing string instead.",
+            body: "Scanning a pairing code uses the camera. Allow camera access for Crosspond in Settings, or enter the pairing string instead.",
             actions: actions
         )
     }

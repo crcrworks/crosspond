@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import sh.zeron.android.design.Appearance
 import sh.zeron.android.design.ThemeMode
 import kotlinx.coroutines.MainScope
@@ -41,6 +42,13 @@ import uniffi.zeron_core.SandboxLevel
 import uniffi.zeron_core.SendRequest
 import uniffi.zeron_core.BusyPolicy
 import uniffi.zeron_core.SessionRow
+import uniffi.zeron_core.BotSummary
+import uniffi.zeron_core.BotConversationSummary
+import uniffi.zeron_core.BotThreadSummary
+import uniffi.zeron_core.TaskSummary
+import uniffi.zeron_core.AutomationSummary
+import uniffi.zeron_core.WorkflowRunSummary
+import uniffi.zeron_core.BotLedgerScope
 import uniffi.zeron_core.SessionTarget
 import uniffi.zeron_core.StreamSpeed
 import uniffi.zeron_core.TranscriptScale
@@ -125,6 +133,13 @@ class AppModel(private val app: Application) {
 
     private val _workspace = MutableStateFlow<WorkspaceSnapshot?>(null)
     val workspace: StateFlow<WorkspaceSnapshot?> = _workspace.asStateFlow()
+
+    /** The Bots section's rows (bots, their chats, and host thread state). */
+    private val _bots = MutableStateFlow<List<BotRow>>(emptyList())
+    val bots: StateFlow<List<BotRow>> = _bots.asStateFlow()
+    private var botThreads: Map<String, List<BotThreadSummary>> = emptyMap()
+    private var botLedgerSignature = ""
+    private var botLedgerJob: Job? = null
 
     private val _connectivity = MutableStateFlow<Connectivity?>(null)
     val connectivity: StateFlow<Connectivity?> = _connectivity.asStateFlow()
@@ -395,6 +410,15 @@ class AppModel(private val app: Application) {
         _client.value = null
         _workspace.value = null
         _connectivity.value = null
+        clearBots()
+    }
+
+    private fun clearBots() {
+        botLedgerJob?.cancel()
+        botLedgerJob = null
+        botLedgerSignature = ""
+        botThreads = emptyMap()
+        _bots.value = emptyList()
     }
 
     /**
@@ -534,6 +558,7 @@ class AppModel(private val app: Application) {
         _client.value = null
         _workspace.value = null
         _connectivity.value = null
+        clearBots()
         if (!wasDemo) {
             credentials.clear()
             if (forget) coreDir.deleteRecursively()
@@ -587,8 +612,133 @@ class AppModel(private val app: Application) {
     fun refreshWorkspace() {
         val client = _client.value ?: return
         _workspace.value = client.workspace()
+        rebuildBots(client)
         sweepFreshSideChats()
+        pullBotLedgers()
     }
+
+    /** Every row the snapshot carries (bot chats and child threads included). */
+    private fun allRows(client: CoreClient): LinkedHashMap<String, SessionRow> {
+        val ws = _workspace.value ?: return LinkedHashMap()
+        val all = LinkedHashMap<String, SessionRow>()
+        for (r in ws.front.pinned) all[r.id] = r
+        for (s in ws.front.sections) for (r in s.sessions) all[r.id] = r
+        for (r in ws.front.recent) all[r.id] = r
+        for (p in ws.projects) for (r in p.sessions) if (r.id !in all) all[r.id] = r
+        for (r in ws.archived) if (r.id !in all) all[r.id] = r
+        for (id in all.values.filter { it.botId != null && it.isBotUserChat }.map { it.id }) {
+            for (r in client.childSessions(id)) all[r.id] = r
+        }
+        return all
+    }
+
+    private fun rebuildBots(client: CoreClient) {
+        val ws = _workspace.value ?: return
+        _bots.value = botRows(ws.bots, ws.devices, allRows(client).values, botThreads)
+    }
+
+    /** Ask each online bot's device for its thread ledger (pulled, never synced). */
+    private fun pullBotLedgers(force: Boolean = false) {
+        val client = _client.value ?: return
+        val ws = _workspace.value ?: return
+        val online = ws.devices.filter { it.online }.map { it.id }.toSet()
+        val asks = ws.bots.filter { !it.archived && it.deviceId in online }
+        val signature = asks.joinToString("|") { bot ->
+            val rev = bot.conversationChatId?.let { row(it)?.revision } ?: 0u
+            "${bot.botId}:${bot.conversationChatId ?: "-"}:$rev"
+        }
+        if (!force && signature == botLedgerSignature) return
+        botLedgerSignature = signature
+        botLedgerJob?.cancel()
+        botLedgerJob = scope.launch {
+            val ledgers = HashMap<String, List<BotThreadSummary>>()
+            for (bot in asks) {
+                val list = runCatching { client.listBotThreads(bot.deviceId, bot.botId, null) }.getOrNull() ?: continue
+                ledgers[bot.botId] = list
+            }
+            botThreads = ledgers
+            _client.value?.let { rebuildBots(it) }
+        }
+    }
+
+    // ── bots (Bots section, Dashboard, Info, composer tray) ────────────────
+
+    fun bot(botId: String): BotSummary? = _client.value?.bot(botId)
+
+    fun botConversations(botId: String): List<BotConversationSummary> =
+        _client.value?.botConversations(botId).orEmpty()
+
+    fun botLedgerScope(botId: String): BotLedgerScope? = _client.value?.botLedgerScope(botId)
+
+    /** The bot a chat belongs to, when it is one of a bot's user-facing chats. */
+    fun botForChat(chatId: String): BotSummary? {
+        val r = row(chatId) ?: return null
+        if (!r.isBotUserChat) return null
+        return r.botId?.let { _client.value?.bot(it) }
+    }
+
+    /** One more conversation of the bot, reusing an empty one on its device. */
+    suspend fun newBotConversation(botId: String): String? {
+        val client = _client.value ?: return null
+        val bot = client.bot(botId) ?: return null
+        val chats = botChatRows(allRows(client).values)
+        newestEmptyChat(bot.botId, bot.deviceId, chats)?.let { return it.id }
+        return try {
+            val conversation = client.newBotConversation(bot.deviceId, bot.botId, null)
+            // The client holds the row from the reply, so the first look finds
+            // it. The wait only covers an older host that answers `chatId`
+            // alone and leaves the row to registry sync.
+            refreshWorkspace()
+            for (i in 0 until 12) {
+                if (client.sessionRow(conversation.chatId) != null) break
+                delay(250)
+                refreshWorkspace()
+            }
+            conversation.chatId
+        } catch (e: Exception) {
+            Log.w("Zeron", "new bot conversation failed", e)
+            null
+        }
+    }
+
+    /** The bot's conversation: the one it has, or the one its host makes now. */
+    suspend fun openBotConversation(botId: String): String? {
+        val client = _client.value ?: return null
+        val bot = client.bot(botId) ?: return null
+        val existing = bot.conversationChatId
+        if (existing != null && client.sessionRow(existing) != null) return existing
+        return try {
+            val conversation = client.openBotConversation(bot.deviceId, bot.botId)
+            refreshWorkspace()
+            for (i in 0 until 12) {
+                if (client.sessionRow(conversation.chatId) != null) break
+                delay(250)
+                refreshWorkspace()
+            }
+            conversation.chatId
+        } catch (e: Exception) {
+            Log.w("Zeron", "open bot conversation failed", e)
+            null
+        }
+    }
+
+    suspend fun listBotTasks(deviceId: String, botId: String?, chatId: String?, open: Boolean?): List<TaskSummary> =
+        _client.value?.listTasks(deviceId, botId, chatId, open) ?: emptyList()
+
+    suspend fun listBotThreads(deviceId: String, botId: String?, chatId: String?): List<BotThreadSummary> =
+        _client.value?.listBotThreads(deviceId, botId, chatId) ?: emptyList()
+
+    suspend fun listBotAutomations(deviceId: String, botId: String?, chatId: String?): List<AutomationSummary> =
+        _client.value?.listAutomations(deviceId, botId, chatId) ?: emptyList()
+
+    suspend fun setBotAutomationPaused(deviceId: String, automationId: String, paused: Boolean): AutomationSummary? =
+        _client.value?.setAutomationPaused(deviceId, automationId, paused)
+
+    suspend fun listBotWorkflowRuns(deviceId: String, chatId: String?, active: Boolean?): List<WorkflowRunSummary> =
+        _client.value?.listWorkflowRuns(deviceId, chatId, active) ?: emptyList()
+
+    suspend fun listBotReplyExpectations(deviceId: String, chatId: String?, includeClosed: Boolean?, limit: UInt?): List<uniffi.zeron_core.ReplyExpectationSummary> =
+        _client.value?.listReplyExpectations(deviceId, chatId, includeClosed, limit) ?: emptyList()
 
     private var inForeground = true
 
@@ -611,6 +761,7 @@ class AppModel(private val app: Application) {
         endDeliveryHold()
         _client.value?.onForeground()
         refreshWorkspace()
+        pullBotLedgers(force = true)
     }
 
     /** When the user last sent something (elapsed realtime). */

@@ -156,13 +156,50 @@ fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolea
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun CompanionStrip(c: Companions, onTap: (CompanionSection) -> Unit, modifier: Modifier = Modifier) {
+fun CompanionStrip(
+    c: Companions,
+    onTap: (CompanionSection) -> Unit,
+    modifier: Modifier = Modifier,
+    /** A bot conversation's open Tasks and child Threads (iOS CompanionStrip). */
+    bot: BotStripState? = null,
+    onTasks: () -> Unit = {},
+    onThreads: () -> Unit = {},
+) {
     val view = LocalView.current
     fun tap(s: CompanionSection) {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         onTap(s)
     }
+    fun tapBot(action: () -> Unit) {
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        action()
+    }
     Row(modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (bot != null) {
+            AnimatedVisibility(bot.tasks > 0, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                val waiting = bot.waitingTasks > 0
+                CompanionChip(
+                    icon = ZIcons.Task,
+                    text = "Tasks ${bot.tasks}",
+                    label = "${bot.tasks} task${if (bot.tasks == 1) "" else "s"}" + if (waiting) ", ${bot.waitingTasks} waiting on you" else "",
+                    attention = waiting,
+                    dot = if (waiting) warningColor() else null,
+                ) { tapBot(onTasks) }
+            }
+            AnimatedVisibility(bot.threads > 0, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                val asking = bot.askingThreads > 0
+                val running = bot.runningThreads > 0
+                CompanionChip(
+                    icon = if (asking || running) null else ZIcons.Chat,
+                    text = "Threads ${bot.threads}",
+                    label = "${bot.threads} thread${if (bot.threads == 1) "" else "s"}" +
+                        if (asking) ", ${bot.askingThreads} waiting on you" else if (running) ", ${bot.runningThreads} working" else "",
+                    spinning = !asking && running,
+                    attention = asking,
+                    dot = if (asking) warningColor() else null,
+                ) { tapBot(onThreads) }
+            }
+        }
         AnimatedVisibility(c.agents.isNotEmpty(), enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
             val running = c.runningAgents
             val asking = c.askingAgents

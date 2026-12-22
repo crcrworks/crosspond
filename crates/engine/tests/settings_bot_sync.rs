@@ -60,6 +60,8 @@ fn ordinary(id: &str, device: &str) -> Bot {
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
         threads: Default::default(),
+        decision_model: None,
+        title_model: None,
         send_mode: None,
         tool_profile: Default::default(),
         created_at: chrono::Utc::now(),

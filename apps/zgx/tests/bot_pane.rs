@@ -58,6 +58,7 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
         });
         for name in [
             "sessions.set_bot_binding",
+            "sessions.set_bot_decision_model",
             "sessions.rename_bot",
             "sessions.set_bot_thread_limits",
             "sessions.set_bot_send_mode",
@@ -767,6 +768,55 @@ fn the_model_section_holds_the_bot_s_model_and_its_worker_together() {
             "the pane still says {words:?} on a line of its own: {tree}"
         );
     }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// ADR 0091: the shared detail card's Decision Model row stands first in the
+/// bot pane too, says the reviewer fallback while unset, and writes the bot's
+/// dedicated decision model through its own host action.
+#[test]
+fn the_bot_pane_s_decision_model_row_is_first_and_writes_the_decision_model() {
+    let (mut app, calls) = pane_with_calls();
+    app.ui.scene.borrow_mut().resize(460., 1600.);
+    app.frames(30);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    let decision = app.bounds("#panel-bot-info-group-decision-model");
+    let profile = app.bounds("#panel-bot-info-group-profile");
+    assert!(
+        decision.y < profile.y,
+        "the Decision Model group is not first in the pane: {decision:?} / {profile:?}"
+    );
+    assert!(
+        app.find("#panel-bot-info-group-decision-model >> \"Reviewer fallback\"")
+            .is_some(),
+        "the unset decision model does not say the reviewer fallback: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-decision-model");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-decision-model >> role:button")
+            .is_some(),
+        "no decision model picker in the pane: {}",
+        app.tree()
+    );
+    open_picker(&mut app, "#panel-bot-info-decision-model");
+    pick(&mut app, "#panel-bot-info-decision-model", "Claude Code", "Sonnet 5");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_decision_model", 1),
+        "the pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_decision_model");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(
+        called(&calls, "sessions.set_bot_binding").is_empty(),
+        "the decision pick touched the conversation binding: {:?}",
+        calls.borrow()
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
