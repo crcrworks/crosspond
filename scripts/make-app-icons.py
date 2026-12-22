@@ -19,8 +19,10 @@ flattens the icon for platforms without Liquid Glass.
 ``AppIcon.icon``); ``dist/icon/crosspond-solid-macos-{Default,Dark}.png`` are
 its finished, flattened looks. Where a platform can follow the system it gets
 both looks; where it can't (Windows, Linux, macOS before 26) it gets Dark,
-which reads on any taskbar. It also writes the logo the apps draw themselves,
-the mark alone, as each one's zeron-logo.svg.
+which reads on any taskbar. It also writes the icon the apps draw themselves,
+crosspond-icon.svg: the finished violet tile with the gradient mark, not the
+mark alone, so an in-app logo matches the app icon. Android keeps the flat mark
+as its own tinted glyph source.
 
 The results are committed, so packaging needs none of this. Run it when the art
 changes. The Android colours (values/ and values-night/) are written by hand
@@ -117,6 +119,15 @@ def finished(bg):
         f'<rect width="1024" height="1024" rx="{1024 * CORNER_OVER_TILE:.1f}" fill="{bg}"/>'
         f"{gradient_paths()}{DEFS}</svg>",
         1024,
+    )
+
+
+def icon_svg(bg):
+    """The finished icon as standalone SVG: violet squircle + gradient mark."""
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">\n'
+        f'<rect width="1024" height="1024" rx="{1024 * CORNER_OVER_TILE:.1f}" fill="{bg}"/>\n'
+        f"{gradient_paths()}\n{DEFS}\n</svg>\n"
     )
 
 
@@ -263,11 +274,20 @@ def main():
     tile.save(site / "assets/zeron-favicon-dark.png")
     light.resize((180, 180), Image.LANCZOS).convert("RGB").save(site / "assets/zeron-app-icon.png")
 
-    # The logo the apps draw themselves. Desktop and zgx tint it, iOS and Android
-    # take its shape only. After changing it, run apps/zgx/tools/icon_svgs.py.
-    (ROOT / "assets/icons/zeron-logo.svg").write_text(logo_svg("currentColor"))
-    (ROOT / "apps/zgx/ui/assets/icons/ui/zeron-logo.svg").write_text(logo_svg("currentColor"))
-    (ROOT / "apps/ios/Zeron/Assets.xcassets/zeron-logo.imageset/zeron-logo.svg").write_text(logo_svg("#000000"))
+    # The icon the apps draw themselves: the finished app icon, so a screen's
+    # Crosspond logo is the new icon rather than the bare mark. iOS reads it
+    # from its asset catalog without tinting; zgx draws it as its own asset;
+    # Android's adaptive launcher icon uses the flat mark and background above,
+    # and keeps this glyph source for its tinted icon set.
+    icon = icon_svg(BG)
+    (ROOT / "assets/icons/crosspond-icon.svg").write_text(icon)
+    (ROOT / "apps/zgx/ui/assets/icons/crosspond-icon.svg").write_text(icon)
+    (site / "assets/icons/crosspond-icon.svg").write_text(icon)
+    ios_icon = ROOT / "apps/ios/Zeron/Assets.xcassets/crosspond-icon.imageset"
+    ios_icon.mkdir(parents=True, exist_ok=True)
+    (ios_icon / "crosspond-icon.svg").write_text(icon)
+    # (Retire the old mark-only logo asset if a checkout still has it.)
+    shutil.rmtree(ROOT / "apps/ios/Zeron/Assets.xcassets/zeron-logo.imageset", ignore_errors=True)
     (ROOT / "apps/android/icons/zeron.svg").write_text(logo_svg("#000000"))
 
     # zgx's sample project pictures: Crosspond's, and the iOS app's.
