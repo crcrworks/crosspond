@@ -1,3 +1,40 @@
 // GPUI's Windows platform loads the application icon from resource ID 1;
 // zgx's (apps/zgx) takes the exe's first icon.
 1 ICON "zeron.ico"
+
+// The VERSIONINFO names the product Crosspond. Without it Windows has no
+// product name to show and falls back to the exe's file name (`zeron`) on
+// the taskbar, in Alt-Tab and Task Manager's details. The version numbers
+// and string come from crosspond-version.h, which each build script writes
+// into OUT_DIR from the version it stamps the app with (apps/zgx/build.rs's
+// app version, apps/zeron/build.rs's Cargo version): embed-resource puts
+// OUT_DIR on the rc compiler's include path (rc.exe /I, windres
+// --include-dir, llvm-rc through its cc preprocessing), so a version bump
+// needs no edit here and the exe's versions cannot drift from `--version`'s
+// or the installer's.
+#include "crosspond-version.h"
+
+1 VERSIONINFO
+FILEVERSION CROSSPOND_FILE_VERSION
+PRODUCTVERSION CROSSPOND_PRODUCT_VERSION
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Crosspond, a fork of Zeron (MIT)"
+            VALUE "FileDescription", "Crosspond"
+            VALUE "FileVersion", CROSSPOND_VERSION_STRING
+            VALUE "LegalCopyright", "Copyright (c) the Crosspond contributors"
+            VALUE "ProductName", "Crosspond"
+            VALUE "ProductVersion", CROSSPOND_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 0x4B0
+    END
+END
