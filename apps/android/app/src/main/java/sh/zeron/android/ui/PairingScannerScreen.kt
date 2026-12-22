@@ -130,10 +130,8 @@ fun PairingScannerScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && hasCamera && simulatedCode == null) {
                 val now = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                if (now != granted) {
-                    granted = now
-                    if (now) asked = false
-                }
+                granted = now
+                if (now) asked = false
             }
         }
         lifecycle.addObserver(observer)
