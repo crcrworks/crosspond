@@ -178,8 +178,11 @@ end
 -- flashing from 2 lines back to 1. Settled (or in-mode), returns nil so the
 -- view binds `"100%"` and pane resizes flow purely through layout.
 function M.editor_width(shown: Layout.Geometry, dest: Layout.Geometry, live_width: number?): number?
-	if math.abs(shown.text.left - dest.text.left) <= 0.01
-		and math.abs(shown.text.right - dest.text.right) <= 0.01 then
+	-- Only once the presented insets are exactly the destination's: handing
+	-- back to "100%" a hair early (within 0.01 pt) resolves to a slightly
+	-- different width, and zgx's line cache keys its shaped lines on the
+	-- wrap width's bits, so the editor re-lays its lines out from estimates.
+	if shown.text.left == dest.text.left and shown.text.right == dest.text.right then
 		return nil
 	end
 	local width = if live_width and live_width > 0 then live_width else dest.width
