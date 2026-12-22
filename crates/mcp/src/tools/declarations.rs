@@ -361,17 +361,18 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              name `chatId` only for a retry. Say which chat you opened and why."
         }
         super::CREATE_THREAD => {
-            "Start a thread of your own for work rather than conversation: the default place for \
-             work — code or file changes, investigation and diagnosis even when brief, running \
-             commands and tests, creating an artifact, research beyond a quick lookup, anything \
-             long-running. Keep quick answers, decisions, coordination and auditing here. One \
-             thread per independent task, never one per step. Put the whole task in `brief` (what \
-             to achieve and how you will know it is done; link state instead of copying it). \
-             Start it first: a line with no call behind it starts nothing. Then end your turn; \
-             its result comes back as a `[result for …]` turn. Name a `project` when the work \
-             belongs to a repository. What it runs is the `subbot` it runs as (leave it out for \
-             your `worker`, which is you): a subbot carries its own model configuration, so \
-             name the subbot rather than a model."
+            "Start a thread of your own only when the work is heavy enough to warrant one: code \
+             or file changes, multi-file investigation and diagnosis, running commands and \
+             tests, creating an artifact, research beyond a quick lookup, anything long-running. \
+             Keep light questions, consultation, clarifying questions, quick answers, decisions, \
+             coordination and auditing in the conversation. Ask in the conversation first when \
+             the request is ambiguous. One thread per independent task, never one per step. Put \
+             the whole task in `brief` (what to achieve and how you will know it is done; link \
+             state instead of copying it). Start it first: a line with no call behind it starts \
+             nothing. Then end your turn; its result comes back as a `[result for …]` turn. Name \
+             a `project` when the work belongs to a repository. What it runs is the `subbot` it \
+             runs as (leave it out for your `worker`, which is you): a subbot carries its own \
+             model configuration, so name the subbot rather than a model."
         }
         super::START_TASK => {
             "Start one unit of work: a task — the container the person sees, which holds the thread \
@@ -380,9 +381,10 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              copying it), and name a `project` when it belongs to a repository. With \
              `workflow: \"development\"` the engine freezes your `criteria` and walks implement → \
              review → fix loop (three rounds at most) → merge-proposal → merge → done; omit it for a plain \
-             one-off. The thread runs in the background and its result comes back as a \
-             `[result for …]` turn: end your turn rather than polling, and close the task with \
-             `update_task`."
+             one-off. Confirm ambiguous criteria in the conversation first when they cannot be \
+             restated without guessing; do not start a workflow then. The thread runs in the \
+             background and its result comes back as a `[result for …]` turn: end your turn \
+             rather than polling, and close the task with `update_task`."
         }
         "create_chat" => {
             "Create a child chat to delegate work to: `prompt` holds the whole task, `kind` is \
@@ -485,8 +487,8 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
             "Where this task stands in its workflow: the stage, its history, loop counts and the \
              frozen criteria. `action` `get` (default) reads it; `start` opens a run — `workflow` \
              (default `development`), the person's `criteria`, a `task` (default this chat) and a \
-             `note`. A chat that holds no task is told where one is walked, and `start` there is \
-             refused."
+             `note`; confirm ambiguous criteria with the person in the conversation first. A chat \
+             that holds no task is told where one is walked, and `start` there is refused."
         }
         super::WORKFLOW_WAIT => {
             "A durable wait on an external fact: `start` declares (`kind`, `reason`, `expect`, \
