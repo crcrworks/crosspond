@@ -541,6 +541,51 @@ fn github_task_row_aggregates_its_issue_and_pull_request() {
     );
 }
 
+/// Issue #950: a task's triage reviewer thread can still sit in the project's
+/// shared checkout, whose current branch has an unrelated pull request. That
+/// reviewer's PR must not be aggregated onto the task row, while the
+/// implementer thread's own PR still is.
+#[test]
+fn github_task_row_skips_a_reviewer_threads_unrelated_pull_request() {
+    let items = vec![builtin("github")];
+    let work_pr = branch_pr(1264, "OPEN", json!({
+        "headRefName": "zeron/task-pr",
+        "title": "Task pull request",
+    }));
+    let shared_pr = branch_pr(999, "OPEN", json!({
+        "headRefName": "zeron/shared-checkout",
+        "title": "Shared checkout pull request",
+    }));
+    let github = world(json!({
+        "viewer": "ada", "repository": "zeronsh/zgx",
+        "branches": {
+            "zeron/task-pr": work_pr,
+            "zeron/shared-checkout": shared_pr,
+        },
+    }));
+    let (mut app, _heard) = shell_with(items.clone(), github.clone());
+    assert_eq!(app.error(), None, "the shell with GitHub failed");
+    publish_records(&app, &items);
+    app.host.run_command("fixture.task_reviewer_pr");
+    app.frames(20);
+    publish_records(&app, &items);
+    app.click("#shell-sidebar >> role:button \"Write the docs\"");
+    app.frames(30);
+    app.click("role:button \"Open Tasks\"");
+    app.frames(30);
+    assert!(
+        watch_until(&mut app, |app| app.find("#composer-task-tk-pr >> .github-pr-chip >> \"#1264\"").is_some()),
+        "the implementer thread's PR is missing from the task row: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#composer-task-tk-pr >> .github-pr-chip >> \"#999\"").is_none(),
+        "the reviewer thread's shared-checkout PR leaked onto the task row: {}",
+        app.tree()
+    );
+    assert_eq!(app.error(), None);
+}
+
 /// Issue #861: the Task detail in a bot's pane renders the task's linked issue
 /// (open state) and its thread's pull request with CI state, from the same
 /// `zeron.task.links` slot the Task rows use.

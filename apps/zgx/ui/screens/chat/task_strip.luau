@@ -224,6 +224,7 @@ function M.bind(props: Props): Bound
 				issue = t.issue,
 				proposal = if t.run ~= nil and t.run.proposal ~= nil then t.run.proposal.url else nil,
 				threads = threads_of(t),
+				link_threads = TasksStore.link_threads(t),
 			})
 		end
 		return out

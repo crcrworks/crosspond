@@ -51,8 +51,15 @@ export type Thread = {
 	added: number,
 }
 
+export type RunThread = {
+	role: string,
+	chatId: string,
+}
+
 export type Run = {
 	id: string,
+	chatId: string?,
+	threads: { RunThread }?,
 	stage: string,
 	summary: string,
 	-- Who says done (ADR 0058): `confirm` waits for the person's own verdict
@@ -184,19 +191,39 @@ function M.holds_thread(chat: string?): boolean
 	return M.owner_of_thread(chat) ~= nil
 end
 
--- What a task's GitHub links (issue + aggregated PRs) need, as a plain snapshot
--- for the `zeron.task.links` slot: its linked issue, its thread chat ids and
--- the workflow's published pull request URL, when one exists (issue #861).
-function M.links(t: Task): any
+-- The task's work thread chats whose pull requests belong on its links
+-- (issue #950): a workflow run's decision threads (triage/reviewer) are
+-- excluded, while work threads — including ones the run does not list, like
+-- a fan-out or a plain task's — stay.
+function M.link_threads(t: Task): { string }
+	local decision: { [string]: boolean } = {}
+	local run = t.run
+	if run ~= nil and type(run.threads) == "table" then
+		for _, thread in ipairs(run.threads) do
+			local chat = thread.chatId
+			if type(chat) == "string" and chat ~= "" and chat ~= run.chatId then
+				decision[chat] = true
+			end
+		end
+	end
 	local chats: { string } = {}
 	for _, row in t.threads or {} do
-		table.insert(chats, row.chat)
+		if not decision[row.chat] then
+			table.insert(chats, row.chat)
+		end
 	end
+	return chats
+end
+
+-- What a task's GitHub links (issue + aggregated PRs) need, as a plain snapshot
+-- for the `zeron.task.links` slot: its linked issue, its work thread chat ids
+-- and the workflow's published pull request URL, when one exists (issue #861).
+function M.links(t: Task): any
 	return {
 		id = t.id,
 		issue = t.issue,
 		proposal = if t.run ~= nil and t.run.proposal ~= nil then t.run.proposal.url else nil,
-		threads = chats,
+		threads = M.link_threads(t),
 	}
 end
 

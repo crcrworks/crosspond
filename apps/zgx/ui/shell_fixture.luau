@@ -898,6 +898,74 @@ ui.command {
 		})
 	end,
 }
+-- A task whose triage reviewer thread still stands in the project's shared
+-- checkout (its own branch has an unrelated PR), beside the implementer
+-- thread on the task's branch (issue #950).
+ui.command {
+	id = "fixture.task_reviewer_pr",
+	title = "Fixture: a task with an implementer PR and a reviewer thread in the shared checkout",
+	run = function()
+		local at = NOW
+		local kids = (model :: any).children or {}
+		kids.a2 = {
+			{
+				id = "t-work", parent = "a2", title = "Ship the task PR", device = "mac",
+				project = "atlas", branch = "zeron/task-pr", source_branch = "zeron/task-pr",
+				cwd = "/work/atlas/.worktrees/task-pr", status = "working",
+				updated = at - 10, created = at - HOUR, agent = "claude",
+				child_kind = "subagent", bot = "sora", subbot = "s1", since = at - 10,
+			},
+			{
+				id = "t-review", parent = "t-work", title = "Review · triage · Ship the task PR", device = "mac",
+				project = "atlas", branch = "zeron/shared-checkout", source_branch = "zeron/shared-checkout",
+				cwd = "/work/atlas", status = "working",
+				updated = at - 5, created = at - 5, agent = "claude",
+				child_kind = "subagent", bot = "sora", subbot = "s2", since = at - 5,
+			},
+		}
+		;(model :: any).children = kids
+		publish()
+		local tasks = require("@account/tasks")
+		tasks.seed("a2", {
+			{
+				id = "tk-pr",
+				bot = "sora",
+				chat = "a2",
+				title = "Ship the thread PR",
+				status = "inProgress",
+				open = true,
+				workflow = "development",
+				stage = "triage",
+				run = {
+					id = "workflow-tk-pr",
+					chatId = "t-work",
+					stage = "triage",
+					summary = "triage (development)",
+					mergeMode = "auto",
+					terminal = "done",
+					nextStages = { "implement" },
+					decisions = { advance = false, loopBack = false, escalate = false },
+					certification = nil,
+					decision = nil,
+					attention = nil,
+					proposal = nil,
+					threads = {
+						{ role = "implementer", chatId = "t-work" },
+						{ role = "triage", chatId = "t-review" },
+					},
+				},
+				criteria = {},
+				threads = {
+					{ id = "bt-work", chat = "t-work", added = at - 900 },
+					{ id = "bt-review", chat = "t-review", added = at - 300 },
+				},
+				created = at - 120,
+				updated = at - 10,
+				closed = 0,
+			},
+		})
+	end,
+}
 -- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
 -- page can be in, and the page's own tree for the ready one. A fixture has no
 -- host behind it, so the calls a page makes are answered here, as
