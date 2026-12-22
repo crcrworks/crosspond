@@ -11935,6 +11935,11 @@ async fn a_tilde_cwd_is_resolved_before_publishing() {
     )
     .await;
 
+    assert_eq!(
+        started["run"]["cwd"].as_str(),
+        Some(rig.root.join("bots").join("ada").to_string_lossy().as_ref()),
+        "the run persists the resolved absolute cwd, never the `~` spelling: {started}"
+    );
     let issue_row = &started["run"]["publications"][0];
     assert_eq!(issue_row["step"], "publish-issue", "{started}");
     assert_eq!(
@@ -12017,6 +12022,11 @@ async fn a_projectless_run_warns_at_start_that_publish_will_skip() {
     assert_eq!(
         started["run"]["stage"], "triage",
         "the warning did not refuse the start: {started}"
+    );
+    assert_eq!(
+        started["run"]["cwd"].as_str(),
+        Some(rig.root.join("bots").join("ada").to_string_lossy().as_ref()),
+        "start_task persists the resolved absolute cwd, never the `~` spelling: {started}"
     );
     assert_eq!(started["run"]["finished"], false, "{started}");
     let task_id = started["task"]["taskId"]
@@ -12217,4 +12227,84 @@ async fn a_project_or_github_checkout_starts_without_publish_warning() {
         "a task in a GitHub checkout does not warn: {task_started}"
     );
     assert_eq!(task_started["run"]["stage"], "triage", "{task_started}");
+}
+
+/// Issue #1004: a run that still stores its checkout home-relative (a legacy
+/// `~` spelling from before runs resolved their cwd at start) can still record
+/// its merge receipt: both the remote URL check and the HEAD pin resolve the
+/// folder before asking Git.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_tilde_cwd_still_records_its_merge_receipt() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["a legacy ~ run can merge"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    let merging = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+
+    // A checkout under the bot home, reachable through the stored `~` spelling
+    // legacy runs kept, with the same GitHub remote the published PR names.
+    let tilde_repo = rig.home("ada").join("repo");
+    init_test_repo(&tilde_repo);
+    let head = rig
+        .core
+        .repos
+        .head_sha(&tilde_repo)
+        .await
+        .expect("HEAD")
+        .expect("a commit");
+    rig.store()
+        .set_cwd(&run_id, "~/.zeron/bots/ada/repo", chrono::Utc::now())
+        .expect("store a legacy ~ cwd");
+
+    let merged = call(
+        &tools,
+        "workflow_merge",
+        json!({
+            "url": "https://github.com/acme/zeron/pull/1",
+            "headOid": head,
+            "method": "scripted merge",
+        }),
+    )
+    .await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    assert_eq!(merged["publication"]["step"], "merge", "{merged}");
+    assert_eq!(merged["publication"]["headOid"], head.as_str(), "{merged}");
 }

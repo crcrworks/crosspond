@@ -239,12 +239,19 @@ impl EngineRpc {
                     // The thread's own folder (issue #297): a task's thread is
                     // placed where its spawn says, and its run works there — the
                     // thread row is the only place that says where.
-                    let cwd = self
+                    let raw_cwd = self
                         .workspace
                         .chat(&thread.child_chat_id)
                         .ok()
                         .flatten()
                         .and_then(|row| row.cwd);
+                    // Persist the host-absolute folder, never the stored `~`
+                    // spelling (issue #1004).
+                    let cwd = self.resolved_cwd_string(raw_cwd.as_deref()).map_err(|reason| {
+                        RpcError::Failed(format!(
+                            "the run's working folder could not be resolved: {reason}"
+                        ))
+                    })?;
                     let note = format!("started as task `{}`", prepared.title);
                     let new_run = NewRun {
                         task_id: task_id.clone(),

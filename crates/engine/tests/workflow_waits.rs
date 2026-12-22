@@ -274,6 +274,8 @@ struct ScriptedLookup {
     source: Mutex<CheckoutSourceContext>,
     result: Mutex<Result<Option<ChangeRequestSummary>, ChangeRequestError>>,
     resolves: AtomicUsize,
+    /// Every checkout path the watcher handed to `inspect_checkout`.
+    inspected_cwds: Mutex<Vec<PathBuf>>,
 }
 
 impl ScriptedLookup {
@@ -282,7 +284,12 @@ impl ScriptedLookup {
             source: Mutex::new(source),
             result: Mutex::new(Ok(Some(summary))),
             resolves: AtomicUsize::new(0),
+            inspected_cwds: Mutex::new(Vec::new()),
         })
+    }
+
+    fn inspected_cwds(&self) -> Vec<PathBuf> {
+        self.inspected_cwds.lock().unwrap().clone()
     }
 
     fn set_summary(&self, summary: ChangeRequestSummary) {
@@ -302,8 +309,9 @@ impl ScriptedLookup {
 impl CheckoutChangeRequestLookup for ScriptedLookup {
     async fn inspect_checkout(
         &self,
-        _cwd: &Path,
+        cwd: &Path,
     ) -> Result<CheckoutSourceContext, ChangeRequestError> {
+        self.inspected_cwds.lock().unwrap().push(cwd.to_path_buf());
         Ok(self.source.lock().unwrap().clone())
     }
 
@@ -618,6 +626,87 @@ async fn a_ci_pass_wait_pins_the_head_wakes_once_and_is_visible() {
         .collect();
     assert_eq!(still.len(), 1, "no duplicate wake: {still:?}");
     assert!(lookup.resolves() >= 1);
+}
+
+/// Issue #1004: a run started on a `~`-spelled checkout persists the resolved
+/// absolute folder; a legacy run still storing `~` has its wait's head read,
+/// subject stored and watcher checkout resolved before Git sees them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tilde_cwd_is_resolved_for_a_wait_and_its_watcher() {
+    let mut rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let (repo, head) = git_repo(&rig.home("ada"), "feature/tilde");
+    let tilde_repo = "~/.zeron/bots/ada/repo";
+    rig.write_template("ada", "wait", WAIT_YAML, "# Wait\n");
+    rig.core
+        .workspace
+        .set_chat_cwd(&chat, tilde_repo)
+        .expect("set chat cwd to a ~-spelled checkout");
+    let lookup = ScriptedLookup::new(
+        source_for(&repo, "feature/tilde"),
+        summary(&head, CiState::Pending, ChangeRequestState::Open),
+    );
+    rig.install_lookup(lookup.clone(), fast_timing());
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "wait",
+            "criteria": ["the tilde checkout resolves"],
+        }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+    assert_eq!(
+        started["run"]["cwd"].as_str(),
+        Some(repo.to_string_lossy().as_ref()),
+        "the run persists the resolved absolute cwd: {started}"
+    );
+    let run_id = started["run"]["id"].as_str().expect("a run id").to_string();
+    // Simulate a run written before runs resolved their cwd at start.
+    rig.core
+        .doc_host
+        .workflows()
+        .expect("the workflow ledger")
+        .set_cwd(&run_id, tilde_repo, chrono::Utc::now())
+        .expect("store a legacy ~ cwd");
+
+    let wait = start_ci_wait(
+        &tools,
+        "feature/tilde",
+        None,
+        "waiting on a legacy ~ checkout",
+        None,
+    )
+    .await;
+    assert_eq!(
+        wait["wait"]["subject"]["headOid"], head.as_str(),
+        "the HEAD was read through the resolved cwd: {wait}"
+    );
+    assert_eq!(
+        wait["wait"]["subject"]["cwd"].as_str(),
+        Some(repo.to_string_lossy().as_ref()),
+        "the wait stores the resolved absolute cwd: {wait}"
+    );
+    rig.wait_state(&tools, "the watcher to inspect the resolved checkout", |state| {
+        state["run"]["wait"]["lastObserved"]
+            .as_str()
+            .is_some_and(|observed| observed.contains("CI pending"))
+    })
+    .await;
+    let inspected = lookup.inspected_cwds();
+    assert!(
+        inspected.iter().any(|cwd| cwd == &repo),
+        "the watcher inspected the resolved checkout: {inspected:?}"
+    );
+    assert!(
+        inspected
+            .iter()
+            .all(|cwd| cwd.is_absolute() && !cwd.to_string_lossy().starts_with('~')),
+        "no raw `~` path reached the watcher: {inspected:?}"
+    );
 }
 
 /// `workflow_wait status` reads the watcher's cached observation and does not
