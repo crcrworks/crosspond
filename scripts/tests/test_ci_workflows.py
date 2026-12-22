@@ -49,6 +49,8 @@ BOUNDED_STEPS = [
     ("weekly-tests.yml", "Crates without a runner"),
     ("voice-tests.yml", "Native audio and WebRTC AEC3"),
     ("android.yml", "assemble release APK and Play App Bundle"),
+    ("android.yml", "Android unit tests"),
+    ("android.yml", "run instrumented tests"),
 ]
 
 

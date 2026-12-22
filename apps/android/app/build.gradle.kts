@@ -85,6 +85,7 @@ android {
         targetSdk = 37
         versionCode = buildNumber
         versionName = workspaceVersion
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The ABIs the core was built for (`ZERON_ANDROID_ABIS`): a dependency's
         // native libraries for others would only add weight.
         ndk { abiFilters += (System.getenv("ZERON_ANDROID_ABIS") ?: "arm64-v8a x86_64").split(" ").filter { it.isNotBlank() } }
@@ -161,7 +162,13 @@ dependencies {
     implementation(libs.camera.view)
     implementation(libs.zxing.core)
     debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
     // Real org.json for JVM unit tests (Android's stub throws in local tests).
     testImplementation("org.json:json:20240303")
 }
