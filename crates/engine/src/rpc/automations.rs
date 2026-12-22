@@ -353,13 +353,24 @@ impl EngineRpc {
             body: p.body.unwrap_or_default(),
             received_at: Utc::now(),
         };
+        let waits = self
+            .workflow_waits
+            .as_ref()
+            .map(|waits| waits.on_event(&event))
+            .unwrap_or_default();
         let intake = store.intake_event(
             &self.workspace,
             &self.doc_host,
             self.doc_host.device_id(),
             event,
         );
-        RpcReply::value(&intake)
+        if waits.is_empty() {
+            RpcReply::value(&intake)
+        } else {
+            let mut value = serde_json::to_value(&intake).unwrap_or_default();
+            value["workflowWaits"] = serde_json::json!(waits);
+            RpcReply::value(&value)
+        }
     }
 
     /// One automation by id, unique id prefix, or exact name — the same

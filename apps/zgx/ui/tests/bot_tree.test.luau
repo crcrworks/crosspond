@@ -760,6 +760,23 @@ test("pressing `+` again opens the bot's empty chat instead of making another", 
 	expect(app:error()).to_be(nil)
 end)
 
+test("an empty chat a bot opened takes a row in the tree, a person's empty one does not (issue #894)", function()
+	local app = open()
+	-- (A bot opened this one (`new_bot_conversation`, `created_by_chat`
+	-- stamped): the bot told the person about it, so it is findable in the
+	-- tree even with nothing said in it yet.)
+	app:command("fixture.bot_opened_empty_chat")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-opened")).to_be(true)
+	-- (The person's own empty chat — made by `+`, no opener — still takes
+	-- no row until its first message (issue #672).)
+	app:command("fixture.bot_empty_chat")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-empty")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi-opened")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("an empty chat keeps its draft when `+` returns to it from another place (issue #672)", function()
 	local app = open()
 	local BOX = "#chat-composer >> role:textbox"
@@ -791,6 +808,20 @@ test("an empty chat keeps its draft when `+` returns to it from another place (i
 	app:command("fixture.bot_chat_used")
 	app:frames(30)
 	expect(app:has("#bot-chat-bot-umi-new-1")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a `+` does not reuse this device's archived empty chat, and makes a fresh one (issue #863)", function()
+	local app = open()
+	-- (An empty chat put away in the archive is not one `+` reopens: pressing
+	-- `+` makes a new chat on this device rather than pulling the archived
+	-- one back up — otherwise it is reused forever and no new chat is made.)
+	app:command("fixture.bot_own_archived_empty_chat")
+	app:frames(30)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(times(app:state("calls"), "new_bot_chat:umi")).to_be(1)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
 	expect(app:error()).to_be(nil)
 end)
 

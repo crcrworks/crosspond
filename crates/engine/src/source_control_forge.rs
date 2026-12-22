@@ -9,8 +9,10 @@
 //! - **A write happens once.** A step is found again in the ledger before it is
 //!   run (`WorkflowRun::publication`), and an existing pull request for the
 //!   branch is adopted rather than opened twice.
-//! - **A failure is a refusal, never a retry.** An ambiguous failure is
-//!   reported with what was known, as `GitHubCli::post_comment` does.
+//! - **A failure is a refusal here, never a retry.** An ambiguous failure is
+//!   reported with what was known, as `GitHubCli::post_comment` does; the
+//!   workflow gate decides whether a transient `publish-pr` failure is worth a
+//!   bounded retry, and a rate limit is parked on a durable wait (issue #911).
 //! - **Nothing is inferred from a checkout's spelling.** The repository, the
 //!   branch and the default branch come from Git and `gh`, and a detached or
 //!   repository-less checkout is refused by name.
@@ -125,6 +127,19 @@ impl GitHubForge {
                      to publish to"
                         .into(),
                 ),
+                ChangeRequestError::RateLimited => PublishFailure::RateLimited {
+                    reason: format!("the pull request could not be looked up: {error}"),
+                    retry_after: None,
+                },
+                ChangeRequestError::RateLimitedWindow(retry_after) => {
+                    PublishFailure::RateLimited {
+                        reason: format!(
+                            "the pull request could not be looked up: {error} (Retry-After: {}s)",
+                            retry_after.as_secs()
+                        ),
+                        retry_after: Some(retry_after),
+                    }
+                }
                 error => PublishFailure::Failed(format!(
                     "the pull request could not be looked up: {error}"
                 )),
@@ -134,6 +149,7 @@ impl GitHubForge {
                 detail: format!("pull request {} already covered `{branch}`", found.url),
                 url: found.url,
                 number: None,
+                head_oid: Some(head),
             });
         }
         let base = match source.default_branch.clone() {
@@ -183,10 +199,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the pull request: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the pull request"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| {
             format!(
@@ -207,6 +223,7 @@ impl GitHubForge {
             detail: format!("opened {url} from `{branch}` into `{base}`"),
             url,
             number: None,
+            head_oid: Some(head),
         })
     }
 
@@ -302,10 +319,12 @@ impl GitHubForge {
                 .await
                 .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
             if !output.success {
-                return Err(PublishFailure::Failed(format!(
-                    "`{endpoint}` could not read the issue this run names (`{adopted_from}`): {}",
-                    classify_github_failure(&output.stderr)
-                )));
+                return Err(refusal_failure(
+                    format!(
+                        "`{endpoint}` could not read the issue this run names (`{adopted_from}`)"
+                    ),
+                    &output.stderr,
+                ));
             }
             let value: serde_json::Value =
                 serde_json::from_slice(&output.stdout).map_err(|_| {
@@ -329,6 +348,7 @@ impl GitHubForge {
                 detail: format!("adopted {url}, which the run already named (`{adopted_from}`)"),
                 url,
                 number: Some(number),
+                head_oid: None,
             });
         }
         let endpoint = format!("repos/{owner}/{repository}/issues");
@@ -356,10 +376,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the issue: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the issue"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not an issue"))?;
@@ -373,6 +393,7 @@ impl GitHubForge {
             detail: format!("filed {url} for the run's task"),
             url,
             number,
+            head_oid: None,
         })
     }
 
@@ -422,10 +443,10 @@ impl GitHubForge {
             .await
             .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the review: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the review"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not a review"))?;
@@ -442,52 +463,36 @@ impl GitHubForge {
             detail: format!("posted a `{}` review on {url}", request.stage),
             url: review,
             number: None,
+            head_oid: None,
         })
     }
 
-    /// Merge the pull request the run published (issue #377).
-    ///
-    /// The address is the ledger's, not the checkout's: the URL a `publish-pr`
-    /// gate recorded is what was reviewed, so it is what the person's approval
-    /// merges. A run with no such row has nowhere to merge — `Unavailable`,
-    /// which `on_unavailable: skip` forgives, exactly as `post-review` does.
-    ///
-    /// The merge itself is idempotent (`GitHubCli::merge` reads first): a pull
-    /// request the person already merged on the forge is the receipt, not a
-    /// second merge, which is what lets this step coexist with issue #354's
-    /// settlement. A forge that refuses — a conflict above all — is `Failed`,
-    /// so the move into `done` is refused rather than recording a task as
-    /// finished on an unmerged pull request.
-    async fn merge_pull_request(
-        &self,
-        request: &PublishRequest,
-    ) -> Result<PublishReceipt, PublishFailure> {
-        let Some(url) = request.pull_request.as_deref() else {
-            return Err(PublishFailure::Unavailable(
-                "this run has no published pull request, so there is nothing to merge: the stage \
-                 that opens one declares `publish-pr` and runs it before this gate"
-                    .into(),
-            ));
+
+}
+
+/// A `gh api` refusal as a classified publication failure: a rate limit keeps
+/// its structured kind and whatever window its stderr named (`Retry-After` /
+/// `x-ratelimit-reset`) so the gate can wait for it (issue #911).
+fn refusal_failure(context: String, stderr: &[u8]) -> PublishFailure {
+    let raw = String::from_utf8_lossy(stderr).to_string();
+    let classified = classify_github_failure(stderr);
+    let snippet = raw.trim();
+    let reason = if snippet.is_empty() {
+        format!("{context}: {classified}")
+    } else {
+        let bounded: String = snippet.chars().take(500).collect();
+        format!("{context}: {classified}: {bounded}")
+    };
+    if let Some(retry_after) = crate::workflow_publish::rate_limit_retry_after(
+        &PublishFailure::Failed(raw),
+        chrono::Utc::now(),
+    ) {
+        return PublishFailure::RateLimited {
+            reason,
+            retry_after,
         };
-        let url = validated_pull_request_url(url).map_err(|error| {
-            format!("the run's pull request URL is not one `gh` merges: {error}")
-        })?;
-        let merged = self.resolver.github.merge(&url).await.map_err(|error| {
-            PublishFailure::Failed(format!(
-                "the pull request {url} was not merged: {error} — the run stays where it is \
-                 rather than recording a task as done on an unmerged pull request"
-            ))
-        })?;
-        Ok(PublishReceipt {
-            detail: if merged {
-                format!("merged {url}")
-            } else {
-                format!("{url} was already merged")
-            },
-            url,
-            number: None,
-        })
     }
+    PublishFailure::Failed(reason)
 }
 
 /// The GitHub repository a checkout publishes to, or why there is none.
@@ -636,7 +641,6 @@ impl ForgePublisher for GitHubForge {
             PublishStep::Issue => self.publish_issue(&request).await,
             PublishStep::PullRequest => self.publish_pull_request(&request).await,
             PublishStep::Review => self.post_review(&request).await,
-            PublishStep::Merge => self.merge_pull_request(&request).await,
         }
     }
 
@@ -697,9 +701,11 @@ mod tests {
         /// The `state` `gh pr view` answers for a pull request (issue #354):
         /// `MERGED` is the person's decision the settlement reads.
         pull_request_state: String,
-        /// What `gh pr merge` answers (issue #377): a refusal is a string for
-        /// its stderr, and a merge that landed is no error at all.
-        merge_failure: Option<String>,
+        /// When set, the POST that opens a pull request fails with this stderr
+        /// (issue #911's real-forge rate-limit path).
+        publish_stderr: Option<Vec<u8>>,
+        /// When set, the `gh pr list` lookup returns this failure stderr.
+        list_stderr: Option<Vec<u8>>,
     }
 
     impl Default for ScriptedForge {
@@ -711,7 +717,8 @@ mod tests {
                 remote_url: Some(GITHUB_REMOTE.into()),
                 issue_state: "open".into(),
                 pull_request_state: "OPEN".into(),
-                merge_failure: None,
+                publish_stderr: None,
+                list_stderr: None,
             }
         }
             }
@@ -807,7 +814,15 @@ mod tests {
                 ("git", ["push", "--set-upstream", "origin", "feature/x"]) => success(Vec::new()),
                 // The forge: this branch has no pull request, the repository's
                 // default branch is `main`, and the write opens one.
-                ("gh", ["pr", "list", ..]) => success(self.listed.clone()),
+                ("gh", ["pr", "list", ..]) => match &self.list_stderr {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.clone(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(self.listed.clone()),
+                },
                 ("gh", ["repo", "view", ..]) => {
                     success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec())
                 }
@@ -817,28 +832,21 @@ mod tests {
                     assert!(url.starts_with("https://github.com/"), "{url}");
                     success(format!(r#"{{"state":"{}"}}"#, self.pull_request_state))
                 }
-                // The merge write (issue #377): a merge commit, named by the
-                // pull request's URL, refused in the forge's own words when the
-                // test says so (a conflict above all).
-                ("gh", ["pr", "merge", url, "--merge"]) => {
-                    assert_eq!(*url, PR);
-                    match &self.merge_failure {
-                        Some(stderr) => Ok(ProcessOutput {
-                            success: false,
-                            stdout: Vec::new(),
-                            stderr: stderr.as_bytes().to_vec(),
-                            stdout_truncated: false,
-                        }),
-                        None => success(b"merged pull request #7\n".to_vec()),
-                    }
-                }
                 // The adoption path's own look at the pull request it found.
                 ("gh", ["pr", "view", ..]) => success(b"{}".to_vec()),
                 ("gh", ["config", "get", ..]) => failure(),
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/pulls" =>
                 {
-                    success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#))
+                    match &self.publish_stderr {
+                        Some(stderr) => Ok(ProcessOutput {
+                            success: false,
+                            stdout: Vec::new(),
+                            stderr: stderr.clone(),
+                            stdout_truncated: false,
+                        }),
+                        None => success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#)),
+                    }
                 }
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/issues" =>
@@ -1407,128 +1415,146 @@ mod tests {
         assert!(error.is_unavailable(), "{error}");
     }
 
-    /// The merge step (issue #377): the pull request the ledger recorded is
-    /// merged with `gh pr merge`, and the receipt says so. The URL is the
-    /// ledger's, not the checkout's — what was reviewed is what is merged.
+
+
+    /// Issue #911: a rate limit on the first lookup (`gh pr list`) carries its
+    /// Retry-After window through to `PublishFailure::RateLimited`; losing it
+    /// would turn a multi-minute window into the short default backoff.
     #[tokio::test]
-    async fn a_merge_pr_step_merges_the_pull_request_the_run_published() {
-        let runner = Arc::new(ScriptedForge::default());
-        let forge = GitHubForge::with_runner(runner.clone());
-
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
-        merge.pull_request = Some(PR.into());
-        let receipt = forge
-            .publish(merge)
-            .await
-            .expect("the pull request is merged");
-        assert_eq!(receipt.url, PR);
-        assert!(receipt.detail.contains("merged"), "{}", receipt.detail);
-
-        let ran = runner.ran();
-        assert!(
-            ran.iter()
-                .any(|call| *call == format!("gh pr merge {PR} --merge")),
-            "the merge is what the step asks for: {ran:?}"
-        );
-    }
-
-    /// Idempotent at the forge (issue #377): a pull request the person already
-    /// merged on GitHub is the receipt, not a second merge — which is what lets
-    /// `merge-pr` coexist with the settlement of issue #354, where the run is
-    /// already finishing on that same fact.
-    #[tokio::test]
-    async fn a_merge_pr_step_leaves_a_pull_request_that_is_already_merged_alone() {
-        let runner = Arc::new(ScriptedForge {
-            pull_request_state: "MERGED".into(),
-            ..Default::default()
-        });
-        let forge = GitHubForge::with_runner(runner.clone());
-
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
-        merge.pull_request = Some(PR.into());
-        let receipt = forge
-            .publish(merge)
-            .await
-            .expect("an already merged pull request is a receipt");
-        assert_eq!(receipt.url, PR);
-        assert!(
-            receipt.detail.contains("already merged"),
-            "{}",
-            receipt.detail
-        );
-
-        let ran = runner.ran();
-        assert!(
-            !ran.iter().any(|call| call.starts_with("gh pr merge")),
-            "nothing is merged a second time: {ran:?}"
-        );
-        assert!(
-            ran.iter().any(|call| call.starts_with("gh pr view")),
-            "the answer comes from the pull request: {ran:?}"
-        );
-    }
-
-    /// A merge the forge refuses is a refusal, not a silent success (issue
-    /// #377): a conflict (or a closed pull request, or a missing permission)
-    /// comes back with GitHub's own reason, and the move that asked for it is
-    /// refused with that reason rather than recording the task as done.
-    #[tokio::test]
-    async fn a_merge_the_forge_refuses_is_a_failure_with_its_reason() {
-        let runner = Arc::new(ScriptedForge {
-            merge_failure: Some(
-                "X Pull request #7 is not mergeable: the merge commit cannot be cleanly created."
-                    .into(),
+    async fn a_lookup_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: API rate limit exceeded; Retry-After: 3000".to_vec(),
+                Duration::from_secs(3000),
             ),
-            ..Default::default()
-        });
-        let forge = GitHubForge::with_runner(runner.clone());
-
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
-        merge.pull_request = Some(PR.into());
-        let error = forge
-            .publish(merge)
-            .await
-            .expect_err("a refused merge is a refusal");
-        assert!(
-            !error.is_unavailable(),
-            "a refused merge is not a skip: {error}"
-        );
-        // The condition travels with the refusal — classified from GitHub's
-        // answer, never a line of its output — so the person knows what to fix
-        // before the gate can be tried again.
-        assert!(
-            error.reason().contains("merge conflict"),
-            "what stopped the merge: {error}"
-        );
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                list_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the lookup was refused");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected), "{stderr:?}");
+                    assert!(
+                        reason.contains(&expected.as_secs().to_string()),
+                        "the window stays readable in the reason: {reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
     }
 
-    /// A run that published no pull request has nothing to merge (issue #377):
-    /// `Unavailable`, which `on_unavailable: skip` forgives — the same rule
-    /// `post-review` keeps for a run with no pull request to review.
+    /// Issue #911: the real `GitHubForge` publish path turns a POST 429 into
+    /// `PublishFailure::RateLimited` carrying the Retry-After window from raw
+    /// stderr, instead of collapsing it to a permanent `Failed`.
     #[tokio::test]
-    async fn a_merge_pr_step_with_no_pull_request_has_nowhere_to_merge() {
-        let runner = Arc::new(ScriptedForge::default());
-        let forge = GitHubForge::with_runner(runner.clone());
+    async fn a_real_forge_publish_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                publish_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the forge refused the pull request");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected));
+                    assert!(
+                        reason.contains("rate limit") || reason.contains("HTTP 429"),
+                        "{reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
+    }
 
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
-        let error = forge
-            .publish(merge)
-            .await
-            .expect_err("there is nothing to merge");
-        assert!(error.is_unavailable(), "{error}");
-        assert!(
-            error.reason().contains("nothing to merge"),
-            "{}",
-            error.reason()
+    /// Issue #911: a real `gh` rate-limit refusal keeps its raw stderr long
+    /// enough to classify 429 / abuse detection and read the Retry-After window
+    /// into the structured failure — the enum's Display alone would lose both.
+    #[test]
+    fn a_real_forge_rate_limit_refusal_keeps_the_window() {
+        use std::time::Duration;
+        let context = "`repos/acme/zeron/pulls` refused the pull request".to_string();
+        for (stderr, expected) in [
+            (
+                "gh: HTTP 429 Too Many Requests (Retry-After: 120)",
+                Some(Duration::from_secs(120)),
+            ),
+            (
+                "You have triggered an abuse detection mechanism. Retry-After: 60",
+                Some(Duration::from_secs(60)),
+            ),
+            (
+                "API rate limit exceeded; Retry-After: 7200",
+                Some(Duration::from_secs(7200)),
+            ),
+            ("HTTP 429 Too Many Requests", None),
+        ] {
+            let failure = refusal_failure(context.clone(), stderr.as_bytes());
+            assert!(
+                matches!(failure, PublishFailure::RateLimited { .. }),
+                "{stderr}: {failure:?}"
+            );
+            assert!(
+                failure.reason().contains(stderr).then_some(()).is_some()
+                    || failure.reason().contains("rate limit"),
+                "the raw refusal is kept for diagnosis: {}",
+                failure.reason()
+            );
+            assert_eq!(
+                crate::workflow_publish::rate_limit_retry_after(&failure, chrono::Utc::now()),
+                Some(expected),
+                "{stderr}"
+            );
+        }
+        let permanent = refusal_failure(
+            context,
+            b"not logged into any GitHub hosts; run gh auth login",
         );
         assert!(
-            runner.ran().is_empty(),
-            "the forge is never asked: {:?}",
-            runner.ran()
+            matches!(permanent, PublishFailure::Failed(_)),
+            "an auth refusal stays permanent: {permanent:?}"
+        );
+        assert!(
+            permanent.reason().contains("not logged into any GitHub hosts"),
+            "the raw refusal is kept: {}",
+            permanent.reason()
         );
     }
+
 }

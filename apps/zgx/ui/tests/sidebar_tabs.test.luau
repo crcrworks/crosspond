@@ -1,8 +1,11 @@
 -- The sidebar's Bots / Chats tabs (issue #748): one side shows at a time, in
 -- the full height between the tabs and the foot; the inactive tab carries the
--- other side's unread count and most pressing state; Bots also shows its
--- unread count while active (issue #947); no bots means no tabs; selecting a
--- chat from elsewhere brings its side's tab forward.
+-- other side's unread count (and the Chats side its most pressing state; the
+-- Bots side keeps only its unread count, issue #890, and shows it while Bots
+-- is active too, issue #947); no bots means no tabs; selecting a chat from
+-- elsewhere brings its side's tab forward. Search is an icon to the tabs'
+-- right, New chat sits under the tabs on the Chats side, and neither tab has
+-- a section heading above its list (issue #890).
 
 local SIDE = "#shell-sidebar"
 
@@ -52,17 +55,34 @@ test("the sidebar tabs: with bots, Bots is the default and Chats is one click aw
 	expect(app:has(`{SIDE} >> #sidebar-bots >> role:button "Umi"`)).to_be(true)
 	expect(hidden(app, `{SIDE} >> #sidebar`)).to_be(true)
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "checked"')).to_be(false)
-	-- (Clicking Chats swaps the list.)
+	-- (No Bots heading over its rows, and no New chat on the Bots side.)
+	expect(app:has('#sidebar-bots >> "Bots"')).to_be(false)
+	expect(app:has(`{SIDE} >> role:button "New chat"`)).to_be(false)
+	-- (Search is an icon to the tabs' right: no words in the button.)
+	local tabs = box(app, "#sidebar-tabs")
+	local search = box(app, `{SIDE} >> role:button "Search"`)
+	expect(search.x >= tabs.x + tabs.w).to_be(true)
+	expect(string.find(app:tree(`{SIDE} >> role:button "Search"`), 'text "Search"', 1, true)).to_be(nil)
+	-- (Clicking Chats swaps the list, with New chat under the tabs and no
+	-- Projects heading over it.)
 	app:click('#sidebar-tabs >> role:radio "Chats"')
 	app:frames(30)
 	expect(app:has(`{SIDE} >> #sidebar >> role:button "Fix the build"`)).to_be(true)
 	expect(hidden(app, `{SIDE} >> #sidebar-bots`)).to_be(true)
+	local new_chat = box(app, `{SIDE} >> role:button "New chat"`)
+	expect(new_chat.y >= tabs.y + tabs.h).to_be(true)
+	expect(app:has(`{SIDE} >> #sidebar >> role:button "Projects"`)).to_be(false)
 	-- (The active list runs from under the tabs to the foot's top, and the
 	-- bot list did too: no shared column squeezing either.)
-	local tabs = box(app, "#sidebar-tabs")
 	local list = box(app, `{SIDE} >> #sidebar`)
 	local foot = box(app, `{SIDE} >> #sidebar-foot`)
-	expect(list.y >= tabs.y + tabs.h).to_be(true)
+	expect(list.y >= new_chat.y + new_chat.h).to_be(true)
+	-- (Balanced air at the top (#896): the card's top to the tabs has more
+	-- room than the gap under New chat, and an empty notice/pages list adds
+	-- no extra gap.)
+	local content = box(app, `{SIDE} >> #sidebar-content`)
+	expect(tabs.y - content.y).to_be(12)
+	expect(list.y - (new_chat.y + new_chat.h)).to_be(8)
 	expect(list.h > tabs.y + tabs.h + 0 and list.y + list.h <= foot.y).to_be(true)
 	expect(list.h > 600).to_be(true)
 	app:click('#sidebar-tabs >> role:radio "Bots"')
@@ -79,8 +99,9 @@ test("the sidebar tabs: unread badges and the inactive tab's most pressing state
 	-- so Chats' dot is the more pressing input.)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> role:group "Awaiting Input"')).to_be(true)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> role:group "Working"')).to_be(false)
-	-- (Bots is active: its state dot is not repeated, but its unread count is
-	-- shown even while active — Wiki articles' 2 unread, issue #947.)
+	-- (Bots is active: it carries no state dot at all (issue #890), but its
+	-- unread count is shown even while active — Wiki articles' 2 unread,
+	-- issue #947.)
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "Awaiting Input"')).to_be(false)
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "2 unread messages" >> "2"')).to_be(true)
 	-- (Unread messages add up on the inactive side, and Bots' own total shows
@@ -91,14 +112,14 @@ test("the sidebar tabs: unread badges and the inactive tab's most pressing state
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "122 unread messages" >> "99+"')).to_be(true)
 	app:click('#sidebar-tabs >> role:radio "Chats"')
 	app:frames(30)
-	-- (Now Chats is active; the bot side's asking state and both bots' unread
-	-- messages (Sora's 120 and Wiki's 2) are on the Bots tab, past 99 as 99+.)
-	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Awaiting Input"')).to_be(true)
+	-- (Now Chats is active; the bot side's unread messages (Sora's 120 and
+	-- Wiki's 2) are on the Bots tab, past 99 as 99+, with no state dot.)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Awaiting Input"')).to_be(false)
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "122 unread messages" >> "99+"')).to_be(true)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> "Awaiting Input"')).to_be(false)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats" >> "3 unread messages"')).to_be(false)
-	-- (Back on Bots: its unread count stays visible while its state dot does
-	-- not, and the inactive Chats side shows both again.)
+	-- (Back on Bots: its unread count stays visible and it has no state dot,
+	-- while the inactive Chats side shows both again.)
 	app:click('#sidebar-tabs >> role:radio "Bots"')
 	app:frames(30)
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "122 unread messages" >> "99+"')).to_be(true)
@@ -114,24 +135,28 @@ test("the sidebar tabs: unread badges and the inactive tab's most pressing state
 	expect(app:error()).to_be(nil)
 end)
 
-test("the sidebar tabs: a bot's badge follows its most pressing state, and counts running threads", function()
+test("the sidebar tabs: the Bots tab shows unread only, with no running state indicator", function()
 	local app = open()
 	app:command("fixture.bot_rows")
 	app:frames(30)
 	-- (Read from the Chats side, so Bots is the inactive tab with its badge.)
 	app:click('#sidebar-tabs >> role:radio "Chats"')
 	app:frames(30)
-	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Working"')).to_be(true)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Working"')).to_be(false)
 	app:command("fixture.sora_failed")
 	app:frames(30)
-	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Failed"')).to_be(true)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Failed"')).to_be(false)
 	app:command("fixture.sora_approval")
 	app:frames(30)
-	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Pending Approval"')).to_be(true)
-	-- (Its own state at rest but three threads running: still working.)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Pending Approval"')).to_be(false)
+	-- (Its own state at rest but three threads running: still no indicator.)
 	app:command("fixture.sora_resting_threads")
 	app:frames(30)
-	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Working"')).to_be(true)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> role:group "Working"')).to_be(false)
+	-- (Its unread count stays.)
+	app:command("fixture.unread")
+	app:frames(30)
+	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "120 unread messages" >> "99+"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

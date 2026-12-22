@@ -122,6 +122,7 @@ mod send_mode;
 pub mod sessions;
 mod unread;
 pub mod settings_bot;
+pub mod seeded;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
@@ -141,6 +142,7 @@ pub mod voice;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod workflow_publish;
+pub mod workflow_waits;
 pub mod workflows;
 pub mod workspace_files;
 pub mod workspace_host;
@@ -175,7 +177,8 @@ pub use spaces::SpacesSync;
 pub use terminals::Terminals;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
-pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
+pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest, PublishRetryPolicy};
+pub use workflow_waits::WorkflowWaits;
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
@@ -420,8 +423,15 @@ pub struct EngineCore {
     /// a killed engine leaves running is ended by the next one.
     /// The forge workflow publish steps write to (issue #292). Unset until a
     /// caller substitutes one (a test's scripted forge); the RPC service then
-    /// keeps the engine's own `gh`.
-    forge: std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>,
+    /// keeps the engine's own `gh`. Shared with the publish-retry RPC factory
+    /// so a test's forge also answers an automatic retry (issue #911).
+    forge: Arc<std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>>,
+    /// How a rate-limited `publish-pr` waits and retries (issue #911), shared
+    /// across every RPC service built for this engine.
+    publish_retry_policy:
+        Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
+    /// The engine-side watcher for durable workflow waits (issue #845).
+    workflow_waits: WorkflowWaits,
     /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
     /// off until the runtime's listener starts and records the host it
     /// advertises.
@@ -579,6 +589,20 @@ impl EngineCore {
             bot_model_default.mark_existing_bots_snapshotted();
         }
         doc_host.set_workspace(workspace.clone());
+        let backfilled = doc_host.reconcile_missing_chat_activity(&workspace);
+        if backfilled > 0 {
+            if workspace.writes_are_local_only() {
+                tracing::info!(
+                    backfilled,
+                    "chat rows backfilled with lastMessageAt from their documents (local-only, authoritative)"
+                );
+            } else {
+                tracing::info!(
+                    queued = backfilled,
+                    "chat rows with missing lastMessageAt queued for backfill from their documents (not yet authoritative)"
+                );
+            }
+        }
         async_delegation.set_workspace(workspace.clone());
         // Remote spawns (ADR 0084 §3): the parent's durable intents, and the
         // target's accept state. Both exist before boot recovery, because a
@@ -915,6 +939,11 @@ impl EngineCore {
                 Err(err) => tracing::error!(error = %err, "task reconciliation failed on boot"),
             }
         }
+        let workflow_waits = workflow_waits::WorkflowWaits::new(
+            doc_host.clone(),
+            sessions.clone(),
+            change_requests.clone(),
+        );
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
@@ -1011,7 +1040,8 @@ impl EngineCore {
         harness_updates.start();
         sessions.set_titles(
             TitleGenerator::new(workspace.clone(), registry.clone(), repos.clone())
-                .with_doc_host(doc_host.clone()),
+                .with_doc_host(doc_host.clone())
+                .with_agent_accounts(agent_accounts.clone()),
         );
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
@@ -1021,6 +1051,67 @@ impl EngineCore {
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         plugins.start();
+        let workspace_scope = profile.scope();
+        let forge: Arc<std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let publish_retry_policy = Arc::new(std::sync::Mutex::new(
+            crate::workflow_publish::PublishRetryPolicy::default(),
+        ));
+        {
+            let (sessions, doc_host, workspace, registry, repos) = (
+                sessions.clone(),
+                doc_host.clone(),
+                workspace.clone(),
+                registry.clone(),
+                repos.clone(),
+            );
+            let (
+                workspace_files,
+                terminals,
+                project_actions,
+                change_requests,
+                diff_sync,
+                uploads,
+                agent_accounts,
+            ) = (
+                workspace_files.clone(),
+                terminals.clone(),
+                project_actions.clone(),
+                change_requests.clone(),
+                diff_sync.clone(),
+                uploads.clone(),
+                agent_accounts.clone(),
+            );
+            let forge_for_rpc = forge.clone();
+            let policy_for_rpc = publish_retry_policy.clone();
+            workflow_waits.set_publish_retry_rpc(Arc::new(move || {
+                let forge: Arc<dyn ForgePublisher> = forge_for_rpc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(crate::source_control::GitHubForge::new()));
+                Arc::new(
+                    EngineRpc::new(
+                        sessions.clone(),
+                        doc_host.clone(),
+                        workspace.clone(),
+                        registry.clone(),
+                        repos.clone(),
+                        workspace_files.clone(),
+                        terminals.clone(),
+                        project_actions.clone(),
+                        change_requests.clone(),
+                        diff_sync.clone(),
+                        uploads.clone(),
+                        agent_accounts.clone(),
+                        workspace_scope,
+                    )
+                    .with_forge(forge)
+                    .with_publish_retry_policy(policy_for_rpc.clone()),
+                )
+            }));
+        }
+        workflow_waits.start();
         Ok(Self {
             sessions,
             doc_host,
@@ -1044,7 +1135,7 @@ impl EngineCore {
             local_import,
             plugins,
             mcp_servers,
-            workspace_scope: profile.scope(),
+            workspace_scope,
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
             peer_links: std::sync::Mutex::new(None),
@@ -1052,7 +1143,9 @@ impl EngineCore {
             updater_wake: std::sync::Mutex::new(None),
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
-            forge: std::sync::Mutex::new(None),
+            forge,
+            publish_retry_policy,
+            workflow_waits,
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
             viewer: std::sync::Mutex::new(false),
@@ -1134,6 +1227,22 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(forge);
     }
 
+    /// Substitute the rate-limited `publish-pr` retry policy (issue #911):
+    /// tests set short waits so the durable retry path runs in milliseconds.
+    pub fn set_publish_retry_policy(&self, policy: crate::workflow_publish::PublishRetryPolicy) {
+        *self
+            .publish_retry_policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = policy;
+    }
+
+    /// Substitute the checkout change-request watch service (its scripted
+    /// lookup in the workflow-wait tests) and point the wait watcher at it.
+    pub fn set_change_requests(&mut self, change_requests: CheckoutChangeRequests) {
+        self.change_requests = change_requests.clone();
+        self.workflow_waits.set_change_requests(change_requests);
+    }
+
     fn forge(&self) -> Option<Arc<dyn ForgePublisher>> {
         self.forge
             .lock()
@@ -1199,6 +1308,7 @@ impl EngineCore {
     /// [`Self::set_links`].
     pub fn set_peer_links(&self, links: Arc<peer_links::PeerLinks>) {
         self.doc_host.set_peer_links(links.clone());
+        self.plugins.set_peer_links(links.clone());
         *self
             .peer_links
             .lock()
@@ -1343,6 +1453,8 @@ impl EngineCore {
         if let Some(forge) = self.forge() {
             rpc = rpc.with_forge(forge);
         }
+        rpc = rpc.with_publish_retry_policy(self.publish_retry_policy.clone());
+        rpc = rpc.with_workflow_waits(self.workflow_waits.clone());
         // Direct sync's read-only view (Settings → Devices, issue #394): the
         // live listener, or off. The core holds both, so no new state moves.
         rpc = rpc.with_direct_sync(self.direct_sync());
@@ -1463,6 +1575,7 @@ impl EngineCore {
                                     zeron_proto::task::TaskStatus::Open
                                         | zeron_proto::task::TaskStatus::InProgress
                                         | zeron_proto::task::TaskStatus::WaitingUser
+                                        | zeron_proto::task::TaskStatus::WaitingWorkflow
                                 )
                             });
                     }

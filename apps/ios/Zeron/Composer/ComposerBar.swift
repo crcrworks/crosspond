@@ -76,6 +76,9 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var attachMenu: (() -> UIMenu)?
     var onChipTap: ((String, UIView) -> Void)?
     var onHeightChange: (() -> Void)?
+    /// The composer's text changed (typing, a send clearing it, a draft put
+    /// back): the session keeps its saved draft current.
+    var onTextChange: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     /// `@` completion (nil disables mentions): bots by handle and workspace
     /// files, merged into one list — bots first.
@@ -381,7 +384,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             // File tokens step around the handles on offer, and bot tokens are
             // never rewritten by `encode` — so the two kinds can't collide.
             self.mentions.reserve(handles: found.compactMap {
-                if case let .bot(handle, _, _) = $0 { return handle }
+                if case let .bot(_, handle, _, _) = $0 { return handle }
                 return nil
             })
             self.suggestions.show(found)
@@ -407,7 +410,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         UISelectionFeedbackGenerator().selectionChanged()
         let name: String
         switch candidate {
-        case let .bot(handle, _, _): name = mentions.token(for: handle)
+        case let .bot(_, handle, _, _): name = mentions.token(for: handle)
         case let .file(file): name = mentions.token(for: file)
         }
         let token = name + " "
@@ -619,6 +622,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             }
         }
         refreshAction(animated: true)
+        onTextChange?()
     }
 
     override func layoutSubviews() {
