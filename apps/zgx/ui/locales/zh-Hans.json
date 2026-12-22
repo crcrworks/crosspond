@@ -3401,6 +3401,8 @@
       "add_cloud_project": "添加项目"
     },
     "updates": {
+      "dev": "开发版",
+      "dev_tip": "开发版本",
       "available": "有可用更新",
       "button": "{n, plural, other {# 个更新}}",
       "check_again": "再次检查",

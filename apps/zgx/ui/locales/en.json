@@ -3371,6 +3371,8 @@
       "add_cloud_project": "Add project"
     },
     "updates": {
+      "dev": "Dev",
+      "dev_tip": "Development build",
       "available": "Update available",
       "button": "{n, plural, one {# update} other {# updates}}",
       "check_again": "Check again",
