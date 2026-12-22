@@ -53,6 +53,11 @@ struct RecordingForge {
     /// Kept empty: the engine no longer executes a merge (issue #844), so a
     /// test asserting this is empty proves no engine merge call was made.
     merges: Mutex<Vec<String>>,
+    /// When set, an unexpanded (`~`-prefixed or relative) cwd is answered as
+    /// `RepositoryUnavailable` — what `GitHubForge` does when the engine hands
+    /// it a literal `~` path instead of resolving the run's folder (issue
+    /// #991).
+    refuse_unexpanded_cwd: Mutex<bool>,
     counter: Mutex<u32>,
 }
 
@@ -83,6 +88,13 @@ impl RecordingForge {
     fn merges(&self) -> Vec<String> {
         self.merges.lock().unwrap().clone()
     }
+
+    /// Make the forge behave like the real one before issue #991's fix: a cwd
+    /// still spelled with `~` (or relative) cannot be inspected and answers
+    /// `Unavailable` (`RepositoryUnavailable`).
+    fn refuse_unexpanded_cwd(&self) {
+        *self.refuse_unexpanded_cwd.lock().unwrap() = true;
+    }
 }
 
 #[async_trait]
@@ -94,6 +106,15 @@ impl ForgePublisher for RecordingForge {
         }
         if let Some(reason) = self.failures.lock().unwrap().pop() {
             return Err(PublishFailure::Failed(reason));
+        }
+        if *self.refuse_unexpanded_cwd.lock().unwrap()
+            && request.cwd.as_deref().is_none_or(|cwd| {
+                !cwd.is_absolute() || cwd.as_os_str().to_string_lossy().starts_with('~')
+            })
+        {
+            return Err(PublishFailure::Unavailable(
+                "RepositoryUnavailable: the run's cwd was not resolved".into(),
+            ));
         }
         // The issue the run is filed as is one per run, as the pull request is
         // one per branch: a retried start adopts it rather than filing twice,
@@ -4860,15 +4881,7 @@ async fn a_triage_reviewer_for_a_project_task_stands_in_the_threads_worktree() {
         .as_str()
         .expect("the task thread's chat")
         .to_string();
-    let reviewer_chat = started["run"]["threads"]
-        .as_array()
-        .expect("run threads")
-        .iter()
-        .find(|thread| thread["role"] == "reviewer")
-        .expect("the triage reviewer thread is open")["chatId"]
-        .as_str()
-        .expect("a reviewer chat")
-        .to_string();
+    let reviewer_chat = role_chat(&started["run"], "triage");
 
     // The drain cuts the implementer's worktree and stamps every checkout
     // field; the reviewer's row must follow it.
@@ -5034,15 +5047,7 @@ async fn an_existing_reviewer_is_restamped_when_the_runs_checkout_moves() {
         .as_str()
         .expect("a run id")
         .to_string();
-    let reviewer_chat = started["run"]["threads"]
-        .as_array()
-        .expect("run threads")
-        .iter()
-        .find(|thread| thread["role"] == "reviewer")
-        .expect("the triage reviewer thread is open")["chatId"]
-        .as_str()
-        .expect("a reviewer chat")
-        .to_string();
+    let reviewer_chat = role_chat(&started["run"], "triage");
 
     // The initial triage review was opened in the task's own worktree.
     let initial = rig
@@ -5187,15 +5192,7 @@ async fn a_triage_reviewer_opens_when_the_worktree_cannot_be_cut() {
         started_at.elapsed() < Duration::from_secs(15),
         "triage must not stall when the worktree cannot be cut"
     );
-    let reviewer_chat = started["run"]["threads"]
-        .as_array()
-        .expect("run threads")
-        .iter()
-        .find(|thread| thread["role"] == "reviewer")
-        .expect("the triage reviewer thread is still open")["chatId"]
-        .as_str()
-        .expect("a reviewer chat")
-        .to_string();
+    let reviewer_chat = role_chat(&started["run"], "triage");
     let row = rig
         .core
         .workspace
@@ -11732,4 +11729,324 @@ async fn a_judged_stage_fanout_consumes_the_verdict_at_join() {
         joined["run"]["stage"], "merge-proposal",
         "the join takes the held verdict's route: {joined}"
     );
+}
+
+/// Issue #991: a run's cwd may be stored home-relative (`~/.zeron/bots/<name>`
+/// for a projectless task, or a `~`-spelled checkout). The publish path used to
+/// hand that literal path to `git`, which failed with `RepositoryUnavailable`
+/// and silently skipped every forge step. The cwd is resolved through
+/// `resolve_chat_cwd` before the forge sees it, so both `publish-issue` at start
+/// and `publish-pr` at the implement gate reach the forge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tilde_cwd_is_resolved_before_publishing() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // Rig::chat points at the test repo; put this chat back on a `~`-spelled
+    // bot-home cwd, which is what a projectless task used to publish from.
+    rig.core
+        .workspace
+        .set_chat_cwd(&chat, "~/.zeron/bots/ada")
+        .expect("set the chat to its ~ bot home");
+    let tools = rig.tools(&chat);
+    // The scripted forge now refuses an unexpanded cwd the way GitHubForge
+    // did: without the resolution this start would record `skipped/no-repo`.
+    rig.forge.refuse_unexpanded_cwd();
+
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "criteria": ["the publish path resolves the run's cwd"],
+            }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+
+    let issue_row = &started["run"]["publications"][0];
+    assert_eq!(issue_row["step"], "publish-issue", "{started}");
+    assert_eq!(
+        issue_row["published"], true,
+        "the ~-derived RepositoryUnavailable no longer skips publish-issue: {issue_row}"
+    );
+    assert_eq!(issue_row["skipped"], false);
+
+    let issue_request = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::Issue)
+        .expect("publish-issue reached the forge");
+    let issue_cwd = issue_request.cwd.expect("publish-issue had a cwd");
+    assert!(issue_cwd.is_absolute(), "{issue_cwd:?}");
+    assert_eq!(issue_cwd, rig.root.join("bots").join("ada"));
+
+    let moved = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "content": "the publish path now resolves ~ before calling the forge",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
+    let pr_row = moved["run"]["publications"]
+        .as_array()
+        .expect("publications")
+        .iter()
+        .find(|row| row["step"] == "publish-pr")
+        .expect("publish-pr row");
+    assert_eq!(pr_row["published"], true, "{pr_row}");
+    assert_eq!(pr_row["skipped"], false, "{pr_row}");
+    let pr_request = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::PullRequest)
+        .expect("publish-pr reached the forge");
+    let pr_cwd = pr_request.cwd.expect("publish-pr had a cwd");
+    assert!(pr_cwd.is_absolute(), "{pr_cwd:?}");
+    assert_eq!(pr_cwd, rig.root.join("bots").join("ada"));
+}
+
+/// Issue #991: a template that declares forge publish steps, starting a thread
+/// with no project in a folder that is not a GitHub checkout, warns in the
+/// start reply — for both `start_task` and `workflow_state action start` — but
+/// still starts the run. The warning is advice, not a refusal: the run walks on
+/// and the publish step skips as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projectless_run_warns_at_start_that_publish_will_skip() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.core
+        .workspace
+        .set_chat_cwd(&chat, "~/.zeron/bots/ada")
+        .expect("set the chat to its ~ bot home");
+    let tools = rig.tools(&chat);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "local investigation",
+            "brief": "investigate the local folder",
+            "workflow": "development",
+            "criteria": ["the local investigation completes"],
+        }),
+    )
+    .await;
+    let warning = started["warning"]
+        .as_str()
+        .unwrap_or_else(|| panic!("start_task warned: {started}"));
+    assert!(warning.contains("skipped"), "{warning}");
+    assert!(warning.contains("project"), "{warning}");
+    assert!(warning.contains("GitHub"), "{warning}");
+    assert_eq!(
+        started["run"]["stage"], "triage",
+        "the warning did not refuse the start: {started}"
+    );
+    assert_eq!(started["run"]["finished"], false, "{started}");
+    let task_id = started["task"]["taskId"]
+        .as_str()
+        .expect("the task exists")
+        .to_string();
+    assert_eq!(
+        rig.tasks().get(&task_id).expect("stored task").title,
+        "local investigation"
+    );
+    let thread_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread chat")
+        .to_string();
+    let thread_tools = rig.tools_as(&thread_chat, None);
+
+    // It walks on as before: when the forge has nowhere to publish to, the
+    // implement gate records `skipped/no-repo` and still moves to review.
+    let started = route_started(&rig, started, "feature").await;
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+    rig.forge
+        .unavailable_next("RepositoryUnavailable: no GitHub checkout");
+    let moved = call(
+        &thread_tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "content": "the local investigation is done",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
+    let skipped = moved["run"]["publications"]
+        .as_array()
+        .expect("publications")
+        .iter()
+        .find(|row| row["step"] == "publish-pr")
+        .expect("publish-pr row");
+    assert_eq!(skipped["skipped"], true, "{skipped}");
+    assert!(
+        skipped["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("skipped/no-repo"),
+        "{skipped}"
+    );
+
+    // The same warning reaches `start_workflow` (the `workflow_state` start
+    // action) from another projectless bot conversation.
+    let second = rig.chat("bob").await;
+    rig.core
+        .workspace
+        .set_chat_cwd(&second, "~/.zeron/bots/bob")
+        .expect("set bob's chat to its ~ bot home");
+    let second_tools = rig.tools_as(&second, Some("bob"));
+    let workflow_started = call(
+        &second_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["a local run still starts with a warning"],
+        }),
+    )
+    .await;
+    let warning = workflow_started["warning"]
+        .as_str()
+        .unwrap_or_else(|| panic!("start_workflow warned: {workflow_started}"));
+    assert!(warning.contains("skipped"), "{warning}");
+    assert!(warning.contains("project"), "{warning}");
+    assert_eq!(
+        workflow_started["run"]["stage"], "triage",
+        "the warning did not refuse the start: {workflow_started}"
+    );
+}
+
+/// Issue #991: the warning is only for the projectless, non-GitHub case. A
+/// thread started in a project (even a local-only folder), or a projectless
+/// chat whose folder is a GitHub checkout, starts with no warning — those are
+/// the normal cases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_or_github_checkout_starts_without_publish_warning() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+
+    // A project folder that is not a GitHub checkout: the project is named, so
+    // the start is the deliberate local-project case and carries no warning.
+    let project_dir = rig.root.join("local-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "space-local",
+            "deviceId": rig.core.device_id,
+            "path": project_dir.to_string_lossy(),
+            "name": "local",
+            "gitDetected": false,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "name": "local" }),
+    )
+    .await
+    .expect("link the project");
+
+    let in_project = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "work in the local project",
+            "brief": "edit the project folder",
+            "workflow": "development",
+            "criteria": ["the local project task runs"],
+            "project": "local",
+        }),
+    )
+    .await;
+    assert!(
+        in_project.get("warning").is_none(),
+        "a task naming a project does not warn: {in_project}"
+    );
+    assert_eq!(in_project["run"]["stage"], "triage", "{in_project}");
+
+    // A projectless chat whose folder is a GitHub checkout: publish can work,
+    // so there is no warning either — for both start doors.
+    let checkout = rig.root.join("github-checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/pond.git",
+    ]);
+    let checkout_path = checkout.to_string_lossy().into_owned();
+
+    let github_chat = rig.chat("bob").await;
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatCwd", "chatId": github_chat, "cwd": checkout_path }),
+    )
+    .await
+    .expect("setChatCwd");
+    let github_tools = rig.tools_as(&github_chat, Some("bob"));
+    let started = call(
+        &github_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the GitHub checkout publishes normally"],
+        }),
+    )
+    .await;
+    assert!(
+        started.get("warning").is_none(),
+        "a projectless GitHub checkout does not warn: {started}"
+    );
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+
+    let third_chat = rig.chat("cleo").await;
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatCwd", "chatId": third_chat, "cwd": checkout_path }),
+    )
+    .await
+    .expect("setChatCwd");
+    let third_tools = rig.tools_as(&third_chat, Some("cleo"));
+    let task_started = call(
+        &third_tools,
+        "start_task",
+        json!({
+            "title": "work on the GitHub checkout",
+            "brief": "open the change",
+            "workflow": "development",
+            "criteria": ["the GitHub checkout task publishes"],
+        }),
+    )
+    .await;
+    assert!(
+        task_started.get("warning").is_none(),
+        "a task in a GitHub checkout does not warn: {task_started}"
+    );
+    assert_eq!(task_started["run"]["stage"], "triage", "{task_started}");
 }

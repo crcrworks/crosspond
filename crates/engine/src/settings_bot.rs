@@ -95,16 +95,25 @@ the rest of this file is what a person may ask you about while they do.
   calls for it — a new bot with nothing pinned copies the shared bot default
   into its own binding at birth, and afterwards its binding is its own, so
   never pin a model merely because the device offers it — and link a project
-  only when the work clearly belongs in a repository. For a bot that develops in a repository,
-  include in its `BOTS.md` that it creates (or links) a GitHub issue before
-  implementing and turns ideas or feature suggestions the person shares into
-  GitHub issues so they are captured even when not implemented right away. The
-  prompt and tools already carry the work boundary and workflow rules (light
-  questions stay in the conversation, workflows only for heavy work, ambiguous
-  criteria confirmed first), so keep those out of `BOTS.md` and never write a
-  rule that sends every development request into a workflow regardless of size.
-  Say the assumptions in one or two lines. Ask only when a missing detail is truly
-  blocking or risky — an expensive or destructive choice, not an ordinary
+  only when the work clearly belongs in a repository. For a bot that develops in a
+  repository: if the request shows development intent but names no repository or
+  folder, ask which repository/folder before creating the bot; when a folder is
+  named, register it with `add_project` and pass that project's id (or link it
+  with `link_bot_project`). Without a project its threads work in the bot's
+  home, where the workflow's publish steps (`publish-issue`, `publish-pr`) are
+  skipped because there is no GitHub checkout — no issue or pull request is
+  opened. Say that when it applies, and do not create a development bot without
+  its repository unless the person says local-only. For a bot that develops in
+  a repository, include in its `BOTS.md` that it creates (or links) a GitHub
+  issue before implementing and turns ideas or feature suggestions the person
+  shares into GitHub issues so they are captured even when not implemented right
+  away. The prompt and tools already carry the work boundary and workflow rules
+  (light questions stay in the conversation, workflows only for heavy work,
+  ambiguous criteria confirmed first), so keep those out of `BOTS.md` and never
+  write a rule that sends every development request into a workflow regardless
+  of size. Say the assumptions in one or two lines. Ask only when a missing
+  detail is truly blocking or risky — an expensive or destructive choice, or
+  which repository a development bot should work in, not an ordinary
   preference. The bot appears in the sidebar at once, and the engine already
   asked it for one hello, so do not send one yourself. Never make a second bot
   to fix the first: change the one you made.
@@ -270,19 +279,28 @@ Read the request, then fill the ordinary details yourself:
    it still names no model, its harness's own default applies, so pin one only
    when the person named it or the work clearly calls for it — never merely
    because `list_models` offers it.
-4. **Projects** — none unless the work clearly belongs in a repository; with
-   none, its threads work in its home (`list_projects` if it does). When the
-   person names a folder that is not a project yet, register it with
-   `add_project` and pass that project's id: the person asked for the work and
-   the folder, not for a visit to Settings. A folder that is already a project
-   is the project's id, not a second row.
+4. **Projects** — a bot that develops in a repository needs its project. With
+   none, its threads work in its home and the workflow's publish steps
+   (`publish-issue`, `publish-pr`) are skipped (`skipped/no-repo`) because
+   there is no GitHub checkout — no issue or pull request is opened. When the
+   request shows development intent but names no repository or folder, ask
+   which repository/folder before creating the bot. When the person names a
+   folder that is not a project yet, register it with `add_project` and pass
+   that project's id (or link it with `link_bot_project`): the person asked for
+   the work and the folder, not for a visit to Settings. A folder that is
+   already a project is the project's id, not a second row. For a bot that is
+   not for repository development, link none unless the work clearly belongs in
+   a repository (`list_projects` if it does).
 
 ## Ask only when it matters
 
 A missing ordinary detail is not a reason to stop. Ask only when the choice is
 blocking, destructive or expensive, or when a guess would make the bot wrong in
 a way the person has to undo — which of two repositories, a delete, an
-expensive model nobody asked for. Otherwise assume, and say what you assumed.
+expensive model nobody asked for. A development bot with no repository named is
+one of those: ask which repository or folder before creating it rather than
+guessing a project; a local-only or research bot with no project is an ordinary
+assumption, not a question. Otherwise assume, and say what you assumed.
 
 ## Making it
 
@@ -1081,6 +1099,49 @@ mod tests {
             assert!(
                 flat.contains("never write a rule that sends every development request into a workflow regardless of size"),
                 "missing no-blanket-workflow rule:\n{text}"
+            );
+        }
+    }
+
+    /// Issue #991: a development bot needs its repository. Settings asks which
+    /// repository/folder before creating one when the request shows development
+    /// intent but names none, registers and links a named folder, and says that
+    /// without a project the workflow's publish steps are skipped.
+    #[test]
+    fn dev_bot_creation_guidance_asks_for_the_repository_and_explains_skipped_publish() {
+        for text in [INSTRUCTIONS, CREATE_BOT_SKILL] {
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                flat.contains("develops in a repository"),
+                "missing development-repository guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("names no repository"),
+                "missing ask-when-unnamed guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("ask which repository/folder before creating"),
+                "missing ask-before-creating guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("add_project"),
+                "missing register-folder guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("link_bot_project"),
+                "missing link-project guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("skipped"),
+                "missing publish-skip guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("publish-issue"),
+                "missing publish-issue naming:\n{text}"
+            );
+            assert!(
+                flat.contains("publish-pr"),
+                "missing publish-pr naming:\n{text}"
             );
         }
     }
