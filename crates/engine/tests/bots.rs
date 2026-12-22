@@ -113,6 +113,93 @@ impl Harness for Recorder {
     }
 }
 
+/// A steerable provider runtime that stays alive between turns, so later sends
+/// arrive through the steering mailbox (the engine's warm dispatch). Each
+/// record is `(prompt, arrived through the mailbox)`.
+struct WarmBot(Arc<Mutex<Vec<(String, bool)>>>);
+
+#[async_trait]
+impl Harness for WarmBot {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Warm bot"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.0.lock().unwrap().push((request.prompt.clone(), false));
+        let first = vec![
+            Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd: request.cwd.clone(),
+                session_id: "warm-bot-session".into(),
+                assistant_message_id: "warm-bot-first".into(),
+            }),
+            Ok(AgentEvent::TextDelta {
+                text: "first answer".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("warm-bot-session".into()),
+            }),
+        ];
+        let seen = self.0.clone();
+        let later = futures::stream::unfold(controls.steering, move |mut steering| {
+            let seen = seen.clone();
+            async move {
+                let message = steering.recv().await?;
+                seen.lock().unwrap().push((message.prompt, true));
+                let events = vec![
+                    Ok(AgentEvent::Steered {
+                        assistant_message_id: None,
+                        next_assistant_message_id: Some("warm-bot-later".into()),
+                    }),
+                    Ok(AgentEvent::TextDelta {
+                        text: "later answer".into(),
+                    }),
+                    Ok(AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                        result: None,
+                        error: None,
+                        session_id: Some("warm-bot-session".into()),
+                    }),
+                ];
+                Some((futures::stream::iter(events), steering))
+            }
+        })
+        .flatten();
+        Ok(futures::stream::iter(first).chain(later).boxed())
+    }
+}
+
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
@@ -816,6 +903,116 @@ async fn a_bot_prompt_is_sent_once_not_again_on_a_resumed_session() {
     assert!(third.contains("Always name the pond and the river."), "{third}");
     assert!(third.ends_with("third"), "{third}");
     rig.core.shutdown().await;
+}
+
+/// A native command's first turn skips the bot prompt (it has to lead), but
+/// the next ordinary turn on a warm-steerable runtime must still carry it: the
+/// mailbox is past `drive_run`, so warm dispatch has to deliver what the
+/// session still owes. Once delivered, later turns do not repeat it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_prompt_owed_after_a_native_command_reaches_a_warm_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(WarmBot(seen.clone())));
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.sessions.set_no_ipc_port();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let chat = "ada-chat";
+    client
+        .call(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ada",
+                "name": "Ada",
+                "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+                "conversationChatId": chat,
+            }),
+        )
+        .await
+        .expect("createBot");
+    client
+        .call(
+            methods::SET_BOT_INSTRUCTIONS,
+            json!({ "botId": "ada", "text": "Always name the pond." }),
+        )
+        .await
+        .expect("setBotInstructions");
+    client
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat,
+                "deviceId": core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+    core.workspace.rename_chat(chat, "Ada").unwrap();
+
+    let send = |text: &'static str, count: usize| {
+        let client = zeron_rpc::memory_client(core.rpc_service());
+        let seen = seen.clone();
+        let core = &core;
+        async move {
+            client
+                .call(
+                    methods::QUEUE_MESSAGE,
+                    json!({ "chatId": chat, "text": text }),
+                )
+                .await
+                .expect("queueMessage");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let idle = core
+                    .sessions
+                    .session_status(chat)
+                    .is_some_and(|row| row.status == zeron_proto::SessionStatus::Idle);
+                if seen.lock().unwrap().len() >= count && idle {
+                    return;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the {text:?} turn never settled"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+
+    send("/compact", 1).await;
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log[0].0, "/compact");
+        assert!(!log[0].1, "the first turn is the run, not the mailbox");
+    }
+
+    send("hello", 2).await;
+    {
+        let log = seen.lock().unwrap();
+        let second = &log[1];
+        assert!(
+            second.1,
+            "the second turn did not arrive through the mailbox"
+        );
+        assert!(
+            second.0.contains("You are Ada, a Crosspond bot."),
+            "the warm-dispatched turn never carried the bot identity: {}",
+            second.0
+        );
+        assert!(
+            second.0.contains("Always name the pond."),
+            "the warm-dispatched turn never carried the bot instructions: {}",
+            second.0
+        );
+        assert!(second.0.ends_with("hello"), "{}", second.0);
+    }
+
+    send("again", 3).await;
+    assert_eq!(seen.lock().unwrap()[2].0, "again");
+    core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

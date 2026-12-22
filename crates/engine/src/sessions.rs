@@ -1690,6 +1690,7 @@ impl SessionsEngine {
             };
             let user_id = message_id.clone().unwrap_or_else(new_id);
             let mut bootstrap = None;
+            let mut owed_bot_prompt = None;
             let same_runtime = route.is_some();
             let reconfigure = route == Some(true);
             let accepted = if steerable && same_runtime {
@@ -1697,15 +1698,26 @@ impl SessionsEngine {
                     self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
                 // A warm dispatch hands the words straight to the live
-                // harness, past `drive_run`'s prompt preparation: the reply
-                // context a fresh run puts ahead of them has to be put here
-                // too, or an answered message arrives with no target at all
-                // (issue #110). The ledger keeps the bare prompt, so an
-                // orphaned steer re-dispatched as a fresh run still gets the
-                // block exactly once, from `drive_run`.
-                let delivered = match request.reply_to.as_ref() {
-                    Some(reply) => reply.ahead_of(delivered),
+                // harness, past `drive_run`'s prompt preparation: the bot
+                // prompt the session still owes (its first turn was a native
+                // command, or the prompt changed) and the reply context a
+                // fresh run puts ahead of them have to be put here too, or an
+                // answered message arrives with no target at all (issue
+                // #110). The ledger keeps the bare prompt, so an orphaned
+                // steer re-dispatched as a fresh run still gets the block
+                // exactly once, from `drive_run`.
+                owed_bot_prompt = self
+                    .inner
+                    .owed_bot_prompt(chat_id, harness_id, delivered, false);
+                let delivered = match owed_bot_prompt.as_deref() {
+                    Some(prompt) => with_bot_prompt(Some(prompt), delivered),
                     None => delivered.to_owned(),
+                };
+                let delivered = match request.reply_to.as_ref() {
+                    Some(reply) => {
+                        ahead_unless_native(&delivered, &reply.prompt_block(), harness_id)
+                    }
+                    None => delivered,
                 };
                 // Warm dispatch uses the same mailbox as explicit steering.
                 // Register acceptance before a fast boundary can retire it.
@@ -1766,6 +1778,9 @@ impl SessionsEngine {
                 let handle = self.doc_handle(chat_id)?;
                 self.note_turn_start(chat_id, &request.cwd);
                 if self.is_live(chat_id, &run_id) {
+                    if let Some(prompt) = owed_bot_prompt.as_deref() {
+                        self.inner.note_bot_prompt_sent(chat_id, harness_id, prompt);
+                    }
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
@@ -1789,6 +1804,9 @@ impl SessionsEngine {
                     ledger.len() != before
                 };
                 if !reclaimed {
+                    if let Some(prompt) = owed_bot_prompt.as_deref() {
+                        self.inner.note_bot_prompt_sent(chat_id, harness_id, prompt);
+                    }
                     return Ok(run_id);
                 }
                 // Keep the already-written doc entry's id for the fresh run
@@ -2401,11 +2419,19 @@ impl SessionsEngine {
         let user_id = message_id.unwrap_or_else(new_id);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
         let delivered = bootstrap.as_deref().unwrap_or(prompt);
-        // The mailbox is past `drive_run`, so the reply block a fresh run
-        // would add has to be added here (issue #110).
-        let delivered = match reply {
-            Some(reply) => reply.ahead_of(delivered),
+        // The mailbox is past `drive_run`, so the bot prompt the session still
+        // owes and the reply block a fresh run would add have to be added here
+        // (issue #110).
+        let owed_bot_prompt = self
+            .inner
+            .owed_bot_prompt(chat_id, harness_id, delivered, false);
+        let delivered = match owed_bot_prompt.as_deref() {
+            Some(prompt) => with_bot_prompt(Some(prompt), delivered),
             None => delivered.to_owned(),
+        };
+        let delivered = match reply {
+            Some(reply) => ahead_unless_native(&delivered, &reply.prompt_block(), harness_id),
+            None => delivered,
         };
         // A steer runs on the configuration live now; record it with the
         // message so a re-dispatch keeps it. Its reply target is the steer's
@@ -2461,6 +2487,9 @@ impl SessionsEngine {
             self.note_turn_start(chat_id, &request.cwd);
         }
         if self.is_live(chat_id, &run_id) {
+            if let Some(prompt) = owed_bot_prompt.as_deref() {
+                self.inner.note_bot_prompt_sent(chat_id, harness_id, prompt);
+            }
             if bootstrap.is_some() {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
             }
@@ -2480,6 +2509,9 @@ impl SessionsEngine {
         };
         if reclaimed {
             return Ok(SteerOutcome::NotSteerable);
+        }
+        if let Some(prompt) = owed_bot_prompt.as_deref() {
+            self.inner.note_bot_prompt_sent(chat_id, harness_id, prompt);
         }
         handle.stamp_existing_entry_early(&user_id);
         Ok(SteerOutcome::Accepted)
@@ -5516,6 +5548,36 @@ impl Inner {
             "Your previous session could not be restored, so this turn is continuing in a fresh session. The earlier conversation is below as context; answer the final request as the direct continuation of that conversation. Tool calls listed below ran in the previous session — do not assume their state is still live.",
         )
     }
+
+    /// The bot prompt a provider session still owes, or `None` when the chat
+    /// has no bot prompt, the prompt is a native command (which only works
+    /// leading, so it cannot carry a block), or the session already holds
+    /// this prompt's fingerprint. A fresh provider session owes it even when
+    /// this process recorded sending it to an earlier one.
+    fn owed_bot_prompt(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        prompt: &str,
+        fresh: bool,
+    ) -> Option<String> {
+        if native_command(prompt, harness_id) {
+            return None;
+        }
+        let bot_prompt = self.doc_host()?.bot_prompt(chat_id)?;
+        let sent = lock(&self.bot_prompts)
+            .get(&(chat_id.to_owned(), harness_id))
+            .copied();
+        (fresh || sent != Some(bot_prompt_fingerprint(&bot_prompt))).then_some(bot_prompt)
+    }
+
+    /// Record the bot prompt's fingerprint as sent to this harness's session.
+    fn note_bot_prompt_sent(&self, chat_id: &str, harness_id: HarnessId, prompt: &str) {
+        lock(&self.bot_prompts).insert(
+            (chat_id.to_owned(), harness_id),
+            bot_prompt_fingerprint(prompt),
+        );
+    }
 }
 
 /// Whether an Antigravity session must be replaced before this run resumes it
@@ -5556,6 +5618,20 @@ fn with_bot_prompt(bot_prompt: Option<&str>, words: &str) -> String {
     match bot_prompt.filter(|prompt| !prompt.trim().is_empty()) {
         Some(prompt) => format!("{prompt}\n---\n\n{words}"),
         None => words.to_owned(),
+    }
+}
+
+/// `block` ahead of `prompt` in the usual `\n---\n\n` shape — unless the
+/// prompt is a native command, which only works leading what the harness
+/// receives (`/compact` behind any block is ordinary model input, so a
+/// reply quote or a bot prompt in front of it silently kills the command).
+/// `ReplyTarget::ahead_of`'s shape, for the delivery paths that must not
+/// bury a command (issue #64's block, kept off native commands).
+fn ahead_unless_native(prompt: &str, block: &str, harness_id: HarnessId) -> String {
+    if native_command(prompt, harness_id) {
+        prompt.to_owned()
+    } else {
+        format!("{block}\n---\n\n{prompt}")
     }
 }
 
@@ -6686,9 +6762,13 @@ async fn drive_run(
                 Some(&resume_state.user_message_id),
             )
         };
-        controls.turn.set_recovery_prompt(
-            recovery.map(|prompt| with_bot_prompt(bot_prompt.as_deref(), &prompt)),
-        );
+        controls.turn.set_recovery_prompt(recovery.map(|prompt| {
+            if native_command(&prompt, harness_id) {
+                prompt
+            } else {
+                with_bot_prompt(bot_prompt.as_deref(), &prompt)
+            }
+        }));
     }
     // Antigravity connects a session's MCP servers once, when the session is
     // created: `session/resume` reattaches the conversation without listing
@@ -6712,6 +6792,7 @@ async fn drive_run(
     };
     if harness_id == HarnessId::Antigravity
         && request.mcp.is_some()
+        && !native_command(&request.prompt, harness_id)
         && let Some(resume) = request.resume.as_deref()
         && resume_is_stale(session_record.as_deref(), &offered_tools)
     {
@@ -6932,12 +7013,18 @@ async fn drive_run(
                 // instructions are read every turn, so an edit is a changed
                 // prompt and does reach the session.
                 let prompt_key = (chat_id.clone(), harness_id);
-                if let Some(prompt) = bot_prompt.as_deref() {
-                    let fingerprint = bot_prompt_fingerprint(prompt);
-                    let sent = lock(&inner.bot_prompts).get(&prompt_key).copied();
-                    if wire_request.resume.is_none() || sent != Some(fingerprint) {
-                        wire_request.prompt = with_bot_prompt(Some(prompt), &wire_request.prompt);
-                        lock(&inner.bot_prompts).insert(prompt_key, fingerprint);
+                if bot_prompt.is_some() {
+                    let fresh = wire_request.resume.is_none();
+                    // A native command (`/compact`, a picked `/name`) works
+                    // only leading the prompt: the bot's prompt ahead of it
+                    // would hand the harness ordinary model input instead.
+                    // Skip the block — and don't record it sent, so the next
+                    // ordinary turn still carries it into the session.
+                    if let Some(prompt) =
+                        inner.owed_bot_prompt(&chat_id, harness_id, &wire_request.prompt, fresh)
+                    {
+                        wire_request.prompt = with_bot_prompt(Some(&prompt), &wire_request.prompt);
+                        inner.note_bot_prompt_sent(&chat_id, harness_id, &prompt);
                     }
                 } else {
                     // An archived bot sends no prompt. Forget what the session
@@ -6951,7 +7038,11 @@ async fn drive_run(
                 // formatting in it, and never written into the doc (which
                 // keeps the words as they were said).
                 if let Some(reply) = wire_request.reply_to.as_ref() {
-                    wire_request.prompt = reply.ahead_of(&wire_request.prompt);
+                    wire_request.prompt = ahead_unless_native(
+                        &wire_request.prompt,
+                        &reply.prompt_block(),
+                        harness_id,
+                    );
                 }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
@@ -10705,6 +10796,49 @@ mod tests {
             &format!("{selected} the parser"),
             HarnessId::ClaudeCode
         ));
+    }
+
+    /// A block put ahead of a native command (a reply quote, a bot prompt)
+    /// buries its leading `/name`: the harness receives ordinary model input
+    /// and `/compact` does nothing. The delivery paths that prepend blocks
+    /// (`ahead_unless_native`, and `drive_run`'s bot-prompt guard above it)
+    /// must leave a typed or picked command leading, so the prompt the
+    /// harness gets still reads as that command.
+    #[test]
+    fn blocks_ahead_never_bury_a_native_command() {
+        use zeron_proto::invocation::{Invocation, harness_prompt, leading_command};
+        for harness in [HarnessId::Pi, HarnessId::ClaudeCode, HarnessId::Opencode] {
+            for prompt in [
+                "/compact".to_string(),
+                "  /compact now".to_string(),
+                format!(
+                    "{} now",
+                    Invocation::Command {
+                        name: "compact".into()
+                    }
+                    .link()
+                ),
+            ] {
+                let delivered = ahead_unless_native(&prompt, "[reply] quoted", harness);
+                let wire = harness_prompt(&delivered, harness);
+                assert_eq!(
+                    leading_command(&wire).map(|(name, _)| name),
+                    Some("compact"),
+                    "{harness:?}: {wire:?}"
+                );
+            }
+            // Ordinary words still carry the block ahead of them.
+            assert_eq!(
+                ahead_unless_native("hello", "[reply] quoted", harness),
+                "[reply] quoted\n---\n\nhello",
+                "{harness:?}"
+            );
+            // A leading path is ordinary work, not a command: it carries it.
+            assert!(
+                ahead_unless_native("/tmp/app/main.rs panics", "[reply] quoted", harness)
+                    .starts_with("[reply]")
+            );
+        }
     }
 
     #[test]
