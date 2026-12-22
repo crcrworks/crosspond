@@ -126,6 +126,21 @@ class BotsTest {
     }
 
     @Test
+    fun option_c_branch_geometry_matches_the_flat_list_mock() {
+        // Avatar 28dp centred in the 48dp bot row: bottom at 38dp, spine starts 2dp below.
+        assertEquals(48f, BOT_ROW_HEIGHT.value)
+        assertEquals(40f, BOT_CHILD_ROW_HEIGHT.value)
+        assertEquals(28f, BOT_TRUNK_X.value)
+        assertEquals(48f, BOT_BRANCH_ARM_END.value)
+        assertEquals(1.5f, BOT_BRANCH_STROKE.value)
+        assertEquals(40f, BOT_BRANCH_START.value)
+        // Child rows begin after the bot row; each elbow sits at its row centre.
+        assertEquals(listOf(68f, 108f), botBranchCenters(shownRows = 2, more = false))
+        // A folded branch closes on the "N more" row's centre instead.
+        assertEquals(listOf(68f, 108f, 148f), botBranchCenters(shownRows = 2, more = true))
+    }
+
+    @Test
     fun bot_chats_stay_out_of_the_ordinary_chat_and_archive_lists() {
         val conversation = row("conv", botId = "bot-atlas", isConversation = true, isUserChat = true)
         val extra = row("extra", botId = "bot-atlas", isUserChat = true, archived = true)
@@ -208,6 +223,7 @@ class BotsTest {
         )
         assertEquals("live-empty", newestEmptyChat("bot-atlas", "mac", chats)?.id)
         assertNull(
+            "an archived empty chat alone is not reused; + makes a fresh chat",
             newestEmptyChat(
                 "bot-atlas",
                 "mac",
@@ -217,7 +233,6 @@ class BotsTest {
                     ),
                 ),
             ),
-            "an archived empty chat alone is not reused; + makes a fresh chat",
         )
     }
 

@@ -861,29 +861,45 @@ private fun LazyListScope.botsSection(
         return
     }
     for (bot in bots) {
-        item("bot/${bot.id}") {
-            BotRowItem(bot, making = makingBot == bot.id, onClick = { onOpenBot(bot.id) }, onNew = { onNewConversation(bot) })
+        item("bot/${bot.id}", contentType = "bot-group") {
+            BotGroup(
+                bot = bot,
+                plan = botBranchPlan(bot.children, expanded = bot.id in expanded),
+                making = makingBot == bot.id,
+                onOpenBot = { onOpenBot(bot.id) },
+                onOpenChild = onOpenChild,
+                onNew = { onNewConversation(bot) },
+                onExpand = { onExpand(bot.id) },
+                modifier = Modifier.animateItem(),
+            )
         }
-        val plan = botBranchPlan(bot.children, expanded = bot.id in expanded)
-        itemsIndexed(plan.shown, key = { _, row -> "bot-child/${row.child.id}" }) { _, row ->
-            BotChildItem(row.child, last = row.last, onClick = { onOpenChild(row.child.id) })
+    }
+}
+
+/** One bot row, its chats, and the per-bot spine drawn behind them on the page. */
+@Composable
+private fun BotGroup(
+    bot: BotRow,
+    plan: BotBranchPlan,
+    making: Boolean,
+    onOpenBot: () -> Unit,
+    onOpenChild: (String) -> Unit,
+    onNew: () -> Unit,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rest = bot.children.size - plan.shown.size
+    val detail = bot.children.drop(plan.shown.size).take(2).joinToString(" · ") { it.title }
+    Box(modifier.fillMaxWidth()) {
+        if (plan.shown.isNotEmpty() || plan.more) {
+            BotBranch(shownRows = plan.shown.size, more = plan.more, modifier = Modifier.matchParentSize())
         }
-        if (plan.more) {
-            val rest = bot.children.size - plan.shown.size
-            val detail = bot.children.drop(plan.shown.size).take(2).joinToString(" · ") { it.title }
-            item("bot-more/${bot.id}") {
-                Box(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable(onClickLabel = "$rest more chats") { onExpand(bot.id) }
-                            .padding(start = BOT_TREE_ROW_START, end = 28.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("＋ $rest more", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    BotBranchLine(last = true, modifier = Modifier.matchParentSize())
-                }
+        Column(Modifier.fillMaxWidth()) {
+            BotRowItem(bot, making = making, onClick = onOpenBot, onNew = onNew)
+            for (row in plan.shown) {
+                BotChildItem(row.child, onClick = { onOpenChild(row.child.id) })
             }
+            if (plan.more) BotMoreRow(rest, detail, onExpand)
         }
     }
 }
@@ -907,44 +923,62 @@ internal fun botBranchPlan(children: List<BotChildRow>, expanded: Boolean): BotB
     )
 }
 
-// The bot row's avatar starts 32dp in (16dp card inset + 16dp row inset) and
-// is 30dp wide, so its centre — where the branch trunk hangs — is at 47dp.
-// Child content starts at 62dp (32dp card inset + 30dp leading padding), so
-// the 6dp-bend arm has a 2dp break before the child's icon, as iOS does.
-private val BOT_TREE_TRUNK_X = 47.dp
-private val BOT_TREE_BEND = 6.dp
-private val BOT_TREE_ARM_END = 60.dp
-private val BOT_TREE_CHILD_START = 30.dp
-private val BOT_TREE_ROW_START = 62.dp
+// Option C (issue #965): flat rows on the page, no per-row cards or gaps. The
+// avatar sits 14dp in (28dp wide, centre 28dp), bot title at 52dp, child icon
+// at 52dp and child title at 78dp, trailing group at 20dp from the right.
+// Each bot's 1.5dp outline@55% trunk starts 2dp below its avatar and ends at
+// its last child row's centre (or the folded "N more" row).
+internal val BOT_ROW_HEIGHT = 48.dp
+internal val BOT_CHILD_ROW_HEIGHT = 40.dp
+internal val BOT_AVATAR_SIZE = 28.dp
+internal val BOT_BRANCH_GAP = 2.dp
+internal val BOT_TRUNK_X = 28.dp
+internal val BOT_BRANCH_ARM_END = 48.dp
+internal val BOT_BRANCH_BEND = 7.dp
+internal val BOT_BRANCH_STROKE = 1.5.dp
+internal val BOT_BRANCH_START = BOT_ROW_HEIGHT / 2f + BOT_AVATAR_SIZE / 2f + BOT_BRANCH_GAP
+private val BOT_ROW_START = 14.dp
+private val BOT_ROW_END = 20.dp
+private val BOT_CHILD_START = 52.dp
+private val BOT_CHILD_END = 20.dp
 
-/**
- * The hairline hanging a bot's chats off its row: a vertical trunk under the
- * bot's avatar and a rounded elbow into each child row (iOS BranchLineView /
- * desktop `tree_line.branch`). A last row stops at its middle so the branch
- * closes; otherwise the trunk runs through the row's full height, including
- * its vertical padding, to meet the next row's trunk without a gap.
- */
+/** Y positions (dp from the bot group's top) of the rows' branch elbows; the last closes the spine. */
+internal fun botBranchCenters(shownRows: Int, more: Boolean): List<Float> {
+    val total = shownRows + if (more) 1 else 0
+    val botRow = BOT_ROW_HEIGHT.value
+    val childRow = BOT_CHILD_ROW_HEIGHT.value
+    return List(total) { i -> botRow + childRow * i + childRow / 2f }
+}
+
+/** One bot's spine and branches, drawn behind its rows with one stroke width and colour. */
 @Composable
-private fun BotBranchLine(last: Boolean, modifier: Modifier = Modifier) {
-    val color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+private fun BotBranch(shownRows: Int, more: Boolean, modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
     Canvas(modifier) {
-        val trunkX = BOT_TREE_TRUNK_X.toPx()
-        val bend = BOT_TREE_BEND.toPx()
-        val mid = size.height / 2f
+        val centers = botBranchCenters(shownRows, more)
+        if (centers.isEmpty()) return@Canvas
+        val trunkX = BOT_TRUNK_X.toPx()
+        val bend = BOT_BRANCH_BEND.toPx()
+        val armEnd = BOT_BRANCH_ARM_END.toPx()
+        val k = 0.5522847498f * bend
+        val last = centers.last() * density
         val path = Path()
-        path.moveTo(trunkX, 0f)
-        if (last) {
-            path.lineTo(trunkX, mid - bend)
-        } else {
-            path.lineTo(trunkX, size.height)
-            path.moveTo(trunkX, mid - bend)
+        // This bot's trunk starts below its avatar and curves into its last arm.
+        path.moveTo(trunkX, BOT_BRANCH_START.toPx())
+        path.lineTo(trunkX, last - bend)
+        path.cubicTo(trunkX, last - bend + k, trunkX + bend - k, last, trunkX + bend, last)
+        path.lineTo(armEnd, last)
+        // Earlier rows branch off the same trunk at their centres.
+        for (center in centers.dropLast(1)) {
+            val cy = center * density
+            path.moveTo(trunkX, cy - bend)
+            path.cubicTo(trunkX, cy - bend + k, trunkX + bend - k, cy, trunkX + bend, cy)
+            path.lineTo(armEnd, cy)
         }
-        path.quadraticTo(trunkX, mid, trunkX + bend, mid)
-        path.lineTo(BOT_TREE_ARM_END.toPx(), mid)
         drawPath(
             path,
             color,
-            style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Butt, join = StrokeJoin.Round),
+            style = Stroke(width = BOT_BRANCH_STROKE.toPx(), cap = StrokeCap.Butt, join = StrokeJoin.Round),
         )
     }
 }
@@ -952,88 +986,88 @@ private fun BotBranchLine(last: Boolean, modifier: Modifier = Modifier) {
 @Composable
 private fun BotRowItem(bot: BotRow, making: Boolean, onClick: () -> Unit, onNew: () -> Unit) {
     val dim = if (bot.deviceOnline) 1f else 0.5f
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cardColor(),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+    Row(
+        Modifier.fillMaxWidth().height(BOT_ROW_HEIGHT)
+            .clickable(onClickLabel = bot.name, onClick = onClick)
+            .padding(start = BOT_ROW_START, end = BOT_ROW_END),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.fillMaxWidth().clickable(onClickLabel = bot.name, onClick = onClick)
-                .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(30.dp).alpha(dim).clip(CircleShape)) {
-                Image(
-                    BotWash.image(bot.id, 64),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                bot.name,
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).alpha(dim),
+        Box(Modifier.size(BOT_AVATAR_SIZE).alpha(dim).clip(CircleShape)) {
+            Image(
+                BotWash.image(bot.id, 64),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
             )
-            IconButton(
-                onClick = onNew,
-                enabled = bot.deviceOnline && !making,
-                modifier = Modifier.size(44.dp),
-            ) {
-                if (making) {
-                    LoadingIndicator(Modifier.size(18.dp))
-                } else {
-                    ZIcon(
-                        ZIcons.Plus,
-                        "New conversation with ${bot.name}",
-                        Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = dim),
-                    )
-                }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            bot.name,
+            style = MaterialTheme.typography.titleMediumEmphasized,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).alpha(dim),
+        )
+        IconButton(
+            onClick = onNew,
+            enabled = bot.deviceOnline && !making,
+            modifier = Modifier.size(44.dp),
+        ) {
+            if (making) {
+                LoadingIndicator(Modifier.size(18.dp))
+            } else {
+                ZIcon(
+                    ZIcons.Plus,
+                    "New conversation with ${bot.name}",
+                    Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = dim),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun BotChildItem(child: BotChildRow, last: Boolean, onClick: () -> Unit) {
+private fun BotChildItem(child: BotChildRow, onClick: () -> Unit) {
     val dim = if (child.state == BotRowState.Offline) 0.5f else 1f
-    Box(Modifier.fillMaxWidth()) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = cardColor(),
-            modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 16.dp, top = 1.dp, bottom = 1.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().clickable(onClickLabel = child.title, onClick = onClick)
-                    .padding(start = BOT_TREE_CHILD_START, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (child.unreadCount > 0) {
-                    Box(Modifier.alpha(dim)) { UnreadPill(child.unreadCount.toUInt()) }
-                } else {
-                    ZIcon(ZIcons.Chat, null, Modifier.size(16.dp).alpha(dim), tint = MaterialTheme.colorScheme.outline)
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    child.title,
-                    style = if (child.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).alpha(dim),
-                )
-                if (child.runningSubagents > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Box(Modifier.alpha(dim)) { SubagentsPill(child.runningSubagents.toUInt()) }
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.alpha(dim)) { BotChildStateLabel(child) }
-            }
+    Row(
+        Modifier.fillMaxWidth().height(BOT_CHILD_ROW_HEIGHT)
+            .clickable(onClickLabel = child.title, onClick = onClick)
+            .padding(start = BOT_CHILD_START, end = BOT_CHILD_END),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (child.unreadCount > 0) {
+            Box(Modifier.alpha(dim)) { UnreadPill(child.unreadCount.toUInt()) }
+        } else {
+            ZIcon(ZIcons.Chat, null, Modifier.size(16.dp).alpha(dim), tint = MaterialTheme.colorScheme.outline)
         }
-        BotBranchLine(last = last, modifier = Modifier.matchParentSize())
+        Spacer(Modifier.width(10.dp))
+        Text(
+            child.title,
+            style = if (child.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).alpha(dim),
+        )
+        if (child.runningSubagents > 0) {
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.alpha(dim)) { SubagentsPill(child.runningSubagents.toUInt()) }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.alpha(dim)) { BotChildStateLabel(child) }
+    }
+}
+
+@Composable
+private fun BotMoreRow(rest: Int, detail: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(BOT_CHILD_ROW_HEIGHT)
+            .clickable(onClickLabel = "$rest more chats", onClick = onClick)
+            .padding(start = BOT_CHILD_START, end = BOT_CHILD_END),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("＋ $rest more", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
