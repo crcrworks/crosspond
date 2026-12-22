@@ -7,8 +7,9 @@ name: release
 #   - Windows per-user installer, portable zip, and the standalone exe that
 #     the old app's updater installs (it completes itself from the zip)
 # then publish them as a GitHub Release: a draft, its files (including
-# `manifest.json` and `latest.txt`), then the published stable release. GitHub
-# Releases is the only release feed:
+# `manifest.json` and `latest.txt`), then the published stable release, and
+# upload the iOS app to internal TestFlight. GitHub Releases is the only
+# release feed:
 #   https://github.com/crcrworks/crosspond/releases/latest/download
 # Windows packages name that URL in `zeron-update.json`; macOS and Windows
 # updaters read `manifest.json` (falling back to `latest.txt`) from it.
@@ -131,3 +132,11 @@ jobs:
           test "$(gh api "$endpoint" --jq '.draft')" = false
           test "$(gh api "$endpoint" --jq '.prerelease')" = false
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
+
+  testflight:
+    # Only on a v* tag, after the release is published; internal testers only.
+    needs: publish
+    uses: ./.github/workflows/testflight.yml
+    secrets: inherit
+    with:
+      audience: internal

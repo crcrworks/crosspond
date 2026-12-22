@@ -182,5 +182,51 @@ class UiParallelTests(unittest.TestCase):
         self.assertRegex(parallel, r'"-j", "--jobs"')
 
 
+class TestFlightWorkflowTests(unittest.TestCase):
+    """Release tags upload internal TestFlight builds via workflow_call; manual
+    dispatches stay main-only for external testers and ad-hoc builds."""
+
+    def test_it_is_both_callable_and_dispatchable(self):
+        triggers = spec("testflight.yml").get("on", spec("testflight.yml").get(True))
+        self.assertIn("workflow_call", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        call_audience = triggers["workflow_call"]["inputs"]["audience"]
+        self.assertEqual(call_audience["type"], "string")
+        self.assertEqual(call_audience["default"], "internal")
+        dispatch_audience = triggers["workflow_dispatch"]["inputs"]["audience"]
+        self.assertEqual(dispatch_audience["type"], "choice")
+        self.assertEqual(dispatch_audience["options"], ["internal", "external"])
+
+    def test_the_gate_is_main_for_dispatch_and_a_tag_for_call(self):
+        job = jobs("testflight.yml")["upload"]
+        condition = job["if"]
+        self.assertIn("github.event_name == 'workflow_dispatch'", condition)
+        self.assertIn("github.ref == 'refs/heads/main'", condition)
+        self.assertIn("github.event_name == 'workflow_call'", condition)
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", condition)
+
+    def test_concurrency_moves_with_the_job(self):
+        workflow = spec("testflight.yml")
+        self.assertNotIn("concurrency", workflow)
+        concurrency = jobs("testflight.yml")["upload"]["concurrency"]
+        self.assertEqual(concurrency["group"], "testflight-release")
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_release_calls_internal_testflight_after_publish(self):
+        job = jobs("release.yml")["testflight"]
+        self.assertEqual(job["needs"], "publish")
+        self.assertEqual(job["uses"], "./.github/workflows/testflight.yml")
+        self.assertEqual(job["secrets"], "inherit")
+        self.assertEqual(job["with"], {"audience": "internal"})
+
+    def test_the_build_number_floor_is_unique_across_both_workflows(self):
+        # A called workflow sees the caller's run number, which collides with the
+        # standalone TestFlight workflow's own run number sequence; the run id is
+        # unique across both.
+        text = (WORKFLOWS / "testflight.yml").read_text()
+        self.assertIn('build_floor="$((GITHUB_RUN_ID * 10 + GITHUB_RUN_ATTEMPT))"', text)
+        self.assertNotIn("GITHUB_RUN_NUMBER * 10", text)
+
+
 if __name__ == "__main__":
     unittest.main()
