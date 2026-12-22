@@ -200,8 +200,8 @@ never speaks to the person (no row in the person's bot list, no chat anyone type
 in; it acts in threads, and those threads report back to the bot). Its
 capability is an intersection, not a grant: `Subbot::skills_for` /
 `mcp_servers_for` clamp its list to the acting bot's, so a shared subbot can
-never reach past the bot it runs for, and `readOnly` builds its runs read-only —
-a reviewer is least capability by construction. A subbot's home is bot-shaped and
+never reach past the bot it runs for; a bot whose threads are configured
+read-only has every run clamped to `ReadOnly`, whichever identity acts. A subbot's home is bot-shaped and
 lives in the same root (`{data}/bots/<id>`: `BOTS.md`, `MEMORY.md`, `memory/`),
 so the memory index, the home-relative chat cwd and the skill sync work for it
 unchanged; a subbot's id may not collide with a bot's, refused when the row is
@@ -210,7 +210,7 @@ subbot's) and for the `<botId>:worker` shape, which is a bot's reserved worker.
 
 The row is a registry row (`subbots`, `crates/doc/src/registry.rs`), so it syncs
 and survives a restart with the chats: `{id, name, description?, scope,
-ownerBotId?, deviceId, home?, model, memory, skills, mcpServers, readOnly,
+ownerBotId?, deviceId, home?, model, memory, skills, mcpServers,
 doneAt?, createdAt, updatedAt}`.
 
 `description` (issue #452) says **when to use it**, in the person's words — one
@@ -226,9 +226,8 @@ a stray newline is still the name.
 It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
 subbots a bot may run (its own and the shared ones, retired ones left out;
 there is no synthetic worker) in its own conversation's prompt, with each one's
-`name`, `description` and `readOnly`, the same way skills introduce themselves —
-so a bot can name a specialist on `create_thread` instead of guessing from a
-name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
+`name` and `description`, the same way skills introduce themselves — so a bot can
+name a specialist on `create_thread` instead of guessing from a name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
 away.
 
 `SubbotScope` is ownership: `own` means the bot `ownerBotId` names may use it,
@@ -266,23 +265,22 @@ of a workflow run is the exception: it stands where the run works (ADR 0057), so
 a reviewer reads the checkout the work was done in, while its identity, skills
 and memory are still read from its home by path. A subbot's home
 is made on its own device, and a thread placed elsewhere is refused by name.
-`readOnly` is enforced, not stored: the child chat is born with
-`SandboxLevel::ReadOnly` as its config *and* every dispatch clamps the run
-(`DocHost::harness_for_turn` → `apply_subbot_capability`, `crates/engine/src/
-doc_host.rs`), so a chat row loosened later — or a run rebuilt from the row after
-another device takes it over — is still narrowed. The clamp only ever moves
-toward less capability, and nothing that reaches a chat can widen a read-only
-subbot's run. A legacy `worker` row has no fields of its own to edit: issue #639
-moved its model/read-only into `Bot.threads` and tombstoned it, and the reserved
-`worker` name is a legacy alias for the bot itself rather than a configurable row.
+A bot's `threads.readOnly` is enforced, not merely stored: every dispatch
+clamps the run (`DocHost::harness_for_turn` → `apply_subbot_capability`,
+`crates/engine/src/doc_host.rs`), whether the bot itself or a named subbot acts,
+so a chat row loosened later — or a run rebuilt from the row after another
+device takes it over — is still narrowed. The clamp only ever moves toward less
+capability, and nothing that reaches a chat can widen a read-only bot's run. A
+legacy `worker` row has no fields of its own to edit: issue #639 moved its
+model/read-only into `Bot.threads` and tombstoned it, and the reserved `worker`
+name is a legacy alias for the bot itself rather than a configurable row.
 **Memory is part of the definition, not a property of its folder** (ADR 0046,
-amendment 2026-12-03): `SubbotMemory` is `inherit` (the parent bot's `MEMORY.md`
-and `memory/` — every unconfigured subbot's default, which is what a thread
-running as the bot itself always read), `own` (its own home, kept across tasks; when it is
-shared, what it learns about one bot's sites is filed under `memory/<botId>/` so
-it never follows the subbot to another bot), or `off` (nothing at all: a
-reviewer-type subbot, whose home is made without a memory index and whose prompt
-says so rather than leaving it to read as an empty memory). The run's `cwd` still
+amendment 2026-12-03): `SubbotMemory` is `off` (nothing at all, the default: a
+subbot's home is made without a memory index and its prompt says so rather than
+leaving it to read as an empty memory), `inherit` (the parent bot's `MEMORY.md`
+and `memory/`), or `own` (its own home, kept across tasks; when it is shared,
+what it learns about one bot's sites is filed under `memory/<botId>/` so it never
+follows the subbot to another bot). The run's `cwd` still
 follows the identity's home while its memory comes from `DocHost::run_memory`, so
 `memory_search` answers for the policy — the bot's memory for an inheriting run,
 the subbot's own for an `own` one, and a refusal **by name** for `off`, since an
@@ -569,7 +567,11 @@ fact is cleared by its own flag so clearing a model leaves the identity alone.
 `overrideSubbotId` / `overrideModel`, and `resolved` (`{layer, subbotId,
 harness, model, reasoning, explanation}`, from that bot's own row only) — or
 `resolvedError` when the role is bound to something the bot cannot run, said in
-the row rather than failing the listing a person is looking at to fix it. A
+the row rather than failing the listing a person is looking at to fix it. With
+`bot` the role names come only from that bot's own workflow files
+(`<home>/workflows/*.yaml`, not the engine's bundled `development` fallback and
+not other bots' templates): a bot with no workflow of its own has no role rows
+(issue #987). Without `bot`, the account listing folds every bot's templates. A
 workflow template still names roles and never identities or models (decision 5),
 and there is no per-template level (issue #365). A task's entry-stage role and
 the `reviewer` role resolve through this chain, and the thread's row takes the
@@ -872,29 +874,33 @@ is prompt guidance only (`## Answering`: the person reads the message, the rest
 is the bot's working page) — Jaz's tool-level separation is a follow-up, and the
 voice does not wait on it.
 
-### Coordination is thread-first: the conversation talks, threads work (ADR 0020)
+### Coordination: the conversation talks, heavy work goes to threads (ADR 0020, #985)
 
-A bot walks the same line every turn: speak to the person, or hand the work to a
-thread. `crates/engine/src/bots.rs::WORK_BOUNDARY` names both sides of it in the
-prompt of the bot's **own conversation only**, right after `VOICE`. The
-conversation keeps quick factual answers and clarifying questions, decisions and
-preference questions, thinking a choice through with the person, coordination
-with the person and the other bots, and auditing and synthesising what threads
-return before passing it on. A thread (`create_thread`) owns code or file
-changes; repository, source or multi-file investigation and diagnosis even when
-brief; command execution and verification (tests, logs, builds); creating or
-changing an artifact; research beyond a quick factual lookup; and anything
-long-running or potentially long-running. One thread per independent task: not
-one per step, and not the conversation itself. The bot starts the thread first
-and acknowledges it in one line afterwards — a turn that only says it is looking
-into it has started nothing (issue #437) — then ends its turn; the result comes
-back as a `[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
-(`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
-discipline (one paragraph, usually under 100 words, links over copied state, the
-approach belongs to the thread). Worker threads are unchanged: `VOICE` and
-`WORK_BOUNDARY` are not in the thread prompt, because a thread is the worker and
-has no threads of its own. The split is prompt and tool-contract text only — no
-scheduling, ledger or telemetry rides on it.
+A bot walks the same line every turn: speak to the person, or hand heavy work to
+a thread. `crates/engine/src/bots.rs::WORK_BOUNDARY` names both sides of it in
+the prompt of the bot's **own conversation only**, right after `VOICE`. The
+conversation keeps quick factual answers, light questions and consultation,
+clarifying questions, decisions and preference questions, thinking a choice
+through with the person, coordination with the person and the other bots, and
+auditing and synthesising what threads return before passing it on. A thread
+(`create_thread`) is for work heavy enough to warrant one: code or file changes;
+repository, source or multi-file investigation and diagnosis; command execution
+and verification (tests, logs, builds); creating or changing an artifact;
+long-running investigation or research beyond a quick factual lookup; and
+anything long-running or potentially long-running. One thread per independent
+task: not one per step, and not the conversation itself. When the work needs a
+thread, the bot starts it first and acknowledges it in one line afterwards — a
+turn that only says it is looking into it has started nothing (issue #437) —
+then ends its turn; the result comes back as a `[result for …]` turn to audit
+against the brief. An ambiguous development request whose acceptance criteria
+cannot be restated without guessing stays in the conversation for confirmation
+before a workflow starts. `CREATE_THREAD_DESCRIPTION` and
+`START_TASK_DESCRIPTION` (`crates/mcp/src/tools.rs`) state the same boundary and
+keep the brief discipline (one paragraph, usually under 100 words, links over
+copied state, the approach belongs to the thread). Worker threads are unchanged:
+`VOICE` and `WORK_BOUNDARY` are not in the thread prompt, because a thread is the
+worker and has no threads of its own. The split is prompt and tool-contract text
+only — no scheduling, ledger or telemetry rides on it.
 
 ### A bot's automations: one entity, and firing is only an enqueue (ADR 0017)
 

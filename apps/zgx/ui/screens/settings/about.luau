@@ -12,10 +12,10 @@
 -- the engine on this Mac, which knows its version and the newest release
 -- and, on an install it manages, updates itself and starts again on it.
 --
--- The host's `about` (shared): { app_version, app_build, engine_version?,
--- engine_build?, latest?, available, checked_at?, error?, self_updating,
--- channels, channel?, channel_note?, beta_minimum?, held?, switch, flow,
--- flow_version?, flow_error?, blocker? }.
+-- The host's `about` (shared): { app_version, app_build, development,
+-- engine_version?, engine_build?, latest?, available, checked_at?, error?,
+-- self_updating, channels, channel?, channel_note?, beta_minimum?, held?,
+-- switch, flow, flow_version?, flow_error?, blocker? }.
 
 local ds = require("@ds")
 local host = require("@app/screens/settings/host")
@@ -66,6 +66,7 @@ search.index(M.ID, ui.t("settings.about.title"), ui.t("settings.about.terms"), {
 export type About = {
 	app_version: string,
 	app_build: string?,
+	development: boolean?,
 	engine_version: string?,
 	engine_build: string?,
 	latest: string?,

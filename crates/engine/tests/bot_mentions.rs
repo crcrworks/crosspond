@@ -519,7 +519,6 @@ async fn a_subbot_mention_in_the_bots_chat_answers_there() {
         "scope": "own",
         "ownerBotId": "ada",
         "memory": "off",
-        "readOnly": true,
     }))
     .await;
 

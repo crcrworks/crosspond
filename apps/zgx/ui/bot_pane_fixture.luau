@@ -679,6 +679,20 @@ ui.command {
 	end,
 }
 
+-- Ada with no workflow roles (issue #987): the engine answers an empty list
+-- for a bot whose own workflows declare none, and the Model card must show no
+-- role rows (only the empty state).
+ui.command {
+	id = "test.bot_pane_no_roles",
+	title = "Ada without workflow roles",
+	run = function()
+		for i = #ROLES, 1, -1 do
+			ROLES[i] = nil
+		end
+		subbots.bot_role_list:set_key({ "Ada" }, {})
+	end,
+}
+
 -- Ada with a dedicated decision model (ADR 0091): the shared detail card's
 -- Decision Model group reads it as set, and clearing it shows the reviewer
 -- fallback again.
@@ -946,6 +960,33 @@ tasks.seed("z1", {
 			decision = nil,
 			attention = nil,
 			proposal = nil,
+			-- (The frozen route the task detail's workflow graph draws: the
+			-- stages it may walk, its transitions, and where it has been.)
+			path = "feature",
+			history = {
+				{ to = "triage", at = at - 3600 },
+				{ from = "triage", to = "implement", at = at - 3500 },
+				{ from = "implement", to = "review", at = at - 600 },
+			},
+			template = {
+				id = "ship",
+				title = "Ship",
+				entry = "triage",
+				terminal = "done",
+				stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" },
+				paths = {
+					{ name = "feature", entry = "triage", stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } },
+				},
+				transitions = {
+					{ from = "triage", on = "outcome", outcome = "feature", to = "implement", edge = "triage-implement" },
+					{ from = "implement", on = "deliverables", to = "review", edge = "implement-review" },
+					{ from = "review", on = "outcome", outcome = "standard", to = "merge-proposal", edge = "review-merge" },
+					{ from = "review", on = "loopBack", to = "fix", edge = "review-fix" },
+					{ from = "fix", on = "deliverables", to = "review", edge = "fix-review" },
+					{ from = "merge-proposal", on = "advance", to = "merge", edge = "merge-proposal-merge" },
+					{ from = "merge", on = "deliverables", to = "done", edge = "merge-done" },
+				},
+			},
 		},
 		criteria = { "Imports the sample file", "Keeps the totals the same" },
 		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 }, { id = "btr1", chat = "k9r", added = at - 300 } },

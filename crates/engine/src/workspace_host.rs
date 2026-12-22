@@ -1570,14 +1570,6 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_subbot_mcp_servers(subbot_id, servers))??)
     }
 
-    pub fn set_subbot_read_only(
-        &self,
-        subbot_id: &str,
-        read_only: bool,
-    ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_read_only(subbot_id, read_only))??)
-    }
-
     pub fn set_subbot_home(&self, subbot_id: &str, home: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_subbot_home(subbot_id, home))??)
     }

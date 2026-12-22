@@ -2939,6 +2939,8 @@
       "title": "子机器人",
       "terms": "子机器人 worker implementer reviewer 角色 身份",
       "never": "不会和你说话",
+      "expand": "显示 {name} 的设置",
+      "collapse": "隐藏 {name} 的设置",
       "archive": "归档",
       "archive_failed": "这个子机器人没有归档",
       "restore": "恢复",
@@ -2952,11 +2954,10 @@
       "list": {
         "title": "这个配置里的子机器人",
         "terms": "列表 子机器人 归档 恢复",
-        "empty": "还没有子机器人。在下面新建一个，或在机器人的侧栏里给角色指定一个。"
+        "empty": "还没有子机器人。用 + 新建一个，或在机器人的侧栏里给角色指定一个。"
       },
       "model": {
         "label": "模型",
-        "description": "它的运行用什么模型思考。默认跟随父机器人的模型。",
         "inherited": "跟随 {bot} 的模型",
         "inherited_shared": "跟随机器人的模型",
         "failed": "模型没有改成",
@@ -2964,40 +2965,31 @@
       },
       "memory": {
         "label": "记忆",
-        "description": "它在任务之间记住什么：沿着线程的机器人记忆、它自己的记忆，或什么都不记。",
         "inherit": "机器人的",
         "own": "它自己的",
         "off": "不记",
         "failed": "记忆没有改成"
       },
-      "read_only": {
-        "label": "只读",
-        "description": "它的运行可以读工作的文件，但不能写，无论线程怎么说。",
-        "failed": "这个子机器人没有改成"
-      },
       "name": {
         "label": "名字",
-        "description": "这个子机器人叫什么，在角色选择和任务时间线里都用它。名字在账号内唯一：重名的会被引擎拒绝。",
         "placeholder": "implementer",
         "save": "保存",
         "failed": "名字没有改成"
       },
       "blurb": {
         "label": "描述",
-        "description": "用你自己的话说明什么时候用它：机器人决定一件工作该交给谁时，会在名字旁边读到这一句。留空的话，它就只剩名字可以猜。",
         "placeholder": "只看 diff，不看作者。",
         "save": "保存"
       },
       "add": {
         "title": "新建子机器人",
         "terms": "新建 创建 子机器人 描述 什么时候用",
-        "description": "给它一个名字，并说明它属于谁。它的模型、记忆和权限，在它建好后到它自己的行里修改。",
         "scope": "属于谁",
         "owner": "机器人",
         "action": "新建"
       },
       "blurb_failed": "描述没有改成",
-      "description": "机器人在线程中运行的工具。子机器人拥有自己的模型、记忆和权限——它从不和你说话。"
+      "description": "机器人的线程可以使用的专家身份。"
     },
     "workflows": {
       "title": "Workflow",
@@ -3439,6 +3431,8 @@
       "add_cloud_project": "添加项目"
     },
     "updates": {
+      "dev": "开发版",
+      "dev_tip": "开发版本",
       "available": "有可用更新",
       "button": "{n, plural, other {# 个更新}}",
       "check_again": "再次检查",
@@ -4254,6 +4248,8 @@
         "gone": "This task is no longer here.",
         "workflow": "Workflow",
         "stage": "Stage",
+        "graph": "Workflow graph",
+        "graph_now": "Now",
         "started": "Started",
         "moved": "Last activity",
         "criteria": "Acceptance criteria",

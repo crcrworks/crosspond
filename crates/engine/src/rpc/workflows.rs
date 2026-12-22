@@ -127,6 +127,11 @@ impl EngineRpc {
         let store = self.workflow_store()?;
         // Read before `p.chat_id` is moved into the run.
         let run_cwd = self.starting_cwd(p.chat_id.as_deref());
+        let has_project = p
+            .chat_id
+            .as_deref()
+            .and_then(|chat| self.workspace.chat(chat).ok().flatten())
+            .is_some_and(|row| row.space_id.is_some());
         let task_id = match p
             .task
             .as_deref()
@@ -212,7 +217,14 @@ impl EngineRpc {
         let run = self.open_entry_review(&store, &run).await;
         tracing::info!(run = %run.id, task = %run.task_id, workflow = %run.workflow,
             stage = %run.stage, "a workflow run was started");
-        RpcReply::value(&json!({ "run": self.workflow_view(&run) }))
+        let warning = self
+            .publish_setup_warning(Some(&template), has_project, run.cwd.as_deref())
+            .await;
+        let mut reply = json!({ "run": self.workflow_view(&run) });
+        if let Some(warning) = warning {
+            reply["warning"] = json!(warning);
+        }
+        RpcReply::value(&reply)
     }
 
     /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when none).
@@ -3808,6 +3820,61 @@ impl EngineRpc {
             })
     }
 
+    /// Resolve a run's stored working folder the same way every other chat cwd
+    /// is resolved (issue #991): a bot home, scratch folder or `~` path is
+    /// host-relative and must be expanded before the forge runs `git` in it.
+    fn publish_cwd(&self, cwd: Option<&str>) -> Result<Option<PathBuf>, String> {
+        cwd.map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(|cwd| {
+                crate::repos::resolve_chat_cwd(cwd, &self.repos.scratch_root()).map(PathBuf::from)
+            })
+            .transpose()
+    }
+
+    /// A non-blocking warning for a workflow that declares forge publish steps
+    /// but is starting without a project in a folder that is not a GitHub
+    /// checkout (issue #991): the steps will be skipped (`skipped/no-repo`), so
+    /// the caller should hear it at start instead of discovering it when no
+    /// issue or pull request appears. The run still starts — a local-only or
+    /// research run is legitimate — so this is advice, never a refusal.
+    pub(super) async fn publish_setup_warning(
+        &self,
+        template: Option<&WorkflowTemplate>,
+        has_project: bool,
+        cwd: Option<&str>,
+    ) -> Option<String> {
+        let template = template?;
+        let declares_publish = template
+            .contracts
+            .iter()
+            .any(|contract| !contract.publishes.is_empty());
+        if !declares_publish || has_project {
+            return None;
+        }
+        let resolved = match self.publish_cwd(cwd) {
+            Ok(Some(path)) => Some(path),
+            _ => None,
+        };
+        if let Some(path) = resolved.as_deref() {
+            let resolver = crate::source_control::ChangeRequestResolver::new();
+            if resolver.repository_for_checkout(path).await.is_some() {
+                return None;
+            }
+        }
+        let where_it_works = cwd
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or("no folder");
+        Some(format!(
+            "workflow `{}` declares forge publish steps, but this task has no project and its \
+             folder `{where_it_works}` is not a GitHub checkout: publish-issue / publish-pr \
+             will be skipped (`skipped/no-repo`), so no issue or pull request will be opened. \
+             Name or link a project whose remote is on github.com if this work should publish.",
+            template.id
+        ))
+    }
+
     /// Run the forge steps a run's **entry** stage declares, before the run is
     /// written (issue #362).
     ///
@@ -3848,12 +3915,7 @@ impl EngineRpc {
         // (the frozen criteria, the workflow, the checkout). The id is the
         // store's to assign, so a placeholder that never reaches the ledger is
         // enough — the text does not depend on it beyond naming the run.
-        let cwd = started
-            .cwd
-            .as_deref()
-            .map(str::trim)
-            .filter(|cwd| !cwd.is_empty())
-            .map(PathBuf::from);
+        let cwd = self.publish_cwd(started.cwd.as_deref());
         // The stage the run will actually start in: a start on a path begins
         // where that path begins (issue #419), and the issue's text says so.
         let start_stage = template
@@ -3911,29 +3973,39 @@ impl EngineRpc {
                 // a start is not one of them.
                 PublishStep::Review => (draft.task_id.clone(), String::new()),
             };
-            let request = PublishRequest {
-                step,
-                cwd: cwd.clone(),
-                run_id: draft.id.clone(),
-                workflow: draft.workflow.clone(),
-                stage: draft.stage.clone(),
-                visit: 1,
-                title,
-                body,
-                // The run's own words, which is where an existing reference
-                // lives (issue #362): the criteria the person stated and the
-                // note the start carried — never the composed text above.
-                references: {
-                    let mut references = started.criteria.clone();
-                    if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
-                        references.push(note.to_string());
-                    }
-                    references
-                },
-                pull_request: None,
-            };
             let now = Utc::now();
-            let (row, failure) = match self.forge.publish(request).await {
+            let outcome = match &cwd {
+                Ok(cwd) => {
+                    let request = PublishRequest {
+                        step,
+                        cwd: cwd.clone(),
+                        run_id: draft.id.clone(),
+                        workflow: draft.workflow.clone(),
+                        stage: draft.stage.clone(),
+                        visit: 1,
+                        title,
+                        body,
+                        // The run's own words, which is where an existing
+                        // reference lives (issue #362): the criteria the
+                        // person stated and the note the start carried — never
+                        // the composed text above.
+                        references: {
+                            let mut references = started.criteria.clone();
+                            if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty())
+                            {
+                                references.push(note.to_string());
+                            }
+                            references
+                        },
+                        pull_request: None,
+                    };
+                    self.forge.publish(request).await
+                }
+                Err(reason) => Err(crate::workflow_publish::PublishFailure::Unavailable(
+                    format!("the run's working folder could not be resolved: {reason}"),
+                )),
+            };
+            let (row, failure) = match outcome {
                 Ok(receipt) => (
                     WorkflowPublication {
                         step: PublicationStep::from(step),
@@ -4684,12 +4756,13 @@ impl EngineRpc {
         step: PublishStep,
         visit: u32,
     ) -> Result<PublishRequest, crate::workflow_publish::PublishFailure> {
-        let cwd = run
-            .cwd
-            .as_deref()
-            .map(str::trim)
-            .filter(|cwd| !cwd.is_empty())
-            .map(PathBuf::from);
+        let cwd = self
+            .publish_cwd(run.cwd.as_deref())
+            .map_err(|reason| {
+                crate::workflow_publish::PublishFailure::Unavailable(format!(
+                    "the run's working folder could not be resolved: {reason}"
+                ))
+            })?;
         match step {
             PublishStep::Issue => {
                 let (title, body) = crate::workflow_publish::issue_text(run, template);
