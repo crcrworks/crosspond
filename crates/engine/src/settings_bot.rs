@@ -285,12 +285,13 @@ Read the request, then fill the ordinary details yourself:
    there is no GitHub checkout — no issue or pull request is opened. When the
    request shows development intent but names no repository or folder, ask
    which repository/folder before creating the bot. When the person names a
-   folder that is not a project yet, register it with `add_project` and pass
-   that project's id (or link it with `link_bot_project`): the person asked for
-   the work and the folder, not for a visit to Settings. A folder that is
-   already a project is the project's id, not a second row. For a bot that is
-   not for repository development, link none unless the work clearly belongs in
-   a repository (`list_projects` if it does).
+   folder or GitHub repository that is not a project yet, register it with
+   `add_project` (a folder path or a repository URL, full or `owner/repo`) and
+   pass that project's id (or link it with `link_bot_project`): the person
+   asked for the work and the repository, not for a visit to Settings. A
+   project that is already there is its id, not a second row or clone. For a
+   bot that is not for repository development, link none unless the work
+   clearly belongs in a repository (`list_projects` if it does).
 
 ## Ask only when it matters
 
@@ -309,8 +310,10 @@ Call `create_bot` with those details:
 - `name` and `purpose` (the purpose is written to the new bot's `BOTS.md`).
 - `harness`, and `model`/`reasoning` only when they are actually chosen.
 - `projects`, as the ids `list_projects` gives — or a folder's absolute path,
-  which the engine registers as a project first (`add_project` is the same
-  path when the folder is not part of making a bot).
+  or a GitHub repository URL (full or `owner/repo`), which the engine
+  registers (cloning once, or reusing an existing project for that repository)
+  and links to the new bot (`add_project` is the same path when it is not part
+  of making a bot).
 
 It answers with the bot's id and the id of its conversation. There is nothing
 left to set up: the engine made the conversation and already asked the new bot

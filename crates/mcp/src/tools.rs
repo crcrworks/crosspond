@@ -717,9 +717,10 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Absolute path of an existing folder on this device." }
-                },
-                "required": ["path"]
+                    "path": { "type": "string", "description": "Absolute path of an existing folder on this device." },
+                    "url": { "type": "string", "description": "GitHub repository URL (https://github.com/owner/repo or owner/repo) to clone/reuse and register." },
+                    "bot": { "type": "string", "description": "Bot to link to the project; omit for the calling bot. Only Settings may name another bot." }
+                }
             }),
         },
         ToolDef {
@@ -1314,7 +1315,7 @@ fn catalog() -> Vec<ToolDef> {
                     "preset": { "type": "string", "description": "A preset (list_presets) to apply at birth: all its declared items — backend, threads setting and workflow role bindings — are applied to the new bot." },
                     "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: a new bot copies the device's shared bot default (see read_bot_model_default) into its own binding at creation, and afterwards the harness's own default applies." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort is copied in at creation, or the harness's own applies afterwards." },
-                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), or the absolute path of an existing folder on this device, which is registered as a project in the same breath (see add_project). Omit for a bot that works in its home." }
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), a folder's absolute path, or a GitHub repository URL (https://github.com/owner/repo or owner/repo), which is registered/cloned and linked in the same breath (see add_project). Omit for a bot that works in its home." }
                 },
                 "required": ["name"]
             }),
@@ -1563,14 +1564,16 @@ const LIST_BOTS: &str = "list_bots";
 const ADD_PROJECT: &str = "add_project";
 
 const ADD_PROJECT_DESCRIPTION: &str = "\
-Add a folder on this device as a project. It appears in the person's project list and New Chat \
-pickers like any other project, and the row records which chat added it. The folder must already \
-exist, its path absolute, and it must not be a project yet (a folder that already is one is \
-answered with that project, `alreadyRegistered: true`). A bot's own conversation that adds a project \
-gets it linked in the same call, so its threads can work there. Removing a project, moving one, \
-Cloud projects, and linking or unlinking an existing project stay the person's in Crosspond, except \
-Settings may link or unlink from its own conversation. Tell the person the project's name and \
-folder after adding it; never call this to re-add a folder already on their list.";
+Add a project on this device: either a folder (`path`, absolute and already existing) or a GitHub \
+repository URL (`url`: https://github.com/owner/repo or owner/repo). A URL is cloned once (an \
+existing clone/project of the same repository is reused, never duplicated per bot), registered, \
+and linked to the target bot in one call; other hosts or invalid URLs fail visibly. A folder that \
+already is a project is answered with that project, `alreadyRegistered: true`; a URL is too. A \
+bot's own conversation that adds one gets it linked in the same call, and the settings bot may \
+name another `bot` to link. Removing a project, moving one, Cloud projects, and linking or \
+unlinking an existing project stay the person's in Crosspond, except Settings may link or unlink \
+from its own conversation. Tell the person the project's name and folder after adding it; never \
+call this to re-add a project already on their list.";
 const MESSAGE_BOT: &str = "message_bot";
 
 /// The waits under bot mail (issue #79): what the sender is still waiting on,
@@ -2273,10 +2276,18 @@ struct DeviceArgs {
     device: Option<String>,
 }
 
-/// `add_project {path}`: the folder to register on this device (issue #304).
+/// `add_project {path | url, bot?}`: the folder to register on this device
+/// (issue #304), or a GitHub repository URL to clone/reuse and register, with
+/// an optional bot to link it to (the settings conversation may name another
+/// bot; any other caller links its own bot).
 #[derive(Deserialize)]
 struct AddProjectArgs {
-    path: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default, alias = "repositoryUrl", alias = "repository", alias = "repo")]
+    url: Option<String>,
+    #[serde(default, alias = "botId")]
+    bot: Option<String>,
 }
 
 /// Where a turn's replies start: the message that began it, whose id the
@@ -2885,16 +2896,67 @@ impl Tools {
         }))
     }
 
-    /// `add_project {path}`: register a folder on this device as a project
-    /// (ADR 0057, issue #304). The engine's agent gate checks the folder and
-    /// stamps the calling chat as its provenance; a folder that is already a
-    /// project answers with that project instead of failing, so a person
-    /// asking for one already on their list is served in the same words.
+    /// `add_project {path | url, bot?}`: register a folder on this device as a
+    /// project (ADR 0057, issue #304), or register a GitHub repository URL by
+    /// cloning/reusing it. The engine's agent gate checks the folder and stamps
+    /// the calling chat as its provenance; a folder or repository that is
+    /// already a project answers with that project instead of failing, so a
+    /// person asking for one already on their list is served in the same words.
     async fn add_project(&self, args: AddProjectArgs) -> anyhow::Result<Value> {
-        let path = args.path.trim().to_owned();
+        let path_arg = args
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty());
+        let looks_like_url = |text: &str| {
+            text.contains("://")
+                || text.starts_with("git@")
+                || (text.matches('/').count() == 1
+                    && !text.starts_with('/')
+                    && !text.starts_with('~')
+                    && !text.starts_with('.')
+                    && !text.contains('\\')
+                    && !text.chars().any(char::is_whitespace))
+        };
+        let url = args
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                path_arg
+                    .filter(|path| {
+                        !std::path::Path::new(path).is_absolute() && looks_like_url(path)
+                    })
+                    .map(str::to_owned)
+            });
+        if let Some(url) = url {
+            let mut params = json!({ "url": url });
+            if let Some(bot) = args
+                .bot
+                .as_deref()
+                .map(str::trim)
+                .filter(|bot| !bot.is_empty())
+            {
+                params["bot"] = json!(bot);
+            }
+            let added = self
+                .zeron
+                .call_rpc(zeron_rpc::methods::REGISTER_PROJECT, params)
+                .await
+                .map_err(|error| match error {
+                    zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                        "This device's running Crosspond is too old to add a project from a repository URL: update Crosspond and restart it"
+                    ),
+                    other => anyhow!("{other}"),
+                })?;
+            return Ok(added);
+        }
+        let path = path_arg.map(str::to_owned).unwrap_or_default();
         anyhow::ensure!(
             !path.is_empty(),
-            "A project names a folder: pass the absolute path of an existing directory"
+            "A project names a folder or a GitHub repository URL: pass the absolute path of an existing directory, or `url` (https://github.com/owner/repo or owner/repo)"
         );
         let path = match std::path::Path::new(&path).is_absolute() {
             true => path,
@@ -5165,6 +5227,25 @@ mod tests {
                         .unwrap()
                         .push((method.to_owned(), params.clone()));
                     RpcReply::Value(json!({ "id": "img:1", "name": params["name"] }))
+                }
+                methods::REGISTER_PROJECT => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "project": {
+                            "id": "space-url",
+                            "name": "rocket",
+                            "path": "/repo/rocket",
+                            "deviceId": "dev-local",
+                            "githubRepo": "acme/rocket",
+                            "createdByChatId": "chat-alpha-1",
+                        },
+                        "alreadyRegistered": false,
+                        "cloned": true,
+                        "linkedBotId": params.get("bot").cloned().unwrap_or(Value::Null),
+                    }))
                 }
                 methods::MUTATE | methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE => {
                     if method == methods::MUTATE && params["op"] == "createSpace" {
@@ -9706,6 +9787,48 @@ mod tests {
             .find(|row| row["path"] == json!("/repo/pond"))
             .expect("the project that was added");
         assert_eq!(pond["createdByChatId"], json!("chat-alpha-1"));
+    }
+
+    /// `add_project` accepts a GitHub repository URL (full or short) and an
+    /// optional bot to link, routing it to the engine's one-call registration
+    /// instead of `Mutate createSpace`.
+    #[tokio::test]
+    async fn add_project_accepts_a_github_url_and_a_target_bot() {
+        let world = Arc::new(World::default());
+        let tools = tools(world.clone(), Origin::default());
+        let added = tools
+            .call(
+                ADD_PROJECT,
+                json!({"url": "https://github.com/acme/rocket", "bot": "Ada"}),
+            )
+            .await
+            .expect("add_project url");
+        assert_eq!(added["project"]["id"], json!("space-url"));
+        assert_eq!(added["alreadyRegistered"], json!(false));
+        assert_eq!(added["cloned"], json!(true));
+        assert_eq!(added["linkedBotId"], json!("Ada"));
+        let short = tools
+            .call(ADD_PROJECT, json!({"path": "acme/rocket"}))
+            .await
+            .expect("short owner/repo through path");
+        assert_eq!(short["project"]["id"], json!("space-url"));
+        let writes = world.writes.lock().unwrap();
+        let calls: Vec<&Value> = writes
+            .iter()
+            .filter(|(method, _)| method == methods::REGISTER_PROJECT)
+            .map(|(_, params)| params)
+            .collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0]["url"], json!("https://github.com/acme/rocket"));
+        assert_eq!(calls[0]["bot"], json!("Ada"));
+        assert_eq!(calls[1]["url"], json!("acme/rocket"));
+        assert!(calls[1].get("bot").is_none());
+        assert!(
+            writes
+                .iter()
+                .all(|(method, _)| method != methods::MUTATE),
+            "a URL does not go through Mutate createSpace"
+        );
     }
 
     #[tokio::test]
