@@ -29,6 +29,28 @@ iterating on Kotlin; `ZERON_ANDROID_ABIS=arm64-v8a` builds one ABI.
 (needs `rsvg-convert`). The Geist fonts are read straight from the iOS app's
 `Fonts/` folder, so both platforms measure and draw the same bytes.
 
+## Tests
+
+JVM unit tests (`app/src/test`) run in CI as `:app:testDebugUnitTest` on every
+Android workflow run:
+
+```sh
+cd apps/android
+./gradlew :app:testDebugUnitTest
+```
+
+Instrumented Compose tests (`app/src/androidTest`) launch the app on an
+emulator and smoke-test the home screen. Start an emulator (the AVD's ABI must
+be in `ZERON_ANDROID_ABIS`; CI uses an `x86_64` image) and run:
+
+```sh
+cd apps/android
+./gradlew :app:connectedDebugAndroidTest
+```
+
+The `android.yml` workflow runs both: unit tests in the `apk` job, and the
+instrumented suite in the `instrumented` job on an `x86_64` emulator.
+
 ## Releases
 
 `.github/workflows/android.yml` (run by `ci.yml`) builds a release APK and
@@ -63,7 +85,8 @@ To enable subsequent automatic uploads:
 1. Enable the Google Play Android Developer API in a Google Cloud project.
 2. Create a service account and grant it access to **Zeron only** in Play Console
    → Users and permissions, with app read access and permission to release to
-   testing tracks. It does not need production, financial, or account admin access.
+   testing tracks (and, only when you intend to release to production, the
+   production track). It does not need financial or account admin access.
 3. Store its JSON key in the repository secret `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`.
 4. Set repository variable `PLAY_UPLOAD_ENABLED=true`. Pushes to `main` that
    trigger the Android workflow will then upload the signed bundle to open testing
@@ -73,9 +96,15 @@ To enable subsequent automatic uploads:
    to roll future uploads out to testers, subject to Google's review.
 
 For a manual build/upload, run **Android** on `main`, check `upload_play`, and
-choose `beta` (open testing) or `internal`, plus `draft` or `completed`.
-Manual runs leave the website download unchanged. Only testing tracks are
-accepted; this workflow does not release to production.
+choose `beta` (open testing), `internal`, or `production`, plus `draft` or
+`completed`. Manual runs leave the website download unchanged.
+
+Production is opt-in and never the default: choose `production` in the manual
+`play_track` input, or set the repository variable `PLAY_TRACK=production` for
+pushes to `main` (the testing default stays `beta` when unset). The service
+account still needs permission to release to production in Play Console. No
+Play credentials or keystore material live in the repository; both come from
+the `google-play` and `android-release` GitHub environments.
 
 The Play upload job is serialized. Avoid editing a release in Console during
 an upload. If Play rejects a release, the signed artifact remains downloadable
