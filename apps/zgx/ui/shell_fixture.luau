@@ -134,6 +134,13 @@ end
 -- (Before Settings' stand-ins, which put theirs over these: the
 -- registry's sign-in terminal, every other one as here.)
 require("./settings_stub")
+-- The update card's host actions (screens/shell/updates), answered by the
+-- settings stub's host as its own calls are, so they show in
+-- `settings_stub_calls` (tests/updates_card).
+local updates_module = require("@app/screens/shell/updates") :: any
+updates_module.call = function(name: string, arg: any?): any
+	return require("@app/screens/settings/host").call(name, arg)
+end
 
 -- No window chrome to restyle headless, and no chat to open (the chat
 -- page's own fixture drives that).

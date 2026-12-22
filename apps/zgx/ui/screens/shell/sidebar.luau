@@ -37,6 +37,7 @@ local ds_session_row = require("@ds/session_row")
 -- sidebar's chats goes the way the rows stand, issue #479.)
 local ds_bot_row = require("@ds/bot_row")
 local activity = require("@app/screens/shell/activity")
+local Updates = require("@app/screens/shell/updates")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -1099,7 +1100,16 @@ local function foot_notes(): Node
 		ui.div {
 			w_full = true,
 			mt = function(): any
-				return if notice_h:get() > 0 then "$zeron.list.gap" else 0
+				return if notice_h:get() > 0 and Updates.card_shown() then "$zeron.list.gap" else 0
+			end,
+			boundary.screen(boundary.named("shell.boundary.screen.update_card"), "@app/screens/shell/updates", function(updates): Node
+				return updates.Card()
+			end, { pass = true }),
+		},
+		ui.div {
+			w_full = true,
+			mt = function(): any
+				return if notice_h:get() > 0 or Updates.card_shown() then "$zeron.list.gap" else 0
 			end,
 			star(),
 		},
