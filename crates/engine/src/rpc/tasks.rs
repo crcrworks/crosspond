@@ -371,16 +371,15 @@ impl EngineRpc {
         // An entry stage that is judged (development's `triage` gate, issue
         // #810) opens its review once the task row exists, so the reviewer
         // thread joins the task beside the implementer and reads the run's
-        // checkout. The run is re-read first: the host may already have cut
-        // the thread's worktree and stamped its path on the run.
-        let run = run.map(|run| {
-            if let Some(store) = self.doc_host.workflows() {
-                let current = store.get(&run.id).unwrap_or(run);
-                self.open_entry_review(&store, &current)
-            } else {
-                run
-            }
-        });
+        // checkout. The entry review waits for the drain to stamp the thread's
+        // worktree on the run before building the reviewer (issue #959).
+        let run = match run {
+            Some(run) => Some(match self.doc_host.workflows() {
+                Some(store) => self.open_entry_review(&store, &run).await,
+                None => run,
+            }),
+            None => None,
+        };
         let task = store.get(&task.task_id).unwrap_or(task);
         tracing::info!(task = %task.task_id, bot = %task.bot_id, thread = %thread.thread_id,
             workflow = task.workflow.as_deref().unwrap_or("none"),

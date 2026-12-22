@@ -574,12 +574,12 @@ fn github_task_row_skips_a_reviewer_threads_unrelated_pull_request() {
     app.click("role:button \"Open Tasks\"");
     app.frames(30);
     assert!(
-        watch_until(&mut app, |app| app.find("#composer-task-tk-pr >> .github-pr-chip >> \"#1264\"").is_some()),
+        watch_until(&mut app, |app| app.find("#composer-task-tk-pr >> .github-pr-chip >> \"1264\"").is_some()),
         "the implementer thread's PR is missing from the task row: {}",
         app.tree()
     );
     assert!(
-        app.find("#composer-task-tk-pr >> .github-pr-chip >> \"#999\"").is_none(),
+        app.find("#composer-task-tk-pr >> .github-pr-chip >> \"999\"").is_none(),
         "the reviewer thread's shared-checkout PR leaked onto the task row: {}",
         app.tree()
     );
