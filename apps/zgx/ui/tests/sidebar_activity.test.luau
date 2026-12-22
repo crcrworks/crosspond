@@ -50,8 +50,9 @@ end
 
 test("Activity: Activity lists every chat newest first, no groups, its shelves folded at the foot", function()
 	local app = open()
-	-- (Its heading is Chat: the view's own name stays on the menu's rows.)
-	expect(shows(app, "Chat")).to_be(true)
+	-- (No heading over the list (issue #890): the view's name stays on the
+	-- menu's rows.)
+	expect(shows(app, "Chat")).to_be(false)
 	expect(shows(app, "Activity")).to_be(false)
 	-- (No project headers: one list.)
 	expect(shows(app, "Atlas")).to_be(false)

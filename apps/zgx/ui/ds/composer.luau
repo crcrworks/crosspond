@@ -2360,6 +2360,18 @@ return ui.component(function(props: Props): Node
 					if m.keys(e) then
 						return true
 					end
+					-- Up on the first line goes to the start of the whole draft;
+					-- deeper lines keep zgx's line-by-line movement.
+					if e.key == "ArrowUp" and not (e.shift or e.alt or e.ctrl or e.meta or e.cmd) then
+						local el = field:peek()
+						if el then
+							local _, focus = el:selection_bytes()
+							if focus and not string.find(string.sub(value:peek(), 1, focus), "\n", 1, true) then
+								el:set_selection_bytes(0, 0)
+								return true
+							end
+						end
+					end
 					local q = question()
 					if q then
 						local d = string.match(e.key, "^(%d)$")

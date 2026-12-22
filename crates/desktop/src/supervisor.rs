@@ -450,7 +450,7 @@ impl Supervisor {
             (Ok(_), Err(_)) => true,
             (Err(err), _) => {
                 return Err(DesktopError::refused(format!(
-                    "the GUI operation helper is missing at {}: {err}. Build it with scripts/desktop/build-helper.sh, or reinstall Crosspond.",
+                    "the GUI operation helper is missing at {}: {err}. Reinstall Crosspond so the installer places it; in a source checkout build it with scripts/desktop/build-helper.sh.",
                     helper.display()
                 )));
             }
@@ -584,10 +584,19 @@ impl Supervisor {
         resolved: &ResolvedRecipe,
     ) -> Result<Desktop> {
         let settings = self.settings().await;
+        let (os, arch) = crate::runtime::this_host();
+        if let Some(reason) = unsupported_host(
+            &settings.smolvm,
+            crate::runtime::this_asset().is_some(),
+            os,
+            arch,
+        ) {
+            return Err(DesktopError::refused(reason));
+        }
         let helper = self.helper_path();
         if !helper.is_file() {
             return Err(DesktopError::refused(format!(
-                "the GUI operation helper is not installed at {}. Build it with scripts/desktop/build-helper.sh; the machine mounts it read-only at {HELPER_MOUNT} and never bakes it into the image.",
+                "the GUI operation helper is not installed at {}. Reinstall Crosspond so the installer places it; in a source checkout build it with scripts/desktop/build-helper.sh. The machine mounts it read-only at {HELPER_MOUNT} and never bakes it into the image.",
                 helper.display()
             )));
         }
@@ -2517,6 +2526,22 @@ fn live_loop(
     }
 }
 
+/// Why this host cannot start a GUI machine at all, before asking for the
+/// helper: upstream ships no smolvm runtime for it and the person has not
+/// named an explicit `smolvm` override. On Windows this is the answer, not
+/// the Linux arm64 helper's build script.
+fn unsupported_host(
+    smolvm: &str,
+    has_pinned_runtime: bool,
+    os: &str,
+    arch: &str,
+) -> Option<String> {
+    if has_pinned_runtime || !smolvm.trim().is_empty() {
+        return None;
+    }
+    Some(crate::runtime::unsupported(os, arch))
+}
+
 /// The one thing this module needs a `smolvm` wrapper, and never an image
 /// fetch: whether `name` is a program on `PATH`, as `PATH` commands work.
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -2555,6 +2580,16 @@ pub fn helper_dir(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsupported_host_is_refused_before_the_helper_is_asked_for() {
+        let said = unsupported_host("", false, "windows", "x86_64")
+            .expect("Windows has no pinned smolvm runtime");
+        assert!(said.contains("windows-x86_64"), "{said}");
+        assert!(!said.contains("build-helper.sh"), "{said}");
+        assert!(unsupported_host("C:/tools/smolvm.exe", false, "windows", "x86_64").is_none());
+        assert!(unsupported_host("", true, "macos", "aarch64").is_none());
+    }
 
     #[test]
     fn a_port_someone_else_holds_is_not_offered() {
