@@ -930,6 +930,16 @@ impl SessionsEngine {
         let _ = self.inner.scratch_root.set(root);
     }
 
+    /// Where projectless chats' scratch folders resolve on this host, with the
+    /// bare-test fallback to `~/.zeron/scratch`.
+    pub(crate) fn scratch_root(&self) -> std::path::PathBuf {
+        self.inner
+            .scratch_root
+            .get()
+            .cloned()
+            .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"))
+    }
+
     pub fn set_generated_images(
         &self,
         uploads: crate::uploads::Uploads,
@@ -1557,12 +1567,7 @@ impl SessionsEngine {
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the
         // run spawns, creating a new chat's scratch folder.
-        let scratch_root = self
-            .inner
-            .scratch_root
-            .get()
-            .cloned()
-            .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"));
+        let scratch_root = self.scratch_root();
         // Where a run works, when this chat is one of its threads (issue #297,
         // ADR 0057): the run's checkout is the work under review, and it
         // outranks the subbot's home below — which is still where the thread's

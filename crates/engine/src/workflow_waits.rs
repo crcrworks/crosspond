@@ -395,7 +395,13 @@ impl WorkflowWaits {
         wait: WorkflowWait,
         token: CancellationToken,
     ) {
-        let Some(cwd) = wait.subject.cwd.clone().map(PathBuf::from) else {
+        let Some(raw_cwd) = wait
+            .subject
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+        else {
             self.note_observation(
                 &workflows,
                 &run_id,
@@ -403,6 +409,27 @@ impl WorkflowWaits {
                 "no checkout path is pinned for the change request watch",
             );
             return;
+        };
+        // A wait recorded before runs resolved their cwd (or by an older
+        // engine) may still name the folder home-relative (`~` or a bot home):
+        // resolve it here before git reads the checkout (issue #1004).
+        let cwd = match crate::repos::resolve_chat_cwd(
+            raw_cwd,
+            &self.inner.sessions.scratch_root(),
+        ) {
+            Ok(cwd) => PathBuf::from(cwd),
+            Err(error) => {
+                self.note_observation(
+                    &workflows,
+                    &run_id,
+                    &wait.id,
+                    &format!(
+                        "change request watch unavailable: the wait's checkout `{raw_cwd}` \
+                         could not be resolved: {error}"
+                    ),
+                );
+                return;
+            }
         };
         let service = self.change_requests();
         let stream = match service
