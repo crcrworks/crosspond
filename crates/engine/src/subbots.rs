@@ -30,7 +30,7 @@
 //! The parent bot stays the ceiling. A subbot's skills and MCP servers are
 //! intersected with the acting bot's ([`Subbot::skills_for`],
 //! [`Subbot::mcp_servers_for`]) so a shared subbot can never reach past the bot
-//! it runs for, and a read-only subbot's (or a read-only bot's thread) runs are
+//! it runs for, and a bot whose threads are configured read-only has every run
 //! clamped to `SandboxLevel::ReadOnly` at every dispatch
 //! (`DocHost::harness_for_turn`), so the capability is enforced rather than
 //! described.
@@ -383,10 +383,10 @@ pub fn actor_binding(
     }
 }
 
-/// Whether the resolved actor's runs are clamped read-only: a subbot's own
-/// flag, or the bot's thread setting when the bot itself acts.
-pub fn actor_read_only(subbot: Option<&Subbot>, bot: &Bot) -> bool {
-    subbot.map_or(bot.threads.read_only, |subbot| subbot.read_only)
+/// Whether the resolved actor's runs are clamped read-only: the bot's thread
+/// setting, whichever identity (the bot itself or a named subbot) acts.
+pub fn actor_read_only(_subbot: Option<&Subbot>, bot: &Bot) -> bool {
+    bot.threads.read_only
 }
 
 /// The folder a run of this subbot works in when it works in no project: its
@@ -521,7 +521,6 @@ mod tests {
             memory: zeron_proto::SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -700,7 +699,7 @@ mod tests {
             inherit_parent: false,
             binding: Some(model("thread-model")),
         };
-        legacy_worker.read_only = true;
+        let legacy_read_only = true;
         let default = model("device-default");
 
         // Before migration: the old resolution ignored the worker's row as an
@@ -713,7 +712,7 @@ mod tests {
             .cloned()
             .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
             .unwrap();
-        let old_read_only = legacy_worker.read_only;
+        let old_read_only = legacy_read_only;
 
         // Migration moves the row's model/readOnly to the bot's threads setting.
         old_bot.threads = BotThreads {
@@ -722,7 +721,7 @@ mod tests {
             } else {
                 legacy_worker.model.binding.clone()
             },
-            read_only: legacy_worker.read_only,
+            read_only: legacy_read_only,
         };
 
         // After migration: no subbot acts; the bot itself does, with its
@@ -743,7 +742,6 @@ mod tests {
         // following the bot's backend through the shared default.
         let mut inheriting = legacy_worker.clone();
         inheriting.model = SubbotModel::default();
-        inheriting.read_only = false;
         let mut per_bot = bot();
         per_bot.threads = BotThreads {
             model: if inheriting.model.inherit_parent {
@@ -751,7 +749,7 @@ mod tests {
             } else {
                 inheriting.model.binding.clone()
             },
-            read_only: inheriting.read_only,
+            read_only: false,
         };
         assert_eq!(
             bot_threads_binding(&per_bot, Some(&default)),
@@ -794,8 +792,33 @@ mod tests {
             inherit_parent: false,
             binding: Some(model("mock-narrow")),
         };
-        legacy_worker.read_only = true;
-        doc.upsert_subbot(&legacy_worker).unwrap();
+        // A stored row from before the capability flag was removed: its raw
+        // `readOnly` is what the one-time worker migration carries onto the bot.
+        let mut worker_fields = BTreeMap::new();
+        worker_fields.insert("id".to_string(), serde_json::json!("ada:worker"));
+        worker_fields.insert("name".to_string(), serde_json::json!("worker"));
+        worker_fields.insert("scope".to_string(), serde_json::json!("own"));
+        worker_fields.insert("ownerBotId".to_string(), serde_json::json!("ada"));
+        worker_fields.insert("deviceId".to_string(), serde_json::json!("dev-a"));
+        worker_fields.insert(
+            "model".to_string(),
+            serde_json::to_value(&legacy_worker.model).unwrap(),
+        );
+        worker_fields.insert("memory".to_string(), serde_json::json!("off"));
+        worker_fields.insert("skills".to_string(), serde_json::json!([]));
+        worker_fields.insert("mcpServers".to_string(), serde_json::json!([]));
+        worker_fields.insert("readOnly".to_string(), serde_json::json!(true));
+        worker_fields.insert("createdAt".to_string(), serde_json::json!(1_000));
+        let worker_row = RegistryRow {
+            kind: "subbots".into(),
+            id: "ada:worker".into(),
+            seq: 0,
+            deleted: false,
+            del_hlc: None,
+            fields: worker_fields,
+            clocks: BTreeMap::new(),
+        };
+        let _ = doc.apply_rows(2, vec![worker_row]);
 
         // Before migration: the old resolution treated the worker row as the
         // bot itself and took its model and read-only flag from the row.
@@ -806,7 +829,7 @@ mod tests {
             .cloned()
             .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
             .unwrap();
-        let old_read_only = legacy_worker.read_only;
+        let old_read_only = true;
 
         assert_eq!(doc.migrate_worker_subbots(), 1);
         assert_eq!(doc.migrate_worker_subbots(), 0, "idempotent");

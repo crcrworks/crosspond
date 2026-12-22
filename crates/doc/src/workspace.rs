@@ -1056,8 +1056,11 @@ pub(crate) struct RawSubbot {
     skills: Vec<String>,
     #[serde(default)]
     mcp_servers: Vec<String>,
+    /// Legacy rows written before the subbot capability flag was removed:
+    /// kept only so the one-time worker migration can carry its old read-only
+    /// setting onto the bot's threads setting. New rows never write it.
     #[serde(default)]
-    read_only: bool,
+    pub(crate) read_only: bool,
     #[serde(default)]
     done_at: Option<i64>,
     #[serde(default)]
@@ -1080,7 +1083,6 @@ impl From<RawSubbot> for zeron_proto::Subbot {
             memory: raw.memory,
             skills: raw.skills,
             mcp_servers: raw.mcp_servers,
-            read_only: raw.read_only,
             done_at: raw.done_at.map(dt),
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),

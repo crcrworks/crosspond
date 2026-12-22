@@ -8203,12 +8203,12 @@ impl DocHost {
         self.harness_for_request(chat_id, request)
     }
 
-    /// A read-only subbot's run is narrowed, whatever the chat row or the call
-    /// asked for (ADR 0046, issue #239): `readOnly` is a capability of the
-    /// identity — a reviewer is least-capable by construction — so the sandbox
-    /// of every run that resolves to such a subbot is `ReadOnly`. The level only
-    /// ever moves toward less capability: nothing here can widen a run, and a
-    /// chat whose row was later loosened is narrowed again on its next turn.
+    /// A bot whose threads are read-only has every run narrowed, whatever the
+    /// chat row or the call asked for (ADR 0046, issue #239): the sandbox is
+    /// `ReadOnly` for the bot itself and for any named subbot that acts for it.
+    /// The level only ever moves toward less capability: nothing here can widen
+    /// a run, and a chat whose row was later loosened is narrowed again on its
+    /// next turn.
     ///
     /// This is where the clamp holds for every dispatch site (first turn, steer,
     /// a run rebuilt from the row after a restart), because they all resolve

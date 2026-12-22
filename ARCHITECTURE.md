@@ -200,8 +200,8 @@ never speaks to the person (no row in the person's bot list, no chat anyone type
 in; it acts in threads, and those threads report back to the bot). Its
 capability is an intersection, not a grant: `Subbot::skills_for` /
 `mcp_servers_for` clamp its list to the acting bot's, so a shared subbot can
-never reach past the bot it runs for, and `readOnly` builds its runs read-only —
-a reviewer is least capability by construction. A subbot's home is bot-shaped and
+never reach past the bot it runs for; a bot whose threads are configured
+read-only has every run clamped to `ReadOnly`, whichever identity acts. A subbot's home is bot-shaped and
 lives in the same root (`{data}/bots/<id>`: `BOTS.md`, `MEMORY.md`, `memory/`),
 so the memory index, the home-relative chat cwd and the skill sync work for it
 unchanged; a subbot's id may not collide with a bot's, refused when the row is
@@ -210,7 +210,7 @@ subbot's) and for the `<botId>:worker` shape, which is a bot's reserved worker.
 
 The row is a registry row (`subbots`, `crates/doc/src/registry.rs`), so it syncs
 and survives a restart with the chats: `{id, name, description?, scope,
-ownerBotId?, deviceId, home?, model, memory, skills, mcpServers, readOnly,
+ownerBotId?, deviceId, home?, model, memory, skills, mcpServers,
 doneAt?, createdAt, updatedAt}`.
 
 `description` (issue #452) says **when to use it**, in the person's words — one
@@ -226,9 +226,8 @@ a stray newline is still the name.
 It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
 subbots a bot may run (its own and the shared ones, retired ones left out;
 there is no synthetic worker) in its own conversation's prompt, with each one's
-`name`, `description` and `readOnly`, the same way skills introduce themselves —
-so a bot can name a specialist on `create_thread` instead of guessing from a
-name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
+`name` and `description`, the same way skills introduce themselves — so a bot can
+name a specialist on `create_thread` instead of guessing from a name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
 away.
 
 `SubbotScope` is ownership: `own` means the bot `ownerBotId` names may use it,
@@ -266,23 +265,22 @@ of a workflow run is the exception: it stands where the run works (ADR 0057), so
 a reviewer reads the checkout the work was done in, while its identity, skills
 and memory are still read from its home by path. A subbot's home
 is made on its own device, and a thread placed elsewhere is refused by name.
-`readOnly` is enforced, not stored: the child chat is born with
-`SandboxLevel::ReadOnly` as its config *and* every dispatch clamps the run
-(`DocHost::harness_for_turn` → `apply_subbot_capability`, `crates/engine/src/
-doc_host.rs`), so a chat row loosened later — or a run rebuilt from the row after
-another device takes it over — is still narrowed. The clamp only ever moves
-toward less capability, and nothing that reaches a chat can widen a read-only
-subbot's run. A legacy `worker` row has no fields of its own to edit: issue #639
-moved its model/read-only into `Bot.threads` and tombstoned it, and the reserved
-`worker` name is a legacy alias for the bot itself rather than a configurable row.
+A bot's `threads.readOnly` is enforced, not merely stored: every dispatch
+clamps the run (`DocHost::harness_for_turn` → `apply_subbot_capability`,
+`crates/engine/src/doc_host.rs`), whether the bot itself or a named subbot acts,
+so a chat row loosened later — or a run rebuilt from the row after another
+device takes it over — is still narrowed. The clamp only ever moves toward less
+capability, and nothing that reaches a chat can widen a read-only bot's run. A
+legacy `worker` row has no fields of its own to edit: issue #639 moved its
+model/read-only into `Bot.threads` and tombstoned it, and the reserved `worker`
+name is a legacy alias for the bot itself rather than a configurable row.
 **Memory is part of the definition, not a property of its folder** (ADR 0046,
-amendment 2026-12-03): `SubbotMemory` is `inherit` (the parent bot's `MEMORY.md`
-and `memory/` — every unconfigured subbot's default, which is what a thread
-running as the bot itself always read), `own` (its own home, kept across tasks; when it is
-shared, what it learns about one bot's sites is filed under `memory/<botId>/` so
-it never follows the subbot to another bot), or `off` (nothing at all: a
-reviewer-type subbot, whose home is made without a memory index and whose prompt
-says so rather than leaving it to read as an empty memory). The run's `cwd` still
+amendment 2026-12-03): `SubbotMemory` is `off` (nothing at all, the default: a
+subbot's home is made without a memory index and its prompt says so rather than
+leaving it to read as an empty memory), `inherit` (the parent bot's `MEMORY.md`
+and `memory/`), or `own` (its own home, kept across tasks; when it is shared,
+what it learns about one bot's sites is filed under `memory/<botId>/` so it never
+follows the subbot to another bot). The run's `cwd` still
 follows the identity's home while its memory comes from `DocHost::run_memory`, so
 `memory_search` answers for the policy — the bot's memory for an inheriting run,
 the subbot's own for an `own` one, and a refusal **by name** for `off`, since an

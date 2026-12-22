@@ -2329,24 +2329,24 @@ impl RegistryDoc {
     }
 
     pub fn migrate_worker_subbots(&mut self) -> usize {
-        let mut worker_rows: Vec<(String, zeron_proto::Subbot)> = Vec::new();
+        let mut worker_rows: Vec<(String, zeron_proto::Subbot, bool)> = Vec::new();
         for row in self.overlay_rows(KIND_SUBBOTS) {
             if row.deleted {
                 continue;
             }
-            let Some(subbot) = row_to::<crate::workspace::RawSubbot>(&row)
-                .map(zeron_proto::Subbot::from)
-            else {
+            let Some(raw) = row_to::<crate::workspace::RawSubbot>(&row) else {
                 continue;
             };
+            let legacy_read_only = raw.read_only;
+            let subbot = zeron_proto::Subbot::from(raw);
             if !subbot.is_worker() {
                 continue;
             }
-            worker_rows.push((row.id.clone(), subbot));
+            worker_rows.push((row.id.clone(), subbot, legacy_read_only));
         }
         worker_rows.sort_by(|a, b| a.0.cmp(&b.0));
         let mut moved = 0usize;
-        for (row_id, row) in worker_rows {
+        for (row_id, row, legacy_read_only) in worker_rows {
             let bot_id = row
                 .owner_bot_id
                 .clone()
@@ -2379,7 +2379,7 @@ impl RegistryDoc {
                         bot.id.clone(),
                         zeron_proto::BotThreads {
                             model,
-                            read_only: row.read_only,
+                            read_only: legacy_read_only,
                         },
                     ));
                 }
@@ -2494,7 +2494,6 @@ impl RegistryDoc {
             // subbot with nothing attached does not keep an old peer's list.
             ("skills", serde_json::to_value(&subbot.skills)?),
             ("mcpServers", serde_json::to_value(&subbot.mcp_servers)?),
-            ("readOnly", json!(subbot.read_only)),
             ("createdAt", json!(subbot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(subbot.updated_at)),
             ("doneAt", opt_ms(subbot.done_at)),
@@ -2633,24 +2632,6 @@ impl RegistryDoc {
             OpKind::Update,
             fields([
                 ("mcpServers", serde_json::to_value(servers)?),
-                ("updatedAt", json!(Self::now_ms())),
-            ]),
-        );
-        Ok(true)
-    }
-
-    /// The subbot's capability flag (read-only runs), written alone. `false`
-    /// when no such row.
-    pub fn set_subbot_read_only(&mut self, id: &str, read_only: bool) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_SUBBOTS, id) {
-            return Ok(false);
-        }
-        self.write(
-            KIND_SUBBOTS,
-            id,
-            OpKind::Update,
-            fields([
-                ("readOnly", json!(read_only)),
                 ("updatedAt", json!(Self::now_ms())),
             ]),
         );

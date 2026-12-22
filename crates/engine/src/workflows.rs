@@ -6235,7 +6235,6 @@ transitions:
             memory: zeron_proto::SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: false,
             done_at: None,
             created_at: chrono::Utc::now(),
             updated_at: None,

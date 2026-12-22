@@ -2896,6 +2896,8 @@
       "title": "Subbot",
       "terms": "subbot subbots worker implementer reviewer role roles identity description when to use",
       "never": "Never talks to you",
+      "expand": "Show settings for {name}",
+      "collapse": "Hide settings for {name}",
       "archive": "Archive",
       "archive_failed": "That subbot wasn't archived",
       "restore": "Restore",
@@ -2909,11 +2911,10 @@
       "list": {
         "title": "This profile's subbots",
         "terms": "list subbots archive restore",
-        "empty": "No subbots yet. Make one below, or let a bot's pane name the one a role runs."
+        "empty": "No subbots yet. Add one with +, or let a bot's pane name the one a role runs."
       },
       "model": {
         "label": "Model",
-        "description": "What its runs think with. By default it follows the parent bot's model.",
         "inherited": "Follows {bot}'s model",
         "inherited_shared": "Follows the bot's model",
         "failed": "The model wasn't changed",
@@ -2921,40 +2922,31 @@
       },
       "memory": {
         "label": "Memory",
-        "description": "What it remembers between tasks: the bot's memory down the thread, a memory of its own, or none.",
         "inherit": "The bot's",
         "own": "Its own",
         "off": "None",
         "failed": "The memory wasn't changed"
       },
-      "read_only": {
-        "label": "Read-only",
-        "description": "Its runs may read the files they work on but not write them, whatever the thread says.",
-        "failed": "That subbot wasn't changed"
-      },
       "name": {
         "label": "Name",
-        "description": "What this subbot is called, in a role's picker and in a task's timeline. A name is the account's: the engine refuses one already taken.",
         "placeholder": "implementer",
         "save": "Save",
         "failed": "The name wasn't changed"
       },
       "blurb": {
         "label": "Description",
-        "description": "When to use it, in your words: the line a bot reads beside the name when it decides which specialist a piece of work belongs to. Leave it empty and the bot only has the name to go on.",
         "placeholder": "Reviews a diff, never the author.",
         "save": "Save"
       },
       "add": {
         "title": "Add a subbot",
         "terms": "add create subbot new description when to use",
-        "description": "Give it a name and say whose it is. Its model, memory and capability are changed in its own row once it exists.",
         "scope": "Whose",
         "owner": "Bot",
         "action": "Add"
       },
       "blurb_failed": "The description wasn't changed",
-      "description": "The tools bots run as in their threads. A subbot owns its own model, memory and capability — and never talks to you."
+      "description": "Specialists your bots' threads can run as."
     },
     "workflows": {
       "title": "Workflow",
