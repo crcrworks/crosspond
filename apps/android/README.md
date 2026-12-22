@@ -127,6 +127,8 @@ adb shell am start -n sh.zeron.android/.MainActivity \
 | `--es route chat:<id>` / `new` / `search` / `settings` (`more`) / `archived` | Open a screen at launch (with nobody signed in, on the demo) |
 | `--es route bot:<bot id>` / `bot-info:<bot id>:<chat id>` | Open a bot's Dashboard or Info screen (on the demo) |
 | `--es route cloud` / `cloud:billing` / `cloud:repos` / `billing` / `providers[:cloud\|:<device id>]` / `accounts:cloud:<harness>` / `accounts:device:<id>:<harness>` / `new:cloud` / `welcome[:<step>]` | Cloud pages, a new session set to Cloud, the welcome pages |
+| `--es route scan` / `pair` | The QR pairing scanner or the prefilled pairing sheet over the signed-out welcome page (debuggable builds, screenshots) |
+| `--es scan-code <pairing>` | Behave as a QR code just read: validate the pairing string and hand it to the pairing sheet (debuggable builds) |
 | `--ez cloud true` | Offer Cloud in the demo (its pages read the demo's Cloud) |
 | `--es companion companions` / `terminal` / `side-chat:<id>` / `subagent:<tool id>` / `model-picker` | With `route chat:<id>`, open the companions sheet, a terminal, a side chat, a subagent or the model picker over it (`model-picker` also works with `route new`) |
 | `--es companion tasks-tray` / `threads-tray` / `bot-info` | With `route chat:<bot chat id>`, open the bot chat's Tasks/Threads tray or its Bot Info sheet |

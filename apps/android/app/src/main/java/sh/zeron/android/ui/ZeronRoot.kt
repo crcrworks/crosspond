@@ -101,13 +101,57 @@ fun ZeronRoot(model: AppModel) {
 @Composable
 private fun SignInHostsGate(model: AppModel) {
     var hosts by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = hosts) { hosts = false }
-    if (hosts) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            DirectHostsScreen(model, onBack = { hosts = false }, onPaired = { hosts = false })
+    var scanning by remember { mutableStateOf(false) }
+    var pasteOnOpen by remember { mutableStateOf(false) }
+    var prefill by remember { mutableStateOf("") }
+    fun leaveHosts() {
+        hosts = false
+        pasteOnOpen = false
+        prefill = ""
+    }
+    androidx.activity.compose.BackHandler(enabled = scanning) { scanning = false }
+    androidx.activity.compose.BackHandler(enabled = hosts && !scanning) { leaveHosts() }
+    LaunchedEffect(model.launch.route) {
+        when (model.launch.route) {
+            "scan" -> scanning = true
+            "pair" -> {
+                hosts = true
+                pasteOnOpen = true
+                prefill = model.launch.scanCode ?: ""
+            }
         }
-    } else {
-        SignInScreen(model, onConnectToHost = { hosts = true })
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        when {
+            scanning -> PairingScannerScreen(
+                onClose = { scanning = false },
+                onManual = {
+                    scanning = false
+                    prefill = ""
+                    pasteOnOpen = true
+                    hosts = true
+                },
+                onScanned = { pairing ->
+                    scanning = false
+                    prefill = pairing
+                    pasteOnOpen = true
+                    hosts = true
+                },
+                simulatedCode = model.launch.scanCode,
+            )
+            hosts -> DirectHostsScreen(
+                model,
+                onBack = ::leaveHosts,
+                onPaired = ::leaveHosts,
+                initialSheet = if (pasteOnOpen) HostsSheet.Paste else null,
+                initialPaste = prefill,
+            )
+            else -> SignInScreen(
+                model,
+                onConnectToHost = { hosts = true },
+                onScanPairing = { scanning = true },
+            )
+        }
     }
 }
 
