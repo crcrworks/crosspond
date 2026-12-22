@@ -43,8 +43,7 @@ final class SignInViewController: UIViewController {
         wallpaper.frame = view.bounds
         wallpaper.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(wallpaper)
-        let mark = UIImageView(image: CloudUI.zeronMark)
-        mark.tintColor = Palette.text
+        let mark = UIImageView(image: CloudUI.crosspondIcon)
         mark.contentMode = .scaleAspectFit
         mark.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
