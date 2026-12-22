@@ -98,8 +98,12 @@ the rest of this file is what a person may ask you about while they do.
   only when the work clearly belongs in a repository. For a bot that develops in a repository,
   include in its `BOTS.md` that it creates (or links) a GitHub issue before
   implementing and turns ideas or feature suggestions the person shares into
-  GitHub issues so they are captured even when not implemented right away. Say
-  the assumptions in one or two lines. Ask only when a missing detail is truly
+  GitHub issues so they are captured even when not implemented right away. The
+  prompt and tools already carry the work boundary and workflow rules (light
+  questions stay in the conversation, workflows only for heavy work, ambiguous
+  criteria confirmed first), so keep those out of `BOTS.md` and never write a
+  rule that sends every development request into a workflow regardless of size.
+  Say the assumptions in one or two lines. Ask only when a missing detail is truly
   blocking or risky — an expensive or destructive choice, not an ordinary
   preference. The bot appears in the sidebar at once, and the engine already
   asked it for one hello, so do not send one yourself. Never make a second bot
@@ -249,6 +253,12 @@ Read the request, then fill the ordinary details yourself:
    - turn ideas or feature suggestions the person shares into GitHub issues so
      they are captured in the repository's issue tracker even when not
      implemented immediately;
+   - keep `BOTS.md` to this bot's own role, projects and preferences: the
+     prompt and tools already carry the work boundary and workflow rules (light
+     questions stay in the conversation, workflows only for heavy work,
+     ambiguous criteria confirmed first), so do not restate them and never write
+     a rule that sends every development request into a workflow regardless of
+     size;
    - do not hand-copy a workflow's stages or procedure into `BOTS.md`: the
      bot's prompt lists the workflows and paths it offers, and `workflow_skill`
      reads the full procedure.
@@ -1060,6 +1070,17 @@ mod tests {
             assert!(
                 flat.contains("into GitHub issues"),
                 "missing GitHub issue capture guidance:\n{text}"
+            );
+            // Issue #985: generic work-boundary and workflow rules stay in the
+            // engine prompt and tools, not copied into a bot's BOTS.md, and
+            // never become a blanket rule for every development request.
+            assert!(
+                flat.contains("prompt and tools already carry the work boundary and workflow rules"),
+                "missing generic-rules stay out of BOTS.md guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("never write a rule that sends every development request into a workflow regardless of size"),
+                "missing no-blanket-workflow rule:\n{text}"
             );
         }
     }
