@@ -4,6 +4,7 @@
 -- each with what it can do. Crosspond itself is in it, this Mac's (`about`) and any
 -- other device's (src/updates.rs), and so is every agent on every device.
 --
+--   Updates.Bar {}       the development chip, then the button and its panel
 --   Updates.Button {}    the button and its panel
 --   Updates.Card {}      the card at the sidebar's foot, with the version, its
 --                        action and its skip
@@ -51,6 +52,18 @@ local DIALOG_GONE_MS = 150
 
 local agents = ui.shared("updates", { rows = {} })
 local about = ui.shared("about", { app_version = "", available = false })
+
+-- A development build (not the packaged Crosspond.app): the host's `about`
+-- says so (`development`, the build's own kind). The released app has none.
+local dev_w = ui.state("shell_updates_dev_w", 0)
+-- How much the chip takes before it's first measured: "Dev"'s own width.
+local DEV_W_FALLBACK = 34
+local DEV_GAP = 8
+
+function M.dev_shown(): boolean
+	local a: any = about:get()
+	return a ~= nil and a.development == true
+end
 
 -- A restart to update asked for, kept across it: this Mac's Crosspond should come
 -- back on another version, and if it doesn't, it says so rather than offering
@@ -248,8 +261,25 @@ local function stack_w(): number
 	return TILE + STEP * (math.max(#marks:get(), 1) - 1)
 end
 
+local function dev_width(): number
+	if not M.dev_shown() then
+		return 0
+	end
+	local measured = dev_w:get()
+	return if measured > 0 then measured else DEV_W_FALLBACK
+end
+
 function M.width(): number
-	return if shown() then INSET_L + stack_w() + GAP + GLYPH + INSET_R else 0
+	local w = dev_width()
+	if shown() then
+		w += if w > 0 then DEV_GAP else 0
+		w += INSET_L + stack_w() + GAP + GLYPH + INSET_R
+	end
+	return w
+end
+
+function M.any_shown(): boolean
+	return M.dev_shown() or shown()
 end
 
 -- What the button's glyph says of them all.
@@ -1127,5 +1157,37 @@ end)
 
 M.shown = shown
 M.card_shown = card_shown
+
+-- The chip that marks a locally built app: left of the update button, or in
+-- its place when there's nothing to update. (The packaged app has none.)
+local function dev_chip(): Node
+	return ui.div {
+		id = "dev-chip",
+		shrink = 0,
+		on_resize = function(size: { w: number, h: number })
+			if math.abs(size.w - dev_w:peek()) >= 0.5 then
+				dev_w:set(size.w)
+			end
+		end,
+		ds.Badge {
+			ui.t("shell.updates.dev"),
+			tone = "accent",
+			size = "md",
+			shape = "pill",
+			tooltip = locale.s("shell.updates.dev_tip"),
+		},
+	}
+end
+
+M.Bar = ui.component(function(): Node
+	return ui.row {
+		h = BUTTON_H,
+		shrink = 0,
+		items = "center",
+		gap = ui.raw(DEV_GAP, "the chip's air from the update button"),
+		ui.show(M.dev_shown, dev_chip()),
+		ui.show(shown, M.Button {}),
+	}
+end)
 
 return M

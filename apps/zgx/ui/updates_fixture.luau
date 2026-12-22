@@ -9,6 +9,6 @@ return ui.column {
 	h_full = true,
 	items = "end",
 	p = "$space.3",
-	ui.show(Updates.shown, Updates.Button {}),
+	ui.show(Updates.any_shown, Updates.Bar {}),
 	require("@ds/toast").Host {},
 }
