@@ -14,6 +14,8 @@ coreSplashscreen = "1.2.0"
 firebaseBom = "35.3.0"
 # Google WebRTC M150 (same milestone as the iOS stasel/WebRTC 150 pin), audio only.
 webrtc = "150.7871.01"
+camera = "1.6.2"
+zxing = "3.5.4"
 junit = "4.13.2"
 
 [libraries]
@@ -37,6 +39,11 @@ jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 webrtc = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webrtc" }
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
+camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camera" }
+camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camera" }
+camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camera" }
+camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camera" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

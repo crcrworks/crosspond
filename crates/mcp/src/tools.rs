@@ -61,10 +61,11 @@ use tasks::{
 };
 use workflows::{
     WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CHILD_REPORT, WORKFLOW_CRITERIA, WORKFLOW_FANOUT,
-    WORKFLOW_REVIEW, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES, WORKFLOW_VERDICT,
-    WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs, WorkflowCriteriaArgs,
-    WorkflowFanoutArgs, WorkflowReviewArgs, WorkflowSkillArgs, WorkflowStateArgs,
-    WorkflowVerdictArgs,
+    WORKFLOW_MERGE, WORKFLOW_REVIEW, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES,
+    WORKFLOW_VERDICT, WORKFLOW_WAIT, WorkflowAdvanceArgs, WorkflowArtifactArgs,
+    WorkflowChildReportArgs, WorkflowCriteriaArgs, WorkflowFanoutArgs, WorkflowMergeArgs,
+    WorkflowReviewArgs, WorkflowSkillArgs, WorkflowStateArgs, WorkflowVerdictArgs,
+    WorkflowWaitArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
 
@@ -171,30 +172,35 @@ const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the e
 /// The thin machine layer under a skill-driven procedure (issue #46, ADR 0021):
 /// behaviour is the skill's, position is the engine's. The description says the
 /// division so a bot never treats the stage as something it remembers.
-const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, each loop edge's count, and the criteria frozen at start — so a restart reads it back. `action: get` answers with the stage, the history, `loopsView` (each loop edge against its limit), the criteria, `issue` (the task's issue, once filed) and `publications` (the forge writes — issue, pull request, reviews and the merge the template's last move allows — with their URLs, and steps skipped for want of a forge). `action: start` opens a run at the entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (3 rounds) → merge-proposal → done) and files the issue: do not run `gh issue create`; name one (`#292`, `owner/repo#292`, its URL) in the criteria or `note` to have it adopted. A refused start writes no run; no forge, no issue, and the run starts. Start once per task: a task already running is refused by name. Read the procedure with `workflow_skill`: the engine takes the declared transitions itself. A chat that holds no task (a plain chat, a collaboration thread) gets this too: a run belongs to a bot's task, which its conversation opens with `start_task` and its thread walks — so ask before doing work a workflow would record; `action: start` there is refused.";
+const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, each loop edge's count, and the criteria frozen at start — so a restart reads it back. `action: get` answers with the stage, the history, `loopsView` (each loop edge against its limit), the criteria, `issue` (the task's issue, once filed) and `publications` (the forge writes — issue, pull request, reviews and the verified merge receipt — with their URLs, pinned heads, and steps skipped for want of a forge). `action: start` opens a run at the entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (3 rounds) → merge-proposal → merge → done) and files the issue: do not run `gh issue create`; name one (`#292`, `owner/repo#292`, its URL) in the criteria or `note` to have it adopted. A refused start writes no run; no forge, no issue, and the run starts. Start once per task: a task already running is refused by name. Do not start a run until its criteria are confirmed: if you cannot restate them without guessing or the request has more than one plausible reading, ask the person in the conversation first. Read the procedure with `workflow_skill`: the engine takes the declared transitions itself. A chat that holds no task (a plain chat, a collaboration thread) gets this too: a run belongs to a bot's task, which its conversation opens with `start_task` and its thread walks — so ask before doing work a workflow would record; `action: start` there is refused.";
 
 const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. The machine counts loop traversals (name the edge) and validates the move: a declared stage, an unfinished run, not the stage it is in. The template's transitions judge it and the engine takes them — a step it took answers `alreadyMoved`, so `advance` is for one it did not. The stage may publish at its gate (`publish-pr`, `post-review`): a refused step refuses the move; a run with no forge skips unless `on_unavailable: fail`. `note` is history.";
 
 const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen when this task's run started. They are the standard of done for every stage, so read them before judging. `action: set` freezes them, for a run that started without any: the engine accepts that write once and refuses it afterwards, because a changed goal is a new task, not a rewrite of this one.";
 
-const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure: the stages, what each requires, the fix-round limit and what to do at it. `development` is seeded into your home as `workflows/development.yaml` (implement → review → fix loop → merge-proposal → done); every workflow lives there with its procedure beside it; `workflow_templates` lists them. Read it before the first move of a task, then hand over each stage's deliverable with `workflow_artifact` and stop — the engine takes the declared step.";
+const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure: the stages, what each requires, the fix-round limit and what to do at it. `development` is seeded into your home as `workflows/development.yaml` (implement → review → fix loop → merge-proposal → merge → done); every workflow lives there with its procedure beside it; `workflow_templates` lists them. Read it before the first move of a task, then hand over each stage's deliverable with `workflow_artifact` (or `workflow_merge` for `merge-receipt`) and stop — the engine takes the declared step.";
 const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach to a task: `development` (seeded into your home as `workflows/development.yaml`; `bundled` when the engine's copy answered), plus every `workflows/<id>.yaml` in its home — workflows are data here, so a pstack-style method is a file rather than engine code. Each template answers with its stages, its counted loop edges (with their limit) and its per-stage contracts (`produces`, `judged`, `fanout`). A file that does not load appears under `rejected` with its reason, never offered.";
 
 const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the reviewer to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
 
-const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete. The thread is the reviewer subbot's: a child of this task, read-only and supervised, given the frozen criteria and deliverables as evidence (never your transcript); its one write is the verdict. It persists across rounds. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role's subbot, else the bot itself. Cannot review your own stage, and has no write tools. A missing deliverable is refused by name; an open review for the stage is returned rather than started twice. The template's `mergeMode` decides whether the reviewer's verdict (`auto`) or the person (`confirm`) closes the merge.";
+const WORKFLOW_MERGE_DESCRIPTION: &str = "Record the engine-verified merge receipt in the `merge` stage (issue #844): after merging with the forge CLI that matches the checkout's remote (`gh`, `glab`, `tea`, plain `git`), pass `url` (the merged change request, https in this run's repository), optional `head_oid` (the commit merged; must match the checkout HEAD) and optional `method` (which CLI/method). The engine verifies that the run is in `merge`, the verdict that entered it is the approval its `mergeMode` requires, there is no receipt for this visit yet, the URL names the same repository as the checkout remote, and it does not contradict a covering `publish-pr` row; it then records the `merge` publication and `merge-receipt` deliverable and moves the run to `done`. A refusal writes nothing and names the failed check. Already merged is success.";
 
-const WORKFLOW_VERDICT_DESCRIPTION: &str = "The verdict on the stage this review thread was opened for. `verdict` is `advance` (complete against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable here, or the person decides); a stage that lists `outcomes` also takes `outcome`, one of its declared names, which routes the next step. When a move out of this stage ends the run, the template's `mergeMode` says who says that word: on `auto` the reviewer's verdict or outcome finishes the run and lets the engine merge the pull request; on `confirm` it certifies the stage and the run waits for the person's verdict. Read the deliverables in full first: they are files, not their summaries. `reason` says what you checked and found; `inputs` names the deliverables it rests on; `scores` is one row per criterion (`criterion`, `pass` or a 0-100 `score`, `note`). Leave `scores` out only when the criteria cannot be scored one by one, and say why. A verdict counts only from the run's recorded review thread; one from the chat that did the work is refused by name.";
+const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete. The thread is the reviewer subbot's: a child of this task, read-only and supervised, given the frozen criteria and deliverables as evidence (never your transcript); its one write is the verdict. It persists across rounds. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role's subbot, else the bot itself. Cannot review your own stage, and has no write tools. A missing deliverable is refused by name; an open review for the stage is returned rather than started twice. The template's `mergeMode` decides whether the reviewer's verdict (`auto`) or the person (`confirm`) is the approval that enters the merge stage.";
+
+const WORKFLOW_VERDICT_DESCRIPTION: &str = "The verdict on the stage this review thread was opened for. `verdict` is `advance` (complete against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable here, or the person decides); a stage that lists `outcomes` also takes `outcome`, one of its declared names, which routes the next step. When a move out of this stage ends the run or enters the `merge` stage, the template's `mergeMode` says who says that word: on `auto` the reviewer's verdict or outcome approves and moves the run into `merge` (where the agent merges and records `workflow_merge`); on `confirm` it certifies the stage and the run waits for the person's own verdict before entering `merge`. Read the deliverables in full first: they are files, not their summaries. `reason` says what you checked and found; `inputs` names the deliverables it rests on; `scores` is one row per criterion (`criterion`, `pass` or a 0-100 `score`, `note`). Leave `scores` out only when the criteria cannot be scored one by one, and say why. A verdict counts only from the run's recorded review thread; one from the chat that did the work is refused by name.";
 
 const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` names the checkout it runs in (make the worktree yourself); omitted, it runs in this chat's cwd. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again. Asking again for the same stage and visit returns the children already built.";
 
+const WORKFLOW_WAIT_DESCRIPTION: &str = "A durable wait on an external fact that outlives your turn (issue #845): the engine watches the condition, records the outcome with evidence, and wakes this run's chat exactly once when it resolves, fails, is superseded or times out. `action`: `start` declares one in the current stage (give `kind`, `reason`, and `expect`), `status` reads the open wait(s) and the watcher's last observation from its cache without asking the forge, `cancel` records why it is disarmed. `kind`: `changeRequestCi` pins `branch` + `headOid` (defaults to the run checkout's HEAD, stated in the reply) and `expect` is `ci-passed`, `ci-terminal` or `ci-failed` — a green check on another head never satisfies it (a head change supersedes the wait and wakes you), and `NoChecks`/`Unknown` never satisfy `ci-passed`; `changeRequestState` watches `branch` for `merged`/`closed`; `at` fires at `at`/`time` (RFC 3339, `expect: due`); `event` matches `source` + `filters` on an intake event; `manual` clears only on cancel. `expiresInSecs` sets the timeout (default 2h, max 24h) and a timeout wakes you with the last observed state. Multiple waits may be open on different subjects (small cap); a second on the same kind + subject is refused by name. After `start`, end your turn — do not poll the forge.";
+
 const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the parent whose fan-out you are one child of. Call it once, when the work is done or stopped: `outcome` is `succeeded` (you produced the work), `failed` (you could not) or `cancelled`; `status` is `pass` (nothing outstanding), `issues` (you found things the parent has to read) or `blocked` (you could not finish); `findings` lists what you found, one item each, so the parent joins them without re-reading your prose; `reason` says what you did or what stopped you; `content` is the work itself — the change, the findings, the evidence — not a promise to write it. The engine writes it to the parent run's own directory and records it against your child row, and the parent's join reads it with the other children's reports. This is your one write: you cannot move the run, record deliverables, judge it or fan it out — the parent joins and moves, and independence is what makes your report worth reading.";
 
-/// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
-/// conversation (a plain chat has no bot to report back to), and described with
-/// the boundary and brief discipline the engine states in the bot's prompt
-/// (issue 67: threads are the default place for work, not only for large tasks).
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Start the thread first and say so after: this call is the turn's first act, and a turn that ends with a line saying it is looking into it, and no call behind it, has started nothing — the person waits on work that does not exist. Then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A repository URL you do not have yet is intake first: clone it into your home's `repos/`, register it with `add_project`, then name that project — the `development` skill's §0 is the procedure — because naming it is what gives the thread a worktree of its own. A small follow-up on work a thread already did is not a new thread: `send_message` it to that same thread. When a fresh thread must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. What the thread runs is the `subbot` it runs as (leave it out to run as the bot itself, with your threads model); a subbot carries its own model configuration, so name the subbot rather than a model. A few threads open at once is the bound (it is what this device or this bot allows): a thread that finishes gives its slot back, so start as many in a turn as you have room for, and what is refused says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
+/// A bot's own tool: hand heavy work to a thread of its own. Offered only in a
+/// bot's conversation (a plain chat has no bot to report back to), and
+/// described with the boundary and brief discipline the engine states in the
+/// bot's prompt (issue 67, #985: light questions and clarifying questions stay
+/// in the conversation; a thread is for work heavy enough to warrant one).
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own only when the work is heavy enough to warrant one, rather than for conversation: a thread owns code or file changes; repository, source or multi-file investigation and diagnosis; running commands and verification (tests, logs, builds); creating or changing an artifact; long-running research beyond a quick factual lookup; and anything long-running or potentially long-running. Keep light questions, consultation, clarifying questions, quick factual answers, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns in your own conversation. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Start the thread first and say so after when the work needs one: this call is the turn's first act, and a turn that ends with a line saying it is looking into it, and no call behind it, has started nothing — the person waits on work that does not exist. If the request is ambiguous or needs clarifying, ask in the conversation first instead of starting a thread. Then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A repository URL you do not have yet is intake first: clone it into your home's `repos/`, register it with `add_project`, then name that project — the `development` skill's §0 is the procedure — because naming it is what gives the thread a worktree of its own. A small follow-up on work a thread already did is not a new thread: `send_message` it to that same thread. When a fresh thread must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. What the thread runs is the `subbot` it runs as (leave it out to run as the bot itself, with your threads model); a subbot carries its own model configuration, so name the subbot rather than a model. A few threads open at once is the bound (it is what this device or this bot allows): a thread that finishes gives its slot back, so start as many in a turn as you have room for, and what is refused says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
 
 
 /// A bot opening a top-level conversation of its own (issue #455, ADR 0086).
@@ -202,9 +208,9 @@ const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rat
 const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own, as you. Not a thread.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
-const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository; a repository URL is not a project yet, so do the intake first (`workflow_skill` for `development`, §0: clone into your home's `repos/`, `add_project`, then name it) — the thread gets the worktree and the clone stays a source. A small follow-up on work a thread already did is not a new task: `send_message` it to that same thread. When a fresh task must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
+const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research); wrap code changes and PR work in a task even with one thread (a plain task is fine), while read-only checks stay plain threads. Name `issue` (its URL or `owner/repo#N`) to link the GitHub issue on the task, and PRs from the task's threads are aggregated on the task row; a workflow's `publish-issue` fills the task's issue when omitted and none was named. The task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → merge (the agent merges and records `workflow_merge`) → done, and its thread records each move; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository; a repository URL is not a project yet, so do the intake first (`workflow_skill` for `development`, §0: clone into your home's `repos/`, `add_project`, then name it) — the thread gets the worktree and the clone stays a source. A small follow-up on work a thread already did is not a new task: `send_message` it to that same thread. When a fresh task must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. Do not start a workflow when you cannot restate its acceptance criteria without guessing, or when the request has more than one plausible reading: confirm the criteria with the person in the conversation first. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
 const TASKS_DESCRIPTION: &str = "The tasks you hold: one unit of work each, newest first — its id, title, status (open, inProgress, waitingUser, done, cancelled), the threads doing it, and for a workflow task its stage and run. `open` shows only the ones still owed. This is what the person's sidepane lists under you; read it to answer \"what is still running\" without guessing from memory.";
-const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). Name the task by its id, a unique id prefix, or its exact title.";
+const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status and/or its GitHub issue link: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). `issue` links the task to a GitHub issue (its URL or `owner/repo#N`; an empty string clears it) — keep PR/issue work in a Task even with one thread; read-only single threads stay Threads. Name the task by its id, a unique id prefix, or its exact title.";
 
 /// The tools a run speaking for `origin` is offered: the catalog, the
 /// delegation adaptation, and the filter that hands each tool only to the
@@ -326,7 +332,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
                 bot_workspace || workflow_review || workflow_child
             }
             WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
-            | WORKFLOW_FANOUT => bot_workspace,
+            | WORKFLOW_FANOUT | WORKFLOW_WAIT | WORKFLOW_MERGE => bot_workspace,
             WORKFLOW_VERDICT => workflow_review,
             WORKFLOW_CHILD_REPORT => workflow_child,
             // Plugin, template and theme authoring tools are optional
@@ -411,7 +417,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         SHOW_VISUAL | SHOW_IMAGE => IN_LAUNCHED_CHAT,
         WAIT_ON_BACKGROUND => IN_WAITING_CHAT,
         WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
-        | WORKFLOW_FANOUT => IN_BOT_WORKSPACE,
+        | WORKFLOW_FANOUT | WORKFLOW_WAIT | WORKFLOW_MERGE => IN_BOT_WORKSPACE,
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         desktop::DESKTOP => IN_A_THREAD,
@@ -493,10 +499,9 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "harness": { "type": "string", "description": "The agent it runs on, when it should not run the bot's own (see list_models). Names no harness means it inherits the bot's binding." },
                     "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
-                    "memory": { "type": "string", "description": "`inherit` (the bot's own memory, the default), `own` (a memory of its own), or `off` (none)." },
+                    "memory": { "type": "string", "description": "`off` (none, the default), `inherit` (the bot's own memory), or `own` (a memory of its own)." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "Shared skill ids (list_shared_skills) it holds; the bot's own set is the ceiling." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." },
-                    "readOnly": { "type": "boolean", "description": "A reviewer that cannot write. Default false." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." }
                 },
                 "required": ["name"]
             }),
@@ -516,10 +521,9 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
                     "inheritModel": { "type": "boolean", "description": "Hand it back to the bot's model: the bot's binding on every turn. Omit harness, model and reasoning with it." },
-                    "memory": { "type": "string", "description": "`inherit`, `own` or `off`." },
+                    "memory": { "type": "string", "description": "`off` (none, the default), `inherit` or `own`." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "The shared skills it holds, whole list; empty detaches all." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." },
-                    "readOnly": { "type": "boolean", "description": "Whether it may only read." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." }
                 },
                 "required": ["subbot"]
             }),
@@ -756,7 +760,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). In a bot's own conversation this is not how work is handed off: use `create_thread`, because only a thread has a row and wakes the bot with a `[result for …]` turn; a child chat made here reports nothing. Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). In a bot's own conversation this is not how heavy work is handed off: use `create_thread`, because only a thread has a row and wakes the bot with a `[result for …]` turn; a child chat made here reports nothing. Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1074,7 +1078,7 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["get", "start"], "description": "`get` (default): the stage this task is in, its loop counts and its frozen criteria. `start`: open a run — the engine writes it at the workflow's entry stage and freezes the criteria you pass." },
-                    "workflow": { "type": "string", "description": "For start: the workflow id — `development` (implement → review → fix loop → merge-proposal → done) when omitted, or one this bot offers (see `workflow_templates`). It is copied into the run, so a later edit to its YAML does not move this run." },
+                    "workflow": { "type": "string", "description": "For start: the workflow id — `development` (implement → review → fix loop → merge-proposal → merge → done) when omitted, or one this bot offers (see `workflow_templates`). It is copied into the run, so a later edit to its YAML does not move this run." },
                     "path": { "type": "string", "description": "For start: the named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: see `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; undeclared is refused by name." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "For start: the task's acceptance criteria as the person stated them, one item each. They are frozen with the run and never rewritten." },
                     "task": { "type": "string", "description": "For start: a task name of your own. Omit it and the task is this chat." },
@@ -1140,6 +1144,19 @@ fn catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: WORKFLOW_MERGE,
+            description: WORKFLOW_MERGE_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "The merged change request URL (https, in this run's repository)." },
+                    "headOid": { "type": "string", "description": "The commit you merged; when given it must match the checkout HEAD." },
+                    "method": { "type": "string", "description": "A short line naming the forge CLI/method used." }
+                },
+                "required": ["url"]
+            }),
+        },
+        ToolDef {
             name: WORKFLOW_REVIEW,
             description: WORKFLOW_REVIEW_DESCRIPTION,
             input_schema: json!({
@@ -1177,6 +1194,27 @@ fn catalog() -> Vec<ToolDef> {
                     "child": { "type": "string", "description": "For record: the child whose outcome this is — its label (as `workflow_state` → `fanout` lists it), its id or its chat." },
                     "outcome": { "type": "string", "enum": ["failed", "cancelled"], "description": "For record: `failed` (it could not do the work) or `cancelled` (it stopped). `succeeded` is the child's own report, never the parent's." },
                     "reason": { "type": "string", "description": "For record and abandon: why. For record it is required — what stopped the child, in your words." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_WAIT,
+            description: WORKFLOW_WAIT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "status", "cancel"], "description": "`status` (default): read the open wait(s) and watcher cache. `start`: declare a wait. `cancel`: disarm it with a reason." },
+                    "kind": { "type": "string", "enum": ["changeRequestCi", "changeRequestState", "at", "event", "manual"], "description": "For start: what condition the engine watches. `ci` is an alias for `changeRequestCi`." },
+                    "reason": { "type": "string", "description": "For start/cancel: why the run is parking, or why the wait is disarmed." },
+                    "expect": { "type": "string", "description": "For start: the named outcome (`ci-passed`, `ci-terminal`, `ci-failed`, `merged`, `closed`, `due`, `event`, `manual`)." },
+                    "branch": { "type": "string", "description": "For change-request kinds: the branch whose change request to watch." },
+                    "url": { "type": "string", "description": "For change-request kinds: the request URL, when known." },
+                    "headOid": { "type": "string", "description": "For CI kinds: the head commit to pin; defaults to the run checkout's HEAD." },
+                    "source": { "type": "string", "description": "For event: the intake source to match (`ci`, `deploy`, …)." },
+                    "filters": { "type": "array", "description": "For event: declarative filters, all of which must match.", "items": { "type": "object", "properties": { "field": { "type": "string" }, "is": { "type": "string" }, "contains": { "type": "string" } }, "required": ["field"] } },
+                    "at": { "type": "string", "description": "For at: the RFC 3339 instant that is due." },
+                    "expiresInSecs": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "How long before the wait times out (default 7200, max 86400)." },
+                    "wait": { "type": "string", "description": "For status/cancel: a specific wait id or prefix; omitted reads the open wait and cancel clears all open waits." }
                 }
             }),
         },
@@ -1219,9 +1257,10 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "title": { "type": "string", "description": "What this unit of work is, in one line: the header the person sees in their list." },
                     "brief": { "type": "string", "description": "The whole task for the thread, one paragraph: what to achieve and how it will know it is done. Link state instead of copying it." },
-                    "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
+                    "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → merge → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
                     "path": { "type": "string", "description": "The named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; an undeclared name is refused." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
+                    "issue": { "type": "string", "description": "The GitHub issue this task works on: its URL (`https://github.com/owner/repo/issues/N`) or `owner/repo#N`. A workflow's `publish-issue` fills it when omitted." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
                     "worktree": { "type": "string", "description": "An existing worktree of that project to work in, instead of cutting a fresh `zeron/<name>` one: the `cwd` the earlier thread on this work reported (`get_chat`), so the task continues on the branch that exists. Verified against the repository's own worktree list and refused by name otherwise." },
                 },
@@ -1246,9 +1285,10 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "task": { "type": "string", "description": "The task: its id, a unique id prefix, or its exact title." },
-                    "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." }
+                    "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." },
+                    "issue": { "type": "string", "description": "Link the task to a GitHub issue (its URL or `owner/repo#N`), or an empty string to clear the link. Omit to leave it unchanged." }
                 },
-                "required": ["task", "status"]
+                "required": ["task"]
             }),
         },
         ToolDef {
@@ -1417,7 +1457,7 @@ fn catalog() -> Vec<ToolDef> {
         (
             "create_chats",
             "create_chat",
-            "Create multiple chats concurrently: subagents of your chat by default, or side/standalone chats (kind per request, as create_chat). Put each chat's prompt in its request to start all work together. Prefer this for parallel delegation, including harnesses that execute tool calls sequentially. In a bot's own conversation, work is a thread: use `create_thread` (or `start_task`) rather than an implicit child chat here, which reports nothing. Each request has create_chat arguments; wait defaults to false. Results preserve request order and include per-request errors; successful requests are not rolled back.",
+            "Create multiple chats concurrently: subagents of your chat by default, or side/standalone chats (kind per request, as create_chat). Put each chat's prompt in its request to start all work together. Prefer this for parallel delegation, including harnesses that execute tool calls sequentially. In a bot's own conversation, heavy work is a thread: use `create_thread` (or `start_task`) rather than an implicit child chat here, which reports nothing. Each request has create_chat arguments; wait defaults to false. Results preserve request order and include per-request errors; successful requests are not rolled back.",
         ),
         (
             "send_messages",
@@ -1612,14 +1652,14 @@ const CREATE_SUBBOT_DESCRIPTION: &str = "\
 Create a subbot: an identity a bot's threads may run as, one of the roles a workflow fills \
 (implementer, reviewer, …). `own` (the default) answers only for the bot named in `owner`; `shared` \
 may be bound by any bot. Say in `description` when to use it, in the person's words: it is the line \
-the bot reads beside the name when it decides which specialist a piece of work belongs to. It runs the bot's own model unless a harness is named, and its skills and \
-MCP servers are clamped to the bot's at run time — `readOnly` narrows further, which is what a \
-reviewer wants. Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
+the bot reads beside the name when it decides which specialist a piece of work belongs to. It runs the bot's own model unless a harness is named, keeps no memory unless \
+`memory` says otherwise, and its skills and MCP servers are clamped to the bot's at run time. \
+Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
 person before making it, and never make a second subbot to correct the first.";
 
 const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
 Change a subbot: its name, description (`clearDescription` takes it away), model (harness/model/\
-reasoning, or `inheritModel`), memory policy, skills, MCP servers or readOnly. Only named fields \
+reasoning, or `inheritModel`), memory policy, skills or MCP servers. Only named fields \
 change. A running thread keeps its identity; the next runs this. Its skills and servers stay \
 clamped to the bot's. Naming the legacy `worker` alias configures the bot's threads model/readOnly \
 instead.";
@@ -1639,11 +1679,11 @@ Omitted fields mean inherited, not cleared.";
 
 const GET_SUBBOT_DESCRIPTION: &str = "\
 Read one named subbot's row (id, name, description, scope, owner, device, model, memory, skills, \
-MCP servers, readOnly, retired) by id or unique name. Read-only.";
+MCP servers, retired) by id or unique name. Read-only.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 A bot's named subbots, own then shared (id, name, description, scope, owner, device, model, \
-memory, skills, MCP servers, readOnly, retired). Omitted `bot`: the caller's list, or Settings' \
+memory, skills, MCP servers, retired). Omitted `bot`: the caller's list, or Settings' \
 profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
@@ -2555,6 +2595,9 @@ impl Tools {
             WORKFLOW_ARTIFACT => {
                 Box::pin(self.workflow_artifact(parse::<WorkflowArtifactArgs>(args)?)).await
             }
+            WORKFLOW_MERGE => {
+                Box::pin(self.workflow_merge(parse::<WorkflowMergeArgs>(args)?)).await
+            }
             WORKFLOW_REVIEW => {
                 Box::pin(self.workflow_review(parse::<WorkflowReviewArgs>(args)?)).await
             }
@@ -2563,6 +2606,9 @@ impl Tools {
             }
             WORKFLOW_FANOUT => {
                 Box::pin(self.workflow_fanout(parse::<WorkflowFanoutArgs>(args)?)).await
+            }
+            WORKFLOW_WAIT => {
+                Box::pin(self.workflow_wait(parse::<WorkflowWaitArgs>(args)?)).await
             }
             WORKFLOW_CHILD_REPORT => {
                 Box::pin(self.workflow_child_report(parse::<WorkflowChildReportArgs>(args)?)).await
@@ -3072,7 +3118,7 @@ impl Tools {
         // standalone session is a new place they talk to the bot.
         if untracked_bot_child_chat(self.zeron.origin(), kind, explicit_parent.is_some()) {
             anyhow::bail!(
-                "A bot's own conversation does not start child chats: work belongs in `create_thread`, whose result comes back as a `[result for …]` turn. A child chat made here reports nothing. Use `kind: \"side\"` only for a side conversation of the person's, or `new_bot_conversation` for a new conversation of your own."
+                "A bot's own conversation does not start child chats: work that needs a thread belongs in `create_thread`, whose result comes back as a `[result for …]` turn. A child chat made here reports nothing. Use `kind: \"side\"` only for a side conversation of the person's, or `new_bot_conversation` for a new conversation of your own."
             );
         }
 
@@ -3332,6 +3378,7 @@ impl Tools {
                 id: chat_id.clone(),
                 device_id: device_id.clone(),
                 title: args.title.clone(),
+                summary: None,
                 archived: false,
                 cwd: cwd.clone(),
                 branch: args.branch.clone(),
@@ -5213,7 +5260,7 @@ mod tests {
                     if method == methods::GET_WORKFLOW_SKILL {
                         RpcReply::Value(json!({
                             "id": "development",
-                            "stages": ["implement", "review", "fix", "merge-proposal", "done"],
+                            "stages": ["implement", "review", "fix", "merge-proposal", "merge", "done"],
                             "skill": "# Development workflow",
                         }))
                     } else if method == methods::LIST_WORKFLOW_TEMPLATES {
@@ -5223,7 +5270,7 @@ mod tests {
                                 "title": "Development",
                                 "entry": "implement",
                                 "terminal": "done",
-                                "stages": ["implement", "review", "fix", "merge-proposal", "done"],
+                                "stages": ["implement", "review", "fix", "merge-proposal", "merge", "done"],
                                 "loops": [{ "edge": "review-fix", "limit": 3 }],
                                 "contracts": [{
                                     "stage": "implement",
@@ -5255,6 +5302,7 @@ mod tests {
                 | methods::ADVANCE_WORKFLOW
                 | methods::SET_WORKFLOW_CRITERIA
                 | methods::RECORD_WORKFLOW_ARTIFACT
+                | methods::WORKFLOW_MERGE
                 | methods::START_WORKFLOW_REVIEW
                 | methods::RECORD_WORKFLOW_VERDICT
                 | methods::START_WORKFLOW_FAN_OUT
@@ -5395,6 +5443,22 @@ mod tests {
                         "updatedAt": "2026-12-01T08:00:00Z",
                     } }))
                 }
+                methods::SET_TASK_ISSUE => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    let issue = params["issue"].as_str().filter(|v| !v.trim().is_empty());
+                    RpcReply::Value(json!({ "task": {
+                        "taskId": "task-1",
+                        "botId": "ada",
+                        "parentChatId": "chat-alpha-1",
+                        "title": "fix the invoice import",
+                        "status": "inProgress",
+                        "issue": issue.map(|url| json!({ "url": url, "number": 861 })),
+                        "threads": [],
+                        "open": true,
+                        "createdAt": "2026-12-01T07:00:00Z",
+                        "updatedAt": "2026-12-01T08:00:00Z",
+                    } }))
+                }
                 methods::START_COLLABORATION => {
                     self.writes
                         .lock()
@@ -5440,32 +5504,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_thread_presents_threads_as_the_default_place_for_work() {
+    async fn create_thread_presents_threads_as_the_place_for_heavy_work() {
         let def = catalog()
             .into_iter()
             .find(|d| d.name == "create_thread")
             .expect("listed in a bot's conversation");
         let text = def.description;
-        // The default boundary, not a short list of unusually large tasks
-        // (issue 67).
-        assert!(text.contains("default place for work"), "{text}");
+        // Issue #985: a thread is for heavy work, not for every conversation.
+        assert!(
+            text.contains("only when the work is heavy enough to warrant one"),
+            "{text}"
+        );
+        assert!(!text.contains("default place for work"), "{text}");
         for owned in [
             "code or file changes",
-            "investigation and diagnosis, even when brief",
+            "multi-file investigation and diagnosis",
             "verification (tests, logs, builds)",
             "creating or changing an artifact",
-            "research beyond a quick factual lookup",
+            "long-running research beyond a quick factual lookup",
             "long-running",
         ] {
             assert!(text.contains(owned), "{owned}: {text}");
         }
         for kept in [
+            "light questions",
+            "clarifying questions",
             "quick factual answers",
             "decisions and thinking",
             "auditing and synthesising",
         ] {
             assert!(text.contains(kept), "{kept}: {text}");
         }
+        // Ambiguity stays in the conversation until clarified.
+        assert!(
+            text.contains("ask in the conversation first instead of starting a thread"),
+            "{text}"
+        );
         // One independent task per thread, not one per step.
         assert!(text.contains("one thread per independent task"), "{text}");
         assert!(
@@ -5476,6 +5550,24 @@ mod tests {
         assert!(text.contains("usually under 100 words"), "{text}");
         assert!(text.contains("leave the approach to the thread"), "{text}");
         assert!(text.contains("[result for …]"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn start_task_confirms_ambiguous_criteria_before_a_workflow() {
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == "start_task")
+            .expect("listed in a bot's conversation");
+        let text = def.description;
+        assert!(
+            text.contains("Do not start a workflow when you cannot restate its acceptance criteria without guessing"),
+            "{text}"
+        );
+        assert!(text.contains("more than one plausible reading"), "{text}");
+        assert!(
+            text.contains("confirm the criteria with the person in the conversation first"),
+            "{text}"
+        );
     }
 
     /// The automation tools reach a bot's own conversation through the same
@@ -6455,7 +6547,7 @@ mod tests {
             assert!(params.get("botId").is_none(), "{params}");
         }
 
-        // A read-only reviewer for Ada, holding the review skill.
+        // A reviewer for Ada, holding the review skill.
         let made = tools
             .call(
                 CREATE_SUBBOT,
@@ -6463,7 +6555,6 @@ mod tests {
                     "name": "Reviewer",
                     "owner": "Ada",
                     "description": "Reviews a diff, never the author.",
-                    "readOnly": true,
                     "skills": ["review"],
                 }),
             )
@@ -6482,7 +6573,6 @@ mod tests {
                 "the tool mints the id the engine reads: {params}"
             );
             assert_eq!(params["scope"], json!("own"));
-            assert_eq!(params["readOnly"], json!(true));
             assert_eq!(
                 params["description"],
                 json!("Reviews a diff, never the author."),
@@ -6516,7 +6606,10 @@ mod tests {
 
         // Configure by the name the person uses: the tool resolves it to the id.
         tools
-            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "readOnly": false }))
+            .call(
+                CONFIGURE_SUBBOT,
+                json!({ "subbot": "Tester", "description": "Checks a patch." }),
+            )
             .await
             .expect("configure_subbot");
         {
@@ -6526,7 +6619,8 @@ mod tests {
                 .find(|(method, _)| method == methods::CONFIGURE_SUBBOT)
                 .expect("ConfigureSubbot");
             assert_eq!(params["subbotId"], json!("sub-reviewer"));
-            assert_eq!(params["readOnly"], json!(false));
+            assert_eq!(params["description"], json!("Checks a patch."));
+            assert!(params.get("readOnly").is_none(), "{params}");
         }
         let error = tools
             .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester" }))
@@ -9124,6 +9218,27 @@ mod tests {
         assert_eq!(one["tasks"][0]["taskId"], "task-1");
         let none = ada.call(TASKS, json!({ "task": "task-9" })).await.unwrap_err();
         assert!(none.contains("no task"), "{none}");
+
+        // Linking and clearing an issue rides on `update_task` too (issue #861).
+        let linked = ada
+            .call(
+                UPDATE_TASK,
+                json!({ "task": "task-1", "issue": "acme/crosspond#861" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(linked["task"]["issue"]["number"], 861, "{linked}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::SET_TASK_ISSUE);
+            assert_eq!(params["issue"], "acme/crosspond#861");
+        }
+        let cleared = ada
+            .call(UPDATE_TASK, json!({ "task": "task-1", "issue": "" }))
+            .await
+            .unwrap();
+        assert!(cleared["task"]["issue"].is_null(), "{cleared}");
 
         // A status move, and the record of it.
         let moved = ada

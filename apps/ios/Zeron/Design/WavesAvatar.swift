@@ -73,6 +73,7 @@ enum BotWash {
     }
 
     private static let cache = NSCache<NSString, UIImage>()
+    private static let avatarCache = NSCache<NSString, UIImage>()
 
     /// The wash at exactly `pixels` square (the points times the screen's
     /// scale), cached by id and size.
@@ -81,6 +82,24 @@ enum BotWash {
         if let cached = cache.object(forKey: key) { return cached }
         let image = draw(seed(id), pixels: pixels)
         cache.setObject(image, forKey: key)
+        return image
+    }
+
+    /// The wash cut to a circle at `side` points, for controls that take an
+    /// image rather than a `WavesAvatarView` (the composer's `@` list).
+    static func avatarImage(seed id: String, side: CGFloat, scale: CGFloat? = nil) -> UIImage {
+        let displayScale = scale ?? (UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 3)
+        let pixels = Int((side * displayScale).rounded())
+        let key = "\(id)|\(pixels)|\(side)|\(displayScale)" as NSString
+        if let cached = avatarCache.object(forKey: key) { return cached }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = displayScale
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            let rect = CGRect(x: 0, y: 0, width: side, height: side)
+            UIBezierPath(ovalIn: rect).addClip()
+            BotWash.image(seed: id, pixels: pixels).draw(in: rect)
+        }
+        avatarCache.setObject(image, forKey: key)
         return image
     }
 

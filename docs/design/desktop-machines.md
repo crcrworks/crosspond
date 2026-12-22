@@ -77,7 +77,10 @@ the a11y bus, a browser) and the project publishes it as
 boot. `scripts/desktop/build-image.sh` rebuilds it for a change of the floor;
 `scripts/desktop/build-helper.sh` builds the operation helper, which every
 packaged build ships beside the engine instead (`scripts/package-linux.sh`,
-`scripts/package-zgx-macos.sh`).
+`scripts/package-zgx-macos.sh`). Windows packages deliberately do not carry it:
+Windows has no smolvm runtime for the Linux arm64 helper to run in, so
+`desktop` on Windows refuses with the unsupported-host message before looking
+for a helper.
 
 `build-image.sh` needs no Docker on the machine that runs it: it installs the
 floor with `apk` inside a throwaway smolvm machine, packs that machine's root
@@ -549,6 +552,17 @@ only a row that names a machine, and the lane checks the same thing.
   as `host:desktop:<tab>`; a quiet guest sends nothing, so an idle desktop
   costs nothing. The fallback for a stream that cannot open is
   `DesktopFrames` (one PNG).
+- **A chat hosted on another device**: the viewer resolves the host from the
+  chat row's `deviceId` (this device's own id means local) and sends every
+  desktop call there with `targetDeviceId` — `DesktopStatus`, `DesktopMachines`,
+  `DesktopTicket`, `DesktopFrames`, `WatchDesktop`, `DesktopRuntime`,
+  `DesktopTakeover`, `DesktopInput`, `DesktopStop` and the agent-facing
+  `Desktop`. The host engine owns the supervisor, so the ticket is minted,
+  spent and watched there; the frames stream back through the same relay. A
+  desktop paired as a `viewer` (issue #817) reaches this surface through the
+  relay's viewer guard; an agent's token still cannot route these calls to
+  another device. The panel's no-chat `DesktopMachines` list remains this
+  device's machines.
 - **The states**: `none` (the task has started no machine — the viewer never
   starts one), `connecting`, `connected`, `expired` (the ticket aged out: the
   pane offers "get the screen again"), `error`, `stopped`, `idle` (the engine

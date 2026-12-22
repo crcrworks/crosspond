@@ -309,6 +309,7 @@ async fn snapshot(
     Ok(AgentAccountsSnapshot {
         accounts,
         warnings: Vec::new(),
+        api_key_providers: Vec::new(),
     })
 }
 

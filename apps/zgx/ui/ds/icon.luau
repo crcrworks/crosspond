@@ -76,6 +76,7 @@ export type Name =
 	| "document-add"
 	| "global"
 	| "checklist"
+	| "issue"
 	| "chat-round-line"
 	| "side-chat"
 	| "folder-with-files"

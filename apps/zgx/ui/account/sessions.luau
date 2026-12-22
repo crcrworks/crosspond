@@ -114,6 +114,10 @@ export type Chat = {
 	-- Nothing has been said in it yet (its row has no `lastMessageAt`): the
 	-- chat a bot's `+` opens instead of making another empty one (issue #212).
 	empty: boolean?,
+	-- The chat that opened this one, when a bot did (`createdByChatId`,
+	-- engine-stamped; issue #894): nil for a chat the person made. An empty
+	-- chat a bot opened is shown in lists, unlike a person's empty `+` chat.
+	created_by_chat: string?,
 	-- The subbot this chat runs as, when it is one more specific than its bot's
 	-- implicit `worker` (ADR 0046, issue #385): a workflow's implementer, its
 	-- reviewer, or a subbot a thread was started as. Nil everywhere else — a
@@ -206,6 +210,14 @@ export type Bot = {
 	-- thread model binding (absent: follows `backend`) and whether they are
 	-- read-only. The setting lives on the bot row, not a subbot.
 	threads: { model: BotBinding?, readOnly: boolean? }?,
+	-- The dedicated model its workflow judged stages decide with (ADR 0091):
+	-- absent means the stage's decision role, else the reviewer role, else the
+	-- bot itself resolves as before.
+	decisionModel: BotBinding?,
+	-- The harness/model pinned for this bot's automatic chat titles. Absent
+	-- inherits the device's title settings, then Auto (the chat's session
+	-- harness and selected model).
+	titleModel: BotBinding?,
 	-- How a message sent while one of this bot's turns runs reaches it
 	-- (issue #428): "queue" or "steer", absent meaning this device's default
 	-- holds. `@account/send_mode` is where it is read and written; the row
@@ -425,6 +437,47 @@ function M.set_bot_threads(req: {
 		model = if req.model ~= nil then req.model.model else nil,
 		reasoning = if req.model ~= nil then req.model.reasoning else nil,
 		readOnly = if req.readOnly ~= nil then (if req.readOnly then "true" else "false") else nil,
+	})
+end
+
+-- The dedicated model a bot's workflow judged stages decide with (ADR 0091):
+-- `{ bot, harness, model?, reasoning? }` pins it, `{ bot, clear = true }` clears
+-- it so the stage's decision role or the reviewer role resolves as before.
+-- Written through `SetBotDecisionModel`; the bot's row comes back through
+-- `WatchBots`.
+function M.set_bot_decision_model(req: {
+	bot: string,
+	clear: boolean?,
+	harness: string?,
+	model: string?,
+	reasoning: string?,
+}): any
+	return ui.call("sessions.set_bot_decision_model", {
+		bot = req.bot,
+		clear = if req.clear ~= nil then (if req.clear then "true" else "false") else nil,
+		harness = req.harness,
+		model = req.model,
+		reasoning = req.reasoning,
+	})
+end
+
+-- The harness/model pinned for a bot's automatic chat titles: `{ bot,
+-- harness, model?, reasoning? }` pins it, `{ bot, clear = true }` clears it so
+-- the device's title settings then Auto apply. Written through
+-- `SetBotTitleModel`; the bot's row comes back through `WatchBots`.
+function M.set_bot_title_model(req: {
+	bot: string,
+	clear: boolean?,
+	harness: string?,
+	model: string?,
+	reasoning: string?,
+}): any
+	return ui.call("sessions.set_bot_title_model", {
+		bot = req.bot,
+		clear = if req.clear ~= nil then (if req.clear then "true" else "false") else nil,
+		harness = req.harness,
+		model = req.model,
+		reasoning = req.reasoning,
 	})
 end
 

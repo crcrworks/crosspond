@@ -250,7 +250,7 @@ fun SettingsScreen(
                         when {
                             active != null -> "Connected directly to ${active!!.displayName}"
                             book.hosts.isNotEmpty() -> "${book.hosts.size} paired · switch to a host"
-                            else -> "Pair with a computer by its string, or find one on your network"
+                            else -> "Pair with a computer by QR code, its string, or find one on your network"
                         },
                     )
                 },

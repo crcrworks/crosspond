@@ -1238,10 +1238,22 @@ async fn ai_title_updates_on_topic_change_and_protects_manual_renames() {
         .await
         .expect("worktree");
     let (harness, core) = assemble_with_title_harness(&data, HarnessId::Mock);
-    harness.title_for("please fix the login flow", "Fix Login Flow");
-    harness.title_for("now plan the weekend trip", "Weekend Trip Plan");
-    harness.title_for("same topic again", "weekend trip plan.");
-    harness.title_for("manual topic", "Should Not Apply");
+    harness.title_for(
+        "please fix the login flow",
+        r#"{"title":"Fix Login Flow","summary":"Fixes the login flow and adds a regression test."}"#,
+    );
+    harness.title_for(
+        "now plan the weekend trip",
+        r#"{"title":"Weekend Trip Plan","summary":"Plans a weekend trip around the lake."}"#,
+    );
+    harness.title_for(
+        "same topic again",
+        r#"{"title":"weekend trip plan.","summary":"Plans a weekend trip around the lake and packing."}"#,
+    );
+    harness.title_for(
+        "manual topic",
+        r#"{"title":"Should Not Apply","summary":"A manual-topic conversation."}"#,
+    );
 
     let chat_id = "chat-auto-update";
     core.workspace
@@ -1284,6 +1296,11 @@ async fn ai_title_updates_on_topic_change_and_protects_manual_renames() {
     })
     .await;
     assert_eq!(chat.title_auto, Some(true), "AI title stays updateable");
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Fixes the login flow and adds a regression test."),
+        "the same single model call produces the summary too"
+    );
     wait_idle(&core, chat_id).await;
     assert_eq!(chat.branch.as_deref(), Some("zeron/fix-login-flow"));
 
@@ -1305,6 +1322,10 @@ async fn ai_title_updates_on_topic_change_and_protects_manual_renames() {
     })
     .await;
     assert_eq!(chat.title_auto, Some(true));
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Plans a weekend trip around the lake.")
+    );
     wait_idle(&core, chat_id).await;
     assert_eq!(
         chat.branch.as_deref(),
@@ -1338,17 +1359,29 @@ async fn ai_title_updates_on_topic_change_and_protects_manual_renames() {
         )
         .await
         .expect("dispatch same topic");
-    wait_for("same-topic title check", || {
-        (harness.title_prompts().len() >= 3).then_some(())
+    let chat = wait_for("same-topic summary check", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| {
+                c.summary.as_deref()
+                    == Some("Plans a weekend trip around the lake and packing.")
+            })
     })
     .await;
-    let chat = core.workspace.chat(chat_id).unwrap().unwrap();
     assert_eq!(
         chat.title.as_deref(),
         Some("Weekend Trip Plan"),
         "a case/punctuation-only candidate must not churn the title"
     );
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Plans a weekend trip around the lake and packing."),
+        "a kept title still refreshes the summary"
+    );
     wait_idle(&core, chat_id).await;
+    assert_eq!(harness.title_prompts().len(), 3);
 
     core.workspace
         .rename_chat(chat_id, "My Custom Name")
@@ -1363,15 +1396,486 @@ async fn ai_title_updates_on_topic_change_and_protects_manual_renames() {
         )
         .await
         .expect("dispatch after manual rename");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let chat = core.workspace.chat(chat_id).unwrap().unwrap();
-    assert_eq!(chat.title.as_deref(), Some("My Custom Name"));
+    let chat = wait_for("manual title still gets a summary", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.summary.as_deref() == Some("A manual-topic conversation."))
+    })
+    .await;
+    assert_eq!(
+        chat.title.as_deref(),
+        Some("My Custom Name"),
+        "a manual title is never overwritten"
+    );
     assert_eq!(chat.title_auto, Some(false));
     assert_eq!(
         harness.title_prompts().len(),
-        title_runs,
-        "a manual title must not trigger a title model run"
+        title_runs + 1,
+        "a manually renamed chat still runs the titler once to refresh its summary"
     );
+    let manual_prompt = &harness.title_prompts()[title_runs];
+    assert!(manual_prompt.contains("\"current_title\":\"My Custom Name\""));
+    core.shutdown().await;
+}
+
+/// A provider quota/error notice returned as ordinary title-model text must
+/// not overwrite an existing engine title or summary, nor a manual title.
+#[tokio::test]
+async fn error_notice_output_does_not_overwrite_existing_title_or_summary() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let (harness, core) = assemble_with_title_harness(&data, HarnessId::Mock);
+    harness.title_for(
+        "please fix the login flow",
+        r#"{"title":"Fix Login Flow","summary":"Fixes the login flow and adds a regression test."}"#,
+    );
+    let warning = "⚠ Individual quota reached. Please try again later.";
+    harness.title_for("now plan the weekend trip", warning);
+    harness.title_for("manual topic", warning);
+    let chat_id = "chat-title-error-notice";
+    core.workspace
+        .create_chat(
+            chat_id,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("please fix the login flow", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    wait_for("first AI title", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("Fix Login Flow"))
+    })
+    .await;
+    wait_idle(&core, chat_id).await;
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("now plan the weekend trip", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch topic change");
+    wait_idle(&core, chat_id).await;
+    let chat = core.workspace.chat(chat_id).expect("chat").expect("row");
+    assert_eq!(
+        chat.title.as_deref(),
+        Some("Fix Login Flow"),
+        "a quota warning must not overwrite an engine-written title"
+    );
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Fixes the login flow and adds a regression test."),
+        "a quota warning must not overwrite the existing summary"
+    );
+
+    core.workspace
+        .rename_chat(chat_id, "My Custom Name")
+        .expect("manual rename");
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("manual topic", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch after manual rename");
+    wait_idle(&core, chat_id).await;
+    let chat = core.workspace.chat(chat_id).expect("chat").expect("row");
+    assert_eq!(chat.title.as_deref(), Some("My Custom Name"));
+    assert_eq!(chat.title_auto, Some(false));
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Fixes the login flow and adds a regression test."),
+        "a quota warning must not become the summary of a manually named chat"
+    );
+    core.shutdown().await;
+}
+
+/// An existing auto title that is an error notice from the older titler is
+/// regenerated through the same path (success and fallback), while a manual
+/// rename to that same text stays settled.
+#[tokio::test]
+async fn existing_error_notice_auto_title_is_regenerated_and_manual_rename_stays() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let (harness, core) = assemble_with_title_harness(&data, HarnessId::Mock);
+    let warning = "⚠ Individual quota reached. Please try again later.";
+    harness.title_for(
+        "repair this chat",
+        r#"{"title":"Fix Broken Chat Titles","summary":"Repairs old error-notice titles."}"#,
+    );
+    harness.title_for("sort invoices", warning);
+
+    let successful = "chat-title-replace-success";
+    core.workspace
+        .create_chat(
+            successful,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.workspace
+        .rename_chat_auto(successful, warning)
+        .expect("seed broken auto title");
+    core.sessions
+        .dispatch(
+            successful,
+            HarnessId::Mock,
+            chat_request("repair this chat", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    let chat = wait_for("regenerated title", || {
+        core.workspace
+            .chat(successful)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("Fix Broken Chat Titles"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true), "regenerated title stays auto");
+    assert_eq!(
+        chat.summary.as_deref(),
+        Some("Repairs old error-notice titles.")
+    );
+    wait_idle(&core, successful).await;
+    let prompts = harness.title_prompts();
+    assert!(
+        !prompts
+            .last()
+            .expect("title prompt")
+            .contains("⚠ Individual quota"),
+        "a notice being replaced must not be offered as the current title to keep"
+    );
+
+    let fallback = "chat-title-replace-fallback";
+    core.workspace
+        .create_chat(
+            fallback,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.workspace
+        .rename_chat_auto(fallback, warning)
+        .expect("seed broken auto title");
+    core.sessions
+        .dispatch(
+            fallback,
+            HarnessId::Mock,
+            chat_request("sort invoices", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch fallback turn");
+    let chat = wait_for("fallback title", || {
+        core.workspace
+            .chat(fallback)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("sort invoices"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true), "fallback title stays auto");
+    wait_idle(&core, fallback).await;
+
+    let manual = "chat-title-replace-manual";
+    core.workspace
+        .create_chat(
+            manual,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.workspace
+        .rename_chat(manual, warning)
+        .expect("manual rename to the same text");
+    core.sessions
+        .dispatch(
+            manual,
+            HarnessId::Mock,
+            chat_request("manual topic", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch manual turn");
+    wait_idle(&core, manual).await;
+    let chat = core.workspace.chat(manual).expect("chat").expect("row");
+    assert_eq!(
+        chat.title.as_deref(),
+        Some(warning),
+        "a person's rename is never rewritten even when it looks like a notice"
+    );
+    assert_eq!(chat.title_auto, Some(false));
+    core.shutdown().await;
+}
+
+/// Auto titling stays on the chat's session harness: a failure never falls
+/// through to another enabled harness (e.g. Antigravity), it falls back to the
+/// first prompt words instead.
+#[tokio::test]
+async fn auto_title_failure_does_not_call_an_unselected_harness_and_falls_back() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let session = Arc::new(TitleScriptHarness::new(HarnessId::Mock));
+    let unselected = Arc::new(TitleScriptHarness::new(HarnessId::Antigravity));
+    session.title_for(
+        "name this chat",
+        "⚠ Individual quota reached. Please try again later.",
+    );
+    unselected.title_for(
+        "name this chat",
+        r#"{"title":"Wrong Harness","summary":"Should not run."}"#,
+    );
+    let registry = HarnessRegistry::new();
+    registry.register(session.clone());
+    registry.register(unselected.clone());
+    let core = EngineCore::assemble(&data, Arc::new(registry), HarnessId::Mock, None)
+        .expect("engine assembles");
+    let chat_id = "chat-title-no-fallback";
+    core.workspace
+        .create_chat(
+            chat_id,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("name this chat", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    let chat = wait_for("fallback title", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("name this chat"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true));
+    wait_idle(&core, chat_id).await;
+    assert!(
+        unselected.title_prompts().is_empty(),
+        "unselected Antigravity must never be called: {:?}",
+        unselected.title_prompts()
+    );
+    assert!(
+        !session.title_prompts().is_empty(),
+        "the session harness attempted the title before falling back"
+    );
+    core.shutdown().await;
+}
+
+/// Issue #898: a bot's `new_bot_conversation` with an explicit title writes it
+/// with `titleAuto=true` (an engine-created title, not a manual rename), so a
+/// later turn on a new topic can replace it. A person's `RenameChat` still
+/// settles the title with `titleAuto=false` and protects it from the titler.
+#[tokio::test]
+async fn bot_conversation_creation_title_is_auto_and_manual_rename_stays_settled() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let (harness, core) = assemble_with_title_harness(&data, HarnessId::Mock);
+    harness.title_for("now plan the weekend trip", "Weekend Trip Plan");
+    harness.title_for(
+        "a later topic",
+        r#"{"title":"Should Not Apply","summary":"A later manual-topic chat."}"#,
+    );
+
+    let main = "ada-chat";
+    let rpc = zeron_rpc::memory_client(core.rpc_service());
+    rpc.call(
+        methods::CREATE_BOT,
+        serde_json::json!({
+            "botId": "ada",
+            "name": "Ada",
+            "backend": { "harness": "mock", "model": "small-title-model" },
+            "conversationChatId": main,
+        }),
+    )
+    .await
+    .expect("createBot");
+    rpc.call(
+        methods::MUTATE,
+        serde_json::json!({
+            "op": "createChat",
+            "chatId": main,
+            "deviceId": core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+
+    let opened = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        core.rpc_service(),
+        main.to_owned(),
+    ))
+    .call(
+        methods::NEW_BOT_CONVERSATION,
+        serde_json::json!({ "title": "Invoice triage" }),
+    )
+    .await
+    .expect("new_bot_conversation");
+    let chat_id = opened["chatId"]
+        .as_str()
+        .expect("the new chat's id")
+        .to_string();
+    let row = core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some("Invoice triage"));
+    assert_eq!(
+        row.title_auto,
+        Some(true),
+        "a creation-time title is engine-written and stays updateable"
+    );
+
+    core.sessions
+        .dispatch(
+            &chat_id,
+            HarnessId::Mock,
+            chat_request("now plan the weekend trip", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch new topic");
+    let chat = wait_for("title update from bot conversation", || {
+        core.workspace
+            .chat(&chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("Weekend Trip Plan"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true));
+    wait_idle(&core, &chat_id).await;
+    let prompts = harness.title_prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(
+        !prompts[0].contains("\"current_title\""),
+        "the empty chat's creation title is not a current title to keep: {prompts:?}"
+    );
+
+    rpc.call(
+        methods::MUTATE,
+        serde_json::json!({
+            "op": "renameChat",
+            "chatId": chat_id,
+            "title": "My Manual Name",
+        }),
+    )
+    .await
+    .expect("manual rename");
+    let row = core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some("My Manual Name"));
+    assert_eq!(row.title_auto, Some(false));
+    let title_runs = harness.title_prompts().len();
+    core.sessions
+        .dispatch(
+            &chat_id,
+            HarnessId::Mock,
+            chat_request("a later topic", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch after manual rename");
+    let row = wait_for("manual title still gets a summary", || {
+        core.workspace
+            .chat(&chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.summary.as_deref() == Some("A later manual-topic chat."))
+    })
+    .await;
+    assert_eq!(
+        row.title.as_deref(),
+        Some("My Manual Name"),
+        "a manual rename must not be overwritten by the auto-titler"
+    );
+    assert_eq!(row.title_auto, Some(false));
+    assert_eq!(
+        harness.title_prompts().len(),
+        title_runs + 1,
+        "a manually renamed chat still runs the titler once to refresh its summary"
+    );
+    wait_idle(&core, &chat_id).await;
+
+    // Even without a title model, the first message must replace the title
+    // chosen before the chat was empty: it is a name, not an excerpt to keep.
+    harness.fail_titles(true);
+    let unused = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        core.rpc_service(),
+        main.to_owned(),
+    ))
+    .call(
+        methods::NEW_BOT_CONVERSATION,
+        serde_json::json!({ "title": "Old Label" }),
+    )
+    .await
+    .expect("second bot conversation");
+    let unused_id = unused["chatId"]
+        .as_str()
+        .expect("the second chat's id")
+        .to_string();
+    core.sessions
+        .dispatch(
+            &unused_id,
+            HarnessId::Mock,
+            chat_request("draft the changelog", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn after failed model");
+    let fallback = wait_for("fallback replaces empty-chat title", || {
+        core.workspace
+            .chat(&unused_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("draft the changelog"))
+    })
+    .await;
+    assert_eq!(fallback.title_auto, Some(true));
+    wait_idle(&core, &unused_id).await;
+
     core.shutdown().await;
 }
 
@@ -1413,7 +1917,7 @@ async fn fallback_title_is_retried_on_the_next_turn_for_other_harnesses() {
             .chat(chat_id)
             .ok()
             .flatten()
-            .filter(|c| c.title.as_deref() == Some("sort the invoices by client"))
+            .filter(|c| c.title.as_deref() == Some("sort the invoices by"))
     })
     .await;
     assert_eq!(chat.title_auto, Some(true), "fallback title is not settled");

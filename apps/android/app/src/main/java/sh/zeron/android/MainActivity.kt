@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
                 noProjects = extras?.getBoolean("noprojects") == true,
                 signedOut = extras?.getBoolean("signedout") == true,
                 route = extras?.getString("route"),
+                scanCode = rig?.getString("scan-code"),
                 companion = extras?.getString("companion"),
                 terminalDemo = extras?.getBoolean("terminal-demo") == true,
                 cloud = extras?.getBoolean("cloud") == true,

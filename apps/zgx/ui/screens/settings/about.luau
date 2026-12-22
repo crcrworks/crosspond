@@ -20,6 +20,7 @@
 local ds = require("@ds")
 local host = require("@app/screens/settings/host")
 local search = require("@app/screens/settings/search")
+local updates = require("@app/screens/shell/updates")
 local locale = require("@ds/locale")
 
 local M = {}
@@ -137,6 +138,8 @@ function M.check()
 	end
 	M.doing:set("checking")
 	host.call("about.check"):after(function()
+		-- (A fresh check brings this Mac's update back if it was skipped.)
+		updates.clear_here_skip()
 		M.doing:set("")
 	end, function(err: any)
 		M.doing:set(if err.message == "offline" then "offline" else "failed")
