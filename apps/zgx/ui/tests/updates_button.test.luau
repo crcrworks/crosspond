@@ -197,6 +197,51 @@ test("a Mac another device updated offers to reopen on the new version", functio
 	expect(app:has('role:button "Restart · Crosspond"')).to_be(true)
 end)
 
+test("a development build with an update available shows the Crosspond row", function()
+	local app = mount("updates_fixture.luau")
+	app:resize(900, 700)
+	app:set_state("about", {
+		app_version = "0.2.131",
+		engine_version = "0.2.131",
+		latest = "0.2.140",
+		available = true,
+		self_updating = false,
+		flow = "idle",
+	})
+	app:frames(10)
+	expect(app:has("#updates-button")).to_be(true)
+	app:click("#updates-button")
+	app:frames(20)
+	expect(app:has("#update-row-here:zeron")).to_be(true)
+	expect(app:has('role:button "Update · Crosspond"')).to_be(true)
+	expect(app:has('"0.2.131 → 0.2.140"')).to_be(true)
+end)
+
+test("a held or blocked Crosspond update stays out of the list", function()
+	local app = mount("updates_fixture.luau")
+	app:resize(900, 700)
+	app:set_state("about", {
+		app_version = "0.2.131",
+		latest = "0.2.140",
+		available = true,
+		self_updating = false,
+		flow = "idle",
+		blocker = "This bundle is read-only",
+	})
+	app:frames(10)
+	expect(app:has("#updates-button")).to_be(false)
+	app:set_state("about", {
+		app_version = "0.2.131",
+		latest = "0.2.140",
+		available = true,
+		self_updating = true,
+		flow = "idle",
+		held = "This build is older than the release",
+	})
+	app:frames(10)
+	expect(app:has("#updates-button")).to_be(false)
+end)
+
 test("the list scrolls under the head, which stays and takes its own presses", function()
 	local many = {}
 	for i = 1, 12 do

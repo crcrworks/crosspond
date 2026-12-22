@@ -89,6 +89,16 @@ toast.action("updates.unskip", function(ids: { string })
 	skipped:set(now)
 end)
 
+-- A manual check just found this Mac's update: let a row skipped before show
+-- again (the person asked to hear about it now).
+function M.clear_here_skip()
+	local now = table.clone(skipped:peek())
+	if now["here:zeron"] ~= nil then
+		now["here:zeron"] = nil
+		skipped:set(now)
+	end
+end
+
 local function skip(list: { any })
 	local now = table.clone(skipped:peek())
 	local ids: { string } = {}
@@ -110,8 +120,8 @@ local function skip(list: { any })
 	}
 end
 
--- This Mac's Crosspond, as About & updates has it: nothing unless it can update
--- itself and a release is there for it.
+-- This Mac's Crosspond, as About & updates has it: nothing unless a release is
+-- there for it (and this copy can apply it).
 local function zeron_here(): any?
 	local a: any = about:get()
 	if not a then
@@ -134,11 +144,18 @@ local function zeron_here(): any?
 			action = "restart",
 		}
 	end
-	if a.self_updating ~= true or a.held ~= nil then
+	-- Held, or a packaged app whose bundle can't replace itself (read-only,
+	-- translocated, a disk image): no row. A development build has no bundle
+	-- (and no blocker) and updates the engine through about.apply.
+	if a.held ~= nil or a.blocker ~= nil then
 		return nil
 	end
 	local flow = a.flow or "idle"
-	if flow == "installed" or (flow == "idle" and a.available ~= true) then
+	local version = a.flow_version or a.latest
+	if flow == "installed" then
+		return nil
+	end
+	if flow == "idle" and (a.available ~= true or version == nil or version == "") then
 		return nil
 	end
 	local row: any = {
@@ -148,8 +165,8 @@ local function zeron_here(): any?
 		here = true,
 		connected = true,
 		kind = "zeron",
-		installed = a.app_version,
-		latest = a.flow_version or a.latest,
+		installed = if a.self_updating == true then a.app_version else (a.engine_version or a.app_version),
+		latest = version,
 		phase = if flow == "downloading"
 			then "downloading"
 			elseif flow == "ready" then "ready"
