@@ -61,3 +61,19 @@ test("Composer arrows: Up and Down on later lines keep line-by-line movement", f
 	expect(caret(app)).to_be("21..21")
 	expect(app:error()).to_be(nil)
 end)
+
+test("Composer arrows: Up on a wrapped first line moves to the line above", function()
+	local app = chat()
+	-- One logical line, wrapped onto a second visual line at this width.
+	local text = string.rep("word ", 24)
+	app:fill(BOX, text)
+	settle(app)
+	expect(caret(app)).to_be("120..120")
+	-- On the second visual line: Up moves to the first at the same column.
+	app:key("ArrowUp")
+	expect(caret(app)).to_be("45..45")
+	-- On the first visual line: Up goes to the start of the whole draft.
+	app:key("ArrowUp")
+	expect(caret(app)).to_be("0..0")
+	expect(app:error()).to_be(nil)
+end)
