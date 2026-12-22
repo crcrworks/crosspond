@@ -1037,6 +1037,9 @@ final class AppModel {
                     botId: bot.id,
                     title: nil
                 )
+                // The client holds the row from the reply, so the first look
+                // finds it. The wait only covers an older host that answers
+                // `chatId` alone and leaves the row to registry sync.
                 self.refreshWorkspace()
                 for _ in 0..<12 {
                     if self.client?.sessionRow(chatId: conversation.chatId) != nil { break }

@@ -199,6 +199,29 @@ class BotsTest {
     }
 
     @Test
+    fun plus_does_not_reuse_an_archived_empty_chat() {
+        val chats = botChatRows(
+            listOf(
+                row("archived-empty", botId = "bot-atlas", isUserChat = true, deviceId = "mac", createdAtMs = 30, empty = true, archived = true),
+                row("live-empty", botId = "bot-atlas", isUserChat = true, deviceId = "mac", createdAtMs = 10, empty = true),
+            ),
+        )
+        assertEquals("live-empty", newestEmptyChat("bot-atlas", "mac", chats)?.id)
+        assertNull(
+            newestEmptyChat(
+                "bot-atlas",
+                "mac",
+                botChatRows(
+                    listOf(
+                        row("archived-empty", botId = "bot-atlas", isUserChat = true, deviceId = "mac", createdAtMs = 5, empty = true, archived = true),
+                    ),
+                ),
+            ),
+            "an archived empty chat alone is not reused; + makes a fresh chat",
+        )
+    }
+
+    @Test
     fun open_threads_keep_failed_ones_until_the_result_is_handed_back() {
         val threads = listOf(
             thread("running"),

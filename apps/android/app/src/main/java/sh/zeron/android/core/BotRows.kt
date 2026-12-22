@@ -304,5 +304,5 @@ fun botChildren(input: BotRowInput, chats: List<BotChatRow>): List<BotChildRow> 
 /** The newest empty user-facing chat on the bot's own device, reused by `+`. */
 fun newestEmptyChat(botId: String, deviceId: String, chats: List<BotChatRow>): BotChatRow? =
     chats.filter {
-        it.botId == botId && it.isBotUserChat && it.deviceId == deviceId && it.empty
+        it.botId == botId && it.isBotUserChat && it.deviceId == deviceId && it.empty && !it.archived
     }.sortedWith(compareByDescending<BotChatRow> { it.createdAtMs }.thenBy { it.id }).firstOrNull()

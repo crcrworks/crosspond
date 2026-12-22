@@ -429,8 +429,20 @@ impl Client {
         #[serde(rename_all = "camelCase")]
         struct Answer {
             chat_id: String,
+            /// The row the host just wrote. Older hosts answer only `chatId`;
+            /// then the row arrives with registry sync as before.
+            #[serde(default)]
+            chat: Option<zeron_proto::Chat>,
         }
         let answer: Answer = decode(methods::NEW_BOT_CHAT, value)?;
+        // Hold the reply's copy now so `+` opens the chat at once instead of
+        // waiting for the next registry frame (issue #963). The same row
+        // converges when sync lands.
+        if let Some(chat) = answer.chat.as_ref() {
+            if self.inner.workspace.chat(&chat.id).is_none() {
+                self.inner.registry_write(|doc| doc.upsert_chat(chat))?;
+            }
+        }
         Ok(BotConversation {
             chat_id: answer.chat_id,
             created: true,
