@@ -456,8 +456,7 @@ async fn an_idle_direct_chat_room_keeps_its_host_client_connected() {
     }
     assert!(ready, "the host's room connected");
 
-    // Wait until the host has posted its checkpoint (its own reconnect from the
-    // first checkpoint's rejoin notice is part of joining, not a leak).
+    // Wait until the host has posted its checkpoint.
     let mut settled = false;
     for _ in 0..400 {
         if chat_stats(&host, CHAT)
