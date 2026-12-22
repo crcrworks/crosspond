@@ -66,6 +66,8 @@ data class LaunchOptions(
     val noProjects: Boolean = false,
     val signedOut: Boolean = false,
     val route: String? = null,
+    /** `--es scan-code <pairing>`: behave as a code just read by the scanner (debuggable builds, screenshots). */
+    val scanCode: String? = null,
     /** `--es companion companions|terminal|side-chat:<id>|subagent:<tool id>`: open it over the routed chat (screenshots). */
     val companion: String? = null,
     /** `--ez terminal-demo true`: the opened terminal types a short script. */
@@ -258,7 +260,8 @@ class AppModel(private val app: Application) {
             val target = BootTarget.choose(
                 dev = options.dev,
                 demo = options.demo,
-                routeDemo = options.route != null,
+                // `scan` / `pair` are the signed-out welcome rigs, not demo routes.
+                routeDemo = options.route != null && options.route != "scan" && options.route != "pair",
                 hostId = host?.id,
             )
         ) {
