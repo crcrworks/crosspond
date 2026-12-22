@@ -115,6 +115,10 @@ struct Viewer {
     /// The tab's name in the picture's `host:` key (`desktop:<tab>`).
     name: String,
     chat: RefCell<String>,
+    /// The device the chat's machine lives on when it is not this one
+    /// (`targetDeviceId`): resolved from the chat row on open, so the stream,
+    /// input, takeovers and the give-back on close reach the same host.
+    device: RefCell<Option<String>>,
     /// The machine's pixels, blitted into as the stream delivers rectangles.
     picture: RefCell<Option<Picture>>,
     /// A `host:` replacement is already scheduled: rectangles that arrive
@@ -296,6 +300,37 @@ async fn call(method: &str, params: serde_json::Value) -> Result<serde_json::Val
     engine::get().call(method, params).await
 }
 
+/// `params` with `targetDeviceId` when the chat's machine lives on another
+/// device: the engine forwards the desktop call to the host that owns the
+/// supervisor and its display, and `None` keeps it local.
+fn routed(mut params: serde_json::Value, device: Option<&str>) -> serde_json::Value {
+    if let Some(device) = device.filter(|device| !device.is_empty()) {
+        params["targetDeviceId"] = json!(device);
+    }
+    params
+}
+
+/// One desktop call, routed to the chat's host device when it is another one.
+async fn call_on(
+    method: &str,
+    params: serde_json::Value,
+    device: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    call(method, routed(params, device)).await
+}
+
+/// The device a chat's desktop calls go to: the chat row's `deviceId` when
+/// that is another device, else `None`. Falls back to the viewer's saved
+/// route when the chat row is not in hand (a close names only the tab).
+fn target_for(chat: &str, viewer: Option<&Rc<Viewer>>) -> Option<String> {
+    crate::chat::host_of(chat).or_else(|| {
+        let viewer = viewer?;
+        (viewer.chat.borrow().as_str() == chat)
+            .then(|| viewer.device.borrow().clone())
+            .flatten()
+    })
+}
+
 fn text(value: Option<&Value>) -> String {
     value.map(crate::auth::text).unwrap_or_default()
 }
@@ -341,13 +376,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         viewer.following.set(false);
         let gave_back = viewer.taken.replace(false);
         let chat = viewer.chat.borrow().clone();
+        let device = target_for(&chat, Some(&viewer));
         VIEWERS.with(|v| v.by_tab.borrow_mut().remove(&tab));
         for host in VIEWERS.with(|v| v.hosts.borrow().clone()) {
             host.image(&viewer.name, None);
         }
         if gave_back {
             engine::get().spawn(async move {
-                let _ = call("DesktopTakeover", json!({ "on": false, "chatId": chat })).await;
+                let _ = call_on(
+                    "DesktopTakeover",
+                    json!({ "on": false, "chatId": chat }),
+                    device.as_deref(),
+                )
+                .await;
             });
         }
     });
@@ -396,9 +437,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // chat the engine resolves, exactly as an opened viewer would.
     host.async_action("desktop.machine", move |arg| async move {
         let chat = chat_of(&arg);
-        let machine = call("DesktopStatus", json!({ "chatId": chat }))
-            .await
-            .map_err(said)?;
+        let device = crate::chat::host_of(&chat);
+        let machine = call_on(
+            "DesktopStatus",
+            json!({ "chatId": chat }),
+            device.as_deref(),
+        )
+        .await
+        .map_err(said)?;
         // A runtime being fetched for a chat that has no machine is not a
         // machine (see [`owned_machine`]): the lane's action stays hidden.
         if !owned_machine(&machine) {
@@ -458,6 +504,7 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
                 let viewer = Rc::new(Viewer {
                     name: format!("desktop:{tab}"),
                     chat: RefCell::new(chat.clone()),
+                    device: RefCell::default(),
                     picture: RefCell::default(),
                     flushing: Cell::new(false),
                     watch: RefCell::default(),
@@ -471,15 +518,26 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
             }
         }
     };
+    let same_chat = *viewer.chat.borrow() == chat;
+    let device = crate::chat::host_of(&chat).or_else(|| {
+        same_chat
+            .then(|| viewer.device.borrow().clone())
+            .flatten()
+    });
     *viewer.chat.borrow_mut() = chat.clone();
+    *viewer.device.borrow_mut() = device.clone();
     // The last frame, if this tab showed one before (a reload): draw it now,
     // so a picture never flashes away while a ticket is minted.
     if viewer.picture.borrow().is_some() {
         viewer.show_now();
     }
-    let machine = call("DesktopStatus", json!({ "chatId": chat.clone() }))
-        .await
-        .map_err(said)?;
+    let machine = call_on(
+        "DesktopStatus",
+        json!({ "chatId": chat.clone() }),
+        device.as_deref(),
+    )
+    .await
+    .map_err(said)?;
     if machine.is_null() {
         viewer.publish("none", "", "");
         return Ok(viewer.state.signal().get());
@@ -502,7 +560,7 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     if still_being_made(&machine) {
         let owner = machine["owner"].as_str().unwrap_or_default().to_string();
         viewer.publish_runtime(&owner, &json_value(&machine["runtime"]));
-        follow_provisioning(viewer.clone(), chat.clone(), owner);
+        follow_provisioning(viewer.clone(), chat.clone(), owner, device);
         return Ok(viewer.state.signal().get());
     }
     let owner = machine["owner"].as_str().unwrap_or_default().to_string();
@@ -528,9 +586,13 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
         return Ok(viewer.state.signal().get());
     }
     viewer.publish("connecting", "", &owner);
-    let ticket = call("DesktopTicket", json!({ "owner": owner.clone() }))
-        .await
-        .map_err(|error| {
+    let ticket = call_on(
+        "DesktopTicket",
+        json!({ "chatId": chat.clone() }),
+        device.as_deref(),
+    )
+    .await
+    .map_err(|error| {
             let why = said(error);
             viewer.publish(
                 if why == "expired" { "expired" } else { "error" },
@@ -549,7 +611,7 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
             .as_str()
             .unwrap_or("no display ticket")
             .to_owned();
-        let runtime = match call("DesktopRuntime", json!({})).await {
+        let runtime = match call_on("DesktopRuntime", json!({}), device.as_deref()).await {
             Ok(runtime) if runtime["state"].is_string() => runtime,
             _ => {
                 viewer.publish("error", &why, &owner);
@@ -565,7 +627,7 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
         }
         return Ok(viewer.state.signal().get());
     };
-    follow(viewer.clone(), ticket_id, owner.clone());
+    follow(viewer.clone(), ticket_id, owner.clone(), device);
     Ok(viewer.state.signal().get())
 }
 
@@ -613,7 +675,12 @@ const PROVISIONING_TRIES: u32 = 300;
 /// why this is a timer: one ask at a time, cancelled by closing the tab or by
 /// a newer open, and bounded so a fetch that never completes cannot leave a
 /// loop behind.
-fn follow_provisioning(viewer: Rc<Viewer>, chat: String, owner: String) {
+fn follow_provisioning(
+    viewer: Rc<Viewer>,
+    chat: String,
+    owner: String,
+    device: Option<String>,
+) {
     // (A newer open, or a closed tab, clears this: the timer below checks it
     // before every ask, which is what makes "follow the fetch" cancellable.)
     viewer.following.set(true);
@@ -635,7 +702,13 @@ fn follow_provisioning(viewer: Rc<Viewer>, chat: String, owner: String) {
         if !me.following.get() {
             return;
         }
-        let machine = match call("DesktopStatus", json!({ "chatId": chat.clone() })).await {
+        let machine = match call_on(
+            "DesktopStatus",
+            json!({ "chatId": chat.clone() }),
+            device.as_deref(),
+        )
+        .await
+        {
             Ok(machine) => machine,
             Err(error) => {
                 me.following.set(false);
@@ -654,7 +727,7 @@ fn follow_provisioning(viewer: Rc<Viewer>, chat: String, owner: String) {
             .unwrap_or(serde_json::Value::Null);
         if still_being_made(&machine) {
             me.publish_runtime(&who, &json_value(&runtime));
-            follow_provisioning(me, chat, who);
+            follow_provisioning(me, chat, who, device);
             return;
         }
         // The runtime is no longer being fetched. A failed one says why, and
@@ -687,7 +760,7 @@ fn follow_provisioning(viewer: Rc<Viewer>, chat: String, owner: String) {
 
 /// Follow a ticket's stream until it ends: the first frame whole, then each
 /// update blitted into the picture and published.
-fn follow(viewer: Rc<Viewer>, ticket: String, owner: String) {
+fn follow(viewer: Rc<Viewer>, ticket: String, owner: String, device: Option<String>) {
     let me = viewer.clone();
     let who = owner.clone();
     let drawn = viewer.clone();
@@ -700,7 +773,7 @@ fn follow(viewer: Rc<Viewer>, ticket: String, owner: String) {
     };
     let watch = rpc.watch_ending(
         "WatchDesktop",
-        json!({ "ticket": ticket }),
+        routed(json!({ "ticket": ticket }), device.as_deref()),
         move |item| {
             let viewer = drawn.clone();
             let Some(width) = item["width"].as_u64().map(|w| w as u32) else {
@@ -761,9 +834,14 @@ async fn takeover(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     let chat = chat_of(&arg);
     let on = arg.field("on").is_some_and(Value::truthy);
     let viewer = v.by_tab.borrow().get(&tab).cloned();
-    call("DesktopTakeover", json!({ "on": on, "chatId": chat }))
-        .await
-        .map_err(said)?;
+    let device = target_for(&chat, viewer.as_ref());
+    call_on(
+        "DesktopTakeover",
+        json!({ "on": on, "chatId": chat }),
+        device.as_deref(),
+    )
+    .await
+    .map_err(said)?;
     match viewer {
         Some(viewer) => {
             viewer.taken.set(on);
@@ -783,13 +861,15 @@ async fn takeover(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
 /// The person's input, as the engine's `DesktopInput` takes it: a pointer
 /// move or press, a wheel step, a key chord, or one key event.
 async fn input(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
-    let _ = v;
     let tab = text(arg.field("tab"));
     if tab.is_empty() {
         return Err("no tab".into());
     }
+    let chat = chat_of(&arg);
+    let viewer = v.by_tab.borrow().get(&tab).cloned();
+    let device = target_for(&chat, viewer.as_ref());
     let mut params = Map::new();
-    params.insert("chatId".into(), json!(chat_of(&arg)));
+    params.insert("chatId".into(), json!(chat));
     for field in [
         "kind", "x", "y", "buttons", "wheel", "keysym", "down", "key", "text",
     ] {
@@ -797,15 +877,22 @@ async fn input(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
             params.insert(field.to_owned(), value_json(value));
         }
     }
-    call("DesktopInput", serde_json::Value::Object(params))
-        .await
-        .map_err(said)?;
+    call_on(
+        "DesktopInput",
+        serde_json::Value::Object(params),
+        device.as_deref(),
+    )
+    .await
+    .map_err(said)?;
     Ok(Value::Nil)
 }
 
 async fn stop(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     let tab = text(arg.field("tab"));
-    call("DesktopStop", json!({ "chatId": chat_of(&arg) }))
+    let chat = chat_of(&arg);
+    let viewer = v.by_tab.borrow().get(&tab).cloned();
+    let device = target_for(&chat, viewer.as_ref());
+    call_on("DesktopStop", json!({ "chatId": chat }), device.as_deref())
         .await
         .map_err(|error| {
             let why = said(error);
@@ -815,7 +902,7 @@ async fn stop(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
             }
             why
         })?;
-    if let Some(viewer) = v.by_tab.borrow().get(&tab).cloned() {
+    if let Some(viewer) = viewer {
         viewer.watch.borrow_mut().take();
         viewer.publish("stopped", "", "");
     }
@@ -948,6 +1035,23 @@ mod tests {
         let pixels = &picture.rgba;
         let row = picture.width as usize;
         pixels[(y * row + x) * 4..(y * row + x) * 4 + 4].to_vec()
+    }
+
+    #[test]
+    fn a_remote_chats_desktop_call_names_its_host_device() {
+        // The chat row's device (resolved by `host_of`) is the `targetDeviceId`
+        // the engine forwards on; a local chat names none, so the call stays
+        // here rather than sending this device's own id.
+        let named = routed(json!({ "chatId": "chat-a" }), Some("studio"));
+        assert_eq!(named["targetDeviceId"], "studio", "{named}");
+        assert_eq!(named["chatId"], "chat-a", "{named}");
+        for device in [None, Some("")] {
+            let local = routed(json!({ "chatId": "chat-a" }), device);
+            assert!(local.get("targetDeviceId").is_none(), "{local}");
+        }
+        // The stream carries the same target as the ticket that opened it.
+        let watch = routed(json!({ "ticket": "t-1" }), Some("studio"));
+        assert_eq!(watch["targetDeviceId"], "studio", "{watch}");
     }
 
     #[test]

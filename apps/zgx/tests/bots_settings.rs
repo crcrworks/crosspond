@@ -51,6 +51,52 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
                 Ok(arg)
             }
         });
+        // The device-wide common Decision Model / Title Model (Settings → Bot):
+        // read and written as one shared binding each, echoed back as stored.
+        for (read, write, store) in [
+            (
+                "models.decision_model",
+                "models.set_decision_model",
+                std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
+            ),
+            (
+                "models.title_model",
+                "models.set_title_model",
+                std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
+            ),
+        ] {
+            let held = store.clone();
+            host.async_action(read, move |_| {
+                let held = held.clone();
+                async move {
+                    Ok(Value::from_json(&held.lock().unwrap().to_string())
+                        .unwrap_or(Value::Nil))
+                }
+            });
+            let seen_common = seen.clone();
+            host.async_action(write, move |arg: Value| {
+                let held = store.clone();
+                let seen_common = seen_common.clone();
+                async move {
+                    seen_common
+                        .borrow_mut()
+                        .push((write.to_owned(), arg.to_json()));
+                    let json: serde_json::Value =
+                        serde_json::from_str(&arg.to_json()).unwrap_or_default();
+                    let next = if json["harness"].as_str().is_some_and(|h| !h.is_empty()) {
+                        serde_json::json!({
+                            "harness": json["harness"],
+                            "model": json["model"],
+                            "reasoning": json["reasoning"],
+                        })
+                    } else {
+                        serde_json::Value::Null
+                    };
+                    *held.lock().unwrap() = next.clone();
+                    Ok(Value::from_json(&next.to_string()).unwrap_or(Value::Nil))
+                }
+            });
+        }
         // This device's thread limits (issue #406): read and written through
         // `settings.engine`, as Settings → Bots does. A write is noted and
         // echoed back as the status `GetThreadLimits` answers.
@@ -108,6 +154,8 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
         for name in [
             "sessions.set_bot_binding",
             "sessions.set_bot_threads",
+            "sessions.set_bot_decision_model",
+            "sessions.set_bot_title_model",
             "sessions.rename_bot",
             "sessions.set_bot_archived",
             "roles.set",
@@ -758,6 +806,324 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
         app.find("#settings-bots-detail-Ada").is_none(),
         "the row did not collapse: {}",
         app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #987: a bot whose own workflows declare no roles shows no role rows
+/// in the shared detail card — only the Workflow roles part and its empty
+/// state. Umi's `roles.list { bot }` answer is empty in the fixture; Ada's has
+/// rows.
+#[test]
+fn a_bot_with_no_workflow_shows_no_role_rows() {
+    let (mut app, _calls) = page();
+    app.click("#settings-bots-toggle-Umi");
+    app.frames(30);
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-model-part-roles").is_some(),
+        "the Workflow roles part is missing: {}",
+        app.tree()
+    );
+    for role in ["implementer", "reviewer", "triage"] {
+        assert!(
+            app.find(&format!("#panel-bot-info-role-{role}")).is_none(),
+            "workflow-less bot shows role {role}: {}",
+            app.tree()
+        );
+    }
+    let tree = app.tree();
+    assert!(
+        tree.contains("No workflow names a role yet"),
+        "the empty state is missing: {tree}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The common Decision Model and Title Model live in Settings → Bot's shared
+/// card, not inside any bot's own detail: a pick writes the device-wide setting
+/// (no bot id) and no per-bot model action is touched.
+#[test]
+fn the_common_decision_and_title_models_stand_on_the_page_and_pick_globally() {
+    let (mut app, calls) = page();
+    assert!(
+        app.find("#settings-bots-decision-model >> role:button")
+            .is_some(),
+        "no common Decision Model picker on the page: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-title-model >> role:button")
+            .is_some(),
+        "no common Title Model picker on the page: {}",
+        app.tree()
+    );
+    // The unset common Decision Model says the reviewer fallback.
+    assert!(
+        app.find("#settings-bots-decision-model >> \"Reviewer fallback\"")
+            .is_some(),
+        "the unset common decision model does not say the reviewer fallback: {}",
+        app.tree()
+    );
+    app.click("#settings-bots-decision-model >> role:button");
+    app.frames(20);
+    if app
+        .find("#settings-bots-decision-model >> .folded")
+        .is_some()
+    {
+        app.click("#settings-bots-decision-model >> .folded");
+        app.frames(20);
+    }
+    pick(
+        &mut app,
+        "#settings-bots-decision-model",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "models.set_decision_model", 1),
+        "the decision pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_decision_model");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(
+        wrote[0].get("bot").is_none(),
+        "a common decision pick named a bot: {:?}",
+        wrote[0]
+    );
+    assert!(
+        app.find("#settings-bots-decision-model >> \"Sonnet 5\"")
+            .is_some(),
+        "the common decision picker did not show the stored model: {}",
+        app.tree()
+    );
+
+    app.click("#settings-bots-title-model >> role:button");
+    app.frames(20);
+    if app
+        .find("#settings-bots-title-model >> .folded")
+        .is_some()
+    {
+        app.click("#settings-bots-title-model >> .folded");
+        app.frames(20);
+    }
+    pick(
+        &mut app,
+        "#settings-bots-title-model",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "models.set_title_model", 1),
+        "the title pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_title_model");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(
+        wrote[0].get("bot").is_none(),
+        "a common title pick named a bot: {:?}",
+        wrote[0]
+    );
+    assert!(
+        called(&calls, "sessions.set_bot_decision_model").is_empty()
+            && called(&calls, "sessions.set_bot_title_model").is_empty()
+            && called(&calls, "sessions.set_bot_binding").is_empty(),
+        "a common pick touched a per-bot model row: {:?}",
+        calls.borrow()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// No bot's own settings card shows Decision Model or Title Model any more,
+/// even when a legacy per-bot row still carries one: those values are read
+/// through by the engine, never edited per bot.
+#[test]
+fn a_bot_s_detail_shows_neither_decision_nor_title_model() {
+    let (mut app, _calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_decision_model"),
+        "no command test.bots_settings_decision_model"
+    );
+    assert!(
+        app.host.run_command("test.bots_settings_title_model"),
+        "no command test.bots_settings_title_model"
+    );
+    app.frames(20);
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#settings-bots-detail-Ada").is_some(),
+        "Ada's detail card did not open: {}",
+        app.tree()
+    );
+    for handle in [
+        "#settings-bots-detail-Ada >> #panel-bot-info-group-decision-model",
+        "#settings-bots-detail-Ada >> #panel-bot-info-group-title-model",
+        "#settings-bots-detail-Ada >> #panel-bot-info-decision-model",
+        "#settings-bots-detail-Ada >> #panel-bot-info-title-model",
+    ] {
+        assert!(
+            app.find(handle).is_none(),
+            "a per-bot settings card still shows {handle}: {}",
+            app.tree()
+        );
+    }
+    // The shared card is still where the two settings are edited.
+    assert!(app.find("#settings-bots-decision-model >> role:button").is_some());
+    assert!(app.find("#settings-bots-title-model >> role:button").is_some());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// A configured common Decision Model shows its model, keeps the stored effort
+/// on a pick, and clearing returns the stage to the reviewer fallback.
+#[test]
+fn a_configured_common_decision_model_shows_and_clears_to_the_reviewer_fallback() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_common_decision_model"),
+        "no command test.bots_settings_common_decision_model"
+    );
+    app.frames(20);
+    assert!(
+        app.find("#settings-bots-decision-model >> \"Sonnet 5\"")
+            .is_some(),
+        "the configured common decision model is not shown: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-decision-model >> \"Reviewer fallback\"")
+            .is_none(),
+        "a configured common decision model still says reviewer fallback: {}",
+        app.tree()
+    );
+    app.click("#settings-bots-decision-model >> role:button");
+    app.frames(20);
+    if app
+        .find("#settings-bots-decision-model >> .folded")
+        .is_some()
+    {
+        app.click("#settings-bots-decision-model >> .folded");
+        app.frames(20);
+    }
+    pick(
+        &mut app,
+        "#settings-bots-decision-model",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "models.set_decision_model", 1),
+        "the pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let picked = called(&calls, "models.set_decision_model");
+    assert_eq!(picked[0]["harness"], "claude-code");
+    assert_eq!(picked[0]["model"], "sonnet-5");
+    assert_eq!(
+        picked[0]["reasoning"], "high",
+        "the effort the stored binding ran is kept when the picked model declares it: {:?}",
+        picked[0]
+    );
+    app.click("#settings-bots-decision-model >> role:button");
+    app.frames(20);
+    if app
+        .find("#settings-bots-decision-model >> .folded")
+        .is_some()
+    {
+        app.click("#settings-bots-decision-model >> .folded");
+        app.frames(20);
+    }
+    app.click("#settings-bots-decision-model-clear");
+    assert!(
+        waited(&mut app, &calls, "models.set_decision_model", 2),
+        "the clear wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_decision_model");
+    assert_eq!(wrote[1]["clear"], "true");
+    assert!(
+        wrote[1].get("harness").is_none()
+            && wrote[1].get("model").is_none()
+            && wrote[1].get("reasoning").is_none(),
+        "a clear sent a model: {:?}",
+        wrote[1]
+    );
+    assert!(
+        app.find("#settings-bots-decision-model >> \"Reviewer fallback\"")
+            .is_some(),
+        "clearing the common decision model did not return to the fallback: {}",
+        app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The common Title Model picks and clears through the device-wide setting.
+#[test]
+fn the_common_title_model_picks_and_clears_through_its_shared_setting() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_common_title_model"),
+        "no command test.bots_settings_common_title_model"
+    );
+    app.frames(20);
+    assert!(
+        app.find("#settings-bots-title-model >> \"Sonnet 5\"")
+            .is_some(),
+        "the configured common title model is not shown: {}",
+        app.tree()
+    );
+    app.click("#settings-bots-title-model >> role:button");
+    app.frames(20);
+    if app
+        .find("#settings-bots-title-model >> .folded")
+        .is_some()
+    {
+        app.click("#settings-bots-title-model >> .folded");
+        app.frames(20);
+    }
+    pick(
+        &mut app,
+        "#settings-bots-title-model",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "models.set_title_model", 1),
+        "the pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let picked = called(&calls, "models.set_title_model");
+    assert_eq!(picked[0]["harness"], "claude-code");
+    assert_eq!(picked[0]["model"], "sonnet-5");
+    assert_eq!(picked[0]["reasoning"], "high");
+    app.click("#settings-bots-title-model >> role:button");
+    app.frames(20);
+    if app
+        .find("#settings-bots-title-model >> .folded")
+        .is_some()
+    {
+        app.click("#settings-bots-title-model >> .folded");
+        app.frames(20);
+    }
+    app.click("#settings-bots-title-model-clear");
+    assert!(
+        waited(&mut app, &calls, "models.set_title_model", 2),
+        "the clear wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_title_model");
+    assert_eq!(wrote[1]["clear"], "true");
+    assert!(
+        wrote[1].get("harness").is_none()
+            && wrote[1].get("model").is_none()
+            && wrote[1].get("reasoning").is_none(),
+        "a clear sent a model: {:?}",
+        wrote[1]
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

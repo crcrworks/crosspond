@@ -56,9 +56,9 @@ import uniffi.zeron_core.DiscoveredHost
 
 /**
  * The hosts this phone works with (issue #436 §3, ADR 0081): every one it
- * paired with, the one in use first, and the ways to add another — paste the
- * string a host prints, ask a host this phone found, or switch to a host
- * already paired.
+ * paired with, the one in use first, and the ways to add another — scan the
+ * QR code a host shows, paste the string it prints, ask a host this phone
+ * found, or switch to a host already paired.
  *
  * This is the Android half of the same book iOS keeps: several registrations,
  * one authority at a time (ADR 0038). A switch restarts the client on the
@@ -70,12 +70,15 @@ fun DirectHostsScreen(
     model: AppModel,
     onBack: () -> Unit,
     onPaired: () -> Unit = {},
+    initialSheet: HostsSheet? = null,
+    initialPaste: String = "",
 ) {
     val book by model.hostBook.collectAsState()
     val active by model.directHost.collectAsState()
     val connectivity by model.connectivity.collectAsState()
     val scope = rememberCoroutineScope()
-    var sheet by remember { mutableStateOf<Sheet?>(null) }
+    var sheet by remember { mutableStateOf(initialSheet) }
+    var prefill by remember { mutableStateOf(initialPaste) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmRemove by remember { mutableStateOf<DirectHost?>(null) }
@@ -111,7 +114,7 @@ fun DirectHostsScreen(
                         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("No host yet", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Paste the pairing string from your computer (Settings → Devices in the desktop app). No account is needed.",
+                                "Scan the QR code or paste the pairing string from your computer (Settings → Devices in the desktop app). No account is needed.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -145,15 +148,31 @@ fun DirectHostsScreen(
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     SegmentedListItem(
-                        onClick = { sheet = Sheet.Paste },
-                        shapes = segmentedShapes(0, 2),
+                        onClick = {
+                            prefill = ""
+                            sheet = HostsSheet.Scan
+                        },
+                        shapes = segmentedShapes(0, 3),
+                        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                        leadingContent = { IconTile(ZIcons.Camera) },
+                        supportingContent = { Text("Point the camera at the QR code on your computer") },
+                    ) { Text("Scan pairing code") }
+                    SegmentedListItem(
+                        onClick = {
+                            prefill = ""
+                            sheet = HostsSheet.Paste
+                        },
+                        shapes = segmentedShapes(1, 3),
                         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                         leadingContent = { IconTile(ZIcons.Link) },
                         supportingContent = { Text("Paste the string from the host's Settings → Devices") },
                     ) { Text("Pair with a string") }
                     SegmentedListItem(
-                        onClick = { sheet = Sheet.Find },
-                        shapes = segmentedShapes(1, 2),
+                        onClick = {
+                            prefill = ""
+                            sheet = HostsSheet.Find
+                        },
+                        shapes = segmentedShapes(2, 3),
                         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                         leadingContent = { IconTile(ZIcons.Search) },
                         supportingContent = { Text("Ask a computer on your network to pair this phone") },
@@ -212,7 +231,19 @@ fun DirectHostsScreen(
 
     when (val open = sheet) {
         null -> Unit
-        Sheet.Paste -> PasteSheet(
+        HostsSheet.Scan -> PairingScannerScreen(
+            onClose = { sheet = null },
+            onManual = {
+                prefill = ""
+                sheet = HostsSheet.Paste
+            },
+            onScanned = { pairing ->
+                prefill = pairing
+                sheet = HostsSheet.Paste
+            },
+        )
+        HostsSheet.Paste -> PasteSheet(
+            prefill = prefill,
             busy = busy,
             onDismiss = { if (!busy) sheet = null },
             onPair = { text ->
@@ -228,7 +259,7 @@ fun DirectHostsScreen(
                 }
             },
         )
-        Sheet.Find -> FindSheet(
+        HostsSheet.Find -> FindSheet(
             busy = busy,
             onDismiss = { if (!busy) sheet = null },
             identify = { host, port -> runCatching { model.identifyHost(host, port) }.getOrNull() },
@@ -248,10 +279,7 @@ fun DirectHostsScreen(
     }
 }
 
-private sealed interface Sheet {
-    data object Paste : Sheet
-    data object Find : Sheet
-}
+enum class HostsSheet { Scan, Paste, Find }
 
 /** In use first, then by name: the row a person reaches for is at the top. */
 private fun ordered(book: DirectHostBook): List<DirectHost> =
@@ -320,8 +348,8 @@ private fun SectionLabel(text: String) {
 
 /** The string a host prints: proven (pin and token) before it is kept. */
 @Composable
-private fun PasteSheet(busy: Boolean, onDismiss: () -> Unit, onPair: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
+private fun PasteSheet(prefill: String, busy: Boolean, onDismiss: () -> Unit, onPair: (String) -> Unit) {
+    var text by remember(prefill) { mutableStateOf(prefill) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Pair with a string") },

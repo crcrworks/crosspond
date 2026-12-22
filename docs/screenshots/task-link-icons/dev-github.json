@@ -1,0 +1,8 @@
+{
+  "run": [
+    {
+      "match": ["graphql", "issue(number"],
+      "stdout": "{\"data\":{\"repository\":{\"issue\":{\"number\":861,\"title\":\"Link issues and PRs to tasks\",\"url\":\"https://github.com/zeronsh/zgx/issues/861\",\"state\":\"OPEN\"}}}}"
+    }
+  ]
+}

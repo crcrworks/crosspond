@@ -44,6 +44,9 @@ $exe = Join-Path $dir 'zeron.exe'
 foreach ($file in @('zeron.exe', 'zeron-update.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/fonts', 'unins000.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $dir $file))) { throw "Installed file missing: $file" }
 }
+if (Test-Path -LiteralPath (Join-Path $dir 'zeron-atspi-helper')) {
+    throw 'The Windows installer must not carry the Linux arm64 GUI helper'
+}
 Write-Output 'PASS: installed files'
 
 # The update marker makes the in-app updater manage this install.

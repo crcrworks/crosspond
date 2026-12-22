@@ -795,35 +795,67 @@ impl Repos {
         self.clone_repo_into(url, &parent).await
     }
 
+    /// Clone a repository for project intake into `parent`: an existing clone
+    /// of the same origin is reused, and a different repository holding the
+    /// name gets the next free `<name>-2`, `<name>-3`, … rather than failing
+    /// or overwriting it (the intake convention in the development procedure).
+    pub async fn clone_repo_for_intake(
+        &self,
+        url: &str,
+        parent: &Path,
+    ) -> Result<Repo, EngineError> {
+        self.clone_repo_with(url, parent, true).await
+    }
+
     async fn clone_repo_into(&self, url: &str, repos_dir: &Path) -> Result<Repo, EngineError> {
+        self.clone_repo_with(url, repos_dir, false).await
+    }
+
+    async fn clone_repo_with(
+        &self,
+        url: &str,
+        repos_dir: &Path,
+        free_name: bool,
+    ) -> Result<Repo, EngineError> {
         let trimmed = url.trim().trim_end_matches('/');
-        let name = clone_folder_name(trimmed);
-        let target = repos_dir.join(&name);
-        if target.exists() {
-            // `.git` must be the destination's own: `git remote` inside a
-            // plain folder would answer for an enclosing repository.
-            let origin = if target.join(".git").exists() {
-                self.git(&["remote", "get-url", "origin"], Some(&target))
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            if origin.is_some_and(|origin| same_remote(&origin, trimmed)) {
-                self.register(&target.to_string_lossy())?;
-                return self.to_repo(&target).await;
-            }
-            return Err(EngineError::Other(format!(
-                "Already exists: {}",
-                target.display()
-            )));
-        }
+        let base = clone_folder_name(trimmed);
         std::fs::create_dir_all(repos_dir)?;
-        // `--`: a URL is never read as an option (`--upload-pack=…`).
-        self.git(&["clone", "--", trimmed, &target.to_string_lossy()], None)
-            .await?;
-        self.register(&target.to_string_lossy())?;
-        self.to_repo(&target).await
+        let mut name = base.clone();
+        for suffix in 1..=100 {
+            let target = repos_dir.join(&name);
+            if target.exists() {
+                // `.git` must be the destination's own: `git remote` inside a
+                // plain folder would answer for an enclosing repository.
+                let origin = if target.join(".git").exists() {
+                    self.git(&["remote", "get-url", "origin"], Some(&target))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                if origin.is_some_and(|origin| same_remote(&origin, trimmed)) {
+                    self.register(&target.to_string_lossy())?;
+                    return self.to_repo(&target).await;
+                }
+                if !free_name {
+                    return Err(EngineError::Other(format!(
+                        "Already exists: {}",
+                        target.display()
+                    )));
+                }
+                name = format!("{base}-{}", suffix + 1);
+                continue;
+            }
+            // `--`: a URL is never read as an option (`--upload-pack=…`).
+            self.git(&["clone", "--", trimmed, &target.to_string_lossy()], None)
+                .await?;
+            self.register(&target.to_string_lossy())?;
+            return self.to_repo(&target).await;
+        }
+        Err(EngineError::Other(format!(
+            "No free folder name for a clone of {trimmed} under {}",
+            repos_dir.display()
+        )))
     }
 
     /// `git init -b main` a fresh repository under `{data_dir}/repos`.
@@ -2626,6 +2658,109 @@ struct GitHubCommitAuthor {
     email: String,
 }
 
+/// A GitHub repository named by a person or a tool: `https://github.com/owner/repo`,
+/// `github.com/owner/repo`, `git@github.com:owner/repo.git`, or the short
+/// `owner/repo` form. Other hosts are refused rather than cloned: the URL
+/// intake exists for GitHub projects, and a non-GitHub URL must fail visibly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubRepoUrl {
+    pub owner: String,
+    pub repo: String,
+}
+
+impl GithubRepoUrl {
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
+    pub fn clone_url(&self) -> String {
+        format!("https://github.com/{}/{}.git", self.owner, self.repo)
+    }
+}
+
+pub fn parse_github_repo_url(input: &str) -> Option<GithubRepoUrl> {
+    let text = input.trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut path: &str = text;
+    let mut host: Option<&str> = None;
+    if let Some((scheme, rest)) = text.split_once("://") {
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "ssh") {
+            return None;
+        }
+        let (authority, after) = rest.split_once('/')?;
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        host = Some(authority);
+        path = after;
+    } else if let Some((authority, after)) = text.split_once(':') {
+        // scp-style `git@github.com:owner/repo`, not a local path with a drive.
+        if authority.contains('/') || after.starts_with('/') {
+            return None;
+        }
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        host = Some(authority);
+        path = after;
+    } else if let Some(rest) = text.strip_prefix("github.com/").or_else(|| {
+        text.strip_prefix("www.github.com/")
+    }) {
+        host = Some("github.com");
+        path = rest;
+    } else if let Some(rest) = lower
+        .strip_prefix("github.com/")
+        .or_else(|| lower.strip_prefix("www.github.com/"))
+    {
+        // Keep the caller's spelling of owner/repo while accepting a host in
+        // any case.
+        path = &text[text.len() - rest.len()..];
+        host = Some("github.com");
+    }
+    if let Some(host) = host {
+        let host = host.trim_end_matches('/');
+        if !host.eq_ignore_ascii_case("github.com")
+            && !host.eq_ignore_ascii_case("www.github.com")
+        {
+            return None;
+        }
+    } else {
+        // Short form `owner/repo`: no host at all. A path-like spelling
+        // (`/x/y`, `~/x`, `./x`) is not one.
+        if path.starts_with('/')
+            || path.starts_with('~')
+            || path.starts_with('.')
+            || path.contains('\\')
+        {
+            return None;
+        }
+    }
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if owner.is_empty()
+        || repo.is_empty()
+        || parts.next().is_some()
+        || owner == "."
+        || owner == ".."
+        || repo == "."
+        || repo == ".."
+        || !owner
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        || !repo.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return None;
+    }
+    Some(GithubRepoUrl {
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+    })
+}
+
 fn parse_github_remote(remote: &str) -> Option<(String, String)> {
     let remote = remote.trim();
     let path = remote
@@ -3357,6 +3492,68 @@ mod tests {
         assert!(err.to_string().contains("Already exists"), "{err}");
     }
 
+    #[tokio::test]
+    async fn clone_repo_for_intake_reuses_same_origin_and_avoids_name_collisions() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str], cwd: &Path| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "git {args:?}: {status:?}");
+        };
+        let mut upstreams = Vec::new();
+        for dir in ["a", "b"] {
+            let work = root.path().join(dir).join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            git(&["init", "-q", "-b", "main"], &work);
+            std::fs::write(work.join("README.md"), dir).unwrap();
+            git(&["add", "."], &work);
+            git(&["commit", "-q", "-m", "init"], &work);
+            let bare = root.path().join(dir).join("app.git");
+            git(
+                &["clone", "-q", "--bare", work.to_str().unwrap(), bare.to_str().unwrap()],
+                root.path(),
+            );
+            upstreams.push(bare);
+        }
+        let parent = root.path().join("clones");
+        let repos = Repos::new(&root.path().join("data"), "device-1");
+        let first = repos
+            .clone_repo_for_intake(upstreams[0].to_str().unwrap(), &parent)
+            .await
+            .unwrap();
+        assert_eq!(first.path, parent.join("app").to_string_lossy());
+        let same = repos
+            .clone_repo_for_intake(&format!("file://{}/", upstreams[0].display()), &parent)
+            .await
+            .unwrap();
+        assert_eq!(same.path, first.path, "same origin reused");
+        let other = repos
+            .clone_repo_for_intake(upstreams[1].to_str().unwrap(), &parent)
+            .await
+            .unwrap();
+        assert_eq!(other.path, parent.join("app-2").to_string_lossy());
+        // A plain folder holding the name is left alone, not overwritten.
+        std::fs::create_dir_all(parent.join("other")).unwrap();
+        let bare3 = root.path().join("a").join("other.git");
+        git(
+            &["clone", "-q", "--bare", root.path().join("a/work").to_str().unwrap(), bare3.to_str().unwrap()],
+            root.path(),
+        );
+        let other3 = repos
+            .clone_repo_for_intake(bare3.to_str().unwrap(), &parent)
+            .await
+            .unwrap();
+        assert_eq!(other3.path, parent.join("other-2").to_string_lossy());
+    }
+
     #[test]
     fn session_home_requires_an_explicit_usable_directory() {
         let home = tempfile::tempdir().unwrap();
@@ -3391,6 +3588,49 @@ mod tests {
         );
         assert_eq!(expand_home("/abs/path").unwrap(), "/abs/path");
         assert_eq!(expand_home("~nope").unwrap(), "~nope");
+    }
+
+    #[test]
+    fn parses_github_repository_urls_and_refuses_other_hosts() {
+        let expected = GithubRepoUrl {
+            owner: "acme".into(),
+            repo: "rocket".into(),
+        };
+        for input in [
+            "https://github.com/acme/rocket",
+            "https://github.com/acme/rocket.git",
+            "https://github.com/acme/rocket/",
+            "http://github.com/acme/rocket",
+            "https://www.github.com/acme/rocket",
+            "github.com/acme/rocket",
+            "git@github.com:acme/rocket.git",
+            "ssh://git@github.com/acme/rocket.git",
+            "acme/rocket",
+            "  acme/rocket  ",
+        ] {
+            assert_eq!(parse_github_repo_url(input), Some(expected.clone()), "{input}");
+        }
+        assert_eq!(expected.full_name(), "acme/rocket");
+        assert_eq!(expected.clone_url(), "https://github.com/acme/rocket.git");
+        for input in [
+            "",
+            "rocket",
+            "acme",
+            "https://gitlab.com/acme/rocket",
+            "https://github.com.evil.example/acme/rocket",
+            "git@gitlab.com:acme/rocket.git",
+            "https://github.com/acme",
+            "https://github.com/acme/rocket/extra",
+            "https://github.com/acme/rocket/issues/1",
+            "file:///tmp/acme/rocket",
+            "/tmp/acme/rocket",
+            "~/acme/rocket",
+            "./acme/rocket",
+            "acme/../rocket",
+            "acme/rocket name",
+        ] {
+            assert_eq!(parse_github_repo_url(input), None, "{input}");
+        }
     }
 
     #[test]
