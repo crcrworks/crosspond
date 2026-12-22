@@ -381,6 +381,18 @@ test("an engine up to date says so and when it was checked; a check finds a newe
 	expect(shows(app, PAGE, "You have 0.2.131")).to_be(true)
 end)
 
+test("a manual check brings back a skipped Crosspond update", function()
+	local app = open(ABOUT)
+	about(app, { engine_version = "0.2.131", latest = "0.2.140", available = false })
+	app:set_state("shell_updates_skipped", { ["here:zeron"] = "0.2.140" })
+	app:frames(6)
+	app:click(`{PAGE} >> role:button "Check for updates"`)
+	app:frames(10)
+	expect(asked(app, "about.check")).to_be(true)
+	local skipped = (app:state("shell_updates_skipped") :: any) or {}
+	expect(skipped["here:zeron"]).to_be(nil)
+end)
+
 test("updating the engine says so, then that it runs the new version; the app's own engine sends you to the app", function()
 	local app = open(ABOUT)
 	about(app, { engine_version = "0.2.131", latest = "0.2.140", available = true })
