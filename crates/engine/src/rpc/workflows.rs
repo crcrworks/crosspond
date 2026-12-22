@@ -125,8 +125,14 @@ impl EngineRpc {
             p.chat_id = Some(calling);
         }
         let store = self.workflow_store()?;
-        // Read before `p.chat_id` is moved into the run.
-        let run_cwd = self.starting_cwd(p.chat_id.as_deref());
+        // Read before `p.chat_id` is moved into the run. Resolve it now so a
+        // home-relative `~` cwd is never persisted on the run (issue #1004).
+        let raw_cwd = self.starting_cwd(p.chat_id.as_deref());
+        let run_cwd = self.resolved_cwd_string(raw_cwd.as_deref()).map_err(|reason| {
+            RpcError::Failed(format!(
+                "the run's working folder could not be resolved: {reason}"
+            ))
+        })?;
         let has_project = p
             .chat_id
             .as_deref()
@@ -387,11 +393,19 @@ impl EngineRpc {
                 }
                 let now = Utc::now();
                 let expires_at = Some(now + chrono::Duration::seconds(secs as i64));
-                let cwd = run
+                let raw_cwd = run
                     .cwd
                     .clone()
                     .filter(|cwd| !cwd.trim().is_empty())
                     .or_else(|| self.starting_cwd(run.chat_id.as_deref()));
+                // Resolve before pinning HEAD or recording the wait, so a
+                // legacy `~` run stores an absolute checkout and the watcher
+                // reads the right HEAD (issue #1004).
+                let cwd = self.resolved_cwd_string(raw_cwd.as_deref()).map_err(|reason| {
+                    RpcError::Failed(format!(
+                        "the run's working folder could not be resolved: {reason}"
+                    ))
+                })?;
                 let branch = p
                     .branch
                     .as_deref()
@@ -928,7 +942,7 @@ impl EngineRpc {
                 existing.url.as_deref().unwrap_or("no url")
             )));
         }
-        let cwd = run
+        let raw_cwd = run
             .cwd
             .clone()
             .filter(|cwd| !cwd.trim().is_empty())
@@ -940,15 +954,31 @@ impl EngineRpc {
                         .into(),
                 )
             })?;
-        let path = PathBuf::from(&cwd);
+        // A legacy run may still store its checkout home-relative (`~` or a bot
+        // home): resolve it before reading the remote and HEAD (issue #1004).
+        let path = self
+            .resolve_cwd(Some(&raw_cwd))
+            .map_err(|reason| {
+                RpcError::Failed(format!(
+                    "the run's working folder `{raw_cwd}` could not be resolved: {reason}"
+                ))
+            })?
+            .ok_or_else(|| {
+                RpcError::Failed(
+                    "this run names no checkout, so its merge receipt URL cannot be verified \
+                     against the repository it worked in"
+                        .into(),
+                )
+            })?;
         let resolver = crate::source_control::ChangeRequestResolver::new();
         let remote_url = resolver
             .checkout_remote_url(&path)
             .await
             .ok_or_else(|| {
                 RpcError::Failed(format!(
-                    "the run's checkout `{cwd}` has no readable Git remote, so its merge \
-                     receipt URL cannot be matched to the repository this run worked in"
+                    "the run's checkout `{}` has no readable Git remote, so its merge \
+                     receipt URL cannot be matched to the repository this run worked in",
+                    path.display()
                 ))
             })?;
         let url = resolver
@@ -1425,8 +1455,9 @@ impl EngineRpc {
                 .as_deref()
                 .map(str::trim)
                 .filter(|cwd| !cwd.is_empty())
+                .and_then(|cwd| self.resolve_cwd(Some(cwd)).ok().flatten())
                 .is_some_and(|cwd| {
-                    crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd)).is_none()
+                    crate::workspace_host::linked_worktree_root(&cwd).is_none()
                 });
             if !still_shared {
                 return current;
@@ -1461,7 +1492,7 @@ impl EngineRpc {
     /// a worktree: a git repository with a commit to branch from. Other checkouts
     /// never move at the drain, so waiting for them would only delay the review.
     async fn entry_worktree_pending(&self, run: &WorkflowRun) -> bool {
-        let Some(cwd) = run
+        let Some(raw_cwd) = run
             .cwd
             .as_deref()
             .map(str::trim)
@@ -1469,7 +1500,10 @@ impl EngineRpc {
         else {
             return false;
         };
-        if crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd)).is_some() {
+        let Some(cwd) = self.resolve_cwd(Some(raw_cwd)).ok().flatten() else {
+            return false;
+        };
+        if crate::workspace_host::linked_worktree_root(&cwd).is_some() {
             return false;
         }
         let Some(chat_id) = run.chat_id.as_deref() else {
@@ -1714,7 +1748,15 @@ impl EngineRpc {
                         )
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                         let mut source = resolved.explanation(&answered);
-                        if let Some(decision) = bot.decision_model.as_ref() {
+                        // The device-wide common Decision Model wins over every
+                        // bot's legacy per-bot value. A legacy per-bot value is
+                        // still honored while the common setting is unset, so
+                        // existing rows keep deciding as they did.
+                        let common_decision = self.registry.decision_model();
+                        if let Some(decision) = common_decision
+                            .as_ref()
+                            .or(bot.decision_model.as_ref())
+                        {
                             resolved.binding = crate::bots::effective_binding(decision, None);
                             source = format!(
                                 "decision model → {}/{}",
@@ -3815,15 +3857,26 @@ impl EngineRpc {
     }
 
     /// Resolve a run's stored working folder the same way every other chat cwd
-    /// is resolved (issue #991): a bot home, scratch folder or `~` path is
-    /// host-relative and must be expanded before the forge runs `git` in it.
-    fn publish_cwd(&self, cwd: Option<&str>) -> Result<Option<PathBuf>, String> {
+    /// is resolved (issues #991, #1004): a bot home, scratch folder or `~` path
+    /// is host-relative and must be expanded before any path check or the
+    /// forge/`git` sees it.
+    pub(super) fn resolve_cwd(&self, cwd: Option<&str>) -> Result<Option<PathBuf>, String> {
         cwd.map(str::trim)
             .filter(|cwd| !cwd.is_empty())
             .map(|cwd| {
                 crate::repos::resolve_chat_cwd(cwd, &self.repos.scratch_root()).map(PathBuf::from)
             })
             .transpose()
+    }
+
+    /// [`resolve_cwd`](Self::resolve_cwd) as the absolute spelling persisted on
+    /// a run or a wait (issue #1004).
+    pub(super) fn resolved_cwd_string(
+        &self,
+        cwd: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        self.resolve_cwd(cwd)
+            .map(|cwd| cwd.map(|path| path.to_string_lossy().into_owned()))
     }
 
     /// A non-blocking warning for a workflow that declares forge publish steps
@@ -3846,7 +3899,7 @@ impl EngineRpc {
         if !declares_publish || has_project {
             return None;
         }
-        let resolved = match self.publish_cwd(cwd) {
+        let resolved = match self.resolve_cwd(cwd) {
             Ok(Some(path)) => Some(path),
             _ => None,
         };
@@ -3909,7 +3962,7 @@ impl EngineRpc {
         // (the frozen criteria, the workflow, the checkout). The id is the
         // store's to assign, so a placeholder that never reaches the ledger is
         // enough — the text does not depend on it beyond naming the run.
-        let cwd = self.publish_cwd(started.cwd.as_deref());
+        let cwd = self.resolve_cwd(started.cwd.as_deref());
         // The stage the run will actually start in: a start on a path begins
         // where that path begins (issue #419), and the issue's text says so.
         let start_stage = template
@@ -4417,13 +4470,18 @@ impl EngineRpc {
             return Ok(ParkOutcome::Parked { wait });
         }
         let id = format!("wait-{}", crate::new_id());
+        let cwd = self.resolved_cwd_string(run.cwd.as_deref()).map_err(|reason| {
+            RpcError::Failed(format!(
+                "the run's working folder could not be resolved: {reason}"
+            ))
+        })?;
         let new = NewWait {
             id,
             kind: WaitKind::PublishRetry,
             reason,
             expect: "published".into(),
             subject: WaitSubject {
-                cwd: run.cwd.clone(),
+                cwd,
                 time: Some(retry_at),
                 ..Default::default()
             },
@@ -4751,7 +4809,7 @@ impl EngineRpc {
         visit: u32,
     ) -> Result<PublishRequest, crate::workflow_publish::PublishFailure> {
         let cwd = self
-            .publish_cwd(run.cwd.as_deref())
+            .resolve_cwd(run.cwd.as_deref())
             .map_err(|reason| {
                 crate::workflow_publish::PublishFailure::Unavailable(format!(
                     "the run's working folder could not be resolved: {reason}"

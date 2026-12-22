@@ -1898,6 +1898,31 @@ projects_stub.clone = function(device: string, url: string, parent: string): any
 	return answer({ path = `{parent}/{name}`, name = name })
 end
 local made = 0
+projects_stub.add_url = function(device: string, url: string): any
+	note(`add_url:{device}:{url}`)
+	local owner, name = string.match(url, "github%.com/([^/]+)/([^/]+)")
+	if not owner then
+		owner, name = string.match(url, "^([^/]+)/([^/]+)$")
+	end
+	if not owner or not name then
+		return answer({ refused = { message = "not a GitHub repository URL" } })
+	end
+	name = string.gsub(name, "%.git$", "")
+	local repo = `{owner}/{name}`
+	for _, p in model.projects do
+		if p.github and string.lower(p.github) == string.lower(repo) then
+			return answer({ id = p.id, name = p.name, path = p.path, alreadyRegistered = true, cloned = false })
+		end
+	end
+	made += 1
+	local id = `new{made}`
+	local path = `{HOMES[device] or "/Users/me"}/repos/{name}`
+	ui.after(0, function()
+		table.insert(model.projects, { id = id, name = name, device = device, path = path, git = true, github = repo })
+		publish()
+	end)
+	return answer({ id = id, name = name, path = path, alreadyRegistered = false, cloned = true })
+end
 projects_stub.create = function(device: string, path: string, git: boolean, repo: string?): any
 	-- (A Cloud project's repository after it.)
 	note(`create:{device}:{path}:{tostring(git)}{if repo then `:{repo}` else ""}`)

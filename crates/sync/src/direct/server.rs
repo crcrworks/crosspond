@@ -1568,7 +1568,10 @@ fn decode_base64(value: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat_client::{ChatClient, ChatDocSink, CheckpointFetcher, RowImportOutcome};
     use crate::chat_frames::{self, decode, frame_type};
+    use crate::types::{SyncError, UrlProvider};
+    use futures::future::BoxFuture;
     use futures::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -1966,7 +1969,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_first_checkpoint_closes_a_reader_that_joined_the_empty_room() {
+    async fn a_first_checkpoint_keeps_the_joined_viewer_socket_connected() {
+        let (server, _dir) = start().await;
+        let base = server.local_url();
+        let token = server.token();
+        let token = token.as_str();
+        let mut ws = dial(&server, "/chat2/c/ws", token).await;
+        ws.send(WsMessage::Binary(
+            chat_frames::encode(
+                frame_type::HELLO,
+                &json!({"device":"phone","cursor":0}),
+                &[],
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let state = next_binary(&mut ws).await;
+        assert_eq!(state.kind, frame_type::STATE);
+        assert_eq!(state.header["checkpointSize"], 0);
+
+        // The host posts its first checkpoint while the viewer is joined to
+        // the empty room. The viewer must stay connected and receive the
+        // checkpoint in-band instead of having its TCP socket torn down.
+        let http = pinned_http(server.fingerprint());
+        let res = http
+            .post(format!("{base}/chat2/c/checkpoint?seqCovered=1"))
+            .bearer_auth(token)
+            .header("x-chat2-frontier", "ZnJvbnRpZXI=")
+            .body(b"snapshot-bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success(), "{}", res.status());
+
+        // The socket is still usable after the checkpoint commit.
+        ws.send(WsMessage::Binary(
+            chat_frames::encode(frame_type::PROBE, &json!({}), &[]).into(),
+        ))
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match tokio::time::timeout_at(deadline, ws.next()).await {
+                Ok(Some(Ok(WsMessage::Binary(bytes)))) => {
+                    let frame = decode(&bytes).expect("frame");
+                    if frame.kind == frame_type::PROBE_OK {
+                        break;
+                    }
+                }
+                Ok(Some(Ok(WsMessage::Text(text)))) if text == "pong" => continue,
+                Ok(Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_)))) => continue,
+                other => panic!(
+                    "viewer socket closed after the first checkpoint: {other:?}"
+                ),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_checkpoint_sends_the_updated_state_to_a_joined_reader() {
         let (server, _dir) = start().await;
         let base = server.local_url();
         let token = server.token();
@@ -1987,8 +2049,7 @@ mod tests {
         assert_eq!(state.header["checkpointSize"], 0);
 
         // The host posts its checkpoint after the reader joined the empty
-        // room: it cannot be in the state frame, so the socket is closed to
-        // make it rejoin and import it (the edge does the same for a reset).
+        // room: the room announces it in-band instead of dropping the socket.
         let http = pinned_http(server.fingerprint());
         let res = http
             .post(format!("{base}/chat2/c/checkpoint?seqCovered=1"))
@@ -2000,14 +2061,173 @@ mod tests {
             .unwrap();
         assert!(res.status().is_success(), "{}", res.status());
 
-        let closed = loop {
-            match tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await {
-                Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break true,
-                Ok(Some(Ok(_))) => continue,
-                Err(_) => break false,
-            }
-        };
-        assert!(closed, "the reader is told to rejoin for the new checkpoint");
+        let updated = next_binary(&mut ws).await;
+        assert_eq!(updated.kind, frame_type::STATE);
+        assert_eq!(updated.header["checkpointSeq"], 1);
+        assert_eq!(updated.header["checkpointSize"], 14);
+        assert_eq!(updated.payload, b"frontier");
+    }
+
+    #[derive(Default)]
+    struct ImportingSink {
+        checkpoints: std::sync::Mutex<Vec<(Vec<u8>, u64)>>,
+        rows: std::sync::Mutex<Vec<(Vec<u8>, u64)>>,
+        imported: std::sync::atomic::AtomicBool,
+    }
+
+    impl ChatDocSink for ImportingSink {
+        fn apply_row(&self, bytes: &[u8], cursor: u64) -> RowImportOutcome {
+            self.rows.lock().unwrap().push((bytes.to_vec(), cursor));
+            RowImportOutcome::Applied
+        }
+
+        fn apply_checkpoint(&self, bytes: &[u8], cursor: u64) -> Result<(), String> {
+            self.checkpoints
+                .lock()
+                .unwrap()
+                .push((bytes.to_vec(), cursor));
+            self.imported
+                .store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        }
+
+        fn contains_frontier(&self, _frontier: &[u8]) -> bool {
+            self.imported.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn advance_cursor(&self, _cursor: u64) {}
+    }
+
+    struct PinnedChatUrl {
+        url: String,
+        tls: Arc<rustls::ClientConfig>,
+    }
+
+    impl UrlProvider for PinnedChatUrl {
+        fn url(&self) -> BoxFuture<'static, Result<String, SyncError>> {
+            let url = self.url.clone();
+            Box::pin(async move { Ok(url) })
+        }
+
+        fn tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+            Some(self.tls.clone())
+        }
+    }
+
+    struct HttpCheckpointFetcher {
+        url: String,
+        token: String,
+        http: reqwest::Client,
+    }
+
+    impl CheckpointFetcher for HttpCheckpointFetcher {
+        fn fetch(&self) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+            let url = self.url.clone();
+            let token = self.token.clone();
+            let http = self.http.clone();
+            Box::pin(async move {
+                let response = http
+                    .get(&url)
+                    .bearer_auth(token)
+                    .send()
+                    .await
+                    .map_err(|err| SyncError::WebSocket(err.to_string()))?;
+                if !response.status().is_success() {
+                    return Err(SyncError::Protocol(format!(
+                        "checkpoint HTTP {}",
+                        response.status()
+                    )));
+                }
+                response
+                    .bytes()
+                    .await
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(|err| SyncError::WebSocket(err.to_string()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_checkpoint_is_imported_in_band_without_reconnecting() {
+        let (server, _dir) = start().await;
+        let base = server.local_url();
+        let token = server.token();
+        let room = server.rooms().chat("c");
+        room.rows_push("host", "b1", b"update-1".to_vec());
+
+        let sink = Arc::new(ImportingSink::default());
+        let tls = crate::direct::pinned_client_config(server.fingerprint()).unwrap();
+        let client = ChatClient::connect_via(
+            Arc::new(PinnedChatUrl {
+                url: format!(
+                    "wss://127.0.0.1:{}/chat2/c/ws?token={token}",
+                    server.port()
+                ),
+                tls,
+            }),
+            sink.clone(),
+            Arc::new(HttpCheckpointFetcher {
+                url: format!("{base}/chat2/c/checkpoint"),
+                token: token.clone(),
+                http: pinned_http(server.fingerprint()),
+            }),
+            "phone",
+            0,
+        )
+        .await
+        .expect("viewer joins the empty room");
+        assert_eq!(
+            *sink.rows.lock().unwrap(),
+            vec![(b"update-1".to_vec(), 1)],
+            "initial row backfill landed"
+        );
+
+        // The host posts its first checkpoint while the viewer is joined.
+        let http = pinned_http(server.fingerprint());
+        let res = http
+            .post(format!("{base}/chat2/c/checkpoint?seqCovered=1"))
+            .bearer_auth(&token)
+            .header("x-chat2-frontier", "ZnJvbnRpZXI=")
+            .body(b"snapshot-bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success(), "{}", res.status());
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sink.checkpoints.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "viewer did not import the checkpoint in-band"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *sink.checkpoints.lock().unwrap(),
+            vec![(b"snapshot-bytes".to_vec(), 1)]
+        );
+        let stats = client.stats();
+        assert!(stats.connected, "same socket is still connected: {stats:?}");
+        assert_eq!(stats.disconnects, 0, "no reconnect for the checkpoint: {stats:?}");
+        assert_eq!(stats.rejoins, 0, "no rejoin for the checkpoint: {stats:?}");
+
+        // And the same socket still carries live rows afterwards.
+        room.rows_push("host", "b2", b"update-2".to_vec());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !sink
+            .rows
+            .lock()
+            .unwrap()
+            .contains(&(b"update-2".to_vec(), 2))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "live row after the checkpoint did not arrive"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(client.stats().disconnects, 0);
+        client.shutdown().await;
     }
 
     #[tokio::test]

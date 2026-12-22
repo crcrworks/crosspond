@@ -251,6 +251,9 @@ impl TitleGenerator {
             TitleTarget::SummaryOnly { current } => current.as_deref(),
         };
         let title_prompt = build_title_prompt(&context, prompt, current_title);
+        // The legacy per-bot value stays readable for rows written before the
+        // device-wide common Title Model; `run_title_model` lets the common
+        // setting win when it is set.
         let bot_title_model = bot.as_ref().and_then(|bot| bot.title_model.as_ref());
         let generated = self
             .run_title_model(
@@ -424,8 +427,14 @@ impl TitleGenerator {
         cwd: &str,
     ) -> Option<TitleOutput> {
         let settings = self.inner.registry.title_settings();
-        let candidates: Vec<(HarnessId, Option<String>)> = if let Some(binding) = bot_title_model {
-            // 1. The bot's own pinned title harness/model wins over everything.
+        // The common Title Model (Settings → Bot) is the one value for every
+        // bot. When it is unset, a legacy per-bot `titleModel` still applies
+        // (read-through compatibility), then the device's explicit title
+        // settings, then Auto.
+        let common_title_model = self.inner.registry.title_model();
+        let pinned_title_model = common_title_model.as_ref().or(bot_title_model);
+        let candidates: Vec<(HarnessId, Option<String>)> = if let Some(binding) = pinned_title_model {
+            // 1. The common title model, else a legacy bot-pinned title model.
             vec![(binding.harness, binding.model.clone())]
         } else if let Some(harness) = settings.harness {
             // 2. The device's explicit title settings.
@@ -1640,6 +1649,127 @@ mod tests {
         );
         assert_eq!(bot_fixed.calls.load(Ordering::SeqCst), 1);
         assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn common_title_model_wins_and_legacy_per_bot_value_stays_as_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let common_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "Common Fixed",
+        ));
+        let legacy_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Codex,
+            "Legacy Fixed",
+        ));
+        let device_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Pi,
+            "Device Fixed",
+        ));
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Session Title",
+        ));
+        registry.register(common_fixed.clone());
+        registry.register(legacy_fixed.clone());
+        registry.register(device_fixed.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        registry
+            .set_title_settings(crate::registry::TitleSettings {
+                harness: Some(HarnessId::Pi),
+                model: Some("device-model".into()),
+            })
+            .unwrap();
+        registry.set_title_model(Some(BotBinding {
+            harness: HarnessId::Antigravity,
+            model: Some("common-model".into()),
+            reasoning: None,
+        }));
+        let generator =
+            TitleGenerator::new(core.workspace.clone(), registry.clone(), core.repos.clone());
+        let legacy = BotBinding {
+            harness: HarnessId::Codex,
+            model: Some("legacy-model".into()),
+            reasoning: None,
+        };
+        // The common Title Model wins over both the legacy per-bot value and
+        // the device's Thread naming setting.
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                Some(&legacy),
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Common Fixed");
+        assert_eq!(
+            *common_fixed.models_seen.lock().unwrap(),
+            vec![Some("common-model".to_owned())]
+        );
+        assert_eq!(legacy_fixed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(device_fixed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+
+        // Clearing the common setting keeps an existing per-bot row working
+        // (read-through migration), exactly as it did before the move.
+        registry.set_title_model(None);
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                Some(&legacy),
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Legacy Fixed");
+        assert_eq!(
+            *legacy_fixed.models_seen.lock().unwrap(),
+            vec![Some("legacy-model".to_owned())]
+        );
+
+        // With no legacy value either, the device's Thread naming setting and
+        // then Auto keep their old order.
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                None,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Device Fixed");
+        registry.set_title_settings(crate::registry::TitleSettings::default()).unwrap();
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                None,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Session Title");
+        assert_eq!(
+            *session.models_seen.lock().unwrap(),
+            vec![Some("session-model".to_owned())]
+        );
         core.shutdown().await;
     }
 

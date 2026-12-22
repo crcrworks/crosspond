@@ -20,7 +20,7 @@
 //!   `SignOut`, `ListOrgs`, `AccessToken`, `StepUp`, `DeleteAccount`) are gone
 //!   with the account (ADR 0083).
 //! - Repos (§3.5): `ListRepos`, `AddRepo {path}`, `CloneRepo {url}`,
-//!   `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
+//!   `RegisterProject {url, bot?}`, `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
 //!   `ListFolders {path?}`, `CreateWorktree {repoPath, branch}`, `DeleteWorktree
 //!   {repoPath, worktreePath}`; `WatchCheckoutDiffs` → stream of `CheckoutDiff[]`
 //! - Workspace files: lazy directory listing, recursive path search, bounded text
@@ -66,12 +66,14 @@ mod automations;
 mod bot_threads;
 mod bot_model_default;
 mod bots;
+mod common_models;
 mod collaborations;
 mod commitments;
 mod device_stats;
 mod direct_hosts_rpc;
 mod remote_plugins;
 mod presets;
+mod projects;
 mod usage;
 mod input_requests;
 mod reply_expectations;
@@ -3055,9 +3057,10 @@ fn forward_deadline(method: &str) -> std::time::Duration {
     }
     use std::time::Duration;
     match method {
-        methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
-            Duration::from_secs(15 * 60)
-        }
+        methods::CLONE_REPO
+        | methods::REGISTER_PROJECT
+        | methods::FETCH_ALL
+        | methods::APPLY_UPDATE => Duration::from_secs(15 * 60),
         methods::INSTALL_HARNESS | methods::ADD_ACP_AGENT => Duration::from_secs(15 * 60),
         methods::LIST_ACP_REGISTRY => Duration::from_secs(60),
         // An agent started, then asked for a session (its own timeouts).
@@ -3145,6 +3148,10 @@ fn forwardable(method: &str) -> bool {
             | methods::CANCEL_INSTALL
             | methods::GET_TITLE_SETTINGS
             | methods::SET_TITLE_SETTINGS
+            | methods::GET_DECISION_MODEL
+            | methods::SET_DECISION_MODEL
+            | methods::GET_TITLE_MODEL
+            | methods::SET_TITLE_MODEL
             | methods::GET_COMMIT_CREDIT
             | methods::SET_COMMIT_CREDIT
             | methods::GET_ASYNC_DELEGATION
@@ -3188,6 +3195,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_REPOS
             | methods::ADD_REPO
             | methods::CLONE_REPO
+            | methods::REGISTER_PROJECT
             // Answered by the Cloud device, which holds the GitHub grant.
             | methods::LIST_GITHUB_REPOS
             | methods::CREATE_REPO
@@ -4407,6 +4415,10 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.title_settings())
             }
+            methods::GET_DECISION_MODEL => self.get_decision_model(params),
+            methods::SET_DECISION_MODEL => Box::pin(self.set_decision_model(params)).await,
+            methods::GET_TITLE_MODEL => self.get_title_model(params),
+            methods::SET_TITLE_MODEL => Box::pin(self.set_title_model(params)).await,
             methods::GET_NATIVE_SUBAGENTS => {
                 RpcReply::value(&self.registry.native_subagent_settings())
             }
@@ -6410,6 +6422,7 @@ impl RpcService for EngineRpc {
                 };
                 RpcReply::value(&serde_json::json!({ "repos": repos }))
             }
+            methods::REGISTER_PROJECT => Box::pin(self.register_project(params)).await,
             methods::CLONE_REPO => {
                 #[derive(Deserialize)]
                 struct P {

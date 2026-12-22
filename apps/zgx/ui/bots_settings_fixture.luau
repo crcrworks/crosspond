@@ -74,8 +74,11 @@ chat_store.catalog:set(({
 }) :: any)
 
 -- The device's shared bot default (issue #85): nothing set, so the card's bot
--- picker says Agent default — the empty state.
+-- picker says Agent default — the empty state. The common Decision/Title Model
+-- start unset too, so their rows say the fallback.
 models.bot_default:set(nil)
+models.decision_model:set(nil)
+models.title_model:set(nil)
 
 -- The same card with a bot default set: a pick shows what unpinned bots run.
 ui.command {
@@ -137,6 +140,24 @@ ui.command {
 			table.insert(rows, row)
 		end
 		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
+-- The device-wide common Decision Model / Title Model set: Settings → Bot's
+-- shared rows read them as configured and clearing returns the fallback.
+ui.command {
+	id = "test.bots_settings_common_decision_model",
+	title = "A common decision model",
+	run = function()
+		models.decision_model:set({ harness = "claude-code", model = "sonnet-5", reasoning = "high" })
+	end,
+}
+
+ui.command {
+	id = "test.bots_settings_common_title_model",
+	title = "A common title model",
+	run = function()
+		models.title_model:set({ harness = "claude-code", model = "sonnet-5", reasoning = "high" })
 	end,
 }
 
