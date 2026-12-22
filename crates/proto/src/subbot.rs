@@ -3,10 +3,9 @@
 //! A subbot is a bot entity that never speaks to the person. It has an
 //! identity of its own — name, model configuration (with an explicit
 //! "inherit the parent bot's model" choice), its own home directory of plain
-//! markdown (instructions, `MEMORY.md` and `memory/`), attached shared skills,
-//! MCP servers and a capability flag — and it acts only inside threads it is
-//! given, speaking to other bots. It owns no user-facing chat and is never a
-//! row of the sidebar.
+//! markdown (instructions, `MEMORY.md` and `memory/`), attached shared skills
+//! and MCP servers — and it acts only inside threads it is given, speaking to
+//! other bots. It owns no user-facing chat and is never a row of the sidebar.
 //!
 //! There is no synthetic `worker` subbot (issue #639): a thread runs either as
 //! the bot itself — with its `BotThreads` setting — or as a named subbot. The
@@ -192,10 +191,9 @@ impl SubbotModel {
 /// What a subbot remembers between tasks (ADR 0046, amendment 2026-12-03).
 ///
 /// Memory is part of the definition, not an afterthought: it is what makes a
-/// subbot an identity rather than a prompt. The default is [`Self::Inherit`],
-/// which is today's thread behaviour — the run reads and writes the parent
-/// bot's `MEMORY.md` and `memory/` — so a subbot nobody configured costs the
-/// bot nothing and knows what the bot knows.
+/// subbot an identity rather than a prompt. The default is [`Self::Off`]: a
+/// subbot nobody configured keeps no memory between tasks, so it neither reads
+/// nor writes the parent bot's knowledge.
 ///
 /// The asymmetry is deliberate and restrictive-first: loosening a subbot's
 /// memory later is one write, tightening one that has already read a bot's
@@ -205,9 +203,9 @@ impl SubbotModel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SubbotMemory {
-    /// The parent bot's memory: one folder, one knowledge base (the implicit
-    /// `worker` always has this, and it is what a plain thread always had).
-    #[default]
+    /// The parent bot's memory: one folder, one knowledge base (what a plain
+    /// thread has, and what a subbot opts into when it should share the bot's
+    /// knowledge).
     Inherit,
     /// Its own memory, kept for as long as the subbot lives: what it learns
     /// about the work itself (craft) is its own, and knowledge specific to what
@@ -215,9 +213,11 @@ pub enum SubbotMemory {
     /// `memory/<parentBotId>/`, so a shared subbot never carries one bot's site
     /// facts into another's task.
     Own,
-    /// No memory at all: nothing read, nothing written, every task judged from
-    /// the evidence in front of it. Continuity *within* a task still lives in
-    /// the task's own thread, which is transcript history, not memory.
+    /// No memory at all (the default): nothing read, nothing written, every
+    /// task judged from the evidence in front of it. Continuity *within* a task
+    /// still lives in the task's own thread, which is transcript history, not
+    /// memory.
+    #[default]
     Off,
 }
 
@@ -282,15 +282,6 @@ pub struct Subbot {
     /// clamped to the acting bot's set at run time, like the skills.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
-    /// The narrowest capability this subbot may be given: a read-only subbot
-    /// builds its runs in a read-only sandbox (a reviewer's least capability,
-    /// ADR 0025/0046). A subbot may be narrower than its parent, never wider.
-    ///
-    /// Enforced where the run is made (`DocHost::harness_for_turn`), not read
-    /// hopefully: the thread it acts in is born `ReadOnly` and every turn is
-    /// clamped to it, so nothing that reaches the chat can widen it.
-    #[serde(default)]
-    pub read_only: bool,
     /// Retired: kept as reference (row, home and memory readable), never a
     /// fallback. A run that names it is refused by name (ADR 0046 §1, #239).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -474,7 +465,6 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -505,7 +495,6 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -531,7 +520,6 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: vec!["rust".into(), "go".into()],
             mcp_servers: vec!["github".into(), "jira".into()],
-            read_only: true,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -543,13 +531,13 @@ mod tests {
     }
 
     #[test]
-    fn memory_is_part_of_the_definition_and_defaults_to_the_parents() {
+    fn memory_is_part_of_the_definition_and_defaults_to_none() {
         let bot = bot();
-        // Any subbot nobody configured inherits the bot's knowledge base, which
-        // is what a thread always read (amendment 2026-12-03).
+        // A subbot nobody configured keeps no memory between tasks: the
+        // narrowest reading, never a silent handover of the bot's knowledge.
         let unconfigured: SubbotMemory =
             serde_json::from_value(serde_json::json!(null)).unwrap_or_default();
-        assert_eq!(unconfigured, SubbotMemory::Inherit);
+        assert_eq!(unconfigured, SubbotMemory::Off);
 
         let mut subbot = Subbot {
             id: "implementer".into(),
@@ -563,11 +551,11 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
         };
+        subbot.memory = SubbotMemory::Inherit;
         assert_eq!(subbot.memory_owner_id(&bot), Some("ada"));
         subbot.memory = SubbotMemory::Own;
         // Its own memory, and — because it is shared — site knowledge kept
@@ -647,20 +635,18 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: true,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
         };
         let value = serde_json::to_value(&subbot).unwrap();
         assert_eq!(value["scope"], serde_json::json!("own"));
-        assert_eq!(value["readOnly"], serde_json::json!(true));
         assert!(value.get("doneAt").is_none());
         assert!(
             value.get("description").is_none(),
             "an undescribed row says nothing"
         );
-        // A row from before `readOnly`/`model` existed still decodes.
+        // A row from before `model`/`memory` existed still decodes.
         let old: Subbot = serde_json::from_value(serde_json::json!({
             "id": "reviewer",
             "name": "reviewer",
@@ -670,7 +656,7 @@ mod tests {
         }))
         .unwrap();
         assert!(old.model.inherit_parent);
-        assert!(!old.read_only);
+        assert_eq!(old.memory, SubbotMemory::Off);
         assert!(old.owner_bot_id.is_none());
         assert!(
             old.description.is_none(),

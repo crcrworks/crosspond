@@ -14,11 +14,11 @@
 //!
 //! - **The parent bot is the ceiling.** A subbot's skills and MCP servers are
 //!   clamped to the acting bot's at run time
-//!   ([`zeron_proto::Subbot::skills_for`]), and `readOnly` narrows further still:
-//!   the run is clamped to `ReadOnly` at every dispatch
-//!   (`DocHost::harness_for_turn`), not left to the chat row it was born with. A
-//!   shared subbot therefore reaches nothing a bot it serves could not reach
-//!   itself, and a reviewer cannot write.
+//!   ([`zeron_proto::Subbot::skills_for`]), and a bot whose threads are
+//!   configured read-only has every run clamped to `ReadOnly` at every dispatch
+//!   (`DocHost::harness_for_turn`), not left to the chat row it was born with.
+//!   A shared subbot therefore reaches nothing a bot it serves could not reach
+//!   itself.
 //! - **Refusals are by name.** An id a bot or subbot already uses, the reserved
 //!   `worker`, an `own` subbot with no owner, a device that holds no engine, a
 //!   skill or server this device does not offer, a model configuration that
@@ -256,7 +256,7 @@ impl EngineRpc {
     }
 
     /// `CreateSubbot {subbotId, name, scope, ownerBotId?, deviceId?, model?,
-    /// memory?, skills?, mcpServers?, readOnly?}` → the subbot row.
+    /// memory?, skills?, mcpServers?}` → the subbot row.
     pub(super) async fn create_subbot(
         &self,
         params: serde_json::Value,
@@ -277,16 +277,14 @@ impl EngineRpc {
             device_id: Option<String>,
             #[serde(default)]
             model: Option<SubbotModel>,
-            /// What it remembers between tasks. Omitted is `inherit`: the
-            /// parent bot's memory, which is what a thread always read.
+            /// What it remembers between tasks. Omitted is `off`: a subbot
+            /// nobody configured keeps no memory.
             #[serde(default)]
             memory: SubbotMemory,
             #[serde(default)]
             skills: Vec<String>,
             #[serde(default)]
             mcp_servers: Vec<String>,
-            #[serde(default)]
-            read_only: bool,
         }
         let p: Params = super::parse_params(params)?;
         let id = p.subbot_id.trim();
@@ -371,7 +369,6 @@ impl EngineRpc {
             memory: p.memory,
             skills,
             mcp_servers: servers,
-            read_only: p.read_only,
             done_at: None,
             created_at: chrono::Utc::now(),
             updated_at: None,
@@ -461,8 +458,8 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "subbots": subbots }))
     }
 
-    /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?, mcpServers?,
-    /// readOnly?}` → the subbot row, each field applied only when named.
+    /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?, mcpServers?}`
+    /// → the subbot row, each field applied only when named.
     pub(super) async fn configure_subbot(
         &self,
         params: serde_json::Value,
@@ -487,8 +484,6 @@ impl EngineRpc {
             skills: Option<Vec<String>>,
             #[serde(default)]
             mcp_servers: Option<Vec<String>>,
-            #[serde(default)]
-            read_only: Option<bool>,
         }
         let p: Params = super::parse_params(params)?;
         let surface = self.subbot_surface()?;
@@ -559,11 +554,6 @@ impl EngineRpc {
                     .ensure_memory(std::path::Path::new(home))
                     .map_err(failed)?;
             }
-        }
-        if let Some(read_only) = p.read_only {
-            self.workspace
-                .set_subbot_read_only(&subbot.id, read_only)
-                .map_err(failed)?;
         }
         if let Some(skills) = skills.as_ref() {
             self.workspace

@@ -498,10 +498,9 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "harness": { "type": "string", "description": "The agent it runs on, when it should not run the bot's own (see list_models). Names no harness means it inherits the bot's binding." },
                     "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
-                    "memory": { "type": "string", "description": "`inherit` (the bot's own memory, the default), `own` (a memory of its own), or `off` (none)." },
+                    "memory": { "type": "string", "description": "`off` (none, the default), `inherit` (the bot's own memory), or `own` (a memory of its own)." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "Shared skill ids (list_shared_skills) it holds; the bot's own set is the ceiling." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." },
-                    "readOnly": { "type": "boolean", "description": "A reviewer that cannot write. Default false." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." }
                 },
                 "required": ["name"]
             }),
@@ -521,10 +520,9 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
                     "inheritModel": { "type": "boolean", "description": "Hand it back to the bot's model: the bot's binding on every turn. Omit harness, model and reasoning with it." },
-                    "memory": { "type": "string", "description": "`inherit`, `own` or `off`." },
+                    "memory": { "type": "string", "description": "`off` (none, the default), `inherit` or `own`." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "The shared skills it holds, whole list; empty detaches all." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." },
-                    "readOnly": { "type": "boolean", "description": "Whether it may only read." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." }
                 },
                 "required": ["subbot"]
             }),
@@ -1653,14 +1651,14 @@ const CREATE_SUBBOT_DESCRIPTION: &str = "\
 Create a subbot: an identity a bot's threads may run as, one of the roles a workflow fills \
 (implementer, reviewer, …). `own` (the default) answers only for the bot named in `owner`; `shared` \
 may be bound by any bot. Say in `description` when to use it, in the person's words: it is the line \
-the bot reads beside the name when it decides which specialist a piece of work belongs to. It runs the bot's own model unless a harness is named, and its skills and \
-MCP servers are clamped to the bot's at run time — `readOnly` narrows further, which is what a \
-reviewer wants. Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
+the bot reads beside the name when it decides which specialist a piece of work belongs to. It runs the bot's own model unless a harness is named, keeps no memory unless \
+`memory` says otherwise, and its skills and MCP servers are clamped to the bot's at run time. \
+Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
 person before making it, and never make a second subbot to correct the first.";
 
 const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
 Change a subbot: its name, description (`clearDescription` takes it away), model (harness/model/\
-reasoning, or `inheritModel`), memory policy, skills, MCP servers or readOnly. Only named fields \
+reasoning, or `inheritModel`), memory policy, skills or MCP servers. Only named fields \
 change. A running thread keeps its identity; the next runs this. Its skills and servers stay \
 clamped to the bot's. Naming the legacy `worker` alias configures the bot's threads model/readOnly \
 instead.";
@@ -1680,11 +1678,11 @@ Omitted fields mean inherited, not cleared.";
 
 const GET_SUBBOT_DESCRIPTION: &str = "\
 Read one named subbot's row (id, name, description, scope, owner, device, model, memory, skills, \
-MCP servers, readOnly, retired) by id or unique name. Read-only.";
+MCP servers, retired) by id or unique name. Read-only.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 A bot's named subbots, own then shared (id, name, description, scope, owner, device, model, \
-memory, skills, MCP servers, readOnly, retired). Omitted `bot`: the caller's list, or Settings' \
+memory, skills, MCP servers, retired). Omitted `bot`: the caller's list, or Settings' \
 profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
@@ -6520,7 +6518,7 @@ mod tests {
             assert!(params.get("botId").is_none(), "{params}");
         }
 
-        // A read-only reviewer for Ada, holding the review skill.
+        // A reviewer for Ada, holding the review skill.
         let made = tools
             .call(
                 CREATE_SUBBOT,
@@ -6528,7 +6526,6 @@ mod tests {
                     "name": "Reviewer",
                     "owner": "Ada",
                     "description": "Reviews a diff, never the author.",
-                    "readOnly": true,
                     "skills": ["review"],
                 }),
             )
@@ -6547,7 +6544,6 @@ mod tests {
                 "the tool mints the id the engine reads: {params}"
             );
             assert_eq!(params["scope"], json!("own"));
-            assert_eq!(params["readOnly"], json!(true));
             assert_eq!(
                 params["description"],
                 json!("Reviews a diff, never the author."),
@@ -6581,7 +6577,10 @@ mod tests {
 
         // Configure by the name the person uses: the tool resolves it to the id.
         tools
-            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "readOnly": false }))
+            .call(
+                CONFIGURE_SUBBOT,
+                json!({ "subbot": "Tester", "description": "Checks a patch." }),
+            )
             .await
             .expect("configure_subbot");
         {
@@ -6591,7 +6590,8 @@ mod tests {
                 .find(|(method, _)| method == methods::CONFIGURE_SUBBOT)
                 .expect("ConfigureSubbot");
             assert_eq!(params["subbotId"], json!("sub-reviewer"));
-            assert_eq!(params["readOnly"], json!(false));
+            assert_eq!(params["description"], json!("Checks a patch."));
+            assert!(params.get("readOnly").is_none(), "{params}");
         }
         let error = tools
             .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester" }))

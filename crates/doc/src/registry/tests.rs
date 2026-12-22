@@ -1213,7 +1213,6 @@ fn subbot(id: &str, name: &str, scope: zeron_proto::SubbotScope) -> zeron_proto:
         memory: zeron_proto::SubbotMemory::Inherit,
         skills: Vec::new(),
         mcp_servers: Vec::new(),
-        read_only: false,
         done_at: None,
         created_at: ts(1_000),
         updated_at: None,
@@ -1229,7 +1228,6 @@ fn subbots_round_trip_through_every_mutator() {
     let mut ws = RegistryDoc::new(device);
     let mut row = subbot("ada-reviewer", "reviewer", zeron_proto::SubbotScope::Own);
     row.owner_bot_id = Some("ada".into());
-    row.read_only = true;
     ws.upsert_subbot(&row).unwrap();
 
     let read = ws.subbot("ada-reviewer").unwrap().expect("the row");
@@ -1239,7 +1237,7 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(read.owner_bot_id.as_deref(), Some("ada"));
     assert_eq!(read.device_id, device);
     assert!(read.model.inherit_parent);
-    assert!(read.read_only);
+    assert_eq!(read.memory, zeron_proto::SubbotMemory::Inherit);
     assert!(read.done_at.is_none());
     assert_eq!(ws.read_subbots().unwrap().len(), 1);
 
@@ -1285,7 +1283,6 @@ fn subbots_round_trip_through_every_mutator() {
         ws.set_subbot_memory("ada-reviewer", zeron_proto::SubbotMemory::Own)
             .unwrap()
     );
-    assert!(ws.set_subbot_read_only("ada-reviewer", false).unwrap());
     assert!(
         ws.set_subbot_home("ada-reviewer", "/home/u/.zeron/bots/ada-reviewer")
             .unwrap()
@@ -1302,7 +1299,6 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(read.skills, vec!["review".to_string()]);
     assert_eq!(read.mcp_servers, vec!["github".to_string()]);
     assert_eq!(read.memory, zeron_proto::SubbotMemory::Own);
-    assert!(!read.read_only);
     assert_eq!(
         read.home.as_deref(),
         Some("/home/u/.zeron/bots/ada-reviewer")
@@ -1365,22 +1361,33 @@ fn legacy_worker_rows_move_to_bot_threads_once() {
         vec![applied(None, &legacy_bot), applied(None, &newer_bot)],
     );
 
-    let mut worker = subbot("ada:worker", "worker", zeron_proto::SubbotScope::Own);
-    worker.owner_bot_id = Some("ada".into());
-    worker.model = zeron_proto::SubbotModel {
-        inherit_parent: false,
-        binding: Some(zeron_proto::BotBinding {
-            harness: zeron_proto::HarnessId::Mock,
-            model: Some("mock-thread".into()),
-            reasoning: None,
-        }),
-    };
-    worker.read_only = true;
-    doc.upsert_subbot(&worker).unwrap();
-    let mut bo_worker = subbot("bo:worker", "worker", zeron_proto::SubbotScope::Own);
-    bo_worker.owner_bot_id = Some("bo".into());
-    bo_worker.read_only = true;
-    doc.upsert_subbot(&bo_worker).unwrap();
+    // Legacy rows still carry `readOnly` in their raw fields: the migration is
+    // the one place it is still read, and only to move it onto the bot.
+    for (id, owner, model) in [
+        ("ada:worker", "ada", Some("mock-thread")),
+        ("bo:worker", "bo", None),
+    ] {
+        let mut set = fields([
+            ("id", json!(id)),
+            ("name", json!("worker")),
+            ("scope", json!("own")),
+            ("ownerBotId", json!(owner)),
+            ("deviceId", json!("dev-a")),
+            ("model", json!({ "inheritParent": model.is_none(), "binding": model.map(|m| json!({ "harness": "mock", "model": m })) })),
+            ("memory", json!("off")),
+            ("skills", json!([])),
+            ("mcpServers", json!([])),
+            ("readOnly", json!(true)),
+            ("createdAt", json!(1_000)),
+        ]);
+        // (An absent binding on the inheriting one: `null` would decode as
+        // no binding either, but omit it so the row matches what an old peer
+        // wrote.)
+        if model.is_none() {
+            set.insert("model".into(), json!({ "inheritParent": true }));
+        }
+        doc.write(KIND_SUBBOTS, id, OpKind::Upsert, set);
+    }
 
     assert_eq!(doc.migrate_worker_subbots(), 2);
     assert_eq!(doc.migrate_worker_subbots(), 0, "idempotent");
@@ -1436,8 +1443,8 @@ fn a_shared_subbot_row_names_no_owner_and_an_old_scope_reads_as_shared() {
     assert!(lenient.model.inherit_parent, "and it still inherits");
     assert_eq!(
         lenient.memory,
-        zeron_proto::SubbotMemory::Inherit,
-        "a row written before memory was part of the definition inherits, which is what a plain thread did"
+        zeron_proto::SubbotMemory::Off,
+        "a row written before memory was part of the definition keeps none: the narrowest reading"
     );
 
     // A memory policy this device cannot read is the narrowest one, not the

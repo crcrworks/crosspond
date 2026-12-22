@@ -279,11 +279,11 @@ pub mod methods {
     /// inherits the device's title settings, then Auto.
     pub const SET_BOT_TITLE_MODEL: &str = "SetBotTitleModel";
     /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
-    /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
-    /// row (ADR 0046): an identity that acts in threads and never talks to the
+    /// deviceId?, model?, memory?, skills?, mcpServers?}` → the subbot row
+    /// (ADR 0046): an identity that acts in threads and never talks to the
     /// person, with its own home directory, model configuration, memory and
-    /// capability. `description` says when to use it, in the person's words: the
-    /// one line a parent bot reads beside its name in its own prompt (issue
+    /// skills/servers. `description` says when to use it, in the person's words:
+    /// the one line a parent bot reads beside its name in its own prompt (issue
     /// #452), so it can tell which specialist a piece of work belongs to.
     ///
     /// `scope` is `own` (the subbot answers only for `ownerBotId`, which is then
@@ -292,12 +292,10 @@ pub mod methods {
     /// re-scoping a row would silently change who may run it — and `deviceId`
     /// names the computer that holds the subbot's home and runs the threads it
     /// acts in (this device when omitted). `memory` is what it remembers between
-    /// tasks: `inherit` (the default — the parent bot's `MEMORY.md` and
-    /// `memory/`, which is what a thread always read), `own` (a memory of its
-    /// own, kept across tasks, with one bot's site knowledge filed per bot when
-    /// the subbot is shared), or `off` (a reviewer-type subbot: nothing read,
-    /// nothing written, and a search says so by name). `readOnly` narrows every
-    /// run of it to a read-only sandbox.
+    /// tasks: `off` (the default — nothing read, nothing written, and a search
+    /// says so by name), `inherit` (the parent bot's `MEMORY.md` and `memory/`),
+    /// or `own` (a memory of its own, kept across tasks, with one bot's site
+    /// knowledge filed per bot when the subbot is shared).
     ///
     /// `name` and `description` are each one line: whitespace in either — a
     /// newline, a blank line before a heading — is collapsed to a single space
@@ -320,8 +318,8 @@ pub mod methods {
     /// `doneAt` says so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
     /// `ConfigureSubbot {subbotId, name?, description?, clearDescription?,
-    /// model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot row, each
-    /// field applied only when named (one call may change several).
+    /// model?, memory?, skills?, mcpServers?}` → the subbot row, each field
+    /// applied only when named (one call may change several).
     /// `description` (issue #452) says when to use it, and `clearDescription`
     /// takes one away — a description left out is the one it keeps. `name` and
     /// `description` are written as one line, whitespace collapsed, for the same
@@ -334,8 +332,8 @@ pub mod methods {
     /// is the policy [`CREATE_SUBBOT`] describes (`inherit` / `own` / `off`).
     /// Skills and MCP servers are written whole, like a bot's, and are clamped to
     /// the acting bot's own set at run time: a subbot is never wider than the bot
-    /// it runs for. `readOnly` narrows further still (a reviewer's least
-    /// capability), and every run of it is executed read-only.
+    /// it runs for. A bot whose threads are configured read-only has every run
+    /// clamped to a read-only sandbox, whichever identity acts.
     ///
     /// The `worker` may be configured too — its model and capability — but not
     /// its name, skills or MCP servers: the name is the bot's reserved identity
