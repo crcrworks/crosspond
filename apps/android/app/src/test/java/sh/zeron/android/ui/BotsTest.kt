@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sh.zeron.android.core.BotChildRow
 import sh.zeron.android.core.BotRowState
 import sh.zeron.android.core.botChatRows
 import sh.zeron.android.core.botRows
@@ -102,6 +103,27 @@ class BotsTest {
         status = status, open = open, workflow = workflow, stage = stage, threads = threads,
         createdAtMs = createdAtMs, updatedAtMs = updatedAtMs, closedAtMs = null,
     )
+
+    @Test
+    fun bot_branch_plan_closes_on_the_last_chat_or_the_folded_more_row() {
+        val children = (1..7).map {
+            BotChildRow("c$it", "Chat $it", BotRowState.Idle, unseen = false, unreadCount = 0, runningSubagents = 0, timeLabel = "", lastActivity = 0)
+        }
+
+        val folded = botBranchPlan(children, expanded = false)
+        assertEquals(5, folded.shown.size)
+        assertTrue(folded.more)
+        assertTrue(folded.shown.none { it.last })
+
+        val opened = botBranchPlan(children, expanded = true)
+        assertEquals(7, opened.shown.size)
+        assertFalse(opened.more)
+        assertEquals(listOf(false, false, false, false, false, false, true), opened.shown.map { it.last })
+
+        val two = botBranchPlan(children.take(2), expanded = false)
+        assertFalse(two.more)
+        assertEquals(listOf(false, true), two.shown.map { it.last })
+    }
 
     @Test
     fun bot_chats_stay_out_of_the_ordinary_chat_and_archive_lists() {
