@@ -46,7 +46,6 @@ where
     Ok(())
 }
 
-#[cfg(test)]
 pub(crate) async fn pump<S, T>(
     ws: Connection<S>,
     out_rx: mpsc::Receiver<T>,
@@ -56,7 +55,7 @@ pub(crate) async fn pump<S, T>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    pump_inner(
+    pump_with_timing(
         ws,
         out_rx,
         in_tx,
@@ -64,31 +63,6 @@ pub(crate) async fn pump<S, T>(
         decode,
         PING_INTERVAL,
         SILENCE_LEASE,
-        None,
-    )
-    .await;
-}
-
-/// Like [`pump`], naming the peer (protocol + device/chat) in failure logs.
-pub async fn pump_with_peer<S, T>(
-    ws: Connection<S>,
-    out_rx: mpsc::Receiver<T>,
-    in_tx: mpsc::Sender<T>,
-    encode: fn(T) -> WsMessage,
-    decode: fn(WsMessage) -> Option<T>,
-    peer: String,
-) where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    pump_inner(
-        ws,
-        out_rx,
-        in_tx,
-        encode,
-        decode,
-        PING_INTERVAL,
-        SILENCE_LEASE,
-        Some(peer),
     )
     .await;
 }
@@ -101,41 +75,15 @@ pub async fn pump_with_peer<S, T>(
 /// Dropping this future or the inbound receiver releases both socket halves.
 pub async fn pump_with_timing<S, T>(
     ws: Connection<S>,
-    out_rx: mpsc::Receiver<T>,
-    in_tx: mpsc::Sender<T>,
-    encode: fn(T) -> WsMessage,
-    decode: fn(WsMessage) -> Option<T>,
-    ping_interval: Duration,
-    lease: Duration,
-) where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    pump_inner(
-        ws,
-        out_rx,
-        in_tx,
-        encode,
-        decode,
-        ping_interval,
-        lease,
-        None,
-    )
-    .await;
-}
-
-async fn pump_inner<S, T>(
-    ws: Connection<S>,
     mut out_rx: mpsc::Receiver<T>,
     in_tx: mpsc::Sender<T>,
     encode: fn(T) -> WsMessage,
     decode: fn(WsMessage) -> Option<T>,
     ping_interval: Duration,
     lease: Duration,
-    peer: Option<String>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let peer = peer.as_deref().unwrap_or("-");
     let progress = ws.progress;
     let (mut sink, mut stream) = ws.socket.split();
     // Each direction owns its await points. A full TCP send buffer must not
@@ -167,7 +115,7 @@ async fn pump_inner<S, T>(
                     .await,
                 Ok(Ok(()))
             ) {
-                tracing::warn!(peer, "socket write failed or stopped progressing; reconnecting");
+                tracing::warn!("socket write failed or stopped progressing; reconnecting");
                 return;
             }
         }
@@ -181,11 +129,11 @@ async fn pump_inner<S, T>(
                 Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) => return,
                 Ok(Some(Ok(frame))) => frame,
                 Ok(Some(Err(error))) => {
-                    tracing::warn!(peer, %error, "socket read failed; reconnecting");
+                    tracing::warn!(%error, "socket read failed; reconnecting");
                     return;
                 }
                 Err(_) => {
-                    tracing::warn!(peer, "socket silent past lease; reconnecting");
+                    tracing::warn!("socket silent past lease; reconnecting");
                     return;
                 }
             };
@@ -196,7 +144,7 @@ async fn pump_inner<S, T>(
                     tokio::time::timeout(lease, in_tx.send(value)).await,
                     Ok(Ok(()))
                 ) {
-                    tracing::warn!(peer, "socket consumer closed or stalled; reconnecting");
+                    tracing::warn!("socket consumer closed or stalled; reconnecting");
                     return;
                 }
             }

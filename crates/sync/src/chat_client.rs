@@ -270,13 +270,11 @@ pub(crate) trait BinConnector: Send + Sync + 'static {
 
 struct WsBinConnector {
     url: Arc<dyn UrlProvider>,
-    device_id: String,
 }
 
 impl BinConnector for WsBinConnector {
     fn connect(&self) -> BoxFuture<'static, Result<BinPipe, SyncError>> {
         let provider = self.url.clone();
-        let peer = format!("chat2 device={}", self.device_id);
         Box::pin(async move {
             let budget = crate::budget::shared().stats();
             tracing::debug!(sockets = budget.sockets, socket_limit = budget.socket_limit, socket_waiting = budget.socket_waiting, "chat2 dial: waiting for a socket slot");
@@ -295,17 +293,10 @@ impl BinConnector for WsBinConnector {
             let (in_tx, in_rx) = mpsc::channel(64);
             tokio::spawn(async move {
                 let _socket_permit = socket_permit;
-                crate::socket::pump_with_peer(
-                    ws,
-                    out_rx,
-                    in_tx,
-                    WsMessage::Binary,
-                    |frame| match frame {
-                        WsMessage::Binary(bytes) => Some(bytes),
-                        _ => None,
-                    },
-                    peer,
-                )
+                crate::socket::pump(ws, out_rx, in_tx, WsMessage::Binary, |frame| match frame {
+                    WsMessage::Binary(bytes) => Some(bytes),
+                    _ => None,
+                })
                 .await;
                 tracing::debug!("chat2 socket closed; its slot is free");
             });
@@ -634,10 +625,7 @@ impl ChatClient {
         device_id: &str,
         initial_cursor: u64,
     ) -> Result<Self, SyncError> {
-        let connector = Arc::new(WsBinConnector {
-            url: provider,
-            device_id: device_id.to_owned(),
-        });
+        let connector = Arc::new(WsBinConnector { url: provider });
         Self::connect_with_tuned(
             connector,
             sink,
@@ -677,10 +665,7 @@ impl ChatClient {
         transport: Arc<dyn ChatTransport>,
         relay: Option<crate::chat_relay::RelayHandle>,
     ) -> Result<Self, SyncError> {
-        let connector = Arc::new(WsBinConnector {
-            url: provider,
-            device_id: device_id.to_owned(),
-        });
+        let connector = Arc::new(WsBinConnector { url: provider });
         Self::connect_full(
             connector,
             sink,
@@ -1245,7 +1230,7 @@ impl Actor {
                     if joined && session_started.elapsed() >= STABLE_RESET {
                         backoff = BACKOFF_BASE;
                     }
-                    tracing::info!(device = %self.device_id, joined, backoff_ms = backoff.as_millis() as u64, "chat2 session ended; reconnecting");
+                    tracing::info!(joined, backoff_ms = backoff.as_millis() as u64, "chat2 session ended; reconnecting");
                     self.spawn_offline_sync();
                     match self.wait_backoff(&mut wake, &mut online, backoff).await {
                         Waited::Shutdown => return,
@@ -1665,10 +1650,19 @@ impl Actor {
             let notice = lock(&self.shared).checkpoint_notice.take();
             if let Some((state, frontier)) = notice {
                 if let Err(end) = self
-                    .apply_checkpoint_notice(&mut pipe, &mut relay_out, state, frontier)
+                    .apply_checkpoint_notice(
+                        &mut pipe,
+                        &mut relay_out,
+                        &mut refresh_in_flight,
+                        state,
+                        frontier,
+                    )
                     .await
                 {
                     return end;
+                }
+                if !self.maybe_repair_gap(&mut pipe, &mut gap_repairs).await {
+                    return SessionEnd::Reconnect;
                 }
             }
             // Serialize wake reads with gap repair. An older ROWS_DONE must
@@ -2197,6 +2191,7 @@ impl Actor {
         &mut self,
         pipe: &mut BinPipe,
         relay_out: &mut Option<mpsc::Receiver<Vec<u8>>>,
+        refresh_in_flight: &mut Option<(u64, tokio::time::Instant)>,
         state: wire::StateHeader,
         frontier: Vec<u8>,
     ) -> Result<(), SessionEnd> {
@@ -2330,8 +2325,27 @@ impl Actor {
             }
             let _ = self.events.send(ChatEvent::Applied);
             for frame in buffered {
+                let refreshed_head = if frame.kind == frame_type::ROWS_DONE {
+                    serde_json::from_value::<wire::RowsDoneHeader>(frame.header.clone()).ok()
+                } else {
+                    None
+                };
                 if !self.handle_frame_with_replay(frame, true) {
                     return Err(SessionEnd::Reconnect);
+                }
+                if let Some(done) = refreshed_head
+                    && let Some((ticket, _)) = refresh_in_flight.take()
+                {
+                    let mut shared = lock(&self.shared);
+                    if (shared.cursor >= done.head_seq || shared.relay_parked)
+                        && !shared.needs_checkpoint
+                        && !shared.gap_repair
+                    {
+                        shared.refresh_completed = shared.refresh_completed.max(ticket);
+                    } else if shared.cursor < done.head_seq {
+                        shared.gap_repair = true;
+                        shared.row_gap_generation = shared.row_gap_generation.wrapping_add(1);
+                    }
                 }
             }
         }

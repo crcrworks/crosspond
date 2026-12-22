@@ -818,19 +818,7 @@ where
                 // the state frame carries the checkpoint header and frontier,
                 // and the client imports it without dropping and rejoining.
                 let (state, _, _) = room.state_frame(cursor);
-                tracing::debug!(
-                    chat = %room.chat_id,
-                    device = %device,
-                    conn,
-                    "direct chat checkpoint posted; notifying viewer"
-                );
                 if sink.send(WsMessage::Binary(state.into())).await.is_err() {
-                    tracing::warn!(
-                        chat = %room.chat_id,
-                        device = %device,
-                        conn,
-                        "direct chat viewer send failed"
-                    );
                     return;
                 }
             }
@@ -846,35 +834,7 @@ where
                         }
                         continue;
                     }
-                    Some(Ok(WsMessage::Close(frame))) => {
-                        tracing::info!(
-                            chat = %room.chat_id,
-                            device = %device,
-                            conn,
-                            ?frame,
-                            "direct chat viewer closed"
-                        );
-                        return;
-                    }
-                    None => {
-                        tracing::info!(
-                            chat = %room.chat_id,
-                            device = %device,
-                            conn,
-                            "direct chat viewer disconnected"
-                        );
-                        return;
-                    }
-                    Some(Err(err)) => {
-                        tracing::warn!(
-                            chat = %room.chat_id,
-                            device = %device,
-                            conn,
-                            %err,
-                            "direct chat viewer socket failed"
-                        );
-                        return;
-                    }
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => return,
                     Some(Ok(_)) => continue,
                 };
                 let Some(frame) = chat_frames::decode(&bytes) else {
