@@ -569,7 +569,11 @@ fact is cleared by its own flag so clearing a model leaves the identity alone.
 `overrideSubbotId` / `overrideModel`, and `resolved` (`{layer, subbotId,
 harness, model, reasoning, explanation}`, from that bot's own row only) — or
 `resolvedError` when the role is bound to something the bot cannot run, said in
-the row rather than failing the listing a person is looking at to fix it. A
+the row rather than failing the listing a person is looking at to fix it. With
+`bot` the role names come only from that bot's own workflow files
+(`<home>/workflows/*.yaml`, not the engine's bundled `development` fallback and
+not other bots' templates): a bot with no workflow of its own has no role rows
+(issue #987). Without `bot`, the account listing folds every bot's templates. A
 workflow template still names roles and never identities or models (decision 5),
 and there is no per-template level (issue #365). A task's entry-stage role and
 the `reviewer` role resolve through this chain, and the thread's row takes the

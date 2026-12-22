@@ -679,6 +679,20 @@ ui.command {
 	end,
 }
 
+-- Ada with no workflow roles (issue #987): the engine answers an empty list
+-- for a bot whose own workflows declare none, and the Model card must show no
+-- role rows (only the empty state).
+ui.command {
+	id = "test.bot_pane_no_roles",
+	title = "Ada without workflow roles",
+	run = function()
+		for i = #ROLES, 1, -1 do
+			ROLES[i] = nil
+		end
+		subbots.bot_role_list:set_key({ "Ada" }, {})
+	end,
+}
+
 -- Ada with a dedicated decision model (ADR 0091): the shared detail card's
 -- Decision Model group reads it as set, and clearing it shows the reviewer
 -- fallback again.
