@@ -38,6 +38,7 @@ local AutomationsSection = require("@app/screens/panel/automations")
 local AddProject = require("@app/screens/shell/add_project")
 local BotView = require("@app/screens/panel/bot_view")
 local ThreadsView = require("@app/screens/panel/bot_threads")
+local TaskGraph = require("@app/screens/panel/task_graph")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 local limits = require("@account/limits")
@@ -3465,6 +3466,30 @@ function M.Pane(props: Props): Node
 					end),
 				},
 				rule(),
+				-- (Where the task stands in its workflow, as the graph of the route's
+				-- stages: the current stage set apart from the ones it left and the
+				-- ones ahead, with the template's transitions between them. The
+				-- nodes can be dragged to read the graph a way the person prefers;
+				-- positions are display-only and kept for this session.)
+				ui.show(function(): boolean
+					local n = found:get()
+					if n == nil or n.workflow == nil or n.workflow == "" then
+						return false
+					end
+					local stage = if n.run and n.run.stage and n.run.stage ~= "" then n.run.stage else n.stage
+					return stage ~= nil and stage ~= ""
+				end, ui.column {
+					id = "panel-bot-info-task-graph-section",
+					w_full = true,
+					heading("panel-bot-info-task-graph-heading", locale.s("panel.bot_info.task.graph")),
+					ui.column {
+						w_full = true,
+						px = CARD_PAD,
+						pb = "$space.2",
+						TaskGraph.Graph { task = found },
+					},
+					rule(),
+				}),
 				-- (ADR 0022: a workflowless task freezes no criteria, so with
 				-- none written its section is not there at all — no heading, no
 				-- "None written.", no rule around an empty part. A task walking

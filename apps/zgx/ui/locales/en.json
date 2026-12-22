@@ -4205,6 +4205,8 @@
         "gone": "This task is no longer here.",
         "workflow": "Workflow",
         "stage": "Stage",
+        "graph": "Workflow graph",
+        "graph_now": "Now",
         "started": "Started",
         "moved": "Last activity",
         "criteria": "Acceptance criteria",
