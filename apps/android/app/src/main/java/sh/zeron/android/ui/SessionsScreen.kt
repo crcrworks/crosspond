@@ -1,5 +1,6 @@
 package sh.zeron.android.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -76,7 +77,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.ContentScale
@@ -859,25 +864,88 @@ private fun LazyListScope.botsSection(
         item("bot/${bot.id}") {
             BotRowItem(bot, making = makingBot == bot.id, onClick = { onOpenBot(bot.id) }, onNew = { onNewConversation(bot) })
         }
-        val fold = bot.children.size > 5 && bot.id !in expanded
-        val shown = if (fold) bot.children.take(5) else bot.children
-        itemsIndexed(shown, key = { _, c -> "bot-child/${c.id}" }) { i, child ->
-            BotChildItem(child, last = !fold && i == shown.lastIndex, onClick = { onOpenChild(child.id) })
+        val plan = botBranchPlan(bot.children, expanded = bot.id in expanded)
+        itemsIndexed(plan.shown, key = { _, row -> "bot-child/${row.child.id}" }) { _, row ->
+            BotChildItem(row.child, last = row.last, onClick = { onOpenChild(row.child.id) })
         }
-        if (fold) {
-            val rest = bot.children.size - shown.size
-            val detail = bot.children.drop(shown.size).take(2).joinToString(" · ") { it.title }
+        if (plan.more) {
+            val rest = bot.children.size - plan.shown.size
+            val detail = bot.children.drop(plan.shown.size).take(2).joinToString(" · ") { it.title }
             item("bot-more/${bot.id}") {
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClickLabel = "$rest more chats") { onExpand(bot.id) }
-                        .padding(start = 48.dp, end = 28.dp, top = 6.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("＋ $rest more", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable(onClickLabel = "$rest more chats") { onExpand(bot.id) }
+                            .padding(start = BOT_TREE_ROW_START, end = 28.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("＋ $rest more", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BotBranchLine(last = true, modifier = Modifier.matchParentSize())
                 }
             }
         }
+    }
+}
+
+/** One chat row under its bot, and whether it closes the branch. */
+internal data class BotBranchRow(val child: BotChildRow, val last: Boolean)
+
+/** The chats drawn under a bot and whether the folded "N more" row follows. */
+internal data class BotBranchPlan(val shown: List<BotBranchRow>, val more: Boolean)
+
+/**
+ * Which chats a bot shows and where its branch closes: the last chat drawn is
+ * last only when no pager follows it; a folded branch ends on its "N more" row.
+ */
+internal fun botBranchPlan(children: List<BotChildRow>, expanded: Boolean): BotBranchPlan {
+    val fold = children.size > 5 && !expanded
+    val visible = if (fold) children.take(5) else children
+    return BotBranchPlan(
+        shown = visible.mapIndexed { i, child -> BotBranchRow(child, last = !fold && i == visible.lastIndex) },
+        more = fold,
+    )
+}
+
+// The bot row's avatar starts 32dp in (16dp card inset + 16dp row inset) and
+// is 30dp wide, so its centre — where the branch trunk hangs — is at 47dp.
+// Child content starts at 62dp (32dp card inset + 30dp leading padding), so
+// the 6dp-bend arm has a 2dp break before the child's icon, as iOS does.
+private val BOT_TREE_TRUNK_X = 47.dp
+private val BOT_TREE_BEND = 6.dp
+private val BOT_TREE_ARM_END = 60.dp
+private val BOT_TREE_CHILD_START = 30.dp
+private val BOT_TREE_ROW_START = 62.dp
+
+/**
+ * The hairline hanging a bot's chats off its row: a vertical trunk under the
+ * bot's avatar and a rounded elbow into each child row (iOS BranchLineView /
+ * desktop `tree_line.branch`). A last row stops at its middle so the branch
+ * closes; otherwise the trunk runs through the row's full height, including
+ * its vertical padding, to meet the next row's trunk without a gap.
+ */
+@Composable
+private fun BotBranchLine(last: Boolean, modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    Canvas(modifier) {
+        val trunkX = BOT_TREE_TRUNK_X.toPx()
+        val bend = BOT_TREE_BEND.toPx()
+        val mid = size.height / 2f
+        val path = Path()
+        path.moveTo(trunkX, 0f)
+        if (last) {
+            path.lineTo(trunkX, mid - bend)
+        } else {
+            path.lineTo(trunkX, size.height)
+            path.moveTo(trunkX, mid - bend)
+        }
+        path.quadraticTo(trunkX, mid, trunkX + bend, mid)
+        path.lineTo(BOT_TREE_ARM_END.toPx(), mid)
+        drawPath(
+            path,
+            color,
+            style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Butt, join = StrokeJoin.Round),
+        )
     }
 }
 
@@ -933,36 +1001,39 @@ private fun BotRowItem(bot: BotRow, making: Boolean, onClick: () -> Unit, onNew:
 @Composable
 private fun BotChildItem(child: BotChildRow, last: Boolean, onClick: () -> Unit) {
     val dim = if (child.state == BotRowState.Offline) 0.5f else 1f
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cardColor(),
-        modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 16.dp, top = 1.dp, bottom = 1.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clickable(onClickLabel = child.title, onClick = onClick)
-                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Box(Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = cardColor(),
+            modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 16.dp, top = 1.dp, bottom = 1.dp),
         ) {
-            if (child.unreadCount > 0) {
-                Box(Modifier.alpha(dim)) { UnreadPill(child.unreadCount.toUInt()) }
-            } else {
-                ZIcon(ZIcons.Chat, null, Modifier.size(16.dp).alpha(dim), tint = MaterialTheme.colorScheme.outline)
+            Row(
+                Modifier.fillMaxWidth().clickable(onClickLabel = child.title, onClick = onClick)
+                    .padding(start = BOT_TREE_CHILD_START, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (child.unreadCount > 0) {
+                    Box(Modifier.alpha(dim)) { UnreadPill(child.unreadCount.toUInt()) }
+                } else {
+                    ZIcon(ZIcons.Chat, null, Modifier.size(16.dp).alpha(dim), tint = MaterialTheme.colorScheme.outline)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    child.title,
+                    style = if (child.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).alpha(dim),
+                )
+                if (child.runningSubagents > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.alpha(dim)) { SubagentsPill(child.runningSubagents.toUInt()) }
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.alpha(dim)) { BotChildStateLabel(child) }
             }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                child.title,
-                style = if (child.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).alpha(dim),
-            )
-            if (child.runningSubagents > 0) {
-                Spacer(Modifier.width(6.dp))
-                Box(Modifier.alpha(dim)) { SubagentsPill(child.runningSubagents.toUInt()) }
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.alpha(dim)) { BotChildStateLabel(child) }
         }
+        BotBranchLine(last = last, modifier = Modifier.matchParentSize())
     }
 }
 
