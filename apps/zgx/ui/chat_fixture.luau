@@ -1325,6 +1325,26 @@ do
 			}
 		end,
 	}
+	-- A finished thread whose title is long enough to outgrow the transcript's
+	-- measure unless the row gives the title room to shorten.
+	ui.command {
+		id = "notice_ran_long",
+		title = "s2 has a notice with a long thread title",
+		run = function()
+			local long = "Development workflowを持たないbotにもWorkflow roles (implementer/reviewer/triage) が表示される問題を直す"
+			store.messages:push {
+				id = "notice-long",
+				role = "notice",
+				text = "",
+				notice = { kind = "result", about = long, chat = "k3" },
+				detail = `A thread you started finished.\n\n<result thread="t3" chat="k3" status="completed" title="{long}">\nDone.\n</result>`,
+				group = `result:{long}`,
+				speaker = { kind = "system" },
+				turn = "notice-long",
+				at = "Dec 22, 8:36 PM",
+			}
+		end,
+	}
 	-- A run of one thread's results, as `coalesce_backstage` builds it
 	-- (`chat.rs`): the first event's id, the newest event's words and time, and
 	-- every event kept in `events`. The row is the run, not one thread: it
