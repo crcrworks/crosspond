@@ -1831,6 +1831,19 @@
         "bot_none": "Agent default",
         "bot_failed": "The bot default wasn't changed"
       },
+      "common": {
+        "title": "For every bot",
+        "terms": "common shared all bots decision title model workflow titles",
+        "description": "One value for every bot on this device. A bot's old own setting still applies only while this is unset; choosing one here replaces it for every bot.",
+        "decision_model": "Decision Model",
+        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
+        "decision_model_none": "Reviewer fallback",
+        "decision_model_failed": "The decision model wasn't changed",
+        "title_model": "Title Model",
+        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "title_model_none": "Device setting",
+        "title_model_failed": "The title model wasn't changed"
+      },
       "table": {
         "title": "All bots",
         "description": "Each bot owns its own conversation model, threads model and workflow role bindings. Expand a row for the full detail card shared with the bot pane.",

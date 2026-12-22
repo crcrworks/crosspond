@@ -66,6 +66,7 @@ mod automations;
 mod bot_threads;
 mod bot_model_default;
 mod bots;
+mod common_models;
 mod collaborations;
 mod commitments;
 mod device_stats;
@@ -3145,6 +3146,10 @@ fn forwardable(method: &str) -> bool {
             | methods::CANCEL_INSTALL
             | methods::GET_TITLE_SETTINGS
             | methods::SET_TITLE_SETTINGS
+            | methods::GET_DECISION_MODEL
+            | methods::SET_DECISION_MODEL
+            | methods::GET_TITLE_MODEL
+            | methods::SET_TITLE_MODEL
             | methods::GET_COMMIT_CREDIT
             | methods::SET_COMMIT_CREDIT
             | methods::GET_ASYNC_DELEGATION
@@ -4407,6 +4412,10 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.title_settings())
             }
+            methods::GET_DECISION_MODEL => self.get_decision_model(params),
+            methods::SET_DECISION_MODEL => Box::pin(self.set_decision_model(params)).await,
+            methods::GET_TITLE_MODEL => self.get_title_model(params),
+            methods::SET_TITLE_MODEL => Box::pin(self.set_title_model(params)).await,
             methods::GET_NATIVE_SUBAGENTS => {
                 RpcReply::value(&self.registry.native_subagent_settings())
             }
