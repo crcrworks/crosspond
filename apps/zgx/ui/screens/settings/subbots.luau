@@ -635,6 +635,13 @@ function M.view(): Node
 			pcall(chat_store.load_catalog)
 		end
 	end)
+	-- A settings-search hit on "Add a subbot" lands on the form, so the form
+	-- opens for it rather than leaving the hit on a hidden row.
+	ui.effect(function()
+		if search.lit:get() == "add" and not add_open:peek() then
+			add_open:set(true)
+		end
+	end)
 	ui.effect(function()
 		if subbots.now:get().state ~= "ready" then
 			pcall(subbots.load)

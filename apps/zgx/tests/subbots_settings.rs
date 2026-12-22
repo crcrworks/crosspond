@@ -376,6 +376,23 @@ fn a_subbot_card_collapses_and_its_settings_run_name_description_model_memory() 
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+/// A settings-search hit on "Add a subbot" opens the form it lands on.
+#[test]
+fn a_search_hit_on_add_opens_the_form() {
+    let (mut app, _calls) = page();
+    assert!(app.find("#settings-subbots-add").is_none(), "{:?}", app.tree());
+    app.host
+        .set_state("settings_search_lit", Value::Str("add".into()))
+        .expect("the search's lit row");
+    app.frames(20);
+    assert!(
+        app.find("#settings-subbots-add").is_some(),
+        "the search hit opened the form: {:?}",
+        app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 #[test]
 fn with_no_subbots_the_page_says_so_and_offers_the_form() {
     let (mut app, _calls) = page();
