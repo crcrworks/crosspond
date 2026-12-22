@@ -486,13 +486,39 @@ fn github_task_row_aggregates_its_issue_and_pull_request() {
     app.click("role:button \"Open Tasks\"");
     app.frames(30);
     assert!(
-        app.wait_until(|app| app.find("#composer-task-tk-pr >> .github-issue-chip-open >> \"#861\"").is_some()),
+        app.wait_until(|app| app.find("#composer-task-tk-pr >> .github-issue-chip-open >> \"861\"").is_some()),
         "no issue chip on the task row: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#composer-task-tk-pr >> .github-issue-chip-open >> .github-issue-chip-icon").is_some(),
+        "the issue chip has no issue icon: {}",
         app.tree()
     );
     assert!(
         watch_until(&mut app, |app| app.find("#composer-task-tk-pr >> .github-pr-chip >> .github-pr-chip-running").is_some()),
         "no PR/CI chip on the task row: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#composer-task-tk-pr >> .github-pr-chip >> .github-pr-chip-icon").is_some(),
+        "the pull request chip has no PR icon: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#composer-task-tk-pr >> .github-pr-chip >> \"1264\"").is_some(),
+        "the pull request chip has no number: {}",
+        app.tree()
+    );
+    // The icon replaces the leading `#`, not sits beside it.
+    assert!(
+        app.find("#composer-task-tk-pr >> .github-issue-chip-open >> \"#861\"").is_none(),
+        "the issue chip still draws a leading #: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#composer-task-tk-pr >> .github-pr-chip >> \"#1264\"").is_none(),
+        "the pull request chip still draws a leading #: {}",
         app.tree()
     );
     // The PR's checks settle: the task row's chip follows the existing watch.
@@ -556,13 +582,23 @@ fn github_task_detail_shows_its_issue_and_pull_request() {
     app.click("role:button \"Open task Fix the invoice import\"");
     app.frames(30);
     assert!(
-        watch_until(&mut app, |app| app.find("#panel-bot-info-task-links >> .github-issue-chip-open >> \"#861\"").is_some()),
+        watch_until(&mut app, |app| app.find("#panel-bot-info-task-links >> .github-issue-chip-open >> \"861\"").is_some()),
         "no issue chip in the task detail: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-task-links >> .github-issue-chip-open >> .github-issue-chip-icon").is_some(),
+        "the task detail's issue chip has no issue icon: {}",
         app.tree()
     );
     assert!(
         watch_until(&mut app, |app| app.find("#panel-bot-info-task-links >> .github-pr-chip >> .github-pr-chip-passing").is_some()),
         "no PR/CI chip in the task detail: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-task-links >> .github-pr-chip >> .github-pr-chip-icon").is_some(),
+        "the task detail's pull request chip has no PR icon: {}",
         app.tree()
     );
     assert_eq!(app.error(), None);
