@@ -198,12 +198,27 @@ class TestFlightWorkflowTests(unittest.TestCase):
         self.assertEqual(dispatch_audience["options"], ["internal", "external"])
 
     def test_the_gate_is_main_for_dispatch_and_a_tag_for_call(self):
-        job = jobs("testflight.yml")["upload"]
-        condition = job["if"]
-        self.assertIn("github.event_name == 'workflow_dispatch'", condition)
-        self.assertIn("github.ref == 'refs/heads/main'", condition)
-        self.assertIn("github.event_name == 'workflow_call'", condition)
-        self.assertIn("startsWith(github.ref, 'refs/tags/v')", condition)
+        # A called reusable workflow sees the caller's github context, so a
+        # release.yml v* tag push reaches this job as event_name == 'push'.
+        condition = jobs("testflight.yml")["upload"]["if"]
+
+        def evaluate(event_name, ref):
+            expr = re.sub(r"startsWith\(([^,]+),\s*'([^']*)'\)", r"\1.startswith('\2')", condition)
+            expr = expr.replace("github.event_name", repr(event_name))
+            expr = expr.replace("github.ref", repr(ref))
+            expr = expr.replace("&&", " and ").replace("||", " or ")
+            return eval(expr, {"__builtins__": {}}, {})
+
+        cases = [
+            (("workflow_dispatch", "refs/heads/main"), True),
+            (("workflow_dispatch", "refs/heads/feature"), False),
+            (("push", "refs/tags/v1.0.2"), True),
+            (("push", "refs/tags/beta-v1.0.2"), False),
+            (("push", "refs/heads/main"), False),
+        ]
+        for (event_name, ref), expected in cases:
+            with self.subTest(event_name=event_name, ref=ref):
+                self.assertIs(evaluate(event_name, ref), expected)
 
     def test_concurrency_moves_with_the_job(self):
         workflow = spec("testflight.yml")

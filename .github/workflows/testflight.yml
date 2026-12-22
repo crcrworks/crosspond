@@ -26,10 +26,11 @@ permissions:
 
 jobs:
   upload:
-    # A dispatch is main-only; a call from release.yml is tag-only.
+    # A dispatch is main-only; a call from release.yml sees the caller's push
+    # event and v* tag ref (a reusable workflow inherits the caller's github context).
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_call' && startsWith(github.ref, 'refs/tags/v'))
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     # Xcode 27.1 (the iOS 27.1 SDK): built with an older SDK the app runs in
     # compatibility mode on iPhone Duo, without its vertical bars or layouts.
     # macos-latest tops out at Xcode 26; the xcode-27 image has 27.1.
