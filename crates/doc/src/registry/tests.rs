@@ -418,6 +418,7 @@ fn settings_bot_of(device: &str, home: &str, conversation: &str) -> zeron_proto:
         title_model: None,
         send_mode: None,
         tool_profile: Default::default(),
+        development_workflow: true,
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -4307,6 +4308,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
         title_model: None,
         send_mode: None,
         tool_profile: Default::default(),
+        development_workflow: true,
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -4521,6 +4523,59 @@ fn a_legacy_bot_row_without_tool_profile_reads_as_default_and_profile_round_trip
         .unwrap());
     assert!(doc.bot("ada").unwrap().unwrap().tool_profile.is_default());
     assert!(!doc.set_bot_tool_profile("nobody", &themes).unwrap());
+}
+
+/// Issue #999: a bot row written before `developmentWorkflow` existed reads as
+/// enabled, so every existing seeded home keeps offering `development`; the
+/// setting travels with the row, and turning it back on restores the default.
+#[test]
+fn a_legacy_bot_row_without_development_workflow_reads_as_enabled_and_round_trips() {
+    let mut doc = RegistryDoc::new("dev-a");
+    let legacy_bot = RowOp {
+        kind: KIND_BOTS.into(),
+        id: "ada".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("ada")),
+            ("name", json!("Ada")),
+            ("deviceId", json!("dev-a")),
+            ("backend", json!({ "harness": "mock", "model": "mock-1" })),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let _ = doc.apply_rows(1, vec![applied(None, &legacy_bot)]);
+    let read = doc.bot("ada").unwrap().expect("legacy bot row loads");
+    assert!(
+        read.development_workflow,
+        "a row written before the setting existed still offers development"
+    );
+
+    let mut viewer = RegistryDoc::new("viewer");
+    let mut host = RegistryDoc::new("host");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(viewer.bot("ada").unwrap().unwrap().development_workflow);
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(host.set_bot_development_workflow("ada", false).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(
+        !viewer.bot("ada").unwrap().unwrap().development_workflow,
+        "turning it off travels with the bot row"
+    );
+    assert!(
+        !host.set_bot_development_workflow("nobody", false).unwrap(),
+        "no such row"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(viewer.set_bot_development_workflow("ada", true).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(host.bot("ada").unwrap().unwrap().development_workflow);
 }
 
 /// A word this build has no mode for (a newer peer's, a hand edit) is not a

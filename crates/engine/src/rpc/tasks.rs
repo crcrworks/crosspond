@@ -140,7 +140,7 @@ impl EngineRpc {
         // the ledger would refuse. The templates are this bot's own (issue
         // #145), so a workflow the bot wrote is as good as the bundled one.
         let templates =
-            crate::workflows::TemplateLibrary::for_bot_home(&self.bot_store().home(&bot.id));
+            crate::workflows::TemplateLibrary::for_bot(&bot, &self.bot_store().home(&bot.id));
         let prepared = tasks::prepare(&new, &templates).map_err(RpcError::Failed)?;
         // Who does the work (ADR 0046 §5, issues #241, #310, #365 and #641):
         // the subbot this bot's binding puts on the entry stage's role

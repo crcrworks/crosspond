@@ -4081,7 +4081,8 @@
         "tools": "Zeron tools",
         "skills": "Skills",
         "memory": "Memory",
-        "automations": "Automations"
+        "automations": "Automations",
+        "workflows": "Workflows"
       },
       "limits": {
         "note": "How much this bot may fan out. A value here is the bot's own; the device's default applies where it sets none, and Settings → Bots changes that. What is capped is what it has open at once, not what one turn started.",
@@ -4250,6 +4251,14 @@
         "unresolved": "Not resolved yet",
         "its_subbot": "the subbot's own model",
         "bot_itself": "The bot itself"
+      },
+      "workflows": {
+        "note": "Workflows this bot can attach to a task. Turning Development off hides it from this bot's template list and task starts; the files stay in its home, so turning it back on restores them.",
+        "development": "Development workflow",
+        "development_description": "Offer the built-in Development workflow (triage → implement → review → fix → merge-proposal → merge → done) to this bot's tasks.",
+        "summary_on": "Development on",
+        "summary_off": "Development off",
+        "failed": "The development workflow setting wasn't changed"
       }
     },
     "bot_browser": {

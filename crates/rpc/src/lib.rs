@@ -478,6 +478,15 @@ pub mod methods {
     /// enabled set, as before (ADR 0023). Empty means none. Refused by name: an
     /// unknown or archived bot, and a server this device does not have.
     pub const SET_BOT_MCP_SERVERS: &str = "SetBotMcpServers";
+    /// `SetBotDevelopmentWorkflow {botId, enabled}` → the bot row: whether this
+    /// bot offers the engine's `development` workflow (issue #999). Enabled by
+    /// default, including on rows written before the setting existed; turning
+    /// it off hides `development` from `workflow_templates`, `workflow_skill`,
+    /// `start_task` and workflow role listings without deleting the bot's
+    /// `workflows/` files, and turning it back on restores them. Refused by
+    /// name: an unknown or archived bot. The person's app and the settings
+    /// bot's own conversation may call it (`settings_writer`).
+    pub const SET_BOT_DEVELOPMENT_WORKFLOW: &str = "SetBotDevelopmentWorkflow";
     /// `SetBotInstructions {botId, text}` / `SetBotMemory {botId, text}`:
     /// write the bot's home file, so its next turn starts from it.
     pub const SET_BOT_INSTRUCTIONS: &str = "SetBotInstructions";
@@ -896,9 +905,10 @@ pub mod methods {
     pub const GET_WORKFLOW_SKILL: &str = "GetWorkflowSkill";
     /// `ListWorkflowTemplates {chatId?}` → `{templates, rejected}`: what the
     /// bot behind `chatId` can choose from (issue #145) — the bundled
-    /// `development` plus every `<home>/workflows/*.yaml` that loads — with
-    /// each template's stages, counted edges and contracts, and the files that
-    /// are there but could not be offered, each with its reason.
+    /// `development` (unless the bot's `developmentWorkflow` setting is off,
+    /// issue #999) plus every `<home>/workflows/*.yaml` that loads — with each
+    /// template's stages, counted edges and contracts, and the files that are
+    /// there but could not be offered, each with its reason.
     ///
     /// An agent-visible read: a bot that writes a template reads it back the
     /// same way a person's sidepane does, and a file that does not load is
@@ -2159,6 +2169,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SET_BOT_SKILLS
             | methods::SET_BOT_TOOL_PROFILE
             | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
             // A bot's project links (issue #610): originally the app's alone,
             // opened to the settings bot's own conversation as a settings
             // surface (`settings_writer` pins that caller). The allow-list
@@ -2568,6 +2579,15 @@ mod tests {
         // and the profile lives on the synced bot row like its other settings.
         assert!(agent_allowed(methods::SET_BOT_TOOL_PROFILE));
         assert!(!local_only(methods::SET_BOT_TOOL_PROFILE));
+    }
+
+    #[test]
+    fn a_bots_development_workflow_setting_is_the_settings_surface_and_syncs() {
+        // Issue #999: the app and the settings bot's own conversation may
+        // toggle a bot's development workflow; the engine's `settings_writer`
+        // pins the agent caller, and the setting lives on the synced bot row.
+        assert!(agent_allowed(methods::SET_BOT_DEVELOPMENT_WORKFLOW));
+        assert!(!local_only(methods::SET_BOT_DEVELOPMENT_WORKFLOW));
     }
 
     #[test]

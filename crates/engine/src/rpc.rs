@@ -5427,6 +5427,10 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 self.set_bot_mcp_servers(params)
             }
+            methods::SET_BOT_DEVELOPMENT_WORKFLOW => {
+                self.settings_writer()?;
+                self.set_bot_development_workflow(params)
+            }
             methods::SET_BOT_TOOL_PROFILE => {
                 self.settings_writer()?;
                 self.set_bot_tool_profile(params)

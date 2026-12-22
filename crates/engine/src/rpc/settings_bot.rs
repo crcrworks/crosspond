@@ -363,6 +363,7 @@ impl EngineRpc {
             "decisionModel": bot.decision_model,
             "titleModel": bot.title_model,
             "toolProfile": bot.tool_profile,
+            "developmentWorkflow": bot.development_workflow,
             "conversationChatId": bot.conversation_chat_id,
             "projects": projects,
             "threadLimits": {

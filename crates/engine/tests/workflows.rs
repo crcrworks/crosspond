@@ -11733,3 +11733,172 @@ async fn a_judged_stage_fanout_consumes_the_verdict_at_join() {
         "the join takes the held verdict's route: {joined}"
     );
 }
+
+/// Issue #999: the `development` workflow is enabled per bot by default and can
+/// be turned off. A disabled bot's `workflow_templates` does not offer it, its
+/// `workflow_skill`/`workflow_state`/`start_task` refuse it by name, its role
+/// listing stays empty even with the seeded home file present (issue #987),
+/// the setting survives a restart, and turning it back on restores the seeded
+/// workflow without reseeding anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disabled_bot_is_not_offered_or_started_on_development() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    {
+        let rig = Rig::at(&path);
+        let chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+
+        // The default for a new bot is enabled: the seeded file is offered and
+        // the default skill/start paths work.
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let offered = listed["templates"].as_array().expect("templates");
+        assert!(
+            offered.iter().any(|template| template["id"] == "development"),
+            "{listed}"
+        );
+        let skill = call(&tools, "workflow_skill", json!({})).await;
+        assert_eq!(skill["workflow"]["id"], "development");
+
+        // Turning it off lands on the bot row and is what BotSettings reports.
+        let updated = rig
+            .rpc(
+                methods::SET_BOT_DEVELOPMENT_WORKFLOW,
+                json!({ "botId": "ada", "enabled": false }),
+            )
+            .await
+            .expect("setBotDevelopmentWorkflow");
+        assert_eq!(updated["developmentWorkflow"], json!(false));
+        let row = rig.core.workspace.bot("ada").unwrap().unwrap();
+        assert!(!row.development_workflow);
+
+        // It is gone from the template list, and naming it is refused by name.
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let ids: Vec<&str> = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|template| template["id"].as_str())
+            .collect();
+        assert!(
+            !ids.contains(&"development"),
+            "a disabled bot is not offered development: {listed}"
+        );
+        assert_eq!(listed["rejected"], json!([]), "{listed}");
+        let refusal = refused(&tools, "workflow_skill", json!({})).await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+        let refusal = refused(
+            &tools,
+            "workflow_skill",
+            json!({ "workflow": "development" }),
+        )
+        .await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+
+        // A workflow run cannot start on it either: not by default, not named.
+        let refusal = refused(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the default is refused"] }),
+        )
+        .await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+        let refusal = refused(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "workflow": "development",
+                "criteria": ["the default is refused"],
+            }),
+        )
+        .await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+
+        // start_task refuses it before any task or thread is written.
+        let refusal = tools
+            .call(
+                "start_task",
+                json!({
+                    "title": "Ship the thing",
+                    "brief": "ship it",
+                    "workflow": "development",
+                    "criteria": ["it ships"],
+                }),
+            )
+            .await
+            .expect_err("a disabled bot cannot start a development task")
+            .to_string();
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+        assert!(
+            rig.tasks().all().is_empty(),
+            "a refused workflow wrote no task"
+        );
+
+        // Issue #987 still holds: a disabled bot has no role rows, even though
+        // the seeded development file still exists in its home.
+        let roles = rig
+            .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+            .await
+            .expect("listRoleBindings");
+        assert_eq!(roles["roles"], json!([]), "{roles}");
+        assert!(
+            rig.home("ada")
+                .join("workflows")
+                .join("development.yaml")
+                .is_file(),
+            "turning it off does not delete the seeded home files"
+        );
+        rig.core.shutdown().await;
+    }
+
+    // A restart reads the setting from the bot row, and turning it back on
+    // offers the seeded workflow again without a reseed.
+    {
+        let rig = Rig::at(&path);
+        let chat = "ada-chat".to_string();
+        let tools = rig.tools(&chat);
+        let row = rig.core.workspace.bot("ada").unwrap().unwrap();
+        assert!(
+            !row.development_workflow,
+            "the setting survived the restart on the bot row"
+        );
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let ids: Vec<&str> = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|template| template["id"].as_str())
+            .collect();
+        assert!(!ids.contains(&"development"), "{listed}");
+
+        let updated = rig
+            .rpc(
+                methods::SET_BOT_DEVELOPMENT_WORKFLOW,
+                json!({ "botId": "ada", "enabled": true }),
+            )
+            .await
+            .expect("re-enable");
+        assert_eq_or_true(&updated, "developmentWorkflow");
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let ids: Vec<&str> = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|template| template["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"development"), "{listed}");
+        let skill = call(&tools, "workflow_skill", json!({})).await;
+        assert_eq!(skill["workflow"]["id"], "development");
+        rig.core.shutdown().await;
+    }
+}
+
+/// `developmentWorkflow` is serialized only when false (the default true is
+/// omitted), so re-enabling it reads back as the enabled default.
+fn assert_eq_or_true(updated: &Value, key: &str) {
+    assert!(
+        updated.get(key).is_none() || updated[key] == json!(true),
+        "{key} should be true or omitted: {updated}"
+    );
+}

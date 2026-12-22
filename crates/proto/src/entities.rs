@@ -814,11 +814,31 @@ pub struct Bot {
     /// in; the Settings bot always has them.
     #[serde(default, skip_serializing_if = "BotToolProfile::is_default")]
     pub tool_profile: BotToolProfile,
+    /// Whether this bot offers the engine's `development` workflow (issue
+    /// #999): enabled by default, including on rows written before the setting
+    /// existed. Disabling hides `development` from the bot's template library
+    /// (and so from `workflow_templates` and `start_task`) without deleting the
+    /// seeded files in its home; re-enabling brings them back.
+    #[serde(
+        default = "default_development_workflow",
+        skip_serializing_if = "is_true"
+    )]
+    pub development_workflow: bool,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<DateTime<Utc>>,
+}
+
+/// The default for [`Bot::development_workflow`]: every existing bot keeps the
+/// `development` workflow it already had until the person turns it off.
+fn default_development_workflow() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Bot {

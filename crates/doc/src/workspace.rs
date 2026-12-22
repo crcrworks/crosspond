@@ -606,6 +606,11 @@ impl WorkspaceDoc {
         } else {
             row.delete("toolProfile")?;
         }
+        if !bot.development_workflow {
+            row.insert("developmentWorkflow", false)?;
+        } else {
+            row.delete("developmentWorkflow")?;
+        }
         row.insert("createdAt", bot.created_at.timestamp_millis())?;
         set_opt_ms(&row, "updatedAt", bot.updated_at)?;
         set_opt_ms(&row, "archivedAt", bot.archived_at)?;
@@ -967,6 +972,11 @@ pub(crate) struct RawBot {
     /// on rows written before the setting existed: core tools only.
     #[serde(default)]
     tool_profile: zeron_proto::BotToolProfile,
+    /// Whether this bot offers the `development` workflow (issue #999). Absent
+    /// on rows written before the setting existed (and on a peer that does not
+    /// know it): enabled, so existing bots keep working.
+    #[serde(default = "default_development_workflow")]
+    development_workflow: bool,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -1036,6 +1046,7 @@ impl From<RawBot> for Bot {
             title_model: raw.title_model,
             send_mode: raw.send_mode,
             tool_profile: raw.tool_profile,
+            development_workflow: raw.development_workflow,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),
             archived_at: raw.archived_at.map(dt),
@@ -1051,6 +1062,10 @@ impl From<RawBot> for Bot {
 /// every other word. A field of a newer peer that names a mode this build does
 /// not have must not cost the whole bot row, and must not be read as a choice
 /// somebody made here.
+fn default_development_workflow() -> bool {
+    true
+}
+
 fn lenient_send_mode<'de, D>(deserializer: D) -> Result<Option<zeron_proto::SendMode>, D::Error>
 where
     D: serde::Deserializer<'de>,

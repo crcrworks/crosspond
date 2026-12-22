@@ -110,6 +110,7 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
             "sessions.set_bot_threads",
             "sessions.set_bot_decision_model",
             "sessions.set_bot_title_model",
+            "sessions.set_bot_development_workflow",
             "sessions.rename_bot",
             "sessions.set_bot_archived",
             "roles.set",
@@ -1086,5 +1087,68 @@ fn the_page_holds_this_device_s_thread_limits_and_a_step_writes_them() {
         .find(|a| a["method"] == "SetThreadLimits")
         .unwrap_or_else(|| panic!("no write: {asks:?}"));
     assert_eq!(set["params"]["settings"]["openPerBot"], 7, "{set}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #999: the shared bot detail card in Settings → Bot carries the
+/// per-bot Workflows switch. It reads the bot's row (off when disabled) and a
+/// flip writes `SetBotDevelopmentWorkflow` with the bot and its new state.
+#[test]
+fn a_bot_s_development_workflow_switch_writes_the_bot_setting() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-workflows").is_some(),
+        "the Workflows group is missing: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-workflows");
+    app.frames(30);
+    let switch = "#panel-bot-info-development-workflow >> role:switch";
+    assert!(
+        app.find(switch).is_some(),
+        "the development workflow switch is missing: {}",
+        app.tree()
+    );
+    app.click(switch);
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_development_workflow", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_development_workflow");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["enabled"], "false");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #999: a bot whose row has the development workflow off shows that in
+/// the folded summary and the switch, and turning it on writes enabled true.
+#[test]
+fn a_bot_with_development_off_says_so_and_turns_it_on() {
+    let (mut app, calls) = page();
+    assert!(app.host.run_command("test.bots_settings_no_development"));
+    app.frames(20);
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-workflows >> ~\"Development off\"").is_some(),
+        "the folded summary does not say development is off: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-workflows");
+    app.frames(30);
+    app.click("#panel-bot-info-development-workflow >> role:switch");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_development_workflow", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_development_workflow");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["enabled"], "true");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
