@@ -141,6 +141,9 @@ export type Work = {
 	issue: { url: string, number: number }?,
 	proposal: string?,
 	threads: { WorkThread },
+	-- The chats whose PRs the task's links aggregate (issue #950): its work
+	-- threads, without the run's decision threads.
+	link_threads: { string }?,
 }
 export type Tray = "alerts" | "todos" | "agents" | "tasks" | "work" | "queue"
 -- Something to know about the chat (a context nearly full, a rate limit, a
@@ -1702,8 +1705,14 @@ local function work_row(t: Work, row: State<Work>, props: Props, height: number)
 	local task_links = ui.computed(function(): any
 		local now = row:get()
 		local chats: { string } = {}
-		for _, thread in now.threads or {} do
-			table.insert(chats, thread.chat)
+		if now.link_threads ~= nil then
+			for _, chat in ipairs(now.link_threads) do
+				table.insert(chats, chat)
+			end
+		else
+			for _, thread in now.threads or {} do
+				table.insert(chats, thread.chat)
+			end
 		end
 		return {
 			id = now.id,
