@@ -223,19 +223,27 @@ jobs:
       - name: build tools (cargo-ndk, rsvg-convert)
         run: |
           cargo install cargo-ndk --locked
-          sudo apt-get update -q && sudo apt-get install -y -q librsvg2-bin
+          sudo apt-get update -q && sudo apt-get install -y -q librsvg2-bin libpulse0 libgl1 libglu1-mesa libnss3
       - name: create emulator
         run: echo no | avdmanager create avd --force --name zeron-test --package "system-images;android-34;google_apis;x86_64" --device "pixel_6"
       - name: start emulator
+        timeout-minutes: 10
         run: |
           adb="$ANDROID_HOME/platform-tools/adb"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd zeron-test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
-          "$adb" wait-for-device
-          for i in $(seq 1 180); do
-            [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] && break
+          emulator="$ANDROID_HOME/emulator/emulator"
+          sudo chmod 666 /dev/kvm 2>/dev/null || true
+          nohup "$emulator" -avd zeron-test -skin 1440x3120 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          device() { "$adb" devices | awk '$1 ~ /^emulator-/ && $2 == "device" { print $1; exit }'; }
+          for i in $(seq 1 60); do
+            [ -n "$(device)" ] && break
             sleep 2
           done
-          test "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          test -n "$(device)" || { echo 'emulator did not connect to adb'; cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for i in $(seq 1 180); do
+            [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+            sleep 2
+          done
+          test "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" || { echo 'emulator did not finish booting'; cat "$RUNNER_TEMP/emulator.log"; exit 1; }
           "$adb" shell input keyevent 82
       - name: run instrumented tests
         timeout-minutes: 35
