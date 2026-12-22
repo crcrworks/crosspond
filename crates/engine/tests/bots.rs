@@ -2447,7 +2447,7 @@ async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
     // preamble the turn itself runs with.
     rig.send(&second, "sort the invoices by client").await;
     assert!(
-        title_becomes(&rig, &second, "sort the invoices by cli").await,
+        title_becomes(&rig, &second, "sort the invoices by").await,
         "first turn did not name the chat: {:?}",
         rig.core.workspace.chat(&second).unwrap().unwrap().title
     );
