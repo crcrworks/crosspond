@@ -443,10 +443,18 @@ impl Tools {
                 }),
             )
             .await?;
-        Ok(json!({
+        let warning = reply
+            .get("warning")
+            .filter(|warning| !warning.is_null())
+            .cloned();
+        let mut result = json!({
             "run": reply.get("run").cloned().unwrap_or(reply),
             "note": "Started, and its acceptance criteria are frozen with it. Work now: the engine keeps the stage, so a restart reads it back. `advance` when a stage is really done, and read the procedure with `workflow_skill` if you have not.",
-        }))
+        });
+        if let Some(warning) = warning {
+            result["warning"] = warning;
+        }
+        Ok(result)
     }
 
     pub(super) async fn advance_workflow(

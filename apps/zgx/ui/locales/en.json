@@ -3388,6 +3388,8 @@
       "add_cloud_project": "Add project"
     },
     "updates": {
+      "dev": "Dev",
+      "dev_tip": "Development build",
       "available": "Update available",
       "button": "{n, plural, one {# update} other {# updates}}",
       "check_again": "Check again",
@@ -4204,6 +4206,8 @@
         "gone": "This task is no longer here.",
         "workflow": "Workflow",
         "stage": "Stage",
+        "graph": "Workflow graph",
+        "graph_now": "Now",
         "started": "Started",
         "moved": "Last activity",
         "criteria": "Acceptance criteria",
