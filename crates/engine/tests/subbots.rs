@@ -228,6 +228,7 @@ impl Rig {
                 !request
                     .prompt
                     .contains("This is your own conversation with your person")
+                    && !request.prompt.contains("A thread you started completed")
             })
             .next_back()
             .unwrap_or_else(|| panic!("no run carried {needle}: {:?}", self.ran()))
@@ -459,7 +460,13 @@ async fn a_thread_that_names_no_subbot_is_the_worker_unchanged() {
         .expect("spawn as the worker");
     assert!(named.get("subbotId").is_none(), "{named}");
 
-    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    rig.wait_for("both threads ran", |rig| {
+        let ran = rig.ran();
+        ["tidy the pond notes", "tidy the shed notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
     for (brief, worker) in [
         ("tidy the pond notes", rig.run_containing("tidy the pond notes")),
         ("tidy the shed notes", rig.run_containing("tidy the shed notes")),
@@ -702,7 +709,13 @@ async fn memory_writes_follow_the_actor() {
     let worker_chat = worker_thread["childChatId"].as_str().unwrap().to_string();
     let subbot_chat = subbot_thread["childChatId"].as_str().unwrap().to_string();
 
-    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    rig.wait_for("both threads ran", |rig| {
+        let ran = rig.ran();
+        ["tidy the pond notes", "review the pond notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
     assert_eq!(
         rig.run_containing("tidy the pond notes").cwd,
         rig.home_of("ada").to_string_lossy(),
@@ -1450,7 +1463,13 @@ async fn a_bots_read_only_threads_setting_narrows_its_subbot_runs() {
     rig.spawn(json!({ "botId": "ada", "brief": "review it once more", "subbot": "reviewer" }))
         .await
         .expect("spawn as the reviewer again");
-    rig.wait_for("both narrowed runs ran", |rig| rig.ran().len() >= 3).await;
+    rig.wait_for("both narrowed runs ran", |rig| {
+        let ran = rig.ran();
+        ["sweep the shed notes", "review it once more"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
     assert_eq!(
         rig.run_containing("sweep the shed notes").sandbox,
         zeron_proto::SandboxLevel::ReadOnly,

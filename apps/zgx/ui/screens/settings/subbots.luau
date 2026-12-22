@@ -201,7 +201,7 @@ local function name_field(id: string): Node
 				min_w = 0,
 				ds.TextField {
 					value = typed,
-					label = ui.t("settings.subbots.name.label"),
+					name = ui.t("settings.subbots.name.label"),
 					placeholder = ui.t("settings.subbots.name.placeholder"),
 					size = "sm",
 					on_focus_change = function(on: boolean)
@@ -267,7 +267,7 @@ local function description_field(id: string): Node
 				min_w = 0,
 				ds.TextField {
 					value = typed,
-					label = ui.t("settings.subbots.blurb.label"),
+					name = ui.t("settings.subbots.blurb.label"),
 					placeholder = ui.t("settings.subbots.blurb.placeholder"),
 					size = "sm",
 					on_focus_change = function(on: boolean)

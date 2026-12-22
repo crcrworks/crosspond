@@ -371,6 +371,15 @@ fn a_subbot_card_collapses_and_its_settings_run_name_description_model_memory() 
     assert!(model.y < memory.y, "Model above Memory: {model:?} / {memory:?}");
     let opened = app.bounds("#settings-subbots-card-s1");
     assert!(opened.height > closed.height + 100.0, "closed {closed:?} / open {opened:?}");
+    // Each row names the field once: the row's own label, not a second
+    // field label underneath it (as Bot settings does).
+    let tree = app.tree();
+    assert_eq!(tree.matches("text \"Name\"").count(), 1, "duplicate Name label: {tree}");
+    assert_eq!(
+        tree.matches("text \"Description\"").count(),
+        1,
+        "duplicate Description label: {tree}"
+    );
     open_card(&mut app, "s1");
     assert!(app.find("#settings-subbots-detail-s1").is_none(), "collapsed again: {:?}", app.tree());
     assert!(app.error().is_none(), "{:?}", app.error());
