@@ -38,4 +38,23 @@ final class BotWashTests: XCTestCase {
         XCTAssertEqual(image.size.width, 57)
         XCTAssertEqual(image.size.height, 57)
     }
+
+    /// The composer's `@` list resolves a bot's avatar from its id through the
+    /// same wash the rest of the app draws; a row without an id keeps the
+    /// name monogram fallback.
+    func testMentionAvatarResolvesWashByBotIdAndFallsBackToMonogram() {
+        let side: CGFloat = 26
+        let wash = MentionAvatar.image(id: "bot_abc", handle: "abc", name: "Abc", side: side)
+        XCTAssertEqual(wash.size.width, side)
+        XCTAssertEqual(wash.size.height, side)
+        XCTAssertEqual(wash.pngData(), BotWash.avatarImage(seed: "bot_abc", side: side).pngData())
+
+        let fallback = MentionAvatar.image(id: "", handle: "abc", name: "Abc", side: side)
+        XCTAssertEqual(fallback.size.width, side)
+        XCTAssertEqual(fallback.size.height, side)
+        XCTAssertNotEqual(fallback.pngData(), wash.pngData())
+
+        let other = MentionAvatar.image(id: "bot_abd", handle: "abd", name: "Abd", side: side)
+        XCTAssertNotEqual(other.pngData(), wash.pngData())
+    }
 }

@@ -129,6 +129,73 @@ local function answer(value: any): any
 		end,
 	}
 end
+-- A bot's dedicated decision model (ADR 0091): noted as what it said —
+-- `decision_model:<bot>:harness=…:model=…` or `decision_model:<bot>:clear=true`
+-- — and landed on the bot row as `WatchBots` would bring it back.
+ui.actions {
+	["sessions.set_bot_decision_model"] = function(arg: any): any
+		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
+		local clear = type(arg) == "table" and arg.clear == "true"
+		local said = {}
+		if clear then
+			table.insert(said, "clear=true")
+		else
+			for _, field in { "harness", "model", "reasoning" } do
+				local value = if type(arg) == "table" then arg[field] else nil
+				if value ~= nil then
+					table.insert(said, `{field}={value}`)
+				end
+			end
+		end
+		note(`decision_model:{bot}:{table.concat(said, ":")}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if row.id == bot then
+				row.decisionModel = if clear
+					then nil
+					else { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+		return answer(bot)
+	end,
+}
+
+-- A bot's pinned title model: noted and landed on the bot row as `WatchBots`
+-- would bring it back (clear leaves it nil, inheriting device/Auto).
+ui.actions {
+	["sessions.set_bot_title_model"] = function(arg: any): any
+		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
+		local clear = type(arg) == "table" and arg.clear == "true"
+		local said = {}
+		if clear then
+			table.insert(said, "clear=true")
+		else
+			for _, field in { "harness", "model", "reasoning" } do
+				local value = if type(arg) == "table" then arg[field] else nil
+				if value ~= nil then
+					table.insert(said, `{field}={value}`)
+				end
+			end
+		end
+		note(`title_model:{bot}:{table.concat(said, ":")}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if row.id == bot then
+				row.titleModel = if clear
+					then nil
+					else { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+		return answer(bot)
+	end,
+}
+
 local HOME = "/Users/ada"
 -- The rows `subbots.list { bot = … }` answers with (issue #371): Ada's own
 -- `worker` first, then — nothing else, since the account's list is where the
@@ -638,6 +705,39 @@ ui.command {
 	end,
 }
 
+-- Ada with no workflow roles (issue #987): the engine answers an empty list
+-- for a bot whose own workflows declare none, and the Model card must show no
+-- role rows (only the empty state).
+ui.command {
+	id = "test.bot_pane_no_roles",
+	title = "Ada without workflow roles",
+	run = function()
+		for i = #ROLES, 1, -1 do
+			ROLES[i] = nil
+		end
+		subbots.bot_role_list:set_key({ "Ada" }, {})
+	end,
+}
+
+-- Ada with a dedicated decision model (ADR 0091): the shared detail card's
+-- Decision Model group reads it as set, and clearing it shows the reviewer
+-- fallback again.
+ui.command {
+	id = "test.bot_pane_decision_model",
+	title = "Ada with a dedicated decision model",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.decisionModel = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
 -- Ada with thread limits of her own (issue #438): `maxPerTask` 20 overridden
 -- over this device's default, `openPerBot` left to the device. The row is the
 -- engine's flat `threadLimits` (`{openPerBot?, maxPerTask?}`), so the pane has
@@ -868,6 +968,9 @@ tasks.seed("z1", {
 		open = true,
 		workflow = "ship",
 		stage = "review",
+		-- (The GitHub issue linked to this task — issue #861; the GitHub plugin
+		-- draws it beside the PRs of the task's threads in the task detail.)
+		issue = { url = "https://github.com/zeronsh/zgx/issues/861", number = 861 },
 		-- (A `confirm` run whose proposal its reviewer certified (issue #341,
 		-- ADR 0058): the detail asks the person for their word, because the
 		-- engine will not take the last step without it.)
@@ -883,6 +986,33 @@ tasks.seed("z1", {
 			decision = nil,
 			attention = nil,
 			proposal = nil,
+			-- (The frozen route the task detail's workflow graph draws: the
+			-- stages it may walk, its transitions, and where it has been.)
+			path = "feature",
+			history = {
+				{ to = "triage", at = at - 3600 },
+				{ from = "triage", to = "implement", at = at - 3500 },
+				{ from = "implement", to = "review", at = at - 600 },
+			},
+			template = {
+				id = "ship",
+				title = "Ship",
+				entry = "triage",
+				terminal = "done",
+				stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" },
+				paths = {
+					{ name = "feature", entry = "triage", stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } },
+				},
+				transitions = {
+					{ from = "triage", on = "outcome", outcome = "feature", to = "implement", edge = "triage-implement" },
+					{ from = "implement", on = "deliverables", to = "review", edge = "implement-review" },
+					{ from = "review", on = "outcome", outcome = "standard", to = "merge-proposal", edge = "review-merge" },
+					{ from = "review", on = "loopBack", to = "fix", edge = "review-fix" },
+					{ from = "fix", on = "deliverables", to = "review", edge = "fix-review" },
+					{ from = "merge-proposal", on = "advance", to = "merge", edge = "merge-proposal-merge" },
+					{ from = "merge", on = "deliverables", to = "done", edge = "merge-done" },
+				},
+			},
 		},
 		criteria = { "Imports the sample file", "Keeps the totals the same" },
 		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 }, { id = "btr1", chat = "k9r", added = at - 300 } },

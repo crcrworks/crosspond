@@ -849,6 +849,9 @@ pub(crate) enum RunMemory {
 pub struct ChatDocHandle {
     chat_id: String,
     device_id: String,
+    /// Registry host for stamping the chat row's activity at canonical
+    /// document writes. `None` only in tests that assemble DocHost alone.
+    workspace: Option<WorkspaceHost>,
     doc: Arc<SessionDoc>,
     /// The host's [`DocHostInner::sync_kick`]: a connected chat losing its
     /// last viewer or writer may now close, so the dispatcher looks again.
@@ -1160,13 +1163,18 @@ impl ChatDocHandle {
         transcript: &zeron_proto::voice::VoiceTranscript,
     ) -> Result<Option<String>, EngineError> {
         let _owner = lock(&self.transcript_import);
-        zeron_doc::voice::commit_voice_transcript(
+        let at = chrono::Utc::now();
+        let written = zeron_doc::voice::commit_voice_transcript(
             &self.doc,
             transcript,
             &self.device_id,
-            chrono::Utc::now().timestamp_millis(),
+            at.timestamp_millis(),
         )
-        .map_err(EngineError::from)
+        .map_err(EngineError::from)?;
+        if written.is_some() {
+            self.stamp_written_message(&transcript.text, at.timestamp_millis());
+        }
+        Ok(written)
     }
 
     pub fn doc(&self) -> &SessionDoc {
@@ -1329,6 +1337,32 @@ impl ChatDocHandle {
         created_at: i64,
         reply_to: Option<&zeron_proto::ReplyTarget>,
     ) -> Result<(), DocError> {
+        self.push_user_entry(message_id, text, created_at, reply_to)?;
+        self.stamp_written_message(text, created_at);
+        Ok(())
+    }
+
+    /// Write the canonical user entry without stamping the registry row yet,
+    /// for a dispatch that must publish `Working` before `lastMessageAt` moves
+    /// (the causal-order invariant). The dispatch stamps it or its early-return
+    /// guard does.
+    pub(crate) fn write_user_message_with_reply_unstamped(
+        &self,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+        reply_to: Option<&zeron_proto::ReplyTarget>,
+    ) -> Result<(), DocError> {
+        self.push_user_entry(message_id, text, created_at, reply_to)
+    }
+
+    fn push_user_entry(
+        &self,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+        reply_to: Option<&zeron_proto::ReplyTarget>,
+    ) -> Result<(), DocError> {
         let entries = self.doc.read_entries_shared()?;
         if entries.iter().any(|e| e.id == message_id) {
             return Ok(());
@@ -1360,6 +1394,71 @@ impl ChatDocHandle {
             continuation_of: None,
             duration_ms: None,
         })
+    }
+
+    fn message_time(created_at: i64) -> chrono::DateTime<chrono::Utc> {
+        (created_at > 0)
+            .then(|| chrono::DateTime::from_timestamp_millis(created_at))
+            .flatten()
+            .unwrap_or_else(chrono::Utc::now)
+    }
+
+    /// Stamp the registry row at a canonical document write (user message,
+    /// assistant segment/engine message, voice transcript). Wake notices move
+    /// `lastMessageAt` without replacing the preview.
+    pub(crate) fn stamp_written_message(&self, text: &str, created_at: i64) {
+        let Some(ws) = self.workspace.as_ref() else {
+            tracing::warn!(chat = %self.chat_id,
+                "registry last-message stamp skipped: workspace unavailable");
+            return;
+        };
+        let at = Self::message_time(created_at);
+        if zeron_proto::delegation::wake_notice(text).is_some() || text.is_empty() {
+            ws.note_activity_at(&self.chat_id, at);
+        } else {
+            ws.note_message_at(&self.chat_id, text, at);
+        }
+    }
+
+    /// Stamp an error-only assistant entry's activity.
+    pub(crate) fn stamp_activity(&self, created_at: i64) {
+        let Some(ws) = self.workspace.as_ref() else {
+            tracing::warn!(chat = %self.chat_id,
+                "registry activity stamp skipped: workspace unavailable");
+            return;
+        };
+        ws.note_activity_at(&self.chat_id, Self::message_time(created_at));
+    }
+
+    /// Stamp a prewritten canonical user entry on a dispatch that returned
+    /// before starting a run. Advances `lastSeenAt` too so a cancelled send
+    /// never reads as an unseen Completed reply.
+    pub(crate) fn stamp_existing_entry_early(&self, entry_id: &str) -> bool {
+        let Ok(entries) = self.doc.read_entries_shared() else {
+            return false;
+        };
+        let Some(entry) = entries.iter().find(|entry| entry.id == entry_id) else {
+            return false;
+        };
+        let text = entry
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                MessagePart::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Advance the seen marker first so the brief interval between the two
+        // writes never shows this as an unseen Completed reply.
+        if let Some(ws) = self.workspace.as_ref()
+            && let Err(err) = ws.mark_chat_seen(&self.chat_id, Self::message_time(entry.created_at))
+        {
+            tracing::warn!(chat = %self.chat_id, error = %err,
+                "early user-message seen mark failed");
+        }
+        self.stamp_written_message(&text, entry.created_at);
+        true
     }
 
     /// Record that the chat moved from provider `from` to provider `to`: a
@@ -1501,6 +1600,7 @@ impl ChatDocHandle {
             continuation_of: None,
             duration_ms: None,
         })?;
+        self.stamp_written_message(text, now_ms());
         self.publish_messages();
         Ok(true)
     }
@@ -1586,6 +1686,7 @@ impl ChatDocHandle {
         {
             return Ok(());
         }
+        let at = now_ms();
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
             speaker_bot_id: speaker.map(str::to_owned),
@@ -1593,7 +1694,7 @@ impl ChatDocHandle {
             id: id.clone(),
             role: MessageRole::Assistant,
             parts: Vec::new(),
-            created_at: now_ms(),
+            created_at: at,
             device_id: self.device_id.clone(),
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
@@ -1601,6 +1702,7 @@ impl ChatDocHandle {
         })?;
         self.doc
             .append_error_part(&id, &format!("{id}-note"), note)?;
+        self.stamp_activity(at);
         self.publish_messages();
         Ok(())
     }
@@ -3509,6 +3611,93 @@ impl DocHost {
         self.inner.workspace.get()
     }
 
+    /// Stamp a local chat row from its document's entries when the row lost or
+    /// never got `lastMessageAt`. Returns true when the row was written.
+    fn stamp_activity_from_entries(
+        workspace: &WorkspaceHost,
+        chat_id: &str,
+        entries: &[SessionMessageEntry],
+    ) -> bool {
+        let Some(latest) = entries.iter().max_by_key(|entry| entry.created_at) else {
+            return false;
+        };
+        let Some(at) = chrono::DateTime::from_timestamp_millis(latest.created_at) else {
+            return false;
+        };
+        let preview = entries.iter().rev().find_map(|entry| {
+            if entry.role == MessageRole::System {
+                return None;
+            }
+            let text = entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.trim().is_empty()
+                && zeron_proto::delegation::wake_notice(&text).is_none())
+                .then_some(text)
+        });
+        match workspace.backfill_chat_message(chat_id, preview.as_deref(), at) {
+            Ok(written) => written,
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "chat activity backfill failed");
+                false
+            }
+        }
+    }
+
+    /// Reconcile locally hosted chat rows whose document has entries while the
+    /// registry row's `lastMessageAt` is missing (issue #879). Called at boot.
+    pub fn reconcile_missing_chat_activity(&self, workspace: &WorkspaceHost) -> usize {
+        let chats = match workspace.read_chats() {
+            Ok(chats) => chats,
+            Err(err) => {
+                tracing::warn!(error = %err, "chat activity reconcile: chat rows could not be read");
+                return 0;
+            }
+        };
+        let mut backfilled = 0;
+        for chat in chats {
+            if chat.device_id != self.inner.config.device_id
+                || chat.last_message_at.is_some()
+            {
+                continue;
+            }
+            let bytes = match self.inner.store.load_snapshot(&chat.id) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(err) => {
+                    tracing::warn!(chat = %chat.id, error = %err,
+                        "chat activity reconcile: snapshot load failed");
+                    continue;
+                }
+            };
+            let raw = loro::LoroDoc::new();
+            if let Err(err) = raw.import(&bytes) {
+                tracing::warn!(chat = %chat.id, error = %err,
+                    "chat activity reconcile: snapshot import failed");
+                continue;
+            }
+            let doc = SessionDoc::from_doc(raw);
+            let entries = match doc.read_entries() {
+                Ok(entries) => entries,
+                Err(err) => {
+                    tracing::warn!(chat = %chat.id, error = %err,
+                        "chat activity reconcile: entries read failed");
+                    continue;
+                }
+            };
+            if Self::stamp_activity_from_entries(workspace, &chat.id, &entries) {
+                backfilled += 1;
+            }
+        }
+        backfilled
+    }
+
     pub fn device_id(&self) -> &str {
         &self.inner.config.device_id
     }
@@ -3834,6 +4023,25 @@ impl DocHost {
             }
         }
         let doc = Arc::new(doc);
+        if let Some(workspace) = self.workspace()
+            && let Ok(Some(row)) = workspace.chat(chat_id)
+            && row.device_id == self.inner.config.device_id
+            && row.last_message_at.is_none()
+            && let Ok(entries) = doc.read_entries()
+            && Self::stamp_activity_from_entries(workspace, chat_id, &entries)
+        {
+            if workspace.writes_are_local_only() {
+                tracing::info!(
+                    chat = %chat_id,
+                    "backfilled missing lastMessageAt from chat document (local-only, authoritative)"
+                );
+            } else {
+                tracing::info!(
+                    chat = %chat_id,
+                    "queued missing lastMessageAt backfill from chat document (not yet authoritative)"
+                );
+            }
+        }
         let persistence = (room_gen >= 2 && !deferred_adoption).then(|| {
             crate::chat_persistence::ChatPersistence::new(
                 &doc,
@@ -3903,6 +4111,7 @@ impl DocHost {
         let handle = Arc::new(ChatDocHandle {
             chat_id: chat_id.to_string(),
             device_id: self.inner.config.device_id.clone(),
+            workspace: self.workspace().cloned(),
             doc: doc.clone(),
             sync_kick: self.inner.sync_kick.clone(),
             unwatch_waiter: Arc::new(AtomicBool::new(false)),
@@ -8203,12 +8412,12 @@ impl DocHost {
         self.harness_for_request(chat_id, request)
     }
 
-    /// A read-only subbot's run is narrowed, whatever the chat row or the call
-    /// asked for (ADR 0046, issue #239): `readOnly` is a capability of the
-    /// identity — a reviewer is least-capable by construction — so the sandbox
-    /// of every run that resolves to such a subbot is `ReadOnly`. The level only
-    /// ever moves toward less capability: nothing here can widen a run, and a
-    /// chat whose row was later loosened is narrowed again on its next turn.
+    /// A bot whose threads are read-only has every run narrowed, whatever the
+    /// chat row or the call asked for (ADR 0046, issue #239): the sandbox is
+    /// `ReadOnly` for the bot itself and for any named subbot that acts for it.
+    /// The level only ever moves toward less capability: nothing here can widen
+    /// a run, and a chat whose row was later loosened is narrowed again on its
+    /// next turn.
     ///
     /// This is where the clamp holds for every dispatch site (first turn, steer,
     /// a run rebuilt from the row after a restart), because they all resolve
@@ -8800,26 +9009,36 @@ impl DocHost {
                     }
                     // A pre-existing row (the client's createChat raced ahead)
                     // still carries the repo folder — repoint it at the fresh
-                    // worktree, and stamp the actual `zeron/<name>` branch so
-                    // the footer and the title-rename flow see it.
+                    // worktree, with its branch, source context and thread
+                    // workspace path. A task's run is written at `start_task`
+                    // time, when the thread still stood in the project's primary
+                    // folder; this drain just cut the worktree it works in, so
+                    // the run and any review thread it already opened follow it
+                    // (ADR 0060, issue #317; issue #959).
                     if let Some(wt) = &fresh_worktree {
-                        if let Err(err) = ws.set_chat_cwd(chat_id, &wt.path) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree cwd stamp failed");
-                        }
-                        if let Err(err) = ws.set_chat_branch(chat_id, &wt.branch) {
-                            tracing::warn!(chat = %chat_id, error = %err, "worktree branch stamp failed");
-                        }
-                        // A task's run is written at `start_task` time, when the
-                        // thread still stood in the project's primary folder;
-                        // this drain just cut the worktree it works in. The run
-                        // takes the new path too, so its reviewer, its fan-out
-                        // children and a revived turn land where the work is
-                        // (ADR 0060, issue #317).
+                        let mut others = Vec::new();
+                        let mut run_store = None;
                         if let Some(store) = self.workflows()
                             && let Some(run) = store.of_chat(chat_id)
-                            && let Err(err) = store.set_cwd(&run.id, &wt.path, chrono::Utc::now())
                         {
-                            tracing::warn!(chat = %chat_id, run = %run.id, error = %err, "workflow run cwd stamp failed");
+                            for thread in &run.threads {
+                                if thread.chat_id != chat_id.as_str() {
+                                    others.push(thread.chat_id.clone());
+                                }
+                            }
+                            run_store = Some((store, run.id.clone()));
+                        }
+                        self.restamp_chat_checkout(chat_id, &wt.path, Some(&wt.branch))
+                            .await;
+                        if let Some((store, run_id)) = run_store
+                            && let Err(err) =
+                                store.set_cwd(&run_id, &wt.path, chrono::Utc::now())
+                        {
+                            tracing::warn!(chat = %chat_id, run = %run_id, error = %err, "workflow run cwd stamp failed");
+                        }
+                        for target in others {
+                            self.restamp_chat_checkout(&target, &wt.path, Some(&wt.branch))
+                                .await;
                         }
                     }
                 }
@@ -8895,7 +9114,7 @@ impl DocHost {
                 // id, so the dispatch path's own execution-time write dedupes
                 // to a no-op. A provider switch's seam lands with it, above.
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
-                if let Err(err) = handle.write_user_message_with_reply(
+                if let Err(err) = handle.write_user_message_with_reply_unstamped(
                     message_id,
                     &request.prompt,
                     entry.issued_at.min(now_ms()),
@@ -9228,14 +9447,18 @@ impl DocHost {
         // transcript copy would duplicate it until the update finishes.
         if !sessions.live_run_update_pending(chat_id)
             && let Some(message_id) = message_id.as_deref()
-            && let Err(err) =
-                handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
+            && let Err(err) = handle.write_user_message_with_reply_unstamped(
+                message_id,
+                &prompt,
+                issued_at.min(now_ms()),
+                None,
+            )
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
         // A steer is read at once: while a command runs, its turn stops in
         // place first (the runtime and its background work stay).
-        match sessions
+        let steer = match sessions
             .steer_now(
                 chat_id,
                 &prompt,
@@ -9244,20 +9467,37 @@ impl DocHost {
                 issued_at,
                 None,
             )
-            .await?
+            .await
         {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                if let Some(message_id) = message_id.as_deref() {
+                    handle.stamp_existing_entry_early(message_id);
+                }
+                return Err(err);
+            }
+        };
+        match steer {
             SteerOutcome::Accepted => {
                 handle.queue_paused.store(false, Ordering::Release);
                 Ok((SessionCommandStatus::Applied, None))
             }
             SteerOutcome::NotSteerable => {
                 if let Some(message_id) = message_id.as_deref() {
-                    handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))?;
+                    handle.write_user_message_with_reply_unstamped(
+                        message_id,
+                        &prompt,
+                        issued_at.min(now_ms()),
+                        None,
+                    )?;
                 }
                 let request = sessions
                     .last_request(chat_id)
                     .or_else(|| self.request_from_chat_row(chat_id, &prompt));
                 let Some(mut request) = request else {
+                    if let Some(message_id) = message_id.as_deref() {
+                        handle.stamp_existing_entry_early(message_id);
+                    }
                     return Ok((
                         SessionCommandStatus::Rejected,
                         Some("no live run and no prior run config".into()),
@@ -9280,6 +9520,9 @@ impl DocHost {
                 ))
             }
             SteerOutcome::DeferredByUpdate => {
+                if let Some(message_id) = message_id.as_deref() {
+                    handle.stamp_existing_entry_early(message_id);
+                }
                 let id = message_id.unwrap_or_else(new_id);
                 self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
                 // The completed turn's status publication normally re-drains
@@ -9290,6 +9533,38 @@ impl DocHost {
                     Some("held until the agent update finishes".into()),
                 ))
             }
+        }
+    }
+
+    /// Repoint a chat at the checkout a worktree materialization just cut: its
+    /// cwd, branch, source context, and the bot thread row's recorded workspace
+    /// folder. Best-effort like the other drain stamps: a failed write is logged
+    /// and the rest of the drain proceeds.
+    pub(crate) async fn restamp_chat_checkout(
+        &self,
+        chat_id: &str,
+        cwd: &str,
+        branch: Option<&str>,
+    ) {
+        if let Some(workspace) = self.workspace() {
+            if let Err(err) = workspace.set_chat_cwd(chat_id, cwd) {
+                tracing::warn!(chat = %chat_id, error = %err, "chat cwd stamp failed");
+            }
+            if let Some(branch) = branch.map(str::trim).filter(|branch| !branch.is_empty())
+                && let Err(err) = workspace.set_chat_branch(chat_id, branch)
+            {
+                tracing::warn!(chat = %chat_id, error = %err, "chat branch stamp failed");
+            }
+        }
+        self.stamp_source_context(chat_id, cwd).await;
+        if let Some(threads) = self.bot_threads()
+            && let Some(row) = threads.of_child(chat_id)
+        {
+            threads.update_thread(&row.thread_id, |thread| {
+                if let Some(workspace) = thread.workspace.as_mut() {
+                    workspace.path = Some(cwd.to_string());
+                }
+            });
         }
     }
 

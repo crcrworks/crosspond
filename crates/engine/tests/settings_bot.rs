@@ -1078,23 +1078,23 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
                 "name": "Reviewer",
                 "scope": "own",
                 "ownerBotId": builder,
-                "readOnly": true,
+                "description": "Reviews a diff.",
             }),
         )
         .await
         .expect("createSubbot");
-    assert_eq!(subbot["readOnly"], json!(true));
+    assert_eq!(subbot["description"], json!("Reviews a diff."));
 
     // Configure the row it made for Builder: same surface, same conversation.
     let saved = rig
         .as_agent(
             &settings_chat,
             methods::CONFIGURE_SUBBOT,
-            json!({ "subbotId": "builder-reviewer", "readOnly": false }),
+            json!({ "subbotId": "builder-reviewer", "description": "Reviews a plan." }),
         )
         .await
         .expect("the settings surface configures what it made");
-    assert_eq!(saved["readOnly"], json!(false));
+    assert_eq!(saved["description"], json!("Reviews a plan."));
 
     // And bind it to the role the workflow will fill.
     let bound = rig
@@ -1138,7 +1138,7 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
         .as_agent(
             &builder_chat,
             methods::CONFIGURE_SUBBOT,
-            json!({ "subbotId": "builder-reviewer", "readOnly": true }),
+            json!({ "subbotId": "builder-reviewer", "name": "Reviewer Two" }),
         )
         .await
         .expect_err("not the settings surface");

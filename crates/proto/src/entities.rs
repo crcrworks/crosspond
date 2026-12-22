@@ -277,6 +277,11 @@ pub struct Chat {
     /// Owning (host) device.
     pub device_id: String,
     pub title: Option<String>,
+    /// A short 1-2 sentence summary of what this chat is about, written by the
+    /// auto-titler alongside the title (issue #796). Absent on chats not yet
+    /// summarized and on rows written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub archived: bool,
     pub cwd: Option<String>,
     pub branch: Option<String>,
@@ -782,6 +787,19 @@ pub struct Bot {
     /// into it.
     #[serde(default, skip_serializing_if = "crate::BotThreads::is_empty")]
     pub threads: crate::BotThreads,
+    /// The dedicated model that decides this bot's workflow judged stages
+    /// (`triage`, `review`, `merge-proposal`, …), when the person sets one.
+    /// Absent is the existing reviewer-role resolution: the stage's decision
+    /// role's binding, else the reviewer role's binding, else the bot itself
+    /// with its thread model (the legacy `worker` fallback). A stage-specific
+    /// `decisionRole` binding still overrides this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_model: Option<BotBinding>,
+    /// The harness/model this bot's automatic chat titles use, when the person
+    /// pins one for the bot. Absent inherits the device's title settings, then
+    /// Auto (the chat's session harness and selected model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_model: Option<BotBinding>,
     /// What a message sent while one of this bot's turns runs does (issue
     /// #428): queue it, or steer it into the live turn. Absent is *not
     /// chosen here* — this device's setting (`GetSendMode`/`SetSendMode`)
@@ -1328,6 +1346,8 @@ pub enum WaitingKind {
     Process,
     /// A child chat it delegated to, on any device and provider.
     SubagentChat,
+    /// A durable workflow wait the engine will wake the chat for (issue #845).
+    WorkflowWait,
     /// A kind from a newer peer.
     #[serde(other)]
     Other,
@@ -2070,6 +2090,11 @@ pub struct ChangeRequestSummary {
     pub state: ChangeRequestState,
     pub base_ref: String,
     pub head_ref: String,
+    /// The commit the request's head pointed at when the provider answered
+    /// (provider-neutral head OID, issue #845). Absent on older rows and
+    /// responses that did not report it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head_ref_oid: String,
     /// Where an open request's review and checks stand, when the provider
     /// told it. Absent from older engines and closed requests; clients that
     /// don't read it are unaffected.
@@ -2412,12 +2437,26 @@ pub enum AgentAuthKind {
     ApiKey,
 }
 
+/// A model provider an agent takes an API key for, beyond the built-in list
+/// (`api_key_options`): discovered from the agent's own definitions — for Pi,
+/// its built-in provider catalog, `models.json` and `auth.json` entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentApiKeyProvider {
+    pub harness: HarnessId,
+    pub provider: String,
+    pub label: String,
+}
+
 /// Everything the Accounts settings page renders, rebuilt after every mutation.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAccountsSnapshot {
     pub accounts: Vec<AgentAccount>,
     pub warnings: Vec<AgentAccountWarning>,
+    /// Provider ids an agent's own definitions add to its API-key choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_key_providers: Vec<AgentApiKeyProvider>,
 }
 
 /// A per-harness detection warning (e.g. Keychain denied reading the live login).
@@ -2752,6 +2791,20 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
+    fn an_old_bot_row_without_a_title_model_decodes_as_inherited() {
+        let bot: Bot = serde_json::from_value(serde_json::json!({
+            "id": "ada",
+            "name": "Ada",
+            "deviceId": "mac",
+            "backend": { "harness": "mock" },
+            "createdAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert!(bot.title_model.is_none());
+        assert!(serde_json::to_value(&bot).unwrap().get("titleModel").is_none());
+    }
+
+    #[test]
     fn outside_workspace_reads_round_trip_without_breaking_older_reasons() {
         let reason = WorkspaceReadOnlyReason::OutsideWorkspace;
         assert_eq!(serde_json::to_value(reason).unwrap(), "outsideWorkspace");
@@ -2898,6 +2951,7 @@ mod tests {
                     state,
                     base_ref: "main".into(),
                     head_ref: "feature/change".into(),
+                    head_ref_oid: String::new(),
                     signals: None,
                 }),
                 updated_at: Utc.with_ymd_and_hms(2026, 8, 15, 12, 30, 0).unwrap(),

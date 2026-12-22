@@ -299,7 +299,6 @@ local ThreadFooter = ui.component(function(props: {
 				end, size = 12 },
 				FadeText { location, text_size = "$font.size.sm", color = "$text.tertiary", shrink = 1, fade = 16 },
 			},
-			ui.slot("zeron.thread.pr", { shrink = 0 }),
 			ui.row {
 				id = `thread-footer-model-{props.chat}`,
 				h = 24,
@@ -988,6 +987,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end,
 			chat = function(): string?
 				return chat
+			end,
+			bot = function(): string?
+				local s = session:get()
+				local bot = if s then (s :: any).bot else nil
+				return if type(bot) == "string" and bot ~= "" then bot else nil
 			end,
 		}
 	local dictation = Dictation.bind(draft, function(): string

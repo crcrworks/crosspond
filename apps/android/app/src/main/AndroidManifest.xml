@@ -6,6 +6,10 @@
     <!-- Direct connections to a computer on the same network, for chats and terminals
          (RequestLocalNetworkOnce). Without it they fall back to the relay. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Scanning a host's pairing QR code (PairingScannerScreen). Optional so a
+         device without a camera still installs and can paste the string. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- A few seconds of delivery after leaving right after Send (DeliveryService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SHORT_SERVICE" />

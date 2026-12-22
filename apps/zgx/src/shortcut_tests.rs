@@ -494,19 +494,18 @@ fn the_next_chat_shortcuts_step_a_bots_chats_too() {
     // the bot's chat above it (a jump hint would say otherwise).
     w.press("cmd+1");
     assert_eq!(w.route(), "/session/a1", "⌘1 is the list's first");
-    // Folded, the bots' rows show nowhere: the step goes by the list alone.
-    // (The ordinary chat opened above moved the sidebar to Chats; Bots is a
-    // click back.)
+    // The bots' list has no foldable heading (issue #890): its chats stay in
+    // the step. (The ordinary chat opened above moved the sidebar to Chats;
+    // Bots is a click back.)
     w.app.click("#sidebar-tabs >> role:radio \"Bots\"");
     w.app.frames(30);
-    w.app.click("#sidebar-bots >> role:button \"Bots\"");
-    w.app.frames(40);
+    assert!(w.app.find("#sidebar-bots >> \"Bots\"").is_none(), "no Bots heading");
     w.press("cmd+5");
     assert_eq!(w.route(), "/session/b2");
     w.press("ctrl+tab");
-    assert_eq!(w.route(), "/session/a1", "folded, the bot's chat is out of the step");
+    assert_eq!(w.route(), "/session/bot-sora", "the bot's chat stays in the step");
     w.press("ctrl+shift+tab");
-    assert_eq!(w.route(), "/session/b2", "and back round the list's own");
+    assert_eq!(w.route(), "/session/b2", "and back round to the list's last");
 }
 
 /// ⌃Tab and ⌃⇧Tab go round the sidebar's sessions in its order, from a new
