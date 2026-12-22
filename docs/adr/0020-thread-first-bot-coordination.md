@@ -85,9 +85,10 @@ work go to implementation threads.
   whose acceptance criteria cannot be restated without guessing, or that has
   more than one plausible reading, is settled in the conversation before a
   workflow starts. The same rule is in `WORK_BOUNDARY`, the `start_task` and
-  `workflow_state` tool descriptions, the seeded `BOTS.md` template, and the
-  Settings bot's bot-creation guidance, so the engine and seed/template sides
-  do not drift.
+  `workflow_state` tool descriptions, and their compact declarations. The
+  fresh-`BOTS.md` template and the Settings bot's bot-creation guidance keep
+  those generic rules in the prompt and tools rather than copying them into
+  every bot's `BOTS.md`, so the engine and seed/template sides do not drift.
 
 ## Consequences
 - A bot reading its prompt sees the line as a rule it can act on, and the tool

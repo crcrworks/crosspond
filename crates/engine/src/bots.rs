@@ -265,13 +265,6 @@ Your prompt lists the workflows your home's `workflows/` folder offers, with
 what each is for, its paths and its contracts; `workflow_skill` reads a
 workflow's full procedure. Do not copy a workflow's stages or procedure into
 this file — edit or add the workflow file instead.
-
-Light questions, consultation and clarifying questions belong in your own
-conversation; start a thread or task only when the work is heavy enough to
-warrant one (code or file changes, multi-file investigation, running commands,
-creating an artifact, long-running research). When a development request is
-ambiguous and you cannot restate its acceptance criteria without guessing,
-confirm the criteria in the conversation before starting a workflow.
 ";
 
 /// The folder in a bot's home where the knowledge bodies live.
@@ -2762,23 +2755,26 @@ mod tests {
     }
 
     #[test]
-    fn the_seeded_bots_md_carries_the_same_work_boundary_and_workflow_gate() {
+    fn the_seeded_bots_md_keeps_platform_rules_in_the_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let home = store.ensure_home("ada").unwrap();
         let seeded = std::fs::read_to_string(home.join(INSTRUCTIONS_FILE)).unwrap();
         assert_eq!(seeded, INSTRUCTIONS_TEMPLATE);
-        for needle in [
-            "not a copy of the platform rules your prompt already carries",
-            "Light questions, consultation and clarifying questions belong in your own",
+        assert!(
+            seeded.contains("not a copy of the platform rules your prompt already carries"),
+            "{seeded}"
+        );
+        // The seed is bot-specific: the work boundary and workflow gate live
+        // in the engine prompt and tools, not copied into every BOTS.md (#985).
+        for absent in [
+            "Light questions, consultation and clarifying questions belong",
             "start a thread or task only when the work is heavy enough",
-            "ambiguous and you cannot restate its acceptance criteria without guessing",
             "confirm the criteria in the conversation before starting a workflow",
+            "regardless of size",
         ] {
-            assert!(seeded.contains(needle), "{needle}: {seeded}");
+            assert!(!seeded.contains(absent), "{absent} came back: {seeded}");
         }
-        // The old blanket rule must not survive in the seed/template either.
-        assert!(!seeded.to_lowercase().contains("regardless of size"), "{seeded}");
     }
 
     /// Issue #271: a bot's own conversation is not offered `collaboration_say`

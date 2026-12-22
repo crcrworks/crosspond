@@ -363,7 +363,8 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         super::CREATE_THREAD => {
             "Start a thread of your own only when the work is heavy enough to warrant one: code \
              or file changes, multi-file investigation and diagnosis, running commands and \
-             tests, creating an artifact, research beyond a quick lookup, anything long-running. \
+             tests, creating an artifact, long-running research beyond a quick lookup, anything \
+             long-running. \
              Keep light questions, consultation, clarifying questions, quick answers, decisions, \
              coordination and auditing in the conversation. Ask in the conversation first when \
              the request is ambiguous. One thread per independent task, never one per step. Put \
