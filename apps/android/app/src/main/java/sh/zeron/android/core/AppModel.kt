@@ -13,6 +13,7 @@ import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import sh.zeron.android.design.Appearance
 import sh.zeron.android.design.ThemeMode
+import sh.zeron.android.push.PushNotifications
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -122,6 +123,9 @@ class AppModel(private val app: Application) {
 
     private val _client = MutableStateFlow<CoreClient?>(null)
     val client: StateFlow<CoreClient?> = _client.asStateFlow()
+
+    /** Session notifications: FCM token registration, choices and tap routing. */
+    val push: PushNotifications by lazy { PushNotifications(app, this) }
 
     private val _workspace = MutableStateFlow<WorkspaceSnapshot?>(null)
     val workspace: StateFlow<WorkspaceSnapshot?> = _workspace.asStateFlow()
@@ -331,6 +335,7 @@ class AppModel(private val app: Application) {
             refreshWorkspace()
             client.preloadSessions()
             cloud.refresh()
+            push.onClientChanged()
             true
         } catch (e: Exception) {
             Log.e("Zeron", "core start failed", e)
@@ -378,6 +383,7 @@ class AppModel(private val app: Application) {
             refreshWorkspace()
             client.preloadSessions()
             cloud.refresh()
+            push.onClientChanged()
             true
         } catch (e: Exception) {
             Log.e("Zeron", "direct host start failed", e)
@@ -391,6 +397,7 @@ class AppModel(private val app: Application) {
         voice.stop()
         terminals.signOut()
         endDeliveryHold()
+        push.signingOut(_client.value)
         _client.value?.shutdown()
         _client.value = null
         _workspace.value = null
@@ -530,6 +537,7 @@ class AppModel(private val app: Application) {
         lastDeliveryActivity = 0L
         terminals.signOut()
         cloud.reset()
+        push.signingOut(_client.value)
         _client.value?.shutdown()
         _client.value = null
         _workspace.value = null
@@ -607,10 +615,12 @@ class AppModel(private val app: Application) {
 
     fun onForeground() {
         inForeground = true
+        push.foreground = true
         main.removeCallbacks(rest)
         endDeliveryHold()
         _client.value?.onForeground()
         refreshWorkspace()
+        push.refresh()
     }
 
     /** When the user last sent something (elapsed realtime). */
@@ -622,6 +632,7 @@ class AppModel(private val app: Application) {
 
     fun onBackground() {
         inForeground = false
+        push.foreground = false
         // Give the already-durable room outbox and host wake time to reach
         // the edge when the user leaves right after tapping Send.
         endDeliveryHold()

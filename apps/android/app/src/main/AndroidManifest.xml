@@ -65,6 +65,21 @@
             android:name=".core.DeliveryService"
             android:exported="false"
             android:foregroundServiceType="shortService|dataSync" />
+        <!-- Session notifications from FCM (data + notification; dormant without
+             google-services.json). Taps carry chatId into MainActivity. -->
+        <service
+            android:name=".push.ZeronFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="session_notifications" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/zi_bell" />
         <!-- The ongoing voice call: keeps the microphone with the screen locked. -->
         <service
             android:name=".voice.VoiceCallService"

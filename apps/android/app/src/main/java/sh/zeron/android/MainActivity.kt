@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity() {
             ),
         )
         handleCallback(intent)
+        // Debug rig: post a session notification without FCM (screenshots / tap tests).
+        rig?.getString("push-demo")?.let { model.push.demoNotify(it, rig.getString("push-category")) }
         setContent { ZeronRoot(model) }
     }
 
@@ -103,6 +105,8 @@ class MainActivity : ComponentActivity() {
             if (model.voice.live) model.voice.requestStage()
             return
         }
+        // A session notification's tap carries its chatId (FCM notification + data).
+        model.push.onNotificationIntent(intent)
         val data = intent?.data ?: return
         if (data.scheme != "zeron") return
         model.browser.links.tryEmit(data)

@@ -36,12 +36,14 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -145,7 +147,15 @@ private fun MainNav(model: AppModel) {
     val roomy = maxWidth >= 1100.dp
     val sidebarWidth = if (maxWidth < 1000.dp) 320.dp else 380.dp
     val shell = remember { TabletShellState() }
-    val open: (String) -> Unit = { id -> if (wide) shell.select(id) else nav.navigate(Routes.chat(id)) }
+    val open: (String) -> Unit = { id -> if (wide) { shell.settings = null; shell.select(id) } else nav.navigate(Routes.chat(id)) }
+    // Notification taps open the chat once the shell is up (a tap that launched
+    // the app waits until here; one while open goes straight through).
+    val latestOpen by rememberUpdatedState(open)
+    DisposableEffect(Unit) {
+        model.push.openChat = { id -> latestOpen(id); true }
+        model.push.shellReady()
+        onDispose { model.push.openChat = null }
+    }
     // Folding back to a phone keeps the open chat, full screen; unfolding brings it beside the list.
     LaunchedEffect(wide) {
         if (!wide) {
