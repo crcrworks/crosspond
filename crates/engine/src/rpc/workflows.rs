@@ -786,16 +786,27 @@ impl EngineRpc {
     }
 
     /// Wait for the drain to cut the task thread's worktree before the entry
-    /// review is opened. Bounded: a repository that cannot cut one (no commits,
-    /// not git) or a failed materialization opens the review in the run's
-    /// current checkout rather than stranding `triage` (issue #959).
+    /// review is opened. A failed materialization rejects the thread's Run, and
+    /// a repository that cannot cut one (no commits, not git) is not waited on
+    /// at all: both open the review in the run's current checkout rather than
+    /// stranding `triage` (issue #959). A slow but successful `git worktree add`
+    /// is not mistaken for failure.
     async fn entry_checkout_ready(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
-        const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
         const POLL: std::time::Duration = std::time::Duration::from_millis(25);
         if !self.entry_worktree_pending(run).await {
             return run.clone();
         }
-        let deadline = tokio::time::Instant::now() + WAIT;
+        let Some(chat_id) = run.chat_id.as_deref() else {
+            return run.clone();
+        };
+        let Some(message_id) = self
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(chat_id))
+            .map(|thread| thread.message_id)
+        else {
+            return run.clone();
+        };
         loop {
             tokio::time::sleep(POLL).await;
             let current = store.get(&run.id).unwrap_or_else(|| run.clone());
@@ -810,12 +821,30 @@ impl EngineRpc {
             if !still_shared {
                 return current;
             }
-            if tokio::time::Instant::now() >= deadline {
+            if self.entry_run_failed(chat_id, &message_id) {
                 tracing::warn!(run = %current.id, cwd = ?current.cwd,
-                    "the entry review opened before the task's worktree was materialized; using the run's current checkout");
+                    "the task's worktree could not be materialized; opening the entry review in the run's current checkout");
                 return current;
             }
         }
+    }
+
+    /// Whether the task thread's first Run has reached a terminal status
+    /// without a worktree being stamped: the drain rejected it (materialization
+    /// failed) or it expired/superseded/cancelled before running.
+    fn entry_run_failed(&self, chat_id: &str, message_id: &str) -> bool {
+        let Ok(handle) = self.doc_host.open(chat_id) else {
+            return false;
+        };
+        let Ok(commands) = handle.doc().read_commands() else {
+            return false;
+        };
+        commands.iter().any(|command| {
+            matches!(
+                &command.payload,
+                zeron_doc::SessionCommandPayload::Run { message_id: id, .. } if id == message_id
+            ) && command.status != zeron_doc::SessionCommandStatus::Pending
+        })
     }
 
     /// Whether this run's task thread is a project checkout whose drain will cut
