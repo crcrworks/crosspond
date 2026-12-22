@@ -16,6 +16,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.focus.focusRequester
 import sh.zeron.android.core.projectGroups
+import sh.zeron.android.core.BotChildRow
+import sh.zeron.android.core.BotRow
+import sh.zeron.android.core.BotRowState
+import sh.zeron.android.core.listsAmongChats
+import sh.zeron.android.design.BotWash
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
@@ -67,10 +74,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -162,7 +171,8 @@ fun liveSummary(ws: WorkspaceSnapshot): String? {
 
 private fun frontRows(ws: WorkspaceSnapshot): List<SessionRow> {
     val seen = HashSet<String>()
-    return (ws.front.pinned + ws.front.sections.flatMap { it.sessions } + ws.front.recent).filter { seen.add(it.id) }
+    return (ws.front.pinned + ws.front.sections.flatMap { it.sessions } + ws.front.recent)
+        .filter { listsAmongChats(it) && seen.add(it.id) }
 }
 
 private fun liveCounts(ws: WorkspaceSnapshot): Pair<Int, Int> {
@@ -175,6 +185,7 @@ private fun liveCounts(ws: WorkspaceSnapshot): Pair<Int, Int> {
 fun SessionsScreen(
     model: AppModel,
     onOpen: (String) -> Unit,
+    onOpenBot: (String) -> Unit = {},
     onArchived: () -> Unit,
     selected: String? = null,
     onSearch: () -> Unit = {},
@@ -186,6 +197,15 @@ fun SessionsScreen(
     val connectivity by model.connectivity.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     val collapsedGroups by model.collapsed.collectAsState()
+    val bots by model.bots.collectAsState()
+    var expandedBots by remember { mutableStateOf(setOf<String>()) }
+    var makingBot by remember { mutableStateOf<String?>(null) }
+    // Groups opened whole past their first five (Desktop's pager, issue #835):
+    // held for the process, as the collapsed groups are not (they persist).
+    var expandedPagers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val togglePager: (String) -> Unit = { gid ->
+        expandedPagers = if (gid in expandedPagers) expandedPagers - gid else expandedPagers + gid
+    }
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
     val scope = rememberCoroutineScope()
     var newSection by remember { mutableStateOf<String?>(null) }
@@ -309,21 +329,56 @@ fun SessionsScreen(
                 }
                 if (ws == null) return@LazyColumn
                 val front = ws.front
+                // Bot conversations and their threads belong to the Bots section,
+                // never the ordinary Pinned / section / Chats lists (iOS
+                // `listsAmongChats`).
+                val pinned = front.pinned.filter(::listsAmongChats)
+                val recent = front.recent.filter(::listsAmongChats)
                 when (filter) {
                     Filter.All -> {
-                        if (front.pinned.isNotEmpty()) {
+                        botsSection(
+                            bots = bots,
+                            collapsed = "bots" in collapsedGroups,
+                            onToggle = { model.setGroupCollapsed("bots", "bots" !in collapsedGroups) },
+                            expanded = expandedBots,
+                            onExpand = { expandedBots = expandedBots + it },
+                            makingBot = makingBot,
+                            onOpenBot = onOpenBot,
+                            onOpenChild = onOpen,
+                            onNewConversation = { bot ->
+                                if (makingBot != null) return@botsSection
+                                makingBot = bot.id
+                                scope.launch {
+                                    val id = model.newBotConversation(bot.id)
+                                    makingBot = null
+                                    if (id != null) {
+                                        model.refreshWorkspace()
+                                        onOpen(id)
+                                    } else {
+                                        model.toast("Couldn't start a conversation with ${bot.name}.")
+                                    }
+                                }
+                            },
+                        )
+                        if (pinned.isNotEmpty()) {
                             group(
-                                "pinned", "Pinned", front.pinned, actions,
+                                "pinned", "Pinned", pinned, actions,
                                 collapsed = "pinned" in collapsedGroups,
                                 onToggle = { model.setGroupCollapsed("pinned", "pinned" !in collapsedGroups) },
+                                pagerExpanded = "pinned" in expandedPagers,
+                                onTogglePager = { togglePager("pinned") },
                                 menu = listOf(MenuAction("Reorder…", ZIcons.Sort) { reorder = true }),
                             )
                         }
                         for (section in front.sections) {
+                            val rows = section.sessions.filter(::listsAmongChats)
+                            if (rows.isEmpty()) continue
                             group(
-                                section.id, section.name, section.sessions, actions,
+                                section.id, section.name, rows, actions,
                                 collapsed = section.collapsed,
                                 onToggle = { model.setSectionCollapsed(section.id, !section.collapsed) },
+                                pagerExpanded = section.id in expandedPagers,
+                                onTogglePager = { togglePager(section.id) },
                                 menu = listOf(
                                     MenuAction("Rename section…", ZIcons.Rename) { renameSection = section },
                                     MenuAction("Delete section", ZIcons.Delete, destructive = true) { model.deleteSection(section.id) },
@@ -332,30 +387,34 @@ fun SessionsScreen(
                         }
                         if (groupByProject) {
                             // Checkouts of one repository together; project-less sessions per device.
-                            for (g in projectGroups(front.recent, ws.projects)) {
+                            for (g in projectGroups(recent, ws.projects)) {
                                 group(
                                     g.id, g.name, g.sessions, actions,
                                     collapsed = g.id in collapsedGroups,
                                     onToggle = { model.setGroupCollapsed(g.id, g.id !in collapsedGroups) },
+                                    pagerExpanded = g.id in expandedPagers,
+                                    onTogglePager = { togglePager(g.id) },
                                 )
                             }
-                        } else if (front.recent.isNotEmpty()) {
+                        } else if (recent.isNotEmpty()) {
                             group(
-                                "recent", "Recent", front.recent, actions,
+                                "recent", "Chats", recent, actions,
                                 collapsed = "recent" in collapsedGroups,
                                 onToggle = { model.setGroupCollapsed("recent", "recent" !in collapsedGroups) },
+                                pagerExpanded = "recent" in expandedPagers,
+                                onTogglePager = { togglePager("recent") },
                             )
                         }
                     }
                     Filter.NeedsYou -> group("f", null, frontRows(ws).filter { it.indicator == ChatIndicator.AWAITING_INPUT }, actions)
                     Filter.Working -> group("f", null, frontRows(ws).filter { it.indicator == ChatIndicator.WORKING || it.indicator == ChatIndicator.WAITING }, actions)
-                    Filter.Pinned -> group("f", null, front.pinned, actions)
+                    Filter.Pinned -> group("f", null, pinned, actions)
                 }
                 val empty = when (filter) {
-                    Filter.All -> front.pinned.isEmpty() && front.sections.isEmpty() && front.recent.isEmpty()
+                    Filter.All -> pinned.isEmpty() && front.sections.all { it.sessions.none(::listsAmongChats) } && recent.isEmpty()
                     Filter.NeedsYou -> counts.second == 0
                     Filter.Working -> counts.first == 0
-                    Filter.Pinned -> front.pinned.isEmpty()
+                    Filter.Pinned -> pinned.isEmpty()
                 }
                 if (empty) item("empty") { EmptyState(filter) }
             }
@@ -375,8 +434,8 @@ fun SessionsScreen(
                         MenuAction("Collapse all", ZIcons.Collapse) {
                             val front = ws?.front ?: return@MenuAction
                             for (section in front.sections) if (!section.collapsed) model.setSectionCollapsed(section.id, true)
-                            val local = listOf("pinned", "recent") +
-                                if (groupByProject) projectGroups(front.recent, ws.projects).map { it.id } else emptyList()
+                            val local = listOf("bots", "pinned", "recent") +
+                                if (groupByProject) projectGroups(front.recent.filter(::listsAmongChats), ws.projects).map { it.id } else emptyList()
                             local.forEach { model.setGroupCollapsed(it, true) }
                         },
                         MenuAction("Group by project", ZIcons.Project, checked = groupByProject) { model.setGroupByProject(!groupByProject) },
@@ -401,7 +460,7 @@ fun SessionsScreen(
             model.renameSection(section.id, name)
         }
     }
-    if (reorder && ws != null) ReorderPinsSheet(model, ws.front.pinned) { reorder = false }
+    if (reorder && ws != null) ReorderPinsSheet(model, ws.front.pinned.filter(::listsAmongChats)) { reorder = false }
 }
 
 /** What a session row can do, shared by every group on the page. */
@@ -417,6 +476,18 @@ class RowActions(
     val selected: String? = null,
 )
 
+/** How many of a group's rows show before the rest fold under its pager: Desktop's first five (issue #835). */
+internal const val GROUP_SHOWN_WHEN_COLLAPSED = 5
+
+/** A group's foot row: "Show N more" folded, "Show less" opened whole (Desktop's pager), or none when all fit. */
+internal enum class GroupPager { MORE, LESS, NONE }
+
+internal fun groupPager(rowCount: Int, expanded: Boolean): GroupPager = when {
+    rowCount <= GROUP_SHOWN_WHEN_COLLAPSED -> GroupPager.NONE
+    expanded -> GroupPager.LESS
+    else -> GroupPager.MORE
+}
+
 private fun LazyListScope.group(
     id: String,
     title: String?,
@@ -424,6 +495,8 @@ private fun LazyListScope.group(
     actions: RowActions,
     collapsed: Boolean = false,
     onToggle: (() -> Unit)? = null,
+    pagerExpanded: Boolean = false,
+    onTogglePager: (() -> Unit)? = null,
     menu: List<MenuAction> = emptyList(),
 ) {
     if (title != null) {
@@ -463,10 +536,35 @@ private fun LazyListScope.group(
         item("h-$id") { Spacer(Modifier.height(8.dp)) }
     }
     if (collapsed) return
-    itemsIndexed(rows, key = { _, r -> "$id/${r.id}" }) { i, row ->
+    val pager = if (onTogglePager != null) groupPager(rows.size, pagerExpanded) else GroupPager.NONE
+    val shownRows = if (pager == GroupPager.MORE) rows.take(GROUP_SHOWN_WHEN_COLLAPSED) else rows
+    itemsIndexed(shownRows, key = { _, r -> "$id/${r.id}" }) { i, row ->
         Box(Modifier.animateItem().padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-            SwipeableSessionRow(row, i, rows.size, actions)
+            SwipeableSessionRow(row, i, shownRows.size, actions)
         }
+    }
+    if (pager != GroupPager.NONE) {
+        item("pager-$id") {
+            GroupPagerRow(pager, rows.size - GROUP_SHOWN_WHEN_COLLAPSED, onTogglePager!!)
+        }
+    }
+}
+
+/** "Show N more" / "Show less": Desktop's pager — its chevron first, its words quiet (issue #835). */
+@Composable
+private fun GroupPagerRow(pager: GroupPager, moreCount: Int, onClick: () -> Unit) {
+    val label = if (pager == GroupPager.LESS) "Show less" else "Show $moreCount more"
+    val icon = if (pager == GroupPager.LESS) ZIcons.ChevronUp else ZIcons.ChevronDown
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = label, onClick = onClick)
+            .padding(start = 28.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ZIcon(icon, label, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -716,6 +814,178 @@ private fun ReorderPinsSheet(model: AppModel, pinned: List<SessionRow>, onDismis
                 ) { Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
+    }
+}
+
+private fun LazyListScope.botsSection(
+    bots: List<BotRow>,
+    collapsed: Boolean,
+    onToggle: () -> Unit,
+    expanded: Set<String>,
+    onExpand: (String) -> Unit,
+    makingBot: String?,
+    onOpenBot: (String) -> Unit,
+    onOpenChild: (String) -> Unit,
+    onNewConversation: (BotRow) -> Unit,
+) {
+    item("h-bots") {
+        Row(
+            Modifier.fillMaxWidth().combinedClickable(onClick = onToggle)
+                .padding(start = 28.dp, end = 12.dp, top = 20.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text("Bots", style = MaterialTheme.typography.titleSmallEmphasized, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                Spacer(Modifier.width(8.dp))
+                Text("${bots.size}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
+                ZIcon(if (collapsed) ZIcons.ChevronDown else ZIcons.ChevronUp, if (collapsed) "Expand" else "Collapse", Modifier.size(18.dp))
+            }
+        }
+    }
+    if (collapsed) return
+    if (bots.isEmpty()) {
+        item("bots-empty") {
+            Column(Modifier.padding(start = 28.dp, end = 28.dp, top = 4.dp, bottom = 12.dp)) {
+                Text("No bots yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(2.dp))
+                Text("Bots made on a host show up here with what they're doing.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        return
+    }
+    for (bot in bots) {
+        item("bot/${bot.id}") {
+            BotRowItem(bot, making = makingBot == bot.id, onClick = { onOpenBot(bot.id) }, onNew = { onNewConversation(bot) })
+        }
+        val fold = bot.children.size > 5 && bot.id !in expanded
+        val shown = if (fold) bot.children.take(5) else bot.children
+        itemsIndexed(shown, key = { _, c -> "bot-child/${c.id}" }) { i, child ->
+            BotChildItem(child, last = !fold && i == shown.lastIndex, onClick = { onOpenChild(child.id) })
+        }
+        if (fold) {
+            val rest = bot.children.size - shown.size
+            val detail = bot.children.drop(shown.size).take(2).joinToString(" · ") { it.title }
+            item("bot-more/${bot.id}") {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClickLabel = "$rest more chats") { onExpand(bot.id) }
+                        .padding(start = 48.dp, end = 28.dp, top = 6.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("＋ $rest more", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotRowItem(bot: BotRow, making: Boolean, onClick: () -> Unit, onNew: () -> Unit) {
+    val dim = if (bot.deviceOnline) 1f else 0.5f
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cardColor(),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = bot.name, onClick = onClick)
+                .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(30.dp).alpha(dim).clip(CircleShape)) {
+                Image(
+                    BotWash.image(bot.id, 64),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                bot.name,
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).alpha(dim),
+            )
+            IconButton(
+                onClick = onNew,
+                enabled = bot.deviceOnline && !making,
+                modifier = Modifier.size(44.dp),
+            ) {
+                if (making) {
+                    LoadingIndicator(Modifier.size(18.dp))
+                } else {
+                    ZIcon(
+                        ZIcons.Plus,
+                        "New conversation with ${bot.name}",
+                        Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = dim),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotChildItem(child: BotChildRow, last: Boolean, onClick: () -> Unit) {
+    val dim = if (child.state == BotRowState.Offline) 0.5f else 1f
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cardColor(),
+        modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 16.dp, top = 1.dp, bottom = 1.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = child.title, onClick = onClick)
+                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (child.unreadCount > 0) {
+                Box(Modifier.alpha(dim)) { UnreadPill(child.unreadCount.toUInt()) }
+            } else {
+                ZIcon(ZIcons.Chat, null, Modifier.size(16.dp).alpha(dim), tint = MaterialTheme.colorScheme.outline)
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                child.title,
+                style = if (child.unseen) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).alpha(dim),
+            )
+            if (child.runningSubagents > 0) {
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.alpha(dim)) { SubagentsPill(child.runningSubagents.toUInt()) }
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.alpha(dim)) { BotChildStateLabel(child) }
+        }
+    }
+}
+
+@Composable
+private fun BotChildStateLabel(child: BotChildRow) {
+    when (child.state) {
+        BotRowState.Working -> Row(verticalAlignment = Alignment.CenterVertically) {
+            LoadingIndicator(Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Working", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+        BotRowState.NeedsInput -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+            Spacer(Modifier.width(5.dp))
+            Text("Input", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+        BotRowState.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+            Spacer(Modifier.width(5.dp))
+            Text("Failed", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
+        }
+        BotRowState.Offline -> Text("Offline", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline)
+        BotRowState.Idle -> Text(child.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline)
     }
 }
 

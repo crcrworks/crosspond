@@ -12,6 +12,13 @@ name: zgx build
 # Any other run is ad-hoc signed.
 #
 # Artifacts: zgx-<platform>-<arch>, each of the files the feed carries.
+#
+# Caches (issue #865): a cache saved under a tag ref is not restorable from
+# the next tag, and these jobs run almost only on tags — so the rust caches
+# save only on `main` (`save-if`), where every ref can restore them, and the
+# weekly zgx-cache-seed.yml run from `main` is what seeds them. Tag runs
+# restore that cache and save nothing back. `cache-on-failure` keeps a failed
+# macOS packaging step from discarding the compile it already paid for.
 
 on:
   workflow_call:
@@ -50,11 +57,23 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: rust toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      # Zig's global cache, saved explicitly below: setup-zig's own cache
+      # target is the workspace's `.zig-cache`, which this build never uses
+      # (zgx-ghostty-sys builds Ghostty inside the cache dir below, so its
+      # local cache already rides along with that one).
+      - id: zig-global-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/zig
+          key: zgx-zig-global-macos-arm64-0.16.0-${{ hashFiles('apps/zgx/Cargo.lock') }}
+          restore-keys: zgx-zig-global-macos-arm64-0.16.0-
       # zgx's terminals are Ghostty's, built with Zig 0.16 (zgx-ghostty-sys).
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+          use-cache: false
+      - id: zgx-ghostty-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/Library/Caches/zgx-ghostty
           key: zgx-ghostty-${{ hashFiles('apps/zgx/Cargo.lock') }}
@@ -65,6 +84,8 @@ jobs:
           workspaces: |
             . -> target
             apps/zgx -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: the engine, from this commit
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
@@ -107,10 +128,31 @@ jobs:
         # installed by the engine at boot from beside itself.
         run: scripts/desktop/build-helper.sh
       - name: package dmg
-        timeout-minutes: 20
+        # The cold GUI compile alone outgrew 20 minutes in the v0.3.22 run
+        # (run 50445311606) before codesign/notarization even started; the
+        # Windows cold build takes ~57 minutes end to end. Compile + sign +
+        # notarize stay in one step until the split in #865 lands.
+        timeout-minutes: 60
         env:
           CARGO_FLAGS: --locked
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
+      # After the compile that fills them, and even when it (or signing)
+      # failed: a failed run must leave a cache the next run can restore.
+      # Main only, like the rust caches above — a tag-scoped entry restores
+      # nowhere. The `cache-hit` guard keeps save from failing on a
+      # (restored-from-another-job) key that already exists.
+      - name: save the Zig global cache
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.zig-global-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/zig
+          key: zgx-zig-global-macos-arm64-0.16.0-${{ hashFiles('apps/zgx/Cargo.lock') }}
+      - name: save the Ghostty cache
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.zgx-ghostty-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/zgx-ghostty
+          key: zgx-ghostty-${{ hashFiles('apps/zgx/Cargo.lock') }}
       - name: inspect the bundle
         run: |
           app="target/package-zgx/Crosspond.app"
@@ -129,6 +171,10 @@ jobs:
           test "$("$app/Contents/MacOS/zeron" --version)" = "zeron $ZGX_VERSION"
           test -x "$app/Contents/MacOS/Crosspond Engine"
           test -f "$app/Contents/Resources/ui/app.luau"
+          # The Linux guest helper ships as a sealed resource, not host code
+          # in Contents/MacOS (where codesign --verify --strict rejects it).
+          test -f "$app/Contents/Resources/zeron-atspi-helper"
+          test ! -e "$app/Contents/MacOS/zeron-atspi-helper"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -d --entitlements - "$app"
           if [ -n "${NOTARY_KEY_PATH:-}" ]; then
@@ -175,6 +221,8 @@ jobs:
           workspaces: |
             . -> target
             apps/zgx -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: the engine, from this commit
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
@@ -187,7 +235,9 @@ jobs:
         timeout-minutes: 10
         run: scripts/desktop/build-helper.sh
       - name: package
-        timeout-minutes: 20
+        # Same cold GUI compile as macOS's `package dmg`: 20 minutes was
+        # already too tight there (v0.3.22, run 50445311606).
+        timeout-minutes: 60
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-linux.sh
       - name: inspect and install the tarball
         run: |
@@ -224,7 +274,9 @@ jobs:
 
   windows:
     if: contains(inputs.platforms, 'windows')
-    runs-on: windows-2022
+    # windows-2025 (issue #865): the current standard image; the steps below
+    # glob the SDK/fxc paths, so nothing here pins the 2022 image's layout.
+    runs-on: windows-2025
     timeout-minutes: 150
     defaults:
       run:
@@ -249,6 +301,8 @@ jobs:
           workspaces: |
             . -> target
             apps/zgx -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       # (A Windows release has no separate engine: it runs as `zeron.exe engine`.)
       - name: the engine, from this commit
         env:
@@ -280,6 +334,7 @@ jobs:
           foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin", "$dir/zeron-update.json")) {
             if (-not (Test-Path -LiteralPath $path)) { throw "no $path in the package" }
           }
+          if (Test-Path -LiteralPath "$dir/zeron-atspi-helper") { throw 'the Windows package must not carry the Linux arm64 GUI helper' }
           if (Test-Path -LiteralPath "$files/ui/tests") { throw 'the tests are in the package' }
           $feed = (Get-Content -Raw "$dir/zeron-update.json" | ConvertFrom-Json).releases_url
           if ($feed -ne $env:FEED) { throw "the feed is $feed" }

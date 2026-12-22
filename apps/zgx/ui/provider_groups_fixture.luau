@@ -77,6 +77,10 @@ local PROVIDERS: { [string]: { Provider } } = {
 		{ id = "google", name = "Google Gemini", key = "Google Gemini" },
 		{ id = "xai", name = "xAI", key = "xAI" },
 		{ id = "deepseek", name = "DeepSeek", key = "DeepSeek" },
+		-- (Providers Pi's own definitions add, as the engine's snapshot
+		-- carries them: a built-in one and a models.json custom one.)
+		{ id = "opencode", name = "OpenCode", key = "OpenCode" },
+		{ id = "commandcode", name = "Command Code", key = "Command Code" },
 		{ id = "kimi-coding", name = "Kimi" },
 	},
 	hermes = {
@@ -93,7 +97,7 @@ local PROVIDERS: { [string]: { Provider } } = {
 }
 
 -- (Who each provider is, as the host names it in a row.)
-local VENDOR_NAME = { anthropic = "Anthropic", openai = "OpenAI", ["openai-api"] = "OpenAI", openrouter = "OpenRouter", google = "Google Gemini", gemini = "Google Gemini", xai = "xAI", deepseek = "DeepSeek" }
+local VENDOR_NAME = { anthropic = "Anthropic", openai = "OpenAI", ["openai-api"] = "OpenAI", openrouter = "OpenRouter", google = "Google Gemini", gemini = "Google Gemini", xai = "xAI", deepseek = "DeepSeek", opencode = "OpenCode", commandcode = "Command Code" }
 
 local model: { any } = {
 	agent("claude-code", "Claude Code", "claude", {
@@ -273,7 +277,7 @@ stub.set_enabled = function() end
 -- starting "sk-slow" is still being checked (for as long as the test
 -- likes); anything else is refused in the provider's words. What was typed
 -- is never noted: only that a key was added, and for which provider.
-local VENDOR = { anthropic = "Anthropic", openai = "OpenAI", ["openai-api"] = "OpenAI", openrouter = "OpenRouter", google = "Google", gemini = "Google", xai = "xAI", deepseek = "DeepSeek" }
+local VENDOR = { anthropic = "Anthropic", openai = "OpenAI", ["openai-api"] = "OpenAI", openrouter = "OpenRouter", google = "Google", gemini = "Google", xai = "xAI", deepseek = "DeepSeek", opencode = "OpenCode", commandcode = "Command Code" }
 stub.add_key = function(id: string, provider: string, key: string, name: string?): any
 	if string.sub(key, 1, 7) == "sk-slow" then
 		note(`add_key:{id}:{provider}:checking`)

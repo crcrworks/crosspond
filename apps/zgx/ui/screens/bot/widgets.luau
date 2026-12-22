@@ -409,8 +409,9 @@ local function day_start(now: number): number
 end
 
 -- The bot's conversations as the KPI counts them: its person-facing chats
--- without the ones that still have nothing said in them (issue #672's rule,
--- kept here so this widget does not depend on that branch).
+-- without the person's ones that still have nothing said in them (issue
+-- #672's rule, kept here so this widget does not depend on that branch;
+-- a bot-opened empty chat counts, issue #894).
 local function visible_chats(b: sessions.Bot): { sessions.Chat }
 	local out: { sessions.Chat } = {}
 	local any: any = sections
@@ -419,7 +420,7 @@ local function visible_chats(b: sessions.Bot): { sessions.Chat }
 	end
 	for _, c in sections.chats_of(b) do
 		local chat: any = c
-		if chat.empty ~= true then
+		if chat.empty ~= true or chat.created_by_chat ~= nil then
 			table.insert(out, c)
 		end
 	end

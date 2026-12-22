@@ -60,6 +60,8 @@ impl EngineRpc {
             threads: zeron_proto::BotThreads::default(),
             // And how a mid-turn message reaches it (issue #428): this device's
             // default, like the limits.
+            decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
             created_at: chrono::Utc::now(),
@@ -1232,8 +1234,10 @@ impl EngineRpc {
         }
         match title.map(|title| title.trim().to_string()) {
             Some(title) if !title.is_empty() => {
+                // A title given as the chat is made is engine-written, not a
+                // person's rename: keep it updateable by the auto-titler.
                 self.workspace
-                    .rename_chat(&chat_id, &title)
+                    .rename_chat_auto(&chat_id, &title)
                     .map_err(failed)?;
             }
             _ => {
@@ -1451,6 +1455,94 @@ impl EngineRpc {
         }
         self.workspace
             .set_bot_threads(&bot.id, &threads)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotDecisionModel {botId, model?, clearModel?}` → the bot row: the
+    /// dedicated model a bot's workflow judged stages run on. A model is
+    /// checked exactly as a bot's own; `clearModel` returns the stage to the
+    /// decision-role/reviewer resolution. Unlike the bot's ordinary binding,
+    /// changing it touches no chat row — it is read when a decision thread is
+    /// opened.
+    pub(super) async fn set_bot_decision_model(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            model: Option<BotBinding>,
+            #[serde(default)]
+            clear_model: bool,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.model.is_some() && p.clear_model {
+            return Err(RpcError::BadParams(
+                "model and clearModel say two things: name the model, or take it away, not both"
+                    .into(),
+            ));
+        }
+        let bot = self
+            .workspace
+            .bot(&p.bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+        if let Some(model) = p.model.as_ref() {
+            self.check_binding(model).await?;
+        }
+        let model = match (&p.model, p.clear_model) {
+            (Some(model), _) => Some(model),
+            (None, true) => None,
+            (None, false) => bot.decision_model.as_ref(),
+        };
+        self.workspace
+            .set_bot_decision_model(&bot.id, model)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotTitleModel {botId, model?, clearModel?}` → the bot row: the
+    /// harness/model this bot's automatic chat titles use. A model is checked
+    /// exactly as a bot's own; `clearModel` returns the bot to the device's
+    /// title settings, then Auto.
+    pub(super) async fn set_bot_title_model(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            model: Option<BotBinding>,
+            #[serde(default)]
+            clear_model: bool,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.model.is_some() && p.clear_model {
+            return Err(RpcError::BadParams(
+                "model and clearModel say two things: name the model, or take it away, not both"
+                    .into(),
+            ));
+        }
+        let bot = self
+            .workspace
+            .bot(&p.bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+        if let Some(model) = p.model.as_ref() {
+            self.check_binding(model).await?;
+        }
+        let model = match (&p.model, p.clear_model) {
+            (Some(model), _) => Some(model),
+            (None, true) => None,
+            (None, false) => bot.title_model.as_ref(),
+        };
+        self.workspace
+            .set_bot_title_model(&bot.id, model)
             .map_err(failed)?;
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }

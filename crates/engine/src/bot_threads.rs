@@ -531,6 +531,16 @@ impl Supervisor {
                 // another device has two channels to wait on (see
                 // `settle_when_replied`), and the look comes back sooner.
                 let hosted_here = chat.device_id == self.doc_host.device_id();
+                // A session row may still carry the previous turn's outcome
+                // while the current brief's turn has only been queued (a
+                // reviewer thread re-briefed for the next stage before the old
+                // turn settled). A settled status counts only once this brief's
+                // own message exists and its outcome finished no earlier than
+                // that message; remote transcripts may lag and use the catch-up
+                // path below.
+                if !self.outcome_belongs_to_brief(&thread, row, hosted_here) {
+                    continue;
+                }
                 if !self.settle_when_replied(&thread, status, hosted_here, settling) {
                     let wait = self.threads.timing().retry;
                     next = Some(next.map_or(wait, |n: Duration| n.min(wait)));
@@ -587,6 +597,45 @@ impl Supervisor {
     /// The `Run` command that carried `thread`'s message, as the child's
     /// ledger last left it — the brief, or the follow-up that reopened a
     /// settled row (issue #409). `None`: no command ever carried that message.
+    /// When the thread's brief message entered its chat transcript, if it has
+    /// entered it yet. An old turn's session outcome must not settle a newer
+    /// brief whose message has not even been written to the transcript.
+    fn brief_message_created_at(&self, thread: &BotThread) -> Option<i64> {
+        let entries = self
+            .doc_host
+            .open(&thread.child_chat_id)
+            .ok()?
+            .doc()
+            .read_entries_shared()
+            .ok()?;
+        entries
+            .iter()
+            .find(|entry| entry.id == thread.message_id)
+            .map(|entry| entry.created_at)
+    }
+
+    /// Whether the session outcome a settled status was read from can belong
+    /// to this brief rather than to a previous turn in the same chat.
+    fn outcome_belongs_to_brief(
+        &self,
+        thread: &BotThread,
+        row: Option<&zeron_proto::Session>,
+        hosted_here: bool,
+    ) -> bool {
+        let Some(created_at) = self.brief_message_created_at(thread) else {
+            return !hosted_here;
+        };
+        let Some(outcome) = row.and_then(|row| row.last_turn_outcome.as_ref()) else {
+            return true;
+        };
+        let Some(message_at) =
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(created_at)
+        else {
+            return true;
+        };
+        outcome.finished_at >= message_at
+    }
+
     fn brief_command(&self, thread: &BotThread) -> Option<zeron_doc::SessionCommandEntry> {
         use zeron_doc::SessionCommandPayload;
         self.doc_host
@@ -741,23 +790,40 @@ impl Supervisor {
         // carried (the result body says where to look otherwise).
         let reply = read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id)
             .filter(|text| !text.trim().is_empty());
-        self.threads.update_thread(&thread.thread_id, |row| {
-            if row.status.is_settled() {
-                return;
-            }
-            row.status = status;
-            row.settled_at = Some(Utc::now());
-        });
-        if let Some(settled) = self.threads.get(&thread.thread_id) {
+        let now = Utc::now();
+        // The snapshot names the turn that actually settled. A row reopened
+        // for a new brief carries a different message id, and an old turn's
+        // settle must not mark that new row settled or report it as the new
+        // brief's outcome.
+        let applied = self
+            .threads
+            .update_thread(&thread.thread_id, |row| {
+                if row.status.is_settled() || row.message_id != thread.message_id {
+                    return false;
+                }
+                row.status = status;
+                row.settled_at = Some(now);
+                true
+            })
+            .unwrap_or(false);
+        if !applied {
+            return;
+        }
+        if let Some(settled) = self.threads.get(&thread.thread_id)
+            && settled.message_id == thread.message_id
+        {
             self.report(&settled, reply.as_deref());
             // A workflow thread that finishes its turn while its stage still
             // owes a deliverable (or carries an unspent exception) is woken
             // again with the exception brief, so a run cannot be stranded by
-            // an implementer that ended in prose (issue #823).
+            // an implementer that ended in prose (issue #823). The watchdog
+            // judges the turn this snapshot names, not whatever brief the row
+            // points at now.
             if settled.status == BotThreadStatus::Completed {
                 crate::rpc::workflows::workflow_thread_settled(
                     &self.doc_host,
                     &settled.child_chat_id,
+                    &thread.message_id,
                 );
             }
         }
