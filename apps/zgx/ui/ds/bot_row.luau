@@ -43,7 +43,8 @@
 --
 -- More chats than fit show as the first five and a pager row ("Show N more",
 -- then "Show less" once opened, issue #797), the sidebar keeping which bots
--- are opened in its `expanded` state.
+-- are opened in its `expanded` state. A chat with unread messages or a
+-- running thread stays shown past the first five (issue #989).
 --
 -- A bot with no chat draws its row alone (issue #212): no empty branch, no
 -- line under it. Its chats sit on the sidebar's one indent
@@ -94,15 +95,24 @@ function M.more_key(bot_id: string): string
 	return `bot:{bot_id}`
 end
 
+-- A chat that stays in the branch past the folded limit: it has unread
+-- messages or a thread running under it (issue #989).
+local function kept_past_fold(c: Chat): boolean
+	return (c.unread or 0) > 0 or (c.subagents or 0) > 0
+end
+
 -- A bot's chats as its branch draws them: the whole list when opened, or its
--- first few with the rest folded under the pager.
+-- first few with the rest folded under the pager, keeping any chat with
+-- unread messages or a running thread in its place (issue #989).
 function M.shown_chats(chats: { Chat }, whole: boolean): { Chat }
 	if whole or #chats <= M.SHOWN_WHEN_COLLAPSED then
 		return chats
 	end
 	local out: { Chat } = {}
-	for i = 1, M.SHOWN_WHEN_COLLAPSED do
-		table.insert(out, chats[i])
+	for i, c in chats do
+		if i <= M.SHOWN_WHEN_COLLAPSED or kept_past_fold(c) then
+			table.insert(out, c)
+		end
 	end
 	return out
 end
@@ -410,8 +420,12 @@ function M.BotBranch(props: BranchProps): Node
 	local function whole(): boolean
 		return expanded:get()[M.more_key(bot().id)] == true
 	end
+	local function hidden(): number
+		local all = listed()
+		return #all - #M.shown_chats(all, false)
+	end
 	local function paged(): boolean
-		return #listed() > M.SHOWN_WHEN_COLLAPSED
+		return hidden() > 0
 	end
 	local function toggle_whole()
 		local key = M.more_key(bot().id)
@@ -807,9 +821,7 @@ function M.BotBranch(props: BranchProps): Node
 	-- quiet row on the bot's own trunk, as a group's pager under its
 	-- project's.)
 	local function more_row(): Node
-		local says = SessionRow.pager_says(whole, function(): number
-			return #listed() - M.SHOWN_WHEN_COLLAPSED
-		end)
+		local says = SessionRow.pager_says(whole, hidden)
 		local tree = chat_tree(function(): boolean
 			return true
 		end)

@@ -1102,6 +1102,38 @@ ui.command {
 		publish()
 	end,
 }
+-- A chat of Umi's past the first five has unread messages and another runs a
+-- thread (issue #989): both stay shown while the rest still fold.
+ui.command {
+	id = "fixture.bot_many_chats_flagged",
+	title = "Fixture: chats past five with unread messages and a running thread",
+	run = function()
+		local unread = find("bot-umi-7")
+		if unread then
+			unread.unread = 2
+		end
+		local running = find("bot-umi-9")
+		if running then
+			running.running_subagents = 1
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.bot_many_chats_unflagged",
+	title = "Fixture: those chats read and their thread done",
+	run = function()
+		local unread = find("bot-umi-7")
+		if unread then
+			unread.unread = 0
+		end
+		local running = find("bot-umi-9")
+		if running then
+			running.running_subagents = 0
+		end
+		publish()
+	end,
+}
 ui.command {
 	id = "fixture.bot_chat_order_moved",
 	title = "Fixture: the oldest of a bot's chats moved now",
