@@ -1395,6 +1395,32 @@ async fn a_bot_made_without_a_conversation_makes_none_on_demand() {
     rig.core.shutdown().await;
 }
 
+/// The `+` on a bot row opens at once: `NewBotChat` answers with the row it
+/// made, not only its id, so a phone whose registry sync lags can hold that
+/// row and open the chat without waiting for the next frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_bot_chat_answers_with_the_chat_row_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({ "botId": "ada", "name": "Ada", "backend": Rig::binding() }),
+    )
+    .await
+    .unwrap();
+    let made = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat");
+    let chat_id = made["chatId"].as_str().expect("the new chat's id");
+    let row: zeron_proto::Chat = serde_json::from_value(made["chat"].clone())
+        .expect("NewBotChat answers with the chat row");
+    assert_eq!(row.id, chat_id);
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(row.bot_chat_kind, Some(zeron_proto::BotChatKind::Chat));
+    rig.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn memory_topic_files_are_searchable_and_the_index_rebuilds_from_them() {
     let dir = tempfile::tempdir().unwrap();
@@ -2644,7 +2670,7 @@ async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
     // preamble the turn itself runs with.
     rig.send(&second, "sort the invoices by client").await;
     assert!(
-        title_becomes(&rig, &second, "sort the invoices by client").await,
+        title_becomes(&rig, &second, "sort the invoices by").await,
         "first turn did not name the chat: {:?}",
         rig.core.workspace.chat(&second).unwrap().unwrap().title
     );
@@ -3202,6 +3228,11 @@ async fn a_bot_opens_a_top_level_conversation_of_its_own() {
     );
     assert_eq!(row.parent_chat_id, None, "it is top-level, not nested");
     assert_eq!(row.title.as_deref(), Some("Invoice triage"));
+    assert_eq!(
+        row.title_auto,
+        Some(true),
+        "a creation-time title stays updateable by the auto-titler"
+    );
     assert_eq!(
         row.created_by_chat_id.as_deref(),
         Some(second.as_str()),

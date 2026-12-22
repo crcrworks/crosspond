@@ -19,12 +19,13 @@
 --                               a seeded conversation reads nothing more
 --
 -- A task is `{ id, bot, chat, title, status, open, workflow?, stage?, run?,
--- criteria, threads, created, updated, closed? }` (`chat`: the bot's
+-- issue?, criteria, threads, created, updated, closed? }` (`chat`: the bot's
 -- conversation it belongs to; `threads`: `{ id, chat, added }` — the engine's
--- thread and the child chat it is; `stage`: a workflow task's stage, else
--- nil; `run`: the workflow run the task walks, else nil — where it stands, who
--- says done, and what the last judgment on its stage was). `criteria` is the
--- acceptance criteria frozen with the task.
+-- thread and the child chat it is; `issue`: `{ url, number }` — the GitHub
+-- issue linked to the task, when one is (issue #861); `stage`: a workflow
+-- task's stage, else nil; `run`: the workflow run the task walks, else nil —
+-- where it stands, who says done, and what the last judgment on its stage was).
+-- `criteria` is the acceptance criteria frozen with the task.
 --
 -- The run is what the pane reads to ask the person for their word (issue
 -- #341, ADR 0058): a `confirm` workflow's merge proposal is certified by its
@@ -50,8 +51,49 @@ export type Thread = {
 	added: number,
 }
 
+export type RunThread = {
+	role: string,
+	chatId: string,
+}
+
+export type RunStep = {
+	from: string?,
+	to: string,
+}
+
+export type RunPath = {
+	name: string,
+	entry: string?,
+	stages: { string }?,
+}
+
+export type RunTransition = {
+	from: string,
+	to: string,
+	on: string?,
+	outcome: string?,
+	path: string?,
+}
+
+export type RunTemplate = {
+	id: string?,
+	title: string?,
+	entry: string?,
+	terminal: string?,
+	stages: { string }?,
+	paths: { RunPath }?,
+	transitions: { RunTransition }?,
+}
+
 export type Run = {
 	id: string,
+	chatId: string?,
+	threads: { RunThread }?,
+	-- (Where the run walks: its named route, the stages it has crossed, and the
+	-- template frozen with the run — what the task detail's graph draws.)
+	path: string?,
+	history: { RunStep }?,
+	template: RunTemplate?,
 	stage: string,
 	summary: string,
 	-- Who says done (ADR 0058): `confirm` waits for the person's own verdict
@@ -96,6 +138,8 @@ export type Attention = { stage: string, reason: string, at: number }
 
 export type Proposal = { url: string, step: string, detail: string }
 
+export type Issue = { url: string, number: number }
+
 export type Task = {
 	id: string,
 	bot: string,
@@ -106,6 +150,7 @@ export type Task = {
 	workflow: string?,
 	stage: string?,
 	run: Run?,
+	issue: Issue?,
 	criteria: { string },
 	threads: { Thread },
 	created: number,
@@ -154,6 +199,66 @@ function M.get(chat: string?, id: string?): Task?
 		end
 	end
 	return nil
+end
+
+-- The task that holds a thread chat, when one does (issue #861): its PRs
+-- and issue are shown on the task, not repeated on the thread's own row.
+function M.owner_of_thread(chat: string?): Task?
+	if chat == nil or chat == "" then
+		return nil
+	end
+	for _, list in tasks:get() do
+		for _, t in list do
+			for _, held in t.threads or {} do
+				if held.chat == chat then
+					return t
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Whether a thread chat belongs to a task: the thread's own PR chip is then
+-- left to the task row (the fallback is for a loose single thread).
+function M.holds_thread(chat: string?): boolean
+	return M.owner_of_thread(chat) ~= nil
+end
+
+-- The task's work thread chats whose pull requests belong on its links
+-- (issue #950): a workflow run's decision threads (triage/reviewer) are
+-- excluded, while work threads — including ones the run does not list, like
+-- a fan-out or a plain task's — stay.
+function M.link_threads(t: Task): { string }
+	local decision: { [string]: boolean } = {}
+	local run = t.run
+	if run ~= nil and type(run.threads) == "table" then
+		for _, thread in ipairs(run.threads) do
+			local chat = thread.chatId
+			if type(chat) == "string" and chat ~= "" and chat ~= run.chatId then
+				decision[chat] = true
+			end
+		end
+	end
+	local chats: { string } = {}
+	for _, row in t.threads or {} do
+		if not decision[row.chat] then
+			table.insert(chats, row.chat)
+		end
+	end
+	return chats
+end
+
+-- What a task's GitHub links (issue + aggregated PRs) need, as a plain snapshot
+-- for the `zeron.task.links` slot: its linked issue, its work thread chat ids
+-- and the workflow's published pull request URL, when one exists (issue #861).
+function M.links(t: Task): any
+	return {
+		id = t.id,
+		issue = t.issue,
+		proposal = if t.run ~= nil and t.run.proposal ~= nil then t.run.proposal.url else nil,
+		threads = M.link_threads(t),
+	}
 end
 
 -- The person's own word on what a task's run is waiting for (issue #341,

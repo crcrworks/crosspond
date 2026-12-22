@@ -1,5 +1,10 @@
 package sh.zeron.android.ui
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.ThemeMode
+import sh.zeron.android.push.PushKind
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.coreVersion
@@ -69,6 +75,25 @@ fun SettingsScreen(
     var confirmSignOut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val workspace by model.workspace.collectAsState()
     val devices = workspace?.devices.orEmpty()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val push by model.push.state.collectAsState()
+    var pushDenied by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        model.push.onPermissionResult(granted)
+    }
+    fun enableNotifications() {
+        if (!push.configured) return
+        if (model.push.hasPermission()) {
+            model.push.setEnabled(true)
+            return
+        }
+        if (push.asked) {
+            pushDenied = true
+            return
+        }
+        model.push.markAsked()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
@@ -166,6 +191,49 @@ fun SettingsScreen(
                 ) { Text("Wallpaper colors") }
             }
         }
+        section("Notifications")
+        item {
+            val kinds = if (push.notificationsOn) PushKind.entries else emptyList()
+            val rows = 1 + kinds.size
+            val subtitle = when {
+                !push.configured -> "Push notifications aren't set up in this build"
+                !push.enabled -> "Off"
+                !push.permissionGranted && push.asked -> "Turned off in Android Settings"
+                !push.permissionGranted -> "Allow notifications to get session updates"
+                else -> "When a session finishes, needs you or fails"
+            }
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                SegmentedListItem(
+                    onClick = { if (push.notificationsOn) model.push.setEnabled(false) else enableNotifications() },
+                    shapes = segmentedShapes(0, rows),
+                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                    leadingContent = { IconTile(ZIcons.Bell) },
+                    supportingContent = { Text(subtitle) },
+                    trailingContent = {
+                        Switch(
+                            checked = push.notificationsOn,
+                            onCheckedChange = { on -> if (on) enableNotifications() else model.push.setEnabled(false) },
+                            enabled = push.configured,
+                        )
+                    },
+                ) { Text("Notifications") }
+                kinds.forEachIndexed { i, kind ->
+                    val icon = when (kind) {
+                        PushKind.DONE -> ZIcons.Check
+                        PushKind.INPUT -> ZIcons.Chat
+                        PushKind.FAILED -> ZIcons.Warning
+                    }
+                    SegmentedListItem(
+                        onClick = { model.push.setKind(kind, !push.isOn(kind)) },
+                        shapes = segmentedShapes(i + 1, rows),
+                        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                        leadingContent = { IconTile(icon) },
+                        supportingContent = { Text(kind.onboardingDetail) },
+                        trailingContent = { Switch(push.isOn(kind), { model.push.setKind(kind, it) }) },
+                    ) { Text(kind.label) }
+                }
+            }
+        }
         // The hosts this phone works with (issue #436 §3): with no account
         // (ADR 0083), this is the way in — one machine's workspace at a time.
         section("Hosts")
@@ -182,7 +250,7 @@ fun SettingsScreen(
                         when {
                             active != null -> "Connected directly to ${active!!.displayName}"
                             book.hosts.isNotEmpty() -> "${book.hosts.size} paired · switch to a host"
-                            else -> "Pair with a computer by its string, or find one on your network"
+                            else -> "Pair with a computer by QR code, its string, or find one on your network"
                         },
                     )
                 },
@@ -306,6 +374,28 @@ fun SettingsScreen(
         }
     }
     StatusBarScrim(list)
+    }
+    if (pushDenied) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pushDenied = false },
+            icon = { ZIcon(ZIcons.Bell, null) },
+            title = { Text("Notifications are off") },
+            text = { Text("Allow notifications for Zeron in Android Settings.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pushDenied = false
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }) { Text("Open Settings") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { pushDenied = false }) { Text("Not Now") } },
+        )
     }
     if (confirmSignOut) {
         androidx.compose.material3.AlertDialog(

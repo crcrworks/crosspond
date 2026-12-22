@@ -38,6 +38,7 @@ local AutomationsSection = require("@app/screens/panel/automations")
 local AddProject = require("@app/screens/shell/add_project")
 local BotView = require("@app/screens/panel/bot_view")
 local ThreadsView = require("@app/screens/panel/bot_threads")
+local TaskGraph = require("@app/screens/panel/task_graph")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 local limits = require("@account/limits")
@@ -304,6 +305,16 @@ local function uses_mcp_server(bot: sessions.Bot?, id: string): boolean
 		end
 	end
 	return false
+end
+
+-- Whether this bot offers the engine's `development` workflow (issue #999):
+-- absent on a row written before the setting existed means enabled.
+local function development_workflow_enabled(bot: sessions.Bot?): boolean
+	if bot == nil then
+		return true
+	end
+	local value: any = (bot :: any).developmentWorkflow
+	return value ~= false
 end
 
 local function binding_of(id: string): sessions.BotBinding?
@@ -1580,7 +1591,11 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 				},
 			},
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
+		-- (A thread a task holds has its PRs on the task row; only a loose
+		-- single thread keeps its own chip as the fallback — issue #861.)
+		ui.show(function(): boolean
+			return not TasksStore.holds_thread(t.chat)
+		end, ui.slot("zeron.thread.pr", { shrink = 0 })),
 		badge.Badge {
 			function(): string
 				return state_word(t)
@@ -2235,6 +2250,81 @@ local ToolProfileCard = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
+-- Whether this bot offers the engine's `development` workflow (issue #999).
+-- Turning it off hides the template from this bot's task starts and template
+-- list without deleting the seeded files in its home.
+local DevelopmentWorkflowCard = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	local on = ui.use_state(true)
+	local seen = ui.use_state("")
+	ui.effect(function()
+		local now = live:get()
+		local want = if now == nil then "" else tostring(development_workflow_enabled(now))
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		on:set(development_workflow_enabled(now))
+	end)
+	local label = locale.s("panel.bot_info.workflows.development")
+	local function write(value: boolean)
+		local now = live:peek()
+		if now == nil then
+			on:set(true)
+			return
+		end
+		sessions.set_bot_development_workflow(now.id, value):after(function() end, function(err: any)
+			local latest = live_bot(props.bot)
+			on:set(development_workflow_enabled(latest))
+			toast.show {
+				title = locale.s("panel.bot_info.workflows.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.workflows.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.row {
+			id = "panel-bot-info-development-workflow",
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			py = "$space.1",
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.text { label, w_full = true, text_size = "$font.size.sm", color = "$text.primary" },
+				ui.text {
+					locale.t("panel.bot_info.workflows.development_description"),
+					w_full = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			},
+			ds.Switch {
+				value = on,
+				label = label,
+				on_change = function(value: boolean)
+					write(value)
+				end,
+			},
+		},
+	}
+end)
+
 -- The bot's settings groups (the pane's own, and the Dashboard's
 -- `M.Settings`): one stack of cards, read from the bot's row, the MCP
 -- servers and the skills its agent declares.
@@ -2317,6 +2407,20 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 					part("panel-bot-info-model-part-roles", locale.s("panel.bot_info.model_part.roles")),
 					BotRoles { bot = bot.id },
 				}
+			end),
+			-- Whether this bot offers the engine's `development` workflow (issue
+			-- #999): its own setting, on the bot row, so a disabled bot's task
+			-- starts and template list never offer `development`.
+			grouped("workflows", locale.s("panel.bot_info.group.workflows"), function(): string
+				local b = if bot ~= nil then live_bot(bot.id) else nil
+				return if development_workflow_enabled(b)
+					then locale.s("panel.bot_info.workflows.summary_on")
+					else locale.s("panel.bot_info.workflows.summary_off")
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return DevelopmentWorkflowCard { bot = bot.id }
 			end),
 			-- How much it may fan out (issue #406): each cap its own value or this
 			-- device's default. The summary says the three, so a folded group
@@ -2811,9 +2915,14 @@ function M.Pane(props: Props): Node
 		-- One task in the card: its state, its title, where it stands and when
 		-- it last moved. A click opens its detail in this pane.
 		local function task_row(t: TasksStore.Task): Node
+			local task_links = ui.computed(function(): any
+				local current = TasksStore.get(chat:get(), t.id) or t
+				return TasksStore.links(current)
+			end)
 			return ui.button {
 				id = `bot-info-task-{t.id}`,
 				class = "bot-info-task-row",
+				provide = { task = task_links },
 				w_full = true,
 				h = ROW,
 				px = PAD,
@@ -2855,6 +2964,7 @@ function M.Pane(props: Props): Node
 							text_size = SUB,
 							color = "$text.tertiary",
 						},
+						ui.slot("zeron.task.links", { direction = "row", shrink = 0, items = "center", gap = "$zeron.space.hair" }),
 						ui.show(function(): boolean
 							return at_word(t.updated) ~= nil
 						end, ui.text {
@@ -3150,6 +3260,22 @@ function M.Pane(props: Props): Node
 						}),
 					},
 				},
+				-- (The task's GitHub issue and its threads' aggregated pull
+				-- requests, with CI state — issue #861.)
+				ui.row {
+					id = "panel-bot-info-task-links",
+					provide = { task = ui.computed(function(): any
+						local n = found:get()
+						return if n then TasksStore.links(n) else nil
+					end) },
+					w_full = true,
+					px = CARD_PAD,
+					pb = "$space.2",
+					gap = "$zeron.space.tight",
+					wrap = true,
+					items = "center",
+					ui.slot("zeron.task.links", { direction = "row", wrap = true, gap = "$zeron.space.tight" }),
+				},
 				rule(),
 				-- (Where it stands, in from the card's edge as its title and its
 				-- headings are: a field's vertical padding is its own, its
@@ -3182,6 +3308,30 @@ function M.Pane(props: Props): Node
 					end),
 				},
 				rule(),
+				-- (Where the task stands in its workflow, as the graph of the route's
+				-- stages: the current stage set apart from the ones it left and the
+				-- ones ahead, with the template's transitions between them. The
+				-- nodes can be dragged to read the graph a way the person prefers;
+				-- positions are display-only and kept for this session.)
+				ui.show(function(): boolean
+					local n = found:get()
+					if n == nil or n.workflow == nil or n.workflow == "" then
+						return false
+					end
+					local stage = if n.run and n.run.stage and n.run.stage ~= "" then n.run.stage else n.stage
+					return stage ~= nil and stage ~= ""
+				end, ui.column {
+					id = "panel-bot-info-task-graph-section",
+					w_full = true,
+					heading("panel-bot-info-task-graph-heading", locale.s("panel.bot_info.task.graph")),
+					ui.column {
+						w_full = true,
+						px = CARD_PAD,
+						pb = "$space.2",
+						TaskGraph.Graph { task = found },
+					},
+					rule(),
+				}),
 				-- (ADR 0022: a workflowless task freezes no criteria, so with
 				-- none written its section is not there at all — no heading, no
 				-- "None written.", no rule around an empty part. A task walking

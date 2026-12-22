@@ -10,6 +10,11 @@ val NDK_VERSION = "29.0.14206865"
 val repoRoot = rootProject.projectDir.resolve("../..").canonicalFile
 val coreOut = repoRoot.resolve("target/android-core")
 val iconsOut = layout.buildDirectory.dir("generated/zeron-icons")
+val firebaseAssetsOut = layout.buildDirectory.dir("generated/firebase-assets")
+// google-services.json is optional: without it the app builds and push stays dormant.
+// Drop it in apps/android/app/ or point ZERON_GOOGLE_SERVICES_JSON at it.
+val googleServices = System.getenv("ZERON_GOOGLE_SERVICES_JSON")?.takeIf { it.isNotBlank() }?.let { file(it) }
+    ?: file("google-services.json")
 val skipCore = providers.gradleProperty("zeronSkipCore").isPresent
 
 // The app ships the workspace's version (Cargo.toml), like the desktop apps;
@@ -35,6 +40,28 @@ val buildCore by tasks.registering(Exec::class) {
     onlyIf { !skip || libs.walkTopDown().none { it.name == "libzeron_mobile.so" } }
 }
 
+// The Firebase Android config, bundled as an asset only when present. The app
+// parses it at runtime and initializes Firebase itself, so no google-services
+// Gradle plugin (and no failure when the file is absent) is needed.
+val genFirebaseConfig by tasks.registering {
+    description = "Bundles google-services.json into assets when present (otherwise keeps push dormant)."
+    val src = googleServices
+    val out = firebaseAssetsOut.get().asFile
+    inputs.property("googleServices", src.absolutePath)
+    inputs.property("googleServicesPresent", src.exists())
+    if (src.exists()) inputs.file(src)
+    outputs.dir(out)
+    doLast {
+        out.deleteRecursively()
+        out.mkdirs()
+        if (src.exists()) {
+            val target = File(out, "firebase/google-services.json")
+            target.parentFile.mkdirs()
+            src.copyTo(target, overwrite = true)
+        }
+    }
+}
+
 // Tool and file icons: the iOS asset catalog's SVGs, rasterized.
 val genIcons by tasks.registering(Exec::class) {
     description = "Rasterizes the shared transcript icons."
@@ -58,6 +85,7 @@ android {
         targetSdk = 37
         versionCode = buildNumber
         versionName = workspaceVersion
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The ABIs the core was built for (`ZERON_ANDROID_ABIS`): a dependency's
         // native libraries for others would only add weight.
         ndk { abiFilters += (System.getenv("ZERON_ANDROID_ABIS") ?: "arm64-v8a x86_64").split(" ").filter { it.isNotBlank() } }
@@ -94,6 +122,7 @@ android {
         // The exact font bytes the Rust layout engine measures.
         assets.directories.add(repoRoot.resolve("apps/ios/Zeron/Fonts").path)
         assets.directories.add(iconsOut.get().asFile.resolve("assets").path)
+        assets.directories.add(firebaseAssetsOut.get().asFile.path)
         res.directories.add(iconsOut.get().asFile.resolve("res").path)
     }
 
@@ -105,7 +134,7 @@ android {
     }
 }
 
-tasks.named("preBuild") { dependsOn(buildCore, genIcons) }
+tasks.named("preBuild") { dependsOn(buildCore, genIcons, genFirebaseConfig) }
 
 dependencies {
     implementation(libs.androidx.core.ktx)
@@ -125,8 +154,23 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation("${libs.jna.get()}@aar")
     implementation(libs.webrtc)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
+    implementation(libs.camera.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.zxing.core)
     debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    // Real org.json for JVM unit tests (Android's stub throws in local tests).
+    testImplementation("org.json:json:20240303")
 }
 
 kotlin {

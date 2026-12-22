@@ -5,6 +5,11 @@
 //!   models.bot_default                 `{backend?}`, the device's shared bot default
 //!   models.set_bot_default { harness?, model?, reasoning? }
 //!                                      the default now (none clears it)
+//!   models.decision_model / models.title_model
+//!                                      `{model?}`, the device-wide common
+//!                                      Decision Model / Title Model (Settings → Bot)
+//!   models.set_decision_model / models.set_title_model { harness?, model?, reasoning? }
+//!                                      that common value now (none clears it)
 //!
 //! The Model catalog the app used to read and write (`models.list`, `models.set`
 //! and `models.remove`) is gone (issue #475): a subbot, a workflow role and a bot
@@ -47,6 +52,42 @@ pub fn install(host: &ScriptHost) {
         let saved = engine::get().call("SetBotModelDefault", params).await?;
         Ok(value(saved.get("backend").unwrap_or(&Json::Null)))
     });
+    // The device-wide common Decision Model and Title Model (Settings → Bot):
+    // one checked binding each for every bot on this device. They share the
+    // shape of the bot default's doors: nil when unset, and a pick with an
+    // empty harness clears it.
+    for (action, method, field) in [
+        ("models.decision_model", "GetDecisionModel", "model"),
+        ("models.title_model", "GetTitleModel", "model"),
+    ] {
+        host.async_action(action, move |_| async move {
+            let found = engine::get().call(method, json!({})).await?;
+            Ok(value(found.get(field).unwrap_or(&Json::Null)))
+        });
+    }
+    for (action, method) in [
+        ("models.set_decision_model", "SetDecisionModel"),
+        ("models.set_title_model", "SetTitleModel"),
+    ] {
+        host.async_action(action, move |arg| async move {
+            let harness = arg.field("harness").map(text).unwrap_or_default();
+            let mut params = json!({});
+            if !harness.trim().is_empty() {
+                let mut binding: serde_json::Map<String, Json> = serde_json::Map::new();
+                binding.insert("harness".into(), Json::from(harness));
+                for key in ["model", "reasoning"] {
+                    if let Some(v) = arg.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+                        binding.insert(key.into(), Json::from(v));
+                    }
+                }
+                params["model"] = Json::Object(binding);
+            } else {
+                params["clearModel"] = Json::from(true);
+            }
+            let saved = engine::get().call(method, params).await?;
+            Ok(value(saved.get("model").unwrap_or(&Json::Null)))
+        });
+    }
 }
 
 fn value(json: &Json) -> Value {

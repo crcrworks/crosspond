@@ -111,6 +111,7 @@ pub const BLOCKED: &[&str] = &[
     "settings.remove_direct_host",
     "settings.resolve_direct_device",
     "projects.clone",
+    "projects.add_url",
     "projects.delete",
     "github.disconnect",
     "github.forget",

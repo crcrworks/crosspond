@@ -61,6 +61,9 @@ export type Bind = {
 	-- in (not listed among the chats `@` offers).
 	cargo: (() -> { any })?,
 	chat: (() -> string?)?,
+	-- The bot whose chat this is: `@` offers that bot's subbots and no other
+	-- bot's. Nil in an ordinary chat (which offers no subbot at all).
+	bot: (() -> string?)?,
 }
 
 -- `@`'s sections, in their order: the bots a message can name, the chat's
@@ -85,13 +88,19 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		return found
 	end
+	-- The bot whose chat this is, when it has one: only its subbots are offered
+	-- under `@` (never another bot's).
+	local function current_bot(): string?
+		local id = if b.bot then b.bot() else nil
+		return if type(id) == "string" and id ~= "" then id else nil
+	end
 	-- The bots and their subbots a message can name (`sessions.bots`, from the
 	-- engine's `WatchBots`; `subbots` from the account's list): each by the
 	-- handle the engine derives, so what the list offers is what the send
 	-- resolves against. A bot on another device is listed too and says where,
 	-- because the engine only hands a mention to an identity whose home is here.
 	local function bots(): { any }
-		return BotMention.section(sessions.bots:get(), sessions.device_name, subbots_by_bot())
+		return BotMention.section(sessions.bots:get(), sessions.device_name, subbots_by_bot(), current_bot())
 	end
 	-- What `@` offers: the bots, then the files of where it works, searched as
 	-- the mention is typed. (`/` and `$` come from the catalog, below.)
