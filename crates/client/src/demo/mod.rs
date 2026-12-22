@@ -9,6 +9,7 @@
 //! id), streaming replies through `SegmentWriter`, flipping session status
 //! rows, draining the queue, and answering relay RPCs.
 
+mod bots;
 mod fixtures;
 mod png;
 mod terminal;
@@ -84,6 +85,10 @@ pub(crate) struct DemoHost {
     terminals: terminal::DemoTerminals,
     /// Forked side chats → the chat they copy.
     forks: Mutex<HashMap<String, String>>,
+    /// Demo automation pause overrides (the host ledger's one write).
+    automation_paused: Mutex<HashMap<String, bool>>,
+    /// Number for a bot chat made with `NewBotChat`.
+    bot_chat_seq: AtomicU64,
 }
 
 fn doc_err(err: zeron_doc::DocError) -> ClientError {
@@ -106,6 +111,8 @@ impl DemoHost {
             cancel: Mutex::new(None),
             terminals: terminal::DemoTerminals::default(),
             forks: Mutex::new(HashMap::new()),
+            automation_paused: Mutex::new(HashMap::new()),
+            bot_chat_seq: AtomicU64::new(1),
         })
     }
 
@@ -799,6 +806,9 @@ impl DemoHost {
         if let Some(reply) = self.companion_rpc(&client, method, &params)? {
             return Ok(reply);
         }
+        if let Some(reply) = self.bot_rpc(&client, method, &params)? {
+            return Ok(reply);
+        }
         let chat_id = params["chatId"].as_str().unwrap_or_default().to_owned();
         let id = params["id"].as_str().unwrap_or_default().to_owned();
         let core = client
@@ -932,6 +942,183 @@ impl DemoHost {
             other => return Err(ClientError::Unsupported(other.to_owned())),
         };
         Ok(reply)
+    }
+
+    /// Bot ledgers and the two bot-writing calls: the demo's host side of
+    /// `ListBotThreads`, `ListTasks`, `ListAutomations`,
+    /// `SetAutomationPaused`, `ListWorkflowRuns`, `ListReplyExpectations`,
+    /// `OpenBotConversation` and `NewBotChat`. `None` = not one of them.
+    fn bot_rpc(
+        self: &Arc<Self>,
+        client: &Arc<ClientInner>,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
+        use zeron_rpc::methods as m;
+        let now = Utc::now();
+        let device = params["deviceId"].as_str();
+        let bot_id = params["botId"].as_str().filter(|s| !s.is_empty());
+        let chat_id = params["chatId"].as_str().filter(|s| !s.is_empty());
+        let scoped = |rows: Vec<serde_json::Value>| -> Vec<serde_json::Value> {
+            rows.into_iter()
+                .filter(|row| {
+                    device.is_none_or(|d| row["deviceId"] == d)
+                        && bot_id.is_none_or(|b| row["botId"] == b)
+                })
+                .collect()
+        };
+        let by_chat = |rows: Vec<serde_json::Value>| -> Vec<serde_json::Value> {
+            rows.into_iter()
+                .filter(|row| {
+                    chat_id.is_none_or(|c| {
+                        row["parentChatId"] == c
+                            || row["senderChatId"] == c
+                            || row["recipientChatId"] == c
+                    })
+                })
+                .collect()
+        };
+        let reply = match method {
+            m::LIST_BOT_THREADS => {
+                let rows = by_chat(scoped(bots::threads(now)));
+                serde_json::json!({ "threads": rows })
+            }
+            m::LIST_TASKS => {
+                let open = params["open"].as_bool();
+                let rows: Vec<_> = by_chat(scoped(bots::tasks(now)))
+                    .into_iter()
+                    .filter(|row| open.is_none_or(|o| row["open"] == o))
+                    .collect();
+                serde_json::json!({ "tasks": rows })
+            }
+            m::LIST_AUTOMATIONS => {
+                let state = client.workspace.state().0;
+                let main_chat = bot_id.and_then(|id| {
+                    state
+                        .bots
+                        .iter()
+                        .find(|b| b.id == id)
+                        .and_then(|b| b.conversation_chat_id.clone())
+                });
+                let rows: Vec<_> = scoped(bots::automations(now))
+                    .into_iter()
+                    .filter(|_row| chat_id.is_none_or(|c| main_chat.as_deref() == Some(c)))
+                    .map(|mut row| {
+                        if let Some(id) = row["id"].as_str() {
+                            if let Some(paused) = lock(&self.automation_paused).get(id) {
+                                row["paused"] = serde_json::json!(paused);
+                                if *paused {
+                                    row["status"] = serde_json::json!("paused");
+                                } else if row["status"] == "paused" {
+                                    row["status"] = serde_json::json!("active");
+                                }
+                            }
+                        }
+                        row
+                    })
+                    .collect();
+                serde_json::json!({ "automations": rows })
+            }
+            m::SET_AUTOMATION_PAUSED => {
+                let id = params["automationId"].as_str().unwrap_or_default();
+                let paused = params["paused"].as_bool().unwrap_or(false);
+                let Some(mut row) = bots::automations(now)
+                    .into_iter()
+                    .find(|row| row["id"] == id)
+                else {
+                    return Err(ClientError::InvalidArgument(format!(
+                        "SetAutomationPaused: no automation {id}"
+                    )));
+                };
+                lock(&self.automation_paused).insert(id.to_owned(), paused);
+                row["paused"] = serde_json::json!(paused);
+                row["status"] = serde_json::json!(if paused { "paused" } else { "active" });
+                row
+            }
+            m::LIST_WORKFLOW_RUNS => {
+                let active = params["active"].as_bool();
+                let rows: Vec<_> = bots::workflow_runs(now)
+                    .into_iter()
+                    .filter(|row| {
+                        chat_id.is_none_or(|c| row["chatId"] == c)
+                            && active.is_none_or(|a| !a || row["finished"] == false)
+                    })
+                    .collect();
+                serde_json::json!({ "runs": rows })
+            }
+            m::LIST_REPLY_EXPECTATIONS => {
+                let include_closed = params["includeClosed"].as_bool().unwrap_or(false);
+                let limit = params["limit"].as_u64().unwrap_or(100) as usize;
+                let rows: Vec<_> = by_chat(bots::reply_expectations(now))
+                    .into_iter()
+                    .filter(|row| include_closed || row["status"] == "pending")
+                    .take(limit)
+                    .collect();
+                serde_json::json!({ "expectations": rows })
+            }
+            m::OPEN_BOT_CONVERSATION => {
+                let state = client.workspace.state().0;
+                let Some(bot) = state.bots.iter().find(|b| Some(b.id.as_str()) == bot_id) else {
+                    return Err(ClientError::InvalidArgument(format!(
+                        "OpenBotConversation: no bot {}",
+                        bot_id.unwrap_or_default()
+                    )));
+                };
+                let Some(chat_id) = bot.conversation_chat_id.clone() else {
+                    return Err(ClientError::InvalidArgument(format!(
+                        "OpenBotConversation: {} has no conversation yet",
+                        bot.id
+                    )));
+                };
+                serde_json::json!({ "chatId": chat_id, "created": false })
+            }
+            m::NEW_BOT_CHAT => {
+                let state = client.workspace.state().0;
+                let Some(bot) = state.bots.iter().find(|b| Some(b.id.as_str()) == bot_id) else {
+                    return Err(ClientError::InvalidArgument(format!(
+                        "NewBotChat: no bot {}",
+                        bot_id.unwrap_or_default()
+                    )));
+                };
+                let main = bot
+                    .conversation_chat_id
+                    .as_deref()
+                    .and_then(|id| state.chats.iter().find(|c| c.id == id))
+                    .cloned()
+                    .ok_or_else(|| {
+                        ClientError::InvalidArgument(format!(
+                            "NewBotChat: {} has no conversation to copy",
+                            bot.id
+                        ))
+                    })?;
+                let seq = self.bot_chat_seq.fetch_add(1, Ordering::Relaxed);
+                let new_id = format!("chat-{}-{seq}", bot.id.trim_start_matches("bot-"));
+                let mut chat = main;
+                chat.id = new_id.clone();
+                chat.title = None;
+                chat.archived = false;
+                chat.created_at = now;
+                chat.last_message_at = None;
+                chat.last_message_preview = None;
+                chat.last_seen_at = Some(now);
+                chat.parent_chat_id = None;
+                chat.child_kind = None;
+                chat.bot_id = Some(bot.id.clone());
+                chat.bot_chat_kind = Some(zeron_proto::BotChatKind::Chat);
+                chat.bot_chat_number = Some(seq as u32 + 1);
+                chat.title_auto = Some(true);
+                chat.created_by_chat_id = None;
+                chat.unread_count = 0;
+                chat.unread_from = None;
+                chat.room_gen = Some(2);
+                client
+                    .registry_write(|doc| doc.upsert_chat(&chat))
+                    .map_err(|e| ClientError::Internal(e.to_string()))?;
+                serde_json::json!({ "chatId": new_id })
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(reply))
     }
 
     /// Terminals, subagent blobs and forks: RPCs that aren't about one
