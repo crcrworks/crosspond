@@ -1422,6 +1422,29 @@ fn full_registry() -> HarnessRegistry {
         Box::new(|| zeron_harness::MuseHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zeron_harness::MuseHarness::new()) as Arc<dyn Harness>)),
     );
+    // Gemini Decision 2 over the Gemini Decisions API (`POST /v1beta/decisions`):
+    // a typed decision model, not a conversational agent. Its catalog row is
+    // marked `ModelKind::Decision`, so chat pickers show it disabled and only
+    // the Decision Model picker offers it.
+    registry.register_lazy(
+        HarnessDescriptor {
+            icon: None,
+            id: HarnessId::GeminiDecision,
+            name: "Gemini Decision".into(),
+            supports_steering: false,
+            steering_mode: SteeringMode::TurnBoundary,
+            reasoning_levels: Vec::new(),
+            installed: true,
+            can_install: false,
+            enabled: None,
+            access_modes: vec![AccessMode::FullAccess],
+            supports_plan: false,
+        },
+        Box::new(|| zeron_harness::GeminiDecisionHarness::new().installed()),
+        Box::new(|| {
+            Ok(Arc::new(zeron_harness::GeminiDecisionHarness::new()) as Arc<dyn Harness>)
+        }),
+    );
     registry
 }
 
@@ -1539,7 +1562,8 @@ mod tests {
                 HarnessId::Pi,
                 HarnessId::Opencode,
                 HarnessId::Antigravity,
-                HarnessId::Muse
+                HarnessId::Muse,
+                HarnessId::GeminiDecision
             ]
         );
         assert!(registry.resolve(HarnessId::Mock).is_ok());

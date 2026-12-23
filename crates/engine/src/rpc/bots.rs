@@ -19,7 +19,7 @@
 //!   bot (issue #699).
 
 use zeron_proto::{
-    Bot, BotBinding, Chat, ChatConfig, ReasoningLevel, Space, SubbotScope, TurnLabel,
+    Bot, BotBinding, Chat, ChatConfig, ModelKind, ReasoningLevel, Space, SubbotScope, TurnLabel,
     WORKER_ID_SEPARATOR,
 };
 use zeron_rpc::{RpcError, RpcReply};
@@ -75,8 +75,27 @@ impl EngineRpc {
 
     /// Refuse a binding this device's backend does not offer (native parity:
     /// what the backend does not declare stays unknown, and is never swapped
-    /// for something else).
+    /// for something else). This is the standard (conversation/turn/title)
+    /// check: a decision-only model cannot run a chat.
     pub(super) async fn check_binding(&self, binding: &BotBinding) -> Result<(), RpcError> {
+        self.check_binding_kind(binding, false).await
+    }
+
+    /// The Decision Model check (Settings → Bot / ADR 0091): it accepts both
+    /// standard conversational models (kept working alongside Decision models)
+    /// and typed decision models such as Gemini Decision 2.
+    pub(super) async fn check_decision_binding(
+        &self,
+        binding: &BotBinding,
+    ) -> Result<(), RpcError> {
+        self.check_binding_kind(binding, true).await
+    }
+
+    async fn check_binding_kind(
+        &self,
+        binding: &BotBinding,
+        allow_decision: bool,
+    ) -> Result<(), RpcError> {
         let harness = self
             .registry
             .resolve(binding.harness)
@@ -91,6 +110,13 @@ impl EngineRpc {
         let Some(model_id) = binding.model.as_deref().filter(|m| !m.trim().is_empty()) else {
             // No model pinned: the backend's own default decides, and an
             // effort level is only meaningful next to a pinned model's ladder.
+            if !allow_decision && binding.harness == zeron_proto::HarnessId::GeminiDecision {
+                return Err(RpcError::Failed(format!(
+                    "{} is a decision model: it answers workflow judgments and cannot run a \
+                     conversation; pick it only in the Decision Model setting",
+                    binding.harness.as_str()
+                )));
+            }
             if let Some(reasoning) = binding.reasoning
                 && !levels.is_empty()
                 && !levels.contains(&reasoning)
@@ -114,6 +140,13 @@ impl EngineRpc {
                 binding.harness.as_str()
             )));
         };
+        if model.kind == ModelKind::Decision && !allow_decision {
+            return Err(RpcError::Failed(format!(
+                "{} · {model_id} is a decision model: it answers workflow judgments and cannot \
+                 run a conversation; pick it only in the Decision Model setting",
+                binding.harness.as_str()
+            )));
+        }
         if let Some(reasoning) = binding.reasoning
             && !model.reasoning_levels.is_empty()
             && !model.reasoning_levels.contains(&reasoning)
@@ -1526,7 +1559,7 @@ impl EngineRpc {
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
         if let Some(model) = p.model.as_ref() {
-            self.check_binding(model).await?;
+            self.check_decision_binding(model).await?;
         }
         let model = match (&p.model, p.clear_model) {
             (Some(model), _) => Some(model),

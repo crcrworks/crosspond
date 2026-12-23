@@ -1632,6 +1632,45 @@ impl EngineRpc {
                     .restamp_chat_checkout(&existing.chat_id, cwd, None)
                     .await;
             }
+            // A decision-model thread never receives a chat brief: each stage
+            // visit calls the Decisions API with structured questions and
+            // records the mapped verdict through the same ledger path.
+            let decision_binding = self
+                .workspace
+                .chat(&existing.chat_id)
+                .ok()
+                .flatten()
+                .and_then(|chat| chat.config)
+                .filter(|config| config.harness == zeron_proto::HarnessId::GeminiDecision)
+                .map(|config| zeron_proto::BotBinding {
+                    harness: config.harness,
+                    model: config.model.clone(),
+                    reasoning: config.reasoning,
+                });
+            if let Some(binding) = decision_binding {
+                let judged = self
+                    .decide_decision_review(
+                        store,
+                        run,
+                        &decision_role,
+                        &existing.chat_id,
+                        existing.subbot_id.clone(),
+                        &binding,
+                    )
+                    .await?;
+                let existing_chat = existing.chat_id.clone();
+                let thread = judged
+                    .thread(&decision_role)
+                    .cloned()
+                    .unwrap_or(existing);
+                tracing::info!(run = %judged.id, review = %existing_chat,
+                    role = %decision_role, stage = %run.stage,
+                    "the decision model judged the stage over the Gemini Decisions API");
+                return Ok(ReviewOpen::Opened {
+                    run: judged,
+                    thread,
+                });
+            }
             let stage = run.stage.as_str();
             let briefed = existing.briefed_stage.as_deref() == Some(stage)
                 && existing.briefed_visit == Some(run.visit_of(stage));
@@ -1778,7 +1817,7 @@ impl EngineRpc {
         // rather than opening a thread whose every turn would fail: the role
         // binding still names the model, and no unreachable fallback quietly
         // swaps it for another one.
-        self.registry.resolve(binding.harness).map_err(|error| {
+        let resolved_harness = self.registry.resolve(binding.harness).map_err(|error| {
             RpcError::Failed(format!(
                 "the `{resolved_role}` role decides stage `{}` with {} / {}, which this device \
                  cannot run: {error}",
@@ -1787,6 +1826,19 @@ impl EngineRpc {
                 binding.model.as_deref().unwrap_or("(harness default)"),
             ))
         })?;
+        // A decision model that needs an API key is refused before a review
+        // chat is made, so a missing key leaves no stray thread behind.
+        if resolved_harness.decision_needs_api_key()
+            && self.agent_accounts.gemini_decision_api_key().is_none()
+        {
+            return Err(RpcError::Failed(format!(
+                "the `{resolved_role}` role decides stage `{}` with {} / {}, which needs an API \
+                 key on this device: add one in Settings → Providers under Gemini Decision",
+                run.stage,
+                binding.harness.as_str(),
+                binding.model.as_deref().unwrap_or("(harness default)"),
+            )));
+        }
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
         // binding, the run's own checkout (a review reads the work where it was
@@ -1863,6 +1915,32 @@ impl EngineRpc {
             .thread(&decision_role)
             .cloned()
             .ok_or_else(|| RpcError::Failed("the decision thread was not recorded".into()))?;
+        if binding.harness == zeron_proto::HarnessId::GeminiDecision {
+            let judged = self
+                .decide_decision_review(
+                    store,
+                    &assigned,
+                    &decision_role,
+                    &review_chat_id,
+                    subbot.as_ref().map(|s| s.id.clone()),
+                    &binding,
+                )
+                .await?;
+            let thread = judged
+                .thread(&decision_role)
+                .cloned()
+                .unwrap_or(thread);
+            tracing::info!(run = %judged.id, review = %review_chat_id, role = %decision_role,
+                resolvedRole = %resolved_role,
+                harness = binding.harness.as_str(),
+                model = binding.model.as_deref().unwrap_or("-"),
+                stage = %judged.stage,
+                "the decision model judged the stage over the Gemini Decisions API");
+            return Ok(ReviewOpen::Opened {
+                run: judged,
+                thread,
+            });
+        }
         let message_id = self.send_review_brief(&assigned, &thread)?;
         self.register_review_thread(
             &assigned,
@@ -2894,6 +2972,395 @@ impl EngineRpc {
              try to move the run, and do not record a verdict you did not reach by reading.",
         );
         prompt
+    }
+
+    /// The shared input and typed questions for one judged stage over the
+    /// Gemini Decisions API. The three question types map onto the existing
+    /// verdict contract: `choice` picks the stage's outcome (or the bare
+    /// advance/loopBack/escalate verdict), `noul` says whether each frozen
+    /// acceptance criterion holds, and `score` rates how fully it holds on a
+    /// five-level rubric mapped to the ledger's 0-100 score.
+    fn decision_input(&self, run: &WorkflowRun) -> String {
+        let template = workflows::template_of(run);
+        let root = self
+            .doc_host
+            .workflows()
+            .map(|store| store.artifact_root())
+            .unwrap_or_default();
+        let mut input = String::new();
+        input.push_str(&format!(
+            "You are judging workflow run {} (`{}` workflow), stage `{}` (visit {}).\n\
+             Decide whether the stage is complete against the frozen acceptance criteria.\n\n\
+             Frozen acceptance criteria:\n",
+            run.id,
+            run.workflow,
+            run.stage,
+            run.visit_of(&run.stage)
+        ));
+        if run.criteria.is_empty() {
+            input.push_str("- (none were frozen)\n");
+        }
+        for criterion in &run.criteria {
+            input.push_str(&format!("- {criterion}\n"));
+        }
+        input.push_str(&format!(
+            "\nDeliverables handed over (stage `{}` declares {}):\n",
+            run.stage,
+            if template.produces(&run.stage).is_empty() {
+                "no deliverable of its own".to_string()
+            } else {
+                template.produces(&run.stage).join(", ")
+            }
+        ));
+        if run.artifacts.is_empty() {
+            input.push_str("- (the run has handed over nothing yet)\n");
+        }
+        // Keep the API request within its 262,144-token context window: a very
+        // large deliverable is read up to a bounded share, not sent whole.
+        const MAX_ARTIFACT_CHARS: usize = 60_000;
+        for artifact in &run.artifacts {
+            input.push_str(&format!(
+                "\n- `{}` (stage `{}`): {}\n",
+                artifact.name,
+                artifact.stage,
+                if artifact.summary.trim().is_empty() {
+                    "no summary"
+                } else {
+                    artifact.summary.trim()
+                }
+            ));
+            let path = root.join(&artifact.file);
+            match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    let content: String = content.chars().take(MAX_ARTIFACT_CHARS).collect();
+                    input.push_str("```\n");
+                    input.push_str(&content);
+                    if !content.ends_with('\n') {
+                        input.push('\n');
+                    }
+                    input.push_str("```\n");
+                }
+                Err(error) => {
+                    input.push_str(&format!("(content unreadable at {}: {error})\n", path.display()));
+                }
+            }
+        }
+        input
+    }
+
+    fn decision_questions(&self, run: &WorkflowRun) -> serde_json::Value {
+        let template = workflows::template_of(run);
+        let declared = template.outcomes(&run.stage);
+        let mut options = serde_json::Map::new();
+        if declared.is_empty() {
+            options.insert(
+                "advance".into(),
+                json!("The stage's work is complete: advance to the next stage."),
+            );
+            options.insert(
+                "loopBack".into(),
+                json!("The work needs another round: loop back for a fix."),
+            );
+            options.insert(
+                "escalate".into(),
+                json!("The judgment cannot decide: escalate to the person."),
+            );
+        } else {
+            for outcome in declared {
+                let description = match template.outcome_transition_on_path(
+                    &run.stage,
+                    outcome.as_str(),
+                    run.path.as_deref(),
+                ) {
+                    Some(step) => format!("Choose outcome `{outcome}`: routes to stage `{}`.", step.to),
+                    None => format!("Choose outcome `{outcome}`."),
+                };
+                options.insert(outcome.clone(), json!(description));
+            }
+        }
+        let mut questions = serde_json::Map::new();
+        questions.insert(
+            "verdict".into(),
+            json!({
+                "type": "choice",
+                "instructions": format!(
+                    "Which verdict or declared outcome applies to stage `{}` of workflow run {}?",
+                    run.stage, run.id
+                ),
+                "criteria": serde_json::Value::Object(options),
+            }),
+        );
+        for (index, criterion) in run.criteria.iter().enumerate() {
+            questions.insert(
+                format!("criterion_{index}_pass"),
+                json!({
+                    "type": "noul",
+                    "instructions": format!(
+                        "Does the delivered work satisfy this acceptance criterion? {criterion}"
+                    ),
+                    "criteria": {
+                        "true_description": format!("The delivered work satisfies: {criterion}"),
+                        "false_description": format!("The delivered work does not satisfy: {criterion}"),
+                    },
+                }),
+            );
+            questions.insert(
+                format!("criterion_{index}_score"),
+                json!({
+                    "type": "score",
+                    "instructions": format!(
+                        "Rate how fully the delivered work satisfies this acceptance criterion: {criterion}"
+                    ),
+                    "criteria": [
+                        "Does not meet the criterion at all.",
+                        "Meets the criterion barely or only partly.",
+                        "Meets the criterion with gaps.",
+                        "Meets the criterion.",
+                        "Exceeds the criterion fully.",
+                    ],
+                }),
+            );
+        }
+        serde_json::Value::Object(questions)
+    }
+
+    fn decision_answer_choice(answer: &serde_json::Value) -> Option<String> {
+        answer
+            .get("choice")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| answer.get("value").and_then(serde_json::Value::as_str))
+            .map(str::to_string)
+    }
+
+    fn decision_answer_noul(answer: &serde_json::Value) -> Option<f64> {
+        answer
+            .get("noul")
+            .and_then(serde_json::Value::as_f64)
+            .or_else(|| {
+                answer
+                    .get("pass")
+                    .and_then(serde_json::Value::as_bool)
+                    .map(|pass| if pass { 1.0 } else { 0.0 })
+            })
+            .or_else(|| answer.as_f64())
+    }
+
+    fn decision_answer_score(answer: &serde_json::Value) -> Option<f64> {
+        answer
+            .get("score")
+            .and_then(serde_json::Value::as_f64)
+            .or_else(|| answer.get("value").and_then(serde_json::Value::as_f64))
+            .or_else(|| answer.as_f64())
+    }
+
+    /// Execute one judged stage on a decision model: call the Decisions API,
+    /// map its answers through the existing verdict/outcome validation
+    /// (`record_verdict`) and drive the transition a recorded verdict allows.
+    async fn decide_decision_review(
+        &self,
+        store: &WorkflowStore,
+        run: &WorkflowRun,
+        role: &str,
+        review_chat_id: &str,
+        subbot_id: Option<String>,
+        binding: &zeron_proto::BotBinding,
+    ) -> Result<WorkflowRun, RpcError> {
+        let key = self.agent_accounts.gemini_decision_api_key();
+        let harness = self.registry.resolve(binding.harness).map_err(|error| {
+            RpcError::Failed(format!(
+                "the `{role}` role decides stage `{}` with {} / {}, which this device cannot run: {error}",
+                run.stage,
+                binding.harness.as_str(),
+                binding.model.as_deref().unwrap_or("(harness default)"),
+            ))
+        })?;
+        let input = self.decision_input(run);
+        let questions = self.decision_questions(run);
+        let answers = harness
+            .decide(key.as_deref(), &input, questions)
+            .await
+            .map_err(|error| {
+                RpcError::Failed(format!(
+                    "Gemini Decision 2 could not judge stage `{}` of run {}: {error}",
+                    run.stage, run.id
+                ))
+            })?;
+        let Some(answers_obj) = answers.as_object() else {
+            return Err(RpcError::Failed(
+                "Gemini Decision 2 returned malformed answers: expected a map by question id"
+                    .into(),
+            ));
+        };
+        let verdict_answer = answers_obj
+            .get("verdict")
+            .or_else(|| {
+                answers_obj
+                    .values()
+                    .find(|answer| answer.get("type").and_then(serde_json::Value::as_str) == Some("choice"))
+            })
+            .ok_or_else(|| {
+                RpcError::Failed(
+                    "Gemini Decision 2 returned no answer for the stage verdict question".into(),
+                )
+            })?;
+        let chosen = Self::decision_answer_choice(verdict_answer).ok_or_else(|| {
+            RpcError::Failed(
+                "Gemini Decision 2's verdict answer names no choice".into(),
+            )
+        })?;
+        let template = workflows::template_of(run);
+        let declared = template.outcomes(&run.stage);
+        let (verdict, outcome) = if declared.is_empty() {
+            let verdict = Verdict::parse(&chosen).ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "Gemini Decision 2 chose `{chosen}`, which is not a verdict: use advance, loopBack or escalate"
+                ))
+            })?;
+            (verdict, None)
+        } else {
+            let outcome = declared
+                .iter()
+                .find(|known| known.eq_ignore_ascii_case(chosen.trim()))
+                .cloned()
+                .ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "Gemini Decision 2 chose `{chosen}`, which is not an outcome of stage `{}`: it declares {} — a word the stage does not declare routes nowhere, and nothing was moved or counted",
+                        run.stage,
+                        declared.join(", ")
+                    ))
+                })?;
+            let verdict = Verdict::parse(&outcome).unwrap_or(Verdict::Advance);
+            (verdict, Some(outcome))
+        };
+
+        let mut scores: Vec<WorkflowScore> = Vec::new();
+        let mut score_notes: Vec<String> = Vec::new();
+        for (index, criterion) in run.criteria.iter().enumerate() {
+            let pass_answer = answers_obj.get(&format!("criterion_{index}_pass"));
+            let score_answer = answers_obj.get(&format!("criterion_{index}_score"));
+            let pass = match pass_answer {
+                Some(answer) => match Self::decision_answer_noul(answer) {
+                    Some(probability) => Some(probability >= 0.5),
+                    None => {
+                        return Err(RpcError::Failed(format!(
+                            "Gemini Decision 2's answer for criterion `{criterion}` has no pass probability or `noul`"
+                        )));
+                    }
+                },
+                None => None,
+            };
+            let score = match score_answer {
+                Some(answer) => match Self::decision_answer_score(answer) {
+                    Some(value) => {
+                        // The five-level rubric is indexed 0..=4; map it into
+                        // the ledger's 0-100 score. A value already on the
+                        // 0-100 scale is accepted when a peer returns it so.
+                        let mapped = if (0.0..=4.0).contains(&value) {
+                            value / 4.0 * 100.0
+                        } else {
+                            value
+                        };
+                        Some(mapped.round().clamp(0.0, 100.0) as u32)
+                    }
+                    None => {
+                        return Err(RpcError::Failed(format!(
+                            "Gemini Decision 2's answer for criterion `{criterion}` has no numeric `score`"
+                        )));
+                    }
+                },
+                None => None,
+            };
+            if pass.is_some() || score.is_some() {
+                let mut note_bits = Vec::new();
+                if let Some(probability) = pass_answer.and_then(Self::decision_answer_noul) {
+                    note_bits.push(format!("P(pass)={probability:.2}"));
+                }
+                if let Some(value) = score_answer.and_then(Self::decision_answer_score) {
+                    note_bits.push(format!("expected level {value:.2}"));
+                }
+                let note = note_bits.join(", ");
+                let row = WorkflowScore {
+                    criterion: criterion.clone(),
+                    pass,
+                    score,
+                    note,
+                };
+                score_notes.push(format!(
+                    "{criterion}: {} / score {}",
+                    row.pass.map(|p| if p { "pass" } else { "fail" }).unwrap_or("-"),
+                    row.score.map(|s| s.to_string()).unwrap_or_else(|| "-".into())
+                ));
+                scores.push(row);
+            }
+        }
+        let reason = if score_notes.is_empty() {
+            format!(
+                "Gemini Decision 2 (gemini-decision-2) judged stage `{}`: chose `{}`.",
+                run.stage, chosen
+            )
+        } else {
+            format!(
+                "Gemini Decision 2 (gemini-decision-2) judged stage `{}`: chose `{}`. {}",
+                run.stage,
+                chosen,
+                score_notes.join("; ")
+            )
+        };
+        let judged = store
+            .record_verdict(
+                &run.id,
+                verdict,
+                outcome.as_deref(),
+                &reason,
+                &[],
+                &scores,
+                review_chat_id,
+                Some(review_chat_id),
+                subbot_id.as_deref(),
+                Utc::now(),
+            )
+            .map_err(RpcError::Failed)?;
+        let judged = store
+            .mark_thread_sent(
+                &judged.id,
+                role,
+                Utc::now(),
+            )
+            .map_err(RpcError::Failed)?;
+        let recorded = judged.verdicts.last().cloned();
+        let word = recorded.as_ref().map(|row| row.word().to_string());
+        let moves = recorded.as_ref().is_some_and(|row| row.allows_a_move());
+        let mut driven = Driven::default();
+        match word.as_deref() {
+            Some(_) if !moves => {
+                self.attention(
+                    store,
+                    &judged,
+                    &format!(
+                        "the reviewer of stage `{}` escalated ({}): {} — the run does not move on an escalated verdict, and the person is the one who decides",
+                        judged.stage,
+                        word.as_deref().unwrap_or_default(),
+                        reason
+                    ),
+                    true,
+                    &mut driven,
+                );
+                Ok(store.get(&judged.id).unwrap_or(judged))
+            }
+            Some(word) if outcome.is_some() => {
+                let chosen = outcome.as_deref().unwrap_or(word).to_string();
+                Box::pin(self.drive_outcome(store, &judged, &chosen)).await;
+                Ok(store.get(&judged.id).unwrap_or(judged))
+            }
+            Some("loopBack") => {
+                Box::pin(self.drive(store, &judged, TransitionOn::LoopBack)).await;
+                Ok(store.get(&judged.id).unwrap_or(judged))
+            }
+            _ => {
+                Box::pin(self.drive(store, &judged, TransitionOn::Advance)).await;
+                Ok(store.get(&judged.id).unwrap_or(judged))
+            }
+        }
     }
 
     /// Queue the brief in the review thread's chat; the message id it goes

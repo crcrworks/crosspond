@@ -4093,3 +4093,69 @@ async fn a_switch_over_a_login_it_cant_identify_is_refused_and_the_login_kept() 
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(live["anthropic"], claude);
 }
+
+
+/// Gemini Decision 2's API key is added under Settings → Providers as its own
+/// provider group, checked with Google, kept in an owner-only slot, listed as
+/// a key row and returned for the Decisions API call.
+#[tokio::test(flavor = "current_thread")]
+async fn gemini_decision_api_key_is_added_listed_and_returned_for_decisions() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/v1beta/models") => (200, r#"{"models":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, _config) = accounts_with(tmp.path(), mocked(&server.base));
+    assert!(accounts.gemini_decision_api_key().is_none());
+    let key = "AIza-test-GEMINIDECISIONKEY-1234";
+    let snapshot = accounts
+        .add_api_key(HarnessId::GeminiDecision, "gemini", key, Some("Decision"))
+        .await
+        .unwrap();
+    assert_eq!(server.hits("GET /v1beta/models"), 1);
+    let row = rows(&snapshot, HarnessId::GeminiDecision)
+        .into_iter()
+        .next()
+        .expect("the key row");
+    assert_eq!(row.provider.as_deref(), Some("gemini"));
+    assert_eq!(row.auth_kind, Some(AgentAuthKind::ApiKey));
+    assert_eq!(row.display_name.as_deref(), Some("Decision"));
+    assert!(row.active && row.switchable);
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(key), "{wire}");
+    assert_eq!(accounts.gemini_decision_api_key().as_deref(), Some(key));
+    // The stored slot is owner-only, and a wrong key is refused before store.
+    let slot = accounts.read_slots(HarnessId::GeminiDecision).pop().unwrap();
+    #[cfg(unix)]
+    {
+        let file = accounts
+            .slots_dir(HarnessId::GeminiDecision)
+            .unwrap()
+            .join(format!("{}.json", slot.id));
+        assert_eq!(mode(&file), 0o600);
+    }
+    let refused_server = MockServer::start(|_, _, _| (401, r#"{"error":"bad"}"#.into())).await;
+    let (refusing, _) = accounts_with(tmp.path(), mocked(&refused_server.base));
+    let err = refusing
+        .add_api_key(HarnessId::GeminiDecision, "gemini", "AIza-wrong-key-0000", None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("didn't accept that key"), "{err}");
+    assert!(!err.contains("AIza-wrong"), "{err}");
+    // Renaming a key works like any API-key row.
+    let renamed = accounts
+        .rename_account(HarnessId::GeminiDecision, &row.id, "New name")
+        .await
+        .unwrap();
+    let row = rows(&renamed, HarnessId::GeminiDecision).into_iter().next().unwrap();
+    assert_eq!(row.display_name.as_deref(), Some("New name"));
+    // Forgetting the active key clears the selected key too.
+    let left = accounts
+        .forget(HarnessId::GeminiDecision, &row.id)
+        .await
+        .unwrap();
+    assert!(rows(&left, HarnessId::GeminiDecision).is_empty());
+    assert!(accounts.gemini_decision_api_key().is_none());
+}

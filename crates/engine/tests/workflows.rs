@@ -273,6 +273,7 @@ impl Harness for Recorder {
         // and see the difference in the ledger (issue #142).
         Ok(vec![
             Model {
+                kind: Default::default(),
                 default: true,
                 id: "mock-1".into(),
                 label: "Mock 1".into(),
@@ -282,6 +283,7 @@ impl Harness for Recorder {
                 options: vec![],
             },
             Model {
+                kind: Default::default(),
                 default: false,
                 id: "mock-2".into(),
                 label: "Mock 2".into(),
@@ -12482,4 +12484,153 @@ fn assert_eq_or_true(updated: &Value, key: &str) {
         updated.get(key).is_none() || updated[key] == json!(true),
         "{key} should be true or omitted: {updated}"
     );
+}
+
+
+/// Gemini Decision 2 over the Decisions API (ADR 0091's Decision Model
+/// setting): a judged entry gate sends structured `choice`/`noul`/`score`
+/// questions, maps the answers through the existing verdict/outcome and score
+/// validation, and advances the run with no chat reviewer turn. A standard
+/// binding refuses the decision-only model in the other direction.
+struct DecisionRecorder {
+    requests: Arc<Mutex<Vec<serde_json::Value>>>,
+}
+
+#[async_trait]
+impl Harness for DecisionRecorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::GeminiDecision
+    }
+    fn display_name(&self) -> &str {
+        "Gemini Decision"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            kind: zeron_proto::ModelKind::Decision,
+            default: true,
+            id: "gemini-decision-2".into(),
+            label: "Gemini Decision 2".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![],
+            options: vec![],
+        }])
+    }
+    async fn decide(
+        &self,
+        key: Option<&str>,
+        input: &str,
+        questions: serde_json::Value,
+    ) -> Result<serde_json::Value, HarnessError> {
+        self.requests.lock().unwrap().push(json!({
+            "key": key,
+            "input": input,
+            "questions": questions,
+        }));
+        let mut answers = serde_json::Map::new();
+        for (id, question) in questions.as_object().into_iter().flatten() {
+            let kind = question["type"].as_str().unwrap_or_default();
+            let answer = match kind {
+                "choice" => {
+                    let chosen = question["criteria"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, _)| name)
+                        .find(|name| name.as_str() == "feature")
+                        .cloned()
+                        .unwrap_or_else(|| "advance".into());
+                    json!({ "type": "choice", "choice": chosen, "confidence": 0.91 })
+                }
+                "noul" => json!({ "type": "noul", "noul": 0.93, "confidence": 0.93 }),
+                "score" => json!({ "type": "score", "score": 3.0, "confidence": 0.8 }),
+                _ => continue,
+            };
+            answers.insert(id.clone(), answer);
+        }
+        Ok(serde_json::Value::Object(answers))
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        Err(HarnessError::Protocol(
+            "decision models cannot hold a conversation".into(),
+        ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_model_judges_triage_through_typed_questions() {
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+    }));
+    let chat = rig.chat("ada").await;
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_BINDING,
+            json!({
+                "botId": "ada",
+                "backend": { "harness": "gemini-decision", "model": "gemini-decision-2" },
+            }),
+        )
+        .await
+        .expect_err("a conversation cannot bind a decision model");
+    assert!(
+        refused.to_lowercase().contains("decision"),
+        "conversation refusal names the kind: {refused}"
+    );
+    rig.rpc(
+        methods::SET_DECISION_MODEL,
+        json!({
+            "model": { "harness": "gemini-decision", "model": "gemini-decision-2" },
+        }),
+    )
+    .await
+    .expect("the Decision Model setting accepts Gemini Decision 2");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the parser rejects an unknown stage", "cargo test passes"],
+        }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "implement", "triage judged and advanced: {started}");
+    let run_id = run["id"].as_str().expect("an id").to_string();
+    let stored = rig.store().get(&run_id).expect("the run");
+    let verdict = stored.verdicts.last().expect("the recorded verdict");
+    assert_eq!(verdict.word(), "feature");
+    assert_eq!(verdict.verdict.as_str(), "advance");
+    assert_eq!(verdict.scores.len(), 2);
+    assert_eq!(verdict.scores[0].pass, Some(true));
+    assert_eq!(verdict.scores[0].score, Some(75));
+    assert!(verdict.reason.contains("Gemini Decision 2"), "{}", verdict.reason);
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let question_kinds: Vec<&str> = requests[0]["questions"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|q| q["type"].as_str())
+        .collect();
+    for kind in ["choice", "noul", "score"] {
+        assert!(question_kinds.contains(&kind), "missing {kind} question: {question_kinds:?}");
+    }
+    assert!(requests[0]["input"].as_str().unwrap().contains("the parser rejects an unknown stage"));
 }

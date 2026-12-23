@@ -1687,6 +1687,7 @@ fn models_from_providers(providers: &ProviderCatalog) -> Vec<Model> {
                 levels.sort();
                 levels.dedup();
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: format!("{provider_id}/{model_id}"),
                     label,

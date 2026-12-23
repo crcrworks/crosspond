@@ -647,7 +647,7 @@ fn looks_like_a_key(text: &str) -> bool {
 /// `api_key`, OpenCode `api`).
 pub(super) fn key_entry_secret(harness: HarnessId, entry: &serde_json::Value) -> Option<String> {
     let kind = match harness {
-        HarnessId::Pi => "api_key",
+        HarnessId::Pi | HarnessId::GeminiDecision => "api_key",
         HarnessId::Opencode => "api",
         _ => return None,
     };
@@ -767,6 +767,17 @@ impl AgentAccounts {
         name: Option<&str>,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         let key = key.trim();
+        // Gemini Decision's key is Google's key. Accept the harness/model's
+        // own obvious spellings as aliases for the provider group's id.
+        let provider = if harness == HarnessId::GeminiDecision
+            && matches!(
+                provider,
+                "gemini-decision" | "gemini-decision-2" | "google"
+            ) {
+            "gemini"
+        } else {
+            provider
+        };
         // The fixed vendors (proto) or, for Pi, a provider its own definitions
         // name (models.json / built-in catalog / auth.json).
         let (label, check) = if let Some(option) = api_key_option(harness, provider) {
@@ -809,6 +820,39 @@ impl AgentAccounts {
             self.check_api_key(&check, key).await?;
         }
         match harness {
+            HarnessId::GeminiDecision => {
+                // The Gemini Decisions API key is kept in this device's own
+                // owner-only slot, with the group and row words every other
+                // API key uses.
+                let digest = crate::repos::hex(&Sha256::digest(key.as_bytes()))[..16].to_string();
+                let mut profile = SlotProfile {
+                    email: String::new(),
+                    display_name: None,
+                    organization: None,
+                    plan: None,
+                    auth_kind: AgentAuthKind::ApiKey,
+                };
+                name_key_profile(&mut profile, &label, Some(key), name.as_deref());
+                let mut detected = Detected::known(
+                    format!("{provider}:key:{digest}"),
+                    profile,
+                    serde_json::json!({ "type": "api_key", "key": key }),
+                )
+                .keyed(provider);
+                detected.identity_known = false;
+                self.save_new_login(harness, &detected).await?;
+                if let Some(name) = name
+                    && let Some(mut slot) =
+                        self.read_slot(harness, &slot_id_for(harness, &detected.account_key))
+                    && slot.profile.display_name.as_deref() != Some(name.as_str())
+                {
+                    name_key_profile(&mut slot.profile, &label, Some(key), Some(&name));
+                    self.write_slot(&slot)?;
+                }
+                self.set_gemini_decision_active(Some(&detected.account_key))?;
+                let _ops = self.inner.ops.lock().await;
+                self.list_locked(false).await
+            }
             HarnessId::Hermes => {
                 self.add_hermes_key(provider, key, name.as_deref()).await?;
                 let _ops = self.inner.ops.lock().await;
@@ -840,11 +884,15 @@ impl AgentAccounts {
     /// Ask the provider whether it takes `key` — the one request the key is
     /// ever sent in by zeron, over https to the provider's own host.
     async fn check_api_key(&self, check: &KeyCheck, key: &str) -> Result<(), EngineError> {
+        let google_base = matches!(check.auth, KeyAuth::Google)
+            .then(|| zeron_harness::gemini_decision::api_base())
+            .filter(|base| !base.is_empty());
         let base = self
             .inner
             .endpoints
             .api_key_check
             .as_deref()
+            .or(google_base.as_deref())
             .unwrap_or(&check.base)
             .trim_end_matches('/');
         let vendor = check.vendor.as_str();

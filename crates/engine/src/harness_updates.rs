@@ -547,7 +547,7 @@ fn provider(id: HarnessId) -> ProviderSpec {
             update_args: None,
             manual_command: "",
         },
-        HarnessId::Mock => ProviderSpec {
+        HarnessId::GeminiDecision | HarnessId::Mock => ProviderSpec {
             version_args: &["--version"],
             latest: LatestSource::Manual,
             update_args: None,

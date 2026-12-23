@@ -1236,6 +1236,7 @@ impl AgentAccounts {
             HarnessId::Pi,
             HarnessId::Antigravity,
             HarnessId::Muse,
+            HarnessId::GeminiDecision,
         ]
         .into_iter()
         .map(|harness| (harness, self.read_slots(harness)))
@@ -1250,6 +1251,21 @@ impl AgentAccounts {
         let (hermes, hermes_active) = self.hermes_slots();
         active_keys.insert(HarnessId::Hermes, hermes_active);
         providers.push((HarnessId::Hermes, hermes));
+        // Gemini Decision's selected API key (the newest when none marked).
+        if let Some((_, slots)) = providers
+            .iter()
+            .find(|(harness, _)| *harness == HarnessId::GeminiDecision)
+        {
+            let active = self.gemini_decision_active().or_else(|| {
+                slots.last().map(|slot| slot.account_key.clone())
+            });
+            if let Some(active) = active {
+                active_keys
+                    .entry(HarnessId::GeminiDecision)
+                    .or_default()
+                    .insert(active);
+            }
+        }
         if force_usage {
             let targets: Vec<(HarnessId, &Slot, bool)> = providers
                 .iter()
@@ -1422,6 +1438,9 @@ impl AgentAccounts {
             HarnessId::Antigravity => self.write_antigravity_token(&slot.credentials)?,
             // Nothing is swapped: runs are pointed at this account's root.
             HarnessId::Muse => self.set_muse_active(Some(&slot.id))?,
+            HarnessId::GeminiDecision => {
+                self.set_gemini_decision_active(Some(&slot.account_key))?
+            }
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = slot.store_key.as_deref().ok_or_else(|| {
                     EngineError::Other("That saved login names no provider.".into())
@@ -1611,6 +1630,7 @@ impl AgentAccounts {
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
             HarnessId::Devin => self.detect_devin().map(|d| d.account_key),
             HarnessId::Antigravity => self.detect_antigravity_file().await.map(|d| d.account_key),
+            HarnessId::GeminiDecision => self.gemini_decision_active(),
             HarnessId::Opencode | HarnessId::Pi => self
                 .detect_keyed_entry(harness, store_key?)
                 .await
@@ -1735,6 +1755,9 @@ impl AgentAccounts {
                 let home = self.antigravity_home()?;
                 remove_if_exists(&zeron_harness::acp::antigravity_oauth_token_file(home))?;
                 remove_if_exists(&zeron_harness::acp::antigravity_token_file(home))?;
+            }
+            HarnessId::GeminiDecision => {
+                self.set_gemini_decision_active(None)?;
             }
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = store_key
@@ -4013,6 +4036,47 @@ impl AgentAccounts {
         write_file_atomic(file, json.as_bytes(), true)
     }
 
+    /// The Gemini Decision API key selected for decision calls: the active
+    /// saved key, else the newest saved key (added under Settings →
+    /// Providers → Gemini Decision).
+    pub fn gemini_decision_api_key(&self) -> Option<String> {
+        let slots = self.read_slots(HarnessId::GeminiDecision);
+        let active = self.gemini_decision_active();
+        let chosen = active
+            .as_deref()
+            .and_then(|key| slots.iter().find(|slot| slot.account_key == key))
+            .or_else(|| slots.last());
+        chosen
+            .and_then(|slot| slot.credentials.get("key"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+    }
+
+    fn gemini_decision_active(&self) -> Option<String> {
+        std::fs::read_to_string(self.inner.config.root_dir().join("gemini-decision-active"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn set_gemini_decision_active(&self, account_key: Option<&str>) -> Result<(), EngineError> {
+        let root = self.inner.config.private_root()?;
+        let path = root.join("gemini-decision-active");
+        match account_key.map(str::trim).filter(|key| !key.is_empty()) {
+            Some(key) => write_file_atomic(&path, key.as_bytes(), true),
+            None => {
+                if let Err(error) = std::fs::remove_file(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(error.into());
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Persist a detected login into its slot (refreshing stored tokens).
     fn snapshot_detected(&self, harness: HarnessId, d: &Detected) -> Result<(), EngineError> {
         let Some(credentials) = &d.credentials else {
@@ -5153,7 +5217,7 @@ async fn antigravity_keychain_item(_account: &str) -> bool {
 fn provider_group(harness: HarnessId, store_key: Option<&str>) -> Option<String> {
     matches!(
         harness,
-        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes
+        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes | HarnessId::GeminiDecision
     )
     .then(|| store_key.map(str::to_string))
     .flatten()
@@ -5172,6 +5236,7 @@ fn harness_slug(harness: HarnessId) -> &'static str {
         HarnessId::Opencode => "opencode",
         HarnessId::Antigravity => "antigravity",
         HarnessId::Muse => "muse",
+        HarnessId::GeminiDecision => "gemini-decision",
         HarnessId::Mock => "mock",
         HarnessId::Registry(agent) => agent.slug(),
     }

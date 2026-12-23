@@ -50,6 +50,9 @@ export type Model = {
 	value: string,
 	label: string,
 	harness: string,
+	-- "standard" (a conversation/turn model) or "decision" (a typed decision
+	-- model such as Gemini Decision 2). Omitted reads as standard.
+	kind: string?,
 	provider: Provider?,
 	efforts: { EffortSlider.Level }?,
 	effort: string?,
@@ -87,6 +90,14 @@ export type Props = {
 	on_accounts_open: (() -> ())?,
 	model: State<string?>,
 	effort: State<string?>,
+	-- Which model kinds this picker offers: both default to allowing standard
+	-- models and refusing Decision models, which stay listed but disabled in
+	-- a standard-only picker rather than vanishing. `allow_standard` and
+	-- `allow_decision` are accepted spellings for script callers.
+	allowStandard: boolean?,
+	allowDecision: boolean?,
+	allow_standard: boolean?,
+	allow_decision: boolean?,
 	fast: State<boolean>?,
 	-- The choices made of the model's options (option id to choice id; one
 	-- left out is at its default), changed as they're picked.
@@ -359,6 +370,20 @@ return ui.component(function(props: Props): Node
 		props.effort:set(own_effort(m))
 	end)
 
+	-- Whether the picker offers a model of this kind. Unsupported kinds stay
+	-- visible but disabled; a decision model is never silently treated as a
+	-- chat model (and a standard model keeps working in the Decision picker).
+	local function allows(m: Model): boolean
+		if m.kind == "decision" then
+			return props.allowDecision == true or props.allow_decision == true
+		end
+		return props.allowStandard ~= false and props.allow_standard ~= false
+	end
+	local function allowed_value(value: string): boolean
+		local m = by_id:get()[value]
+		return m == nil or allows(m)
+	end
+
 	-- The models as the dropdown's items, each in its agent's mark. A model
 	-- with a provider (Pi's, OpenCode's, Hermes's: agents that reach models
 	-- through providers) has its name as the row's hint, always: which GPT-6
@@ -375,6 +400,7 @@ return ui.component(function(props: Props): Node
 				mark = if agent then agent.mark else nil,
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
+				disabled = not allows(m),
 				hint = if m.provider then m.provider.name else nil,
 				-- (Always: where a model comes from is part of which it is.)
 				hint_when_found = nil,
@@ -964,6 +990,9 @@ return ui.component(function(props: Props): Node
 		end,
 		keep_open = props.keep_open ~= false,
 		on_choose = function(v: string)
+			if not allowed_value(v) then
+				return
+			end
 			props.model:set(v)
 			expanded:set(false)
 			tab:set(nil)

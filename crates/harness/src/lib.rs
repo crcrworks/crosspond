@@ -511,6 +511,28 @@ pub trait Harness: Send + Sync {
         Err(HarnessError::Protocol("idle runtime unsupported".into()))
     }
 
+    /// Answer one batch of typed decision questions (a decision model such as
+    /// Gemini Decision 2 over the Decisions API). A conversational agent has
+    /// no such entry point and refuses by name. `key` is the API key selected
+    /// for this harness (a stored provider key), or `None` when none is set.
+    /// Whether this harness needs a stored API key before it can answer a
+    /// decision question (the Decision Model check names where to add it).
+    fn decision_needs_api_key(&self) -> bool {
+        false
+    }
+
+    async fn decide(
+        &self,
+        _key: Option<&str>,
+        _input: &str,
+        _questions: serde_json::Value,
+    ) -> Result<serde_json::Value, HarnessError> {
+        Err(HarnessError::Protocol(format!(
+            "{} cannot answer typed decision questions",
+            self.display_name()
+        )))
+    }
+
     /// Run one (persistent) session; the stream ends with `AgentEvent::Done`.
     async fn run(
         &self,
@@ -538,6 +560,7 @@ pub mod claude;
 pub mod codex;
 pub mod agent_ports;
 pub mod cursor;
+pub mod gemini_decision;
 pub(crate) mod executable;
 pub mod install;
 pub(crate) mod jsonl_tail;
@@ -894,6 +917,7 @@ pub use acp::AcpHarness;
 pub use claude::ClaudeHarness;
 pub use codex::CodexHarness;
 pub use cursor::CursorHarness;
+pub use gemini_decision::GeminiDecisionHarness;
 pub use opencode::OpencodeHarness;
 pub use muse::MuseHarness;
 pub use pi::PiHarness;

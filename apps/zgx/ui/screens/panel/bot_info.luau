@@ -1495,6 +1495,8 @@ local function model_fields(id: string): Node
 			loading = function(): boolean
 				return chat_store.catalog:get().state ~= "ready"
 			end,
+			allowStandard = true,
+			allowDecision = false,
 			panel_width = 280,
 			on_write = function(value: string, effort: string?, revert: () -> ())
 				write_binding(id, value, effort, revert)
