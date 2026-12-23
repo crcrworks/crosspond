@@ -12494,6 +12494,7 @@ fn assert_eq_or_true(updated: &Value, key: &str) {
 /// binding refuses the decision-only model in the other direction.
 struct DecisionRecorder {
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    choice: Option<String>,
 }
 
 #[async_trait]
@@ -12541,14 +12542,16 @@ impl Harness for DecisionRecorder {
             let kind = question["type"].as_str().unwrap_or_default();
             let answer = match kind {
                 "choice" => {
-                    let chosen = question["criteria"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .map(|(name, _)| name)
-                        .find(|name| name.as_str() == "feature")
-                        .cloned()
-                        .unwrap_or_else(|| "advance".into());
+                    let chosen = self.choice.clone().unwrap_or_else(|| {
+                        question["criteria"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .map(|(name, _)| name)
+                            .find(|name| name.as_str() == "feature")
+                            .cloned()
+                            .unwrap_or_else(|| "advance".into())
+                    });
                     json!({ "type": "choice", "choice": chosen, "confidence": 0.91 })
                 }
                 "noul" => json!({ "type": "noul", "noul": 0.93, "confidence": 0.93 }),
@@ -12576,6 +12579,7 @@ async fn a_decision_model_judges_triage_through_typed_questions() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
+        choice: None,
     }));
     let chat = rig.chat("ada").await;
     let refused = rig
@@ -12633,4 +12637,72 @@ async fn a_decision_model_judges_triage_through_typed_questions() {
         assert!(question_kinds.contains(&kind), "missing {kind} question: {question_kinds:?}");
     }
     assert!(requests[0]["input"].as_str().unwrap().contains("the parser rejects an unknown stage"));
+}
+
+
+/// A stage that declares outcomes keeps its bare verdict routes: a Decision
+/// Model can choose `loopBack` on a stage with an `on: loopBack` transition
+/// even when it also declares named outcomes, and the existing verdict ledger
+/// routes it normally.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_model_can_choose_bare_loopback_on_an_outcomes_gate() {
+    const GATE_YAML: &str = "\
+title: Gate
+entry: gate
+terminal: done
+stages: [gate, done]
+contracts:
+  - stage: gate
+    judged: true
+    outcomes: [go, escalate]
+  - stage: done
+transitions:
+  - from: gate
+    on: outcome
+    outcome: go
+    to: done
+  - from: gate
+    on: loopBack
+    to: done
+";
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+        choice: Some("loopBack".into()),
+    }));
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "gate", GATE_YAML, "# Gate\n");
+    rig.rpc(
+        methods::SET_DECISION_MODEL,
+        json!({
+            "model": { "harness": "gemini-decision", "model": "gemini-decision-2" },
+        }),
+    )
+    .await
+    .expect("set the common decision model");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "gate", "criteria": ["the gate decides"] }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "done", "loopBack took the gate's loopBack route: {started}");
+    let stored = rig.store().get(run["id"].as_str().unwrap()).unwrap();
+    let verdict = stored.verdicts.last().expect("recorded verdict");
+    assert_eq!(verdict.word(), "loopBack");
+    assert_eq!(verdict.outcome, None);
+    assert!(stored.attention.is_none(), "{:?}", stored.attention);
+    let requests = requests.lock().unwrap().clone();
+    let keys = requests[0]["questions"]["verdict"]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(keys.iter().any(|key| key == "go"), "{keys:?}");
+    assert!(keys.iter().any(|key| key == "escalate"), "{keys:?}");
+    assert!(keys.iter().any(|key| key == "loopBack"), "{keys:?}");
 }

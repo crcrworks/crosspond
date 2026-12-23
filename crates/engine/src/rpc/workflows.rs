@@ -3077,6 +3077,32 @@ impl EngineRpc {
                 };
                 options.insert(outcome.clone(), json!(description));
             }
+            // A judged stage that declares outcomes keeps the machine's bare
+            // verdict triggers too when the template routes them: `loopBack`
+            // (back to fix) and a bare `advance` are part of the same verdict
+            // contract, so the Decision model must be able to choose them.
+            let routes_bare = |on: TransitionOn| {
+                template.transitions.iter().any(|step| {
+                    step.from.eq_ignore_ascii_case(&run.stage) && step.on == on
+                })
+            };
+            let already = |word: &str| {
+                declared
+                    .iter()
+                    .any(|outcome| outcome.eq_ignore_ascii_case(word))
+            };
+            if routes_bare(TransitionOn::LoopBack) && !already("loopBack") {
+                options.insert(
+                    "loopBack".into(),
+                    json!("Choose bare verdict `loopBack`: the work needs another round and the stage loops back."),
+                );
+            }
+            if routes_bare(TransitionOn::Advance) && !already("advance") {
+                options.insert(
+                    "advance".into(),
+                    json!("Choose bare verdict `advance`: the stage's work is complete and the stage advances."),
+                );
+            }
         }
         let mut questions = serde_json::Map::new();
         questions.insert(
@@ -3217,20 +3243,24 @@ impl EngineRpc {
                 ))
             })?;
             (verdict, None)
-        } else {
-            let outcome = declared
-                .iter()
-                .find(|known| known.eq_ignore_ascii_case(chosen.trim()))
-                .cloned()
-                .ok_or_else(|| {
-                    RpcError::Failed(format!(
-                        "Gemini Decision 2 chose `{chosen}`, which is not an outcome of stage `{}`: it declares {} — a word the stage does not declare routes nowhere, and nothing was moved or counted",
-                        run.stage,
-                        declared.join(", ")
-                    ))
-                })?;
+        } else if let Some(outcome) = declared
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(chosen.trim()))
+            .cloned()
+        {
             let verdict = Verdict::parse(&outcome).unwrap_or(Verdict::Advance);
             (verdict, Some(outcome))
+        } else if let Some(verdict) = Verdict::parse(&chosen) {
+            // A bare verdict (for example `loopBack` on a stage that declares
+            // outcomes but also routes the loopBack trigger): record_verdict
+            // validates whether the stage actually routes that bare trigger.
+            (verdict, None)
+        } else {
+            return Err(RpcError::Failed(format!(
+                "Gemini Decision 2 chose `{chosen}`, which is not an outcome or verdict of stage `{}`: it declares {} — a word the stage does not declare routes nowhere, and nothing was moved or counted",
+                run.stage,
+                declared.join(", ")
+            )));
         };
 
         let mut scores: Vec<WorkflowScore> = Vec::new();
