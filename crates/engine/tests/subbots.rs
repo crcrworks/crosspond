@@ -53,6 +53,7 @@ impl Harness for Recorder {
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![
             Model {
+                kind: Default::default(),
                 default: true,
                 id: "mock-1".into(),
                 label: "Mock 1".into(),
@@ -62,6 +63,7 @@ impl Harness for Recorder {
                 options: vec![],
             },
             Model {
+                kind: Default::default(),
                 default: false,
                 id: "mock-narrow".into(),
                 label: "Mock narrow".into(),

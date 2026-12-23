@@ -2296,6 +2296,7 @@ impl zeron_harness::Harness for Recorder {
     }
     async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
         Ok(vec![zeron_proto::Model {
+            kind: Default::default(),
             default: true,
             id: "mock-1".into(),
             label: "Mock 1".into(),

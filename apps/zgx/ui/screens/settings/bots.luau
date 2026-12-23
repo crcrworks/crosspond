@@ -227,6 +227,8 @@ local function model_picker(id: string): Node
 		harnesses = harnesses,
 		models = catalog_models,
 		loading = catalog_loading,
+		allowStandard = true,
+		allowDecision = false,
 		on_write = function(value: string, effort: string?, revert: () -> ())
 			pick(id, value, effort, revert)
 		end,
@@ -364,6 +366,8 @@ local function trail(): Node
 			harnesses = harnesses,
 			models = catalog_models,
 			loading = catalog_loading,
+			allowStandard = true,
+			allowDecision = false,
 			reset = bulk_at,
 			on_write = function(value: string, effort: string?, revert: () -> ())
 				local picked = selected:get()
@@ -413,6 +417,8 @@ local function device_model_picker(opts: {
 	binding: () -> models.Binding?,
 	load: () -> (),
 	write: (models.Binding?) -> any,
+	allowStandard: boolean?,
+	allowDecision: boolean?,
 }): Node
 	local function refused(revert: (() -> ())?)
 		return function(err: any)
@@ -455,6 +461,8 @@ local function device_model_picker(opts: {
 		harnesses = harnesses,
 		models = catalog_models,
 		loading = catalog_loading,
+		allowStandard = opts.allowStandard,
+		allowDecision = opts.allowDecision,
 		on_write = pick,
 		on_clear = function(revert: (() -> ())?)
 			pick("", nil, revert)
@@ -479,6 +487,8 @@ local function bot_default_picker(): Node
 		end,
 		load = models.load_default,
 		write = models.set_bot_default,
+		allowStandard = true,
+		allowDecision = false,
 	}
 end
 
@@ -497,6 +507,10 @@ local function decision_model_picker(): Node
 		end,
 		load = models.load_decision_model,
 		write = models.set_decision_model,
+		-- Both kinds: standard conversational models keep working in the
+		-- Decision Model picker alongside typed Decision models.
+		allowStandard = true,
+		allowDecision = true,
 	}
 end
 
@@ -515,6 +529,8 @@ local function title_model_picker(): Node
 		end,
 		load = models.load_title_model,
 		write = models.set_title_model,
+		allowStandard = true,
+		allowDecision = false,
 	}
 end
 

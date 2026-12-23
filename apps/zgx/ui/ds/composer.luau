@@ -146,6 +146,12 @@ export type Props = {
 	-- auto-review): the picker offers Auto.
 	access_auto: (() -> boolean)?,
 	plan: State<boolean>?,
+	-- Which model kinds the composer's picker offers (standard only by default:
+	-- a chat cannot run a Decision model, so those rows stay disabled).
+	allowStandard: boolean?,
+	allowDecision: boolean?,
+	allow_standard: boolean?,
+	allow_decision: boolean?,
 	-- The model (a ModelPicker: its agents' tabs, its models, its reasoning,
 	-- Fast mode and its other options' picks).
 	model: State<string?>,
@@ -1603,6 +1609,10 @@ return ui.component(function(props: Props): Node
 			options = props.options,
 			harnesses = props.harnesses :: any,
 			models = props.models :: any,
+			allowStandard = props.allowStandard,
+			allowDecision = props.allowDecision,
+			allow_standard = props.allow_standard,
+			allow_decision = props.allow_decision,
 			loading = props.models_loading,
 			model_label = props.model_label,
 			default_model = props.default_model,

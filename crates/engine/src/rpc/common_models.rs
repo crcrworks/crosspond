@@ -60,7 +60,7 @@ impl EngineRpc {
     ) -> Result<RpcReply, RpcError> {
         let p = parse_set(params)?;
         if let Some(model) = p.model.as_ref() {
-            self.check_binding(model).await?;
+            self.check_decision_binding(model).await?;
         }
         let model = match (&p.model, p.clear_model) {
             (Some(model), _) => Some(model.clone()),

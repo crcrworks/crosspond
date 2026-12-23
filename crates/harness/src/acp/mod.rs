@@ -269,6 +269,7 @@ fn grok_spec() -> AcpAgentSpec {
              `npm install -g @xai-official/grok`; set GROK_EXECUTABLE to override)",
         models: || {
             vec![Model {
+                kind: Default::default(),
                 default: false,
                 id: "grok-4.5".into(),
                 label: "Grok 4.5".into(),
@@ -353,6 +354,7 @@ fn devin_spec() -> AcpAgentSpec {
         models: || {
             vec![
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: "swe-1-7-medium".into(),
                     label: "SWE-1.7 Medium".into(),
@@ -362,6 +364,7 @@ fn devin_spec() -> AcpAgentSpec {
                     options: Vec::new(),
                 },
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: "claude-fable-5-1-high".into(),
                     label: "Claude Fable 5.1 High".into(),
@@ -371,6 +374,7 @@ fn devin_spec() -> AcpAgentSpec {
                     options: Vec::new(),
                 },
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: "adaptive".into(),
                     label: "Adaptive".into(),
@@ -515,6 +519,7 @@ fn hermes_spec() -> AcpAgentSpec {
         models: || {
             vec![
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: "hermes-4-405b".into(),
                     label: "Hermes 4 405B".into(),
@@ -524,6 +529,7 @@ fn hermes_spec() -> AcpAgentSpec {
                     options: Vec::new(),
                 },
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: "hermes-4-70b".into(),
                     label: "Hermes 4 70B".into(),
@@ -1742,6 +1748,7 @@ fn antigravity_spec() -> AcpAgentSpec {
             use ReasoningLevel::{High, Low, Medium};
             vec![
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: "gemini-3.7-flash".into(),
                     label: "Gemini 3.7 Flash".into(),
@@ -1751,6 +1758,7 @@ fn antigravity_spec() -> AcpAgentSpec {
                     options: Vec::new(),
                 },
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: "gemini-3.1-pro".into(),
                     label: "Gemini 3.1 Pro".into(),
@@ -4097,6 +4105,7 @@ fn models_from_session_wire(session_response: &Value, catalog: &[Model]) -> Vec<
         // The wire name wins for real ids; an ALIAS row's terse wire name
         // ("Opus") loses to the curated family label/description.
         Model {
+            kind: Default::default(),
             default: false,
             id: id.to_owned(),
             label: aliased
@@ -6261,6 +6270,7 @@ fn group_effort_variants(models: Vec<Model>) -> Vec<Model> {
             };
             let first = models.iter().find(|m| m.id == *first_id)?;
             Some(Model {
+                kind: Default::default(),
                 default: false,
                 id: group.id.clone(),
                 label: group.label.to_owned(),

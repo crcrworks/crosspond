@@ -226,6 +226,7 @@ impl Harness for TitleScriptHarness {
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![Model {
+            kind: Default::default(),
             default: false,
             id: "small-title-model".into(),
             label: "Small title".into(),
