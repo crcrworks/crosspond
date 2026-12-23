@@ -7715,9 +7715,10 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
     assert_eq!(
         development["description"],
         json!(
-            "Code work in a repository: new features, bug fixes, performance work, research \
-             (\"why\"), refactoring, parallel attempts, prototypes, specs, evals and visual \
-             parity; triage routes the run to the path it needs."
+            "Use by default for repository work (features, bug fixes, perf, \"why\", \
+             refactoring, swarm-race, prototypes, specs, evals, visual parity): run via \
+             start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks; \
+             clarify unclear criteria with the person before starting. Triage picks the path."
         ),
         "{development}"
     );

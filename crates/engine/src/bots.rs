@@ -3077,7 +3077,23 @@ mod tests {
             prompt.contains("review [trivial, standard, escalate]"),
             "{prompt}"
         );
-        assert!(prompt.contains("Code work in a repository"), "{prompt}");
+        assert!(
+            prompt.contains(
+                "Use by default for repository work (features, bug fixes, perf, \"why\", \
+                 refactoring, swarm-race, prototypes, specs, evals, visual parity): run via \
+                 start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks; \
+                 clarify unclear criteria with the person before starting. Triage picks the path."
+            ),
+            "the development description is in the prompt whole: {prompt}"
+        );
+        let development = prompt
+            .lines()
+            .find(|line| line.starts_with("- `development` — Development"))
+            .unwrap_or_else(|| panic!("development is listed: {prompt}"));
+        assert!(
+            development.contains("Triage picks the path. Paths:"),
+            "the description is not truncated: {development}"
+        );
         assert!(prompt.contains("workflow_skill"), "{prompt}");
         assert!(
             prompt.contains("Name a `path` when you start the task — it is frozen with the criteria"),

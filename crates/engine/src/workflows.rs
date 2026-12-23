@@ -7452,10 +7452,17 @@ transitions:
         let skill = DEVELOPMENT_SKILL;
         assert_eq!(template.id, "development");
         assert_eq!(template.title, "Development");
+        assert_eq!(
+            template.description,
+            "Use by default for repository work (features, bug fixes, perf, \"why\", \
+             refactoring, swarm-race, prototypes, specs, evals, visual parity): run via \
+             start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks; \
+             clarify unclear criteria with the person before starting. Triage picks the path."
+        );
         assert!(
-            template.description.contains("Code work in a repository"),
-            "{}",
-            template.description
+            template.description.len() <= 360,
+            "the prompt's workflow index keeps at most 360 bytes of the description: {}",
+            template.description.len()
         );
         assert_eq!(template.description, template.view()["description"]);
         assert_eq!(template.entry, "triage");
