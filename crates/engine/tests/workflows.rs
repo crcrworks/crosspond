@@ -8057,7 +8057,7 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
             .unwrap()
             .starts_with("# zeron-seed: ")
     );
-    let seeded_skill = zeron_engine::workflows::DEVELOPMENT_SKILL;
+    let seeded_skill = zeron_engine::workflows::development_skill_body();
 
     // Deleted: the engine's copy answers, and the list says so. The engine
     // never writes the file back (issue #80).
@@ -8078,6 +8078,11 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
     )
     .await;
     assert_eq!(skill["workflow"]["skill"], seeded_skill);
+    assert!(
+        seeded_skill.starts_with("# Development workflow\n"),
+        "the procedure body starts at the heading, without frontmatter"
+    );
+    assert!(!seeded_skill.starts_with("---"), "{seeded_skill}");
     // A run with no workflow named still starts: the default is not something a
     // deleted file can take away.
     let started = route_started(&rig, call(
