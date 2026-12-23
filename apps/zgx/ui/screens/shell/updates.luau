@@ -4,7 +4,11 @@
 -- each with what it can do. Crosspond itself is in it, this Mac's (`about`) and any
 -- other device's (src/updates.rs), and so is every agent on every device.
 --
+--   Updates.Bar {}       the development chip, then the button and its panel
 --   Updates.Button {}    the button and its panel
+--   Updates.Card {}      the card at the sidebar's foot: Crosspond's own
+--                        updates only (agents stay in the list above), with
+--                        the version, the action and the skip
 --   Updates.width()      how much of the bar it takes (0 with nothing to say)
 --
 -- What each row offers is as the shipping app's agent list has it
@@ -50,6 +54,18 @@ local DIALOG_GONE_MS = 150
 local agents = ui.shared("updates", { rows = {} })
 local about = ui.shared("about", { app_version = "", available = false })
 
+-- A development build (not the packaged Crosspond.app): the host's `about`
+-- says so (`development`, the build's own kind). The released app has none.
+local dev_w = ui.state("shell_updates_dev_w", 0)
+-- How much the chip takes before it's first measured: "Dev"'s own width.
+local DEV_W_FALLBACK = 34
+local DEV_GAP = 8
+
+function M.dev_shown(): boolean
+	local a: any = about:get()
+	return a ~= nil and a.development == true
+end
+
 -- A restart to update asked for, kept across it: this Mac's Crosspond should come
 -- back on another version, and if it doesn't, it says so rather than offering
 -- the same update as though nothing had happened.
@@ -89,6 +105,16 @@ toast.action("updates.unskip", function(ids: { string })
 	skipped:set(now)
 end)
 
+-- A manual check just found this Mac's update: let a row skipped before show
+-- again (the person asked to hear about it now).
+function M.clear_here_skip()
+	local now = table.clone(skipped:peek())
+	if now["here:zeron"] ~= nil then
+		now["here:zeron"] = nil
+		skipped:set(now)
+	end
+end
+
 local function skip(list: { any })
 	local now = table.clone(skipped:peek())
 	local ids: { string } = {}
@@ -110,8 +136,8 @@ local function skip(list: { any })
 	}
 end
 
--- This Mac's Crosspond, as About & updates has it: nothing unless it can update
--- itself and a release is there for it.
+-- This Mac's Crosspond, as About & updates has it: nothing unless a release is
+-- there for it (and this copy can apply it).
 local function zeron_here(): any?
 	local a: any = about:get()
 	if not a then
@@ -134,11 +160,18 @@ local function zeron_here(): any?
 			action = "restart",
 		}
 	end
-	if a.self_updating ~= true or a.held ~= nil then
+	-- Held, or a packaged app whose bundle can't replace itself (read-only,
+	-- translocated, a disk image): no row. A development build has no bundle
+	-- (and no blocker) and updates the engine through about.apply.
+	if a.held ~= nil or a.blocker ~= nil then
 		return nil
 	end
 	local flow = a.flow or "idle"
-	if flow == "installed" or (flow == "idle" and a.available ~= true) then
+	local version = a.flow_version or a.latest
+	if flow == "installed" then
+		return nil
+	end
+	if flow == "idle" and (a.available ~= true or version == nil or version == "") then
 		return nil
 	end
 	local row: any = {
@@ -148,8 +181,8 @@ local function zeron_here(): any?
 		here = true,
 		connected = true,
 		kind = "zeron",
-		installed = a.app_version,
-		latest = a.flow_version or a.latest,
+		installed = if a.self_updating == true then a.app_version else (a.engine_version or a.app_version),
+		latest = version,
 		phase = if flow == "downloading"
 			then "downloading"
 			elseif flow == "ready" then "ready"
@@ -191,6 +224,24 @@ local function shown(): boolean
 	return #rows:get() > 0
 end
 
+-- What the sidebar's card says: Crosspond itself only (this Mac's and other
+-- devices'; agents stay in the top bar's list), and still wanting doing (an
+-- update already done has nothing to offer and nothing to skip). The card's
+-- count, words, Update all and skipping are all over this list alone.
+local card_rows = ui.computed(function(): { any }
+	local out: { any } = {}
+	for _, r in rows:get() do
+		if r.kind == "zeron" and r.phase ~= "updated" then
+			table.insert(out, r)
+		end
+	end
+	return out
+end)
+
+local function card_shown(): boolean
+	return #card_rows:get() > 0
+end
+
 -- What the stack shows: each thing once (Crosspond on three devices is one Crosspond),
 -- three at most.
 local marks = ui.computed(function(): { any }
@@ -213,8 +264,25 @@ local function stack_w(): number
 	return TILE + STEP * (math.max(#marks:get(), 1) - 1)
 end
 
+local function dev_width(): number
+	if not M.dev_shown() then
+		return 0
+	end
+	local measured = dev_w:get()
+	return if measured > 0 then measured else DEV_W_FALLBACK
+end
+
 function M.width(): number
-	return if shown() then INSET_L + stack_w() + GAP + GLYPH + INSET_R else 0
+	local w = dev_width()
+	if shown() then
+		w += if w > 0 then DEV_GAP else 0
+		w += INSET_L + stack_w() + GAP + GLYPH + INSET_R
+	end
+	return w
+end
+
+function M.any_shown(): boolean
+	return M.dev_shown() or shown()
 end
 
 -- What the button's glyph says of them all.
@@ -347,6 +415,11 @@ local function failed(what: string, err: any)
 	}
 end
 
+-- The host's action (a test fixture stands in for it).
+function M.call(name: string, args: any): any
+	return ui.call(name, args)
+end
+
 -- What pressing its action does.
 local function act(r: any, close: () -> ())
 	local a = r.action
@@ -368,17 +441,17 @@ local function act(r: any, close: () -> ())
 			asked_this_run = true
 			restarted_from:set(about_now and about_now.app_version)
 		end
-		ui.call("about.apply", {}):after(function() end, function(err: any)
+		M.call("about.apply", {}):after(function() end, function(err: any)
 			asked_this_run = false
 			restarted_from:set(nil)
 			failed(name, err)
 		end)
 	elseif r.kind == "zeron" then
-		ui.call("updates.apply_zeron", { device = r.device }):after(function() end, function(err: any)
+		M.call("updates.apply_zeron", { device = r.device }):after(function() end, function(err: any)
 			failed(name, err)
 		end)
 	else
-		ui.call("updates.run", { device = r.device, harness = r.harness, action = a }):after(function() end, function(err: any)
+		M.call("updates.run", { device = r.device, harness = r.harness, action = a }):after(function() end, function(err: any)
 			failed(name, err)
 		end)
 	end
@@ -386,11 +459,11 @@ end
 
 -- A row's action, quiet in a list of them: solid only where it's the one thing
 -- to do (a restart to finish; a list of one).
-local function action_button(r: any, close: () -> ()): Node
-	local primary = r.action == "restart" or (#rows:peek() == 1 and (r.action == "update" or r.action == "retry"))
+local function action_button(r: any, close: () -> (), id: string?, solid: boolean?): Node
+	local primary = solid or r.action == "restart" or (#rows:peek() == 1 and (r.action == "update" or r.action == "retry"))
 	local enabled = r.connected or r.action == "steps" or r.action == "copy"
 	return ui.button {
-		id = `update-action-{r.id}`,
+		id = id or `update-action-{r.id}`,
 		label = `{label_of(r)} · {name_of(r)}`,
 		disabled = not enabled,
 		h = ACTION_H,
@@ -528,8 +601,8 @@ end
 
 -- Everything it can do, in the order that strands nothing: agents, other
 -- devices' Crosspond, then this Mac's, which ends by asking to restart.
-local function update_all()
-	local p = plan(rows:peek())
+local function update_all(source: any)
+	local p = plan(source:peek())
 	local function close() end
 	for _, r in p.agents do
 		act(r, close)
@@ -542,8 +615,8 @@ local function update_all()
 	end
 end
 
-local function can_update_all(): boolean
-	local p = plan(rows:get())
+local function can_update_all(source: any): boolean
+	local p = plan(source:get())
 	return #p.agents + #p.zerons + (if p.here then 1 else 0) > 1
 end
 
@@ -597,8 +670,8 @@ local function going_to(r: any): string
 end
 
 -- What's in the list, built as it opens: what goes, by device, then what can't.
-local function review_list(): Node
-	local p = plan(rows:peek())
+local function review_list(source: any): Node
+	local p = plan(source:peek())
 	local going: { any } = {}
 	for _, list in { p.agents, p.zerons } do
 		for _, r in list do
@@ -662,12 +735,12 @@ local function review_list(): Node
 end
 
 -- Update all's second look: what it will do, before it does.
-local function review(open: any): Node
+local function review(open: any, source: any): Node
 	return ds.Dialog {
 		open = open,
 		title = ui.t("shell.updates.all_title"),
 		body = function(): string
-			local p = plan(rows:get())
+			local p = plan(source:get())
 			local n = #p.agents + #p.zerons + (if p.here then 1 else 0)
 			local devices: { [string]: boolean } = {}
 			for _, list in { p.agents, p.zerons } do
@@ -688,18 +761,25 @@ local function review(open: any): Node
 			return locale.s("shell.updates.all_count", { n = n })
 		end,
 		size = "md",
-		build = review_list,
+		build = function(): Node
+			return review_list(source)
+		end,
 		aside = {
 			label = ui.t("shell.updates.skip_all"),
 			on_click = function()
 				-- (Once it has left: the button it hangs from goes with the last.)
-				local list = rows:peek()
+				local list = source:peek()
 				ui.after(DIALOG_GONE_MS, function()
 					skip(list)
 				end)
 			end,
 		},
-		confirm = { label = ui.t("shell.updates.update_all"), on_click = update_all },
+		confirm = {
+			label = ui.t("shell.updates.update_all"),
+			on_click = function()
+				update_all(source)
+			end,
+		},
 	}
 end
 
@@ -717,7 +797,7 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 			local offset = ui.use_state(0)
 			-- The room over the first row: Update all's, when it's there.
 			local function above(): number
-				return if can_update_all() then HEAD_H else TOP_ROOM
+				return if can_update_all(rows) then HEAD_H else TOP_ROOM
 			end
 			-- How tall its rows are: a fair guess as it opens, then measured.
 			local content_h = ui.use_state(above() + #rows:peek() * ROW_H)
@@ -750,7 +830,7 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 						-- (Nothing over the rows: the same room under them, so they sit
 						-- in the middle.)
 						pb = function(): any
-							return if can_update_all() then "$space.1" else ui.raw(TOP_ROOM, "as much as over them")
+							return if can_update_all(rows) then "$space.1" else ui.raw(TOP_ROOM, "as much as over them")
 						end,
 						on_resize = function(size: { w: number, h: number })
 							if math.abs(size.h - content_h:peek()) >= 0.5 then
@@ -784,7 +864,9 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 				-- takes its own presses: a row faded out beneath it isn't there to
 				-- be pressed.)
 				ui.show(
-					can_update_all,
+					function(): boolean
+						return can_update_all(rows)
+					end,
 					ui.row {
 						absolute = true,
 						left = 0,
@@ -877,6 +959,156 @@ local function tile(at: number): Node
 	})
 end
 
+-- The sidebar's card: what's waiting, its version in words, the action it
+-- offers, and a × that skips it as the panel's Skip does (kept until a newer
+-- version, with Undo in the toast).
+local function card_dismiss(list: { any }): Node?
+	local skippable = false
+	for _, r in list do
+		if skip_token(r) ~= nil then
+			skippable = true
+			break
+		end
+	end
+	if not skippable then
+		return nil
+	end
+	return ds.IconButton {
+		id = "updates-card-dismiss",
+		icon = "close",
+		label = ui.t("shell.updates.skip"),
+		tooltip = locale.s("shell.updates.skip_hint"),
+		size = "sm",
+		tone = "quiet",
+		on_click = function()
+			skip(list)
+		end,
+	}
+end
+
+-- What the card says now: it's made again as this changes (a short list).
+local function card_signature(): string
+	local parts: { string } = {}
+	for _, r in card_rows:get() do
+		table.insert(parts, table.concat({
+			r.id,
+			r.phase or "",
+			r.action or "",
+			r.message or "",
+			r.installed or "",
+			r.latest or "",
+			tostring(r.connected),
+			tostring(r.active),
+			tostring(if r.kind == "zeron" and not r.here then running_on(r.device, false) else 0),
+		}, "\0"))
+	end
+	return table.concat(parts, "\n")
+end
+
+local function card_body(open_review: () -> ()): Node
+	local list = card_rows:peek()
+	local first = list[1]
+	-- What the card shows by name: this Mac's Crosspond first, else the first
+	-- thing that has something to do.
+	local primary = first
+	if #list > 1 then
+		for _, r in list do
+			if r.action then
+				primary = r
+				break
+			end
+		end
+	end
+	local title = if #list == 1 then name_of(first) else locale.s("shell.updates.button", { n = #list })
+	local detail = if #list == 1 then line_of(first) else line_of(primary)
+	local action: Node? = nil
+	if #list == 1 then
+		if first.action then
+			action = action_button(first, function() end, `updates-card-action-{first.id}`, true)
+		end
+	elseif can_update_all(card_rows) then
+		action = ui.button {
+			id = "updates-card-update-all",
+			label = ui.t("shell.updates.update_all"),
+			h = ACTION_H,
+			px = ui.raw(10, "an action's inset"),
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rounded = "$radius.full",
+			bg = "$text.primary",
+			color = "$background",
+			hover = { opacity = 0.85 },
+			cursor = "pointer",
+			on_click = function()
+				open_review()
+			end,
+			ui.text { ui.t("shell.updates.update_all"), text_size = "$font.size.xs", weight = "$font.weight.medium" },
+		}
+	elseif primary.action then
+		action = action_button(primary, function() end, `updates-card-action-{primary.id}`, true)
+	end
+	return ui.column {
+		id = "updates-card",
+		role = "group",
+		label = locale.s("shell.updates.title"),
+		w_full = true,
+		shrink = 0,
+		p = "$space.2",
+		gap = "$space.2",
+		rounded = "$radius.lg",
+		bg = "$zeron.tone.accent.wash",
+		border = 1,
+		border_color = "$zeron.tone.accent.edge",
+		color = "$zeron.tone.accent.ink",
+		ui.row {
+			w_full = true,
+			gap = "$zeron.space.tight",
+			items = "center",
+			ui.div { shrink = 0, mark_of(primary, 20) },
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = ui.raw(1, "a name and its line, one thing"),
+				ds.FadeText {
+					title,
+					literal = true,
+					w_full = true,
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+					truncate = true,
+				},
+				ds.FadeText {
+					detail,
+					literal = true,
+					w_full = true,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+					tabular = true,
+				},
+			},
+			if primary.active then ui.div { shrink = 0, status.StatusIcon { kind = "working", size = 14 } } else nil,
+			card_dismiss(list),
+		},
+		if action then ui.row { w_full = true, items = "center", justify = "end", action } else nil,
+	}
+end
+
+M.Card = ui.component(function(): Node
+	local reviewing = ui.use_state(false)
+	return ui.div {
+		w_full = true,
+		shrink = 0,
+		ui.show(card_shown, ui.presence(card_signature, function(_: string): Node
+			return card_body(function()
+				reviewing:set(true)
+			end)
+		end)),
+		review(reviewing, card_rows),
+	}
+end)
+
 M.Button = ui.component(function(): Node
 	local open = ui.use_state(false)
 	local reviewing = ui.use_state(false)
@@ -932,9 +1164,42 @@ M.Button = ui.component(function(): Node
 	}
 	-- (The popover draws its anchor. The dialog stands apart from it: a press
 	-- in one reads as a press outside the other.)
-	return ui.div { shrink = 0, panel(open, trigger, reviewing), review(reviewing) }
+	return ui.div { shrink = 0, panel(open, trigger, reviewing), review(reviewing, rows) }
 end)
 
 M.shown = shown
+M.card_shown = card_shown
+
+-- The chip that marks a locally built app: left of the update button, or in
+-- its place when there's nothing to update. (The packaged app has none.)
+local function dev_chip(): Node
+	return ui.div {
+		id = "dev-chip",
+		shrink = 0,
+		on_resize = function(size: { w: number, h: number })
+			if math.abs(size.w - dev_w:peek()) >= 0.5 then
+				dev_w:set(size.w)
+			end
+		end,
+		ds.Badge {
+			ui.t("shell.updates.dev"),
+			tone = "accent",
+			size = "md",
+			shape = "pill",
+			tooltip = locale.s("shell.updates.dev_tip"),
+		},
+	}
+end
+
+M.Bar = ui.component(function(): Node
+	return ui.row {
+		h = BUTTON_H,
+		shrink = 0,
+		items = "center",
+		gap = ui.raw(DEV_GAP, "the chip's air from the update button"),
+		ui.show(M.dev_shown, dev_chip()),
+		ui.show(shown, M.Button {}),
+	}
+end)
 
 return M

@@ -18,3 +18,5 @@ CLAUDE.md
 /scripts/**/__pycache__/
 .dev.vars
 .dev.vars.*
+# Firebase config for the Android app (see apps/android/README.md); local only.
+apps/android/app/google-services.json

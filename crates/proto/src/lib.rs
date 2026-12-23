@@ -79,7 +79,7 @@ pub use subbot::{
     MAX_DESCRIPTION_BYTES, MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel,
     SubbotScope, WORKER_ID_SEPARATOR, WORKER_NAME,
 };
-pub use task::{Task, TaskStatus, TaskThread};
+pub use task::{Task, TaskIssue, TaskStatus, TaskThread};
 pub use usage::*;
 pub use workflow::{
     ChildStatus, IMPLEMENTER_ROLE, MergeMode, REVIEWER_ROLE, Verdict, WorkflowArtifact,

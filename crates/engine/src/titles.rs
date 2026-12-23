@@ -11,11 +11,12 @@ use futures::StreamExt;
 use zeron_doc::{MessagePart, MessageRole, SessionMessageEntry, join_continuation_entries};
 use zeron_harness::{CancellationToken, RunControls, SteerMessage};
 use zeron_proto::{
-    AccessMode, AgentEvent, Bot, Chat, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
-    SandboxLevel, UserInputAnswer, UserInputQuestion,
+    AccessMode, AgentEvent, Bot, BotBinding, Chat, DoneStatus, HarnessId, Model, ReasoningLevel,
+    RunRequest, SandboxLevel, UserInputAnswer, UserInputQuestion,
 };
 
 use crate::EngineError;
+use crate::agent_accounts::AgentAccounts;
 use crate::doc_host::{DocHost, WeakDocHost};
 use crate::registry::HarnessRegistry;
 use crate::repos::Repos;
@@ -28,6 +29,13 @@ const RETRY_DELAYS_MS: &[u64] = &[250, 1_000];
 const CONTEXT_MESSAGES: usize = 8;
 /// Per-entry cap so a long prompt or reply does not crowd out the recent turns.
 const CONTEXT_MESSAGE_CHARS: usize = 300;
+/// The title is the sidebar's short label: keep it tight even when a model
+/// ignores the instruction (the fuller context goes in the summary).
+const MAX_TITLE_CHARS: usize = 24;
+/// A hard ceiling for the 1-2 sentence summary. Stored in full; the
+/// sidebar hover card shows it over 6 lines (`ds/session_card.luau`), so a
+/// summary of this size is not clipped there.
+const MAX_SUMMARY_CHARS: usize = 280;
 
 struct Inner {
     workspace: WorkspaceHost,
@@ -38,6 +46,9 @@ struct Inner {
     // graph alive (the restart-hook retirement test). A gone host just
     // means titling runs without transcript context.
     doc_host: Option<WeakDocHost>,
+    /// Cached provider usage snapshots, used only to skip exhausted title
+    /// candidates — never to trigger a network probe.
+    agent_accounts: Option<AgentAccounts>,
     in_flight: Mutex<HashSet<String>>,
     /// Last user-message id whose title work already completed, so the
     /// first-output and Done-time calls in one turn do not title it twice.
@@ -51,7 +62,7 @@ pub struct TitleGenerator {
 
 impl TitleGenerator {
     pub fn new(workspace: WorkspaceHost, registry: Arc<HarnessRegistry>, repos: Repos) -> Self {
-        Self::build(workspace, registry, repos, None)
+        Self::build(workspace, registry, repos, None, None)
     }
 
     fn build(
@@ -59,6 +70,7 @@ impl TitleGenerator {
         registry: Arc<HarnessRegistry>,
         repos: Repos,
         doc_host: Option<WeakDocHost>,
+        agent_accounts: Option<AgentAccounts>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -66,6 +78,7 @@ impl TitleGenerator {
                 registry,
                 repos,
                 doc_host,
+                agent_accounts,
                 in_flight: Mutex::new(HashSet::new()),
                 last_titled: Mutex::new(HashMap::new()),
             }),
@@ -81,13 +94,27 @@ impl TitleGenerator {
             inner.registry.clone(),
             inner.repos.clone(),
             Some(doc_host.downgrade()),
+            inner.agent_accounts.clone(),
+        )
+    }
+
+    /// Wire the agent accounts so title candidates can consult cached usage
+    /// snapshots (offline only) and skip an exhausted harness.
+    pub(crate) fn with_agent_accounts(self, agent_accounts: AgentAccounts) -> Self {
+        let inner = &self.inner;
+        Self::build(
+            inner.workspace.clone(),
+            inner.registry.clone(),
+            inner.repos.clone(),
+            inner.doc_host.clone(),
+            Some(agent_accounts),
         )
     }
 
     /// Fire-and-forget: title `chat_id` from its content. Called by the run
     /// task after a completed exchange; runs detached so it never delays anything.
     pub fn maybe_generate(&self, chat_id: &str, harness: HarnessId, prompt: &str, cwd: &str) {
-        self.spawn_generate(chat_id, harness, prompt, cwd, None);
+        self.spawn_generate(chat_id, harness, None, prompt, cwd, None);
     }
 
     /// [`Self::maybe_generate`] for one specific user-message turn, so the
@@ -97,17 +124,26 @@ impl TitleGenerator {
         &self,
         chat_id: &str,
         harness: HarnessId,
+        model: Option<&str>,
         prompt: &str,
         cwd: &str,
         message_id: &str,
     ) {
-        self.spawn_generate(chat_id, harness, prompt, cwd, Some(message_id.to_owned()));
+        self.spawn_generate(
+            chat_id,
+            harness,
+            model.map(str::to_owned),
+            prompt,
+            cwd,
+            Some(message_id.to_owned()),
+        );
     }
 
     fn spawn_generate(
         &self,
         chat_id: &str,
         harness: HarnessId,
+        model: Option<String>,
         prompt: &str,
         cwd: &str,
         message_id: Option<String>,
@@ -137,7 +173,10 @@ impl TitleGenerator {
         let prompt = prompt.to_string();
         let cwd = cwd.to_string();
         tokio::spawn(async move {
-            match this.generate(&chat_id, harness, &prompt, &cwd).await {
+            match this
+                .generate(&chat_id, harness, model.as_deref(), &prompt, &cwd)
+                .await
+            {
                 Ok(true) => {
                     if let Some(message_id) = message_id {
                         this.inner
@@ -168,6 +207,7 @@ impl TitleGenerator {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
+        selected_model: Option<&str>,
         prompt: &str,
         cwd: &str,
     ) -> Result<bool, EngineError> {
@@ -181,9 +221,15 @@ impl TitleGenerator {
             .as_deref()
             .and_then(|id| self.inner.workspace.bot(id).ok().flatten());
         let Some(mut target) = title_target(&chat, bot.as_ref()) else {
-            return Ok(true); // manual/legacy name, or the bot's main conversation
+            return Ok(true); // the bot's main conversation is its row, never named by a titler
         };
         let context = self.conversation_context(chat_id, prompt);
+        if context.first_user_turn && matches!(target, TitleTarget::Rewrite { .. }) {
+            // A title made before the chat had any message (for example the
+            // explicit title a bot gave new_bot_conversation) describes no
+            // conversation yet: the first message names the chat fresh.
+            target = TitleTarget::Name;
+        }
         if let TitleTarget::Rewrite { current, .. } = &target
             && context
                 .first_user
@@ -197,84 +243,164 @@ impl TitleGenerator {
         }
         tracing::debug!(target: "first_word", chat = %chat_id, "title: start");
         let current_title = match &target {
-            TitleTarget::Name => None,
+            TitleTarget::Name | TitleTarget::Replace { .. } => None,
             TitleTarget::Rewrite {
                 current,
                 fallback_excerpt,
             } => (!fallback_excerpt).then_some(current.as_str()),
+            TitleTarget::SummaryOnly { current } => current.as_deref(),
         };
         let title_prompt = build_title_prompt(&context, prompt, current_title);
-        let generated = self.run_title_model(harness_id, &title_prompt, cwd).await;
+        // The legacy per-bot value stays readable for rows written before the
+        // device-wide common Title Model; `run_title_model` lets the common
+        // setting win when it is set.
+        let bot_title_model = bot.as_ref().and_then(|bot| bot.title_model.as_ref());
+        let generated = self
+            .run_title_model(
+                harness_id,
+                selected_model,
+                bot_title_model,
+                &title_prompt,
+                cwd,
+            )
+            .await;
         let model_succeeded = generated.is_some();
 
-        let (title, fresh_name) = match (&target, generated) {
-            (_, Some(title)) => (title, matches!(target, TitleTarget::Name)),
+        // The title to write (None: keep what the row has) and whether this is
+        // the chat's first naming (only then may the worktree branch follow).
+        let (title_to_write, fresh_name, summary) = match (&target, generated) {
+            (TitleTarget::Name, Some(output)) => {
+                let title = if output.title.is_empty() {
+                    fallback_title(prompt)
+                } else {
+                    output.title
+                };
+                if title.is_empty() {
+                    return Ok(false);
+                }
+                (Some(title), true, output.summary)
+            }
             (TitleTarget::Name, None) => {
                 // Fallback so a chat is always named even if the model run
                 // produced nothing; rename_chat_auto keeps it replaceable.
-                (fallback_title(prompt), true)
+                // An empty prompt yields no fallback: writing "" would name
+                // the chat empty (and rename its worktree branch for nothing).
+                let Some(title) = fallback_name_title(prompt) else {
+                    return Ok(false);
+                };
+                (Some(title), true, None)
+            }
+            (TitleTarget::Rewrite { current, .. }, Some(output)) => {
+                let changed = !output.title.is_empty() && !same_title(&output.title, current);
+                (changed.then_some(output.title), false, output.summary)
             }
             (TitleTarget::Rewrite { .. }, None) => {
                 tracing::debug!(chat = %chat_id, "title: kept after failed model run");
                 return Ok(false);
             }
+            (TitleTarget::Replace { .. }, Some(output)) => {
+                let title = if output.title.is_empty() {
+                    fallback_title(prompt)
+                } else {
+                    output.title
+                };
+                if title.is_empty() {
+                    return Ok(false);
+                }
+                (Some(title), false, output.summary)
+            }
+            (TitleTarget::Replace { .. }, None) => {
+                // Never keep an error notice left by an older titler: fall back
+                // to the prompt excerpt so the row is usable even offline.
+                let Some(title) = fallback_name_title(prompt) else {
+                    return Ok(false);
+                };
+                (Some(title), false, None)
+            }
+            (TitleTarget::SummaryOnly { .. }, Some(output)) => (None, false, output.summary),
+            (TitleTarget::SummaryOnly { .. }, None) => {
+                tracing::debug!(chat = %chat_id, "summary: kept after failed model run");
+                return Ok(false);
+            }
         };
-        if title.is_empty() {
-            return Ok(false);
-        }
 
         // Re-read after the model call: a user may have named the chat or checked
         // out another branch while the throwaway generation was live.
         let latest = self.inner.workspace.chat(chat_id)?.unwrap_or(chat);
-        let latest_target = title_target(&latest, bot.as_ref());
+        let latest_target = title_target(&latest, bot.as_ref()).map(|target| {
+            if context.first_user_turn && matches!(target, TitleTarget::Rewrite { .. }) {
+                TitleTarget::Name
+            } else {
+                target
+            }
+        });
         let still_wanted = match (&target, latest_target) {
             (TitleTarget::Name, Some(TitleTarget::Name)) => true,
             (
                 TitleTarget::Rewrite { current: old, .. },
                 Some(TitleTarget::Rewrite { current: new, .. }),
             ) => same_title(old, &new),
+            (
+                TitleTarget::Replace { current: old },
+                Some(TitleTarget::Replace { current: new }),
+            ) => same_title(old, &new),
+            (TitleTarget::SummaryOnly { .. }, Some(TitleTarget::SummaryOnly { .. })) => true,
             _ => false,
         };
         if !still_wanted {
             return Ok(true);
         }
-        if let TitleTarget::Rewrite { current, .. } = &target
-            && same_title(&title, current)
-        {
-            tracing::debug!(chat = %chat_id, title = %current, "title: unchanged");
+        let summary_changed = summary
+            .as_deref()
+            .is_some_and(|summary| latest.summary.as_deref() != Some(summary));
+        if title_to_write.is_none() && !summary_changed {
+            match &target {
+                TitleTarget::Rewrite { current, .. } | TitleTarget::Replace { current } => {
+                    tracing::debug!(chat = %chat_id, title = %current, "title: unchanged");
+                }
+                _ => {}
+            }
             return Ok(true);
         }
 
-        // Rename the worktree branch only for a chat's first naming, when it
-        // still sits on its original zeron/<name> branch (guards live inside
-        // rename_worktree_branch). Later topic updates never move the branch.
-        if fresh_name
-            && let (Some(chat_cwd), Some(branch)) = (&latest.cwd, &latest.branch)
-            && branch.starts_with("zeron/")
-        {
-            match self
-                .inner
-                .repos
-                .rename_worktree_branch(std::path::Path::new(chat_cwd), branch, &title)
-                .await
+        if let Some(title) = title_to_write.as_deref() {
+            // Rename the worktree branch only for a chat's first naming, when it
+            // still sits on its original zeron/<name> branch (guards live inside
+            // rename_worktree_branch). Later topic updates never move the branch.
+            if fresh_name
+                && let (Some(chat_cwd), Some(branch)) = (&latest.cwd, &latest.branch)
+                && branch.starts_with("zeron/")
             {
-                Ok(renamed) if &renamed != branch => {
-                    if let Err(err) = self.inner.workspace.set_chat_branch(chat_id, &renamed) {
-                        tracing::warn!(chat = %chat_id, error = %err, "chat branch update failed");
+                match self
+                    .inner
+                    .repos
+                    .rename_worktree_branch(std::path::Path::new(chat_cwd), branch, title)
+                    .await
+                {
+                    Ok(renamed) if &renamed != branch => {
+                        if let Err(err) = self.inner.workspace.set_chat_branch(chat_id, &renamed) {
+                            tracing::warn!(chat = %chat_id, error = %err, "chat branch update failed");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(chat = %chat_id, error = %err, "automatic worktree branch rename failed");
                     }
                 }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(chat = %chat_id, error = %err, "automatic worktree branch rename failed");
-                }
             }
-        }
 
-        // Engine-written titles (generated or fallback) stay titleAuto=true, so
-        // a later turn may summarize a fallback or update a changed topic. Only
-        // a person's rename (rename_chat) sets titleAuto=false and settles it.
-        self.inner.workspace.rename_chat_auto(chat_id, &title)?;
-        tracing::info!(chat = %chat_id, title = %title, "chat auto-titled");
+            // Engine-written titles (generated or fallback) stay titleAuto=true, so
+            // a later turn may summarize a fallback or update a changed topic. Only
+            // a person's rename (rename_chat) sets titleAuto=false and settles it.
+            self.inner.workspace.rename_chat_auto(chat_id, title)?;
+            tracing::info!(chat = %chat_id, title = %title, "chat auto-titled");
+        }
+        if summary_changed && let Some(summary) = summary.as_deref() {
+            // Its own field and write, so a person's manual title stays put
+            // while the summary keeps following the conversation (issue #796).
+            self.inner.workspace.set_chat_summary(chat_id, Some(summary))?;
+            tracing::info!(chat = %chat_id, summary = %summary, "chat summary updated");
+        }
         if model_succeeded { Ok(true) } else { Ok(false) }
     }
 
@@ -295,35 +421,55 @@ impl TitleGenerator {
     async fn run_title_model(
         &self,
         harness_id: HarnessId,
+        selected_model: Option<&str>,
+        bot_title_model: Option<&BotBinding>,
         title_prompt: &str,
         cwd: &str,
-    ) -> Option<String> {
+    ) -> Option<TitleOutput> {
         let settings = self.inner.registry.title_settings();
-        let candidates: Vec<HarnessId> = if let Some(harness) = settings.harness {
-            vec![harness]
+        // The common Title Model (Settings → Bot) is the one value for every
+        // bot. When it is unset, a legacy per-bot `titleModel` still applies
+        // (read-through compatibility), then the device's explicit title
+        // settings, then Auto.
+        let common_title_model = self.inner.registry.title_model();
+        let pinned_title_model = common_title_model.as_ref().or(bot_title_model);
+        let candidates: Vec<(HarnessId, Option<String>)> = if let Some(binding) = pinned_title_model {
+            // 1. The common title model, else a legacy bot-pinned title model.
+            vec![(binding.harness, binding.model.clone())]
+        } else if let Some(harness) = settings.harness {
+            // 2. The device's explicit title settings.
+            vec![(harness, settings.model)]
         } else {
-            let mut out = Vec::new();
+            // 3. Auto follows the chat's session harness and selected model
+            // only — never another enabled harness the chat did not choose.
+            let model = selected_model
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned);
             if self.inner.registry.is_registered(harness_id)
                 && zeron_harness::supports_titles(harness_id)
             {
-                out.push(harness_id);
+                vec![(harness_id, model)]
+            } else {
+                Vec::new()
             }
-            for id in self.inner.registry.enabled_set() {
-                if zeron_harness::supports_titles(id) && !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-            out
         };
-        for harness_id in candidates {
+        for (harness_id, model) in candidates {
             if !zeron_harness::supports_titles(harness_id) {
                 continue;
             }
-            let model = if settings.harness == Some(harness_id) {
-                settings.model.clone()
-            } else {
-                None
-            };
+            if let Some(accounts) = self.inner.agent_accounts.as_ref()
+                && accounts
+                    .cached_harness_depleted(harness_id, model.as_deref())
+                    .await
+            {
+                tracing::debug!(
+                    harness = ?harness_id,
+                    model = ?model,
+                    "title candidate skipped: cached usage exhausted"
+                );
+                continue;
+            }
             if let Some(title) = self
                 .run_title_with_harness(harness_id, model, title_prompt, cwd)
                 .await
@@ -340,7 +486,7 @@ impl TitleGenerator {
         chosen_model: Option<String>,
         title_prompt: &str,
         _cwd: &str,
-    ) -> Option<String> {
+    ) -> Option<TitleOutput> {
         // Order this entire isolated subprocess against a queued update for
         // the same CLI. The fair registry gate prevents late title work from
         // jumping ahead of an accepted writer.
@@ -409,9 +555,15 @@ impl TitleGenerator {
             .unwrap_or_else(|_| Err(EngineError::Other("title generation timed out".into())))
             {
                 Ok(raw) => {
-                    let candidate = clean_title(&raw);
-                    if !candidate.is_empty() {
+                    if let Some(candidate) = parse_title_output(&raw) {
                         return Some(candidate);
+                    }
+                    if looks_like_error_notice(&raw) {
+                        tracing::warn!(
+                            attempt = attempt + 1,
+                            "title model returned an error notice; trying next candidate"
+                        );
+                        break;
                     }
                 }
                 Err(err) => {
@@ -437,6 +589,7 @@ pub(crate) struct TitleAfterFirstOutput {
     titles: TitleGenerator,
     chat_id: String,
     harness: HarnessId,
+    model: Option<String>,
     prompt: String,
     cwd: String,
     message_id: String,
@@ -448,6 +601,7 @@ impl TitleAfterFirstOutput {
         titles: TitleGenerator,
         chat_id: &str,
         harness: HarnessId,
+        model: Option<&str>,
         prompt: &str,
         cwd: &str,
         message_id: &str,
@@ -456,6 +610,7 @@ impl TitleAfterFirstOutput {
             titles,
             chat_id: chat_id.to_owned(),
             harness,
+            model: model.map(str::to_owned),
             prompt: prompt.to_owned(),
             cwd: cwd.to_owned(),
             message_id: message_id.to_owned(),
@@ -476,6 +631,7 @@ impl TitleAfterFirstOutput {
         self.titles.maybe_generate_for(
             &self.chat_id,
             self.harness,
+            self.model.as_deref(),
             &self.prompt,
             &self.cwd,
             &self.message_id,
@@ -502,14 +658,22 @@ enum TitleTarget {
         current: String,
         fallback_excerpt: bool,
     },
+    /// An engine-written title that is itself an error notice left by an older
+    /// titler: name the chat again from its content, never keeping the notice
+    /// (falling back to a prompt excerpt if the model still fails).
+    Replace { current: String },
+    /// A person's (or a protected legacy) title: never rename it, but still
+    /// refresh the chat's short summary from the conversation (issue #796).
+    SummaryOnly { current: Option<String> },
 }
 
 /// Decide whether a chat's title is the titler's to write or update.
 ///
-/// A person's rename (or any explicit title) writes `titleAuto=false` and is
-/// never touched. Engine-written titles (auto summaries, fallbacks, reserves)
-/// carry `titleAuto=true`; rows written before that mark existed (`None`) are
-/// only titler-owned when untitled or wearing a bot placeholder's shape.
+/// A person's rename writes `titleAuto=false` and is never touched.
+/// Engine-written titles (auto summaries, fallbacks, reserves, and a bot's
+/// creation-time explicit title) carry `titleAuto=true`; rows written before
+/// that mark existed (`None`) are only titler-owned when untitled or wearing a
+/// bot placeholder's shape.
 fn title_target(chat: &Chat, bot: Option<&Bot>) -> Option<TitleTarget> {
     if let Some(bot) = bot
         && bot.conversation_chat_id.as_deref() == Some(chat.id.as_str())
@@ -529,10 +693,19 @@ fn title_target(chat: &Chat, bot: Option<&Bot>) -> Option<TitleTarget> {
         })
     };
     match chat.title_auto {
-        Some(false) => None, // a person's or explicit title: settled
+        // A person's or explicit title: settled for naming, but its summary
+        // still follows the conversation.
+        Some(false) => Some(TitleTarget::SummaryOnly {
+            current: title.map(str::to_owned),
+        }),
         Some(true) => match title {
             None => Some(TitleTarget::Name),
             Some(title) if placeholder(title) => Some(TitleTarget::Name),
+            Some(title) if looks_like_error_notice(title) => {
+                Some(TitleTarget::Replace {
+                    current: title.to_owned(),
+                })
+            }
             Some(title) => Some(TitleTarget::Rewrite {
                 current: title.to_owned(),
                 fallback_excerpt: false,
@@ -541,16 +714,23 @@ fn title_target(chat: &Chat, bot: Option<&Bot>) -> Option<TitleTarget> {
         None => match title {
             None => Some(TitleTarget::Name),
             Some(title) if placeholder(title) => Some(TitleTarget::Name),
-            // A legacy row with a real title: protect it like a manual rename.
-            Some(_) => None,
+            // A legacy row with a real title: protect it like a manual rename
+            // (the summary still follows the conversation).
+            Some(title) => Some(TitleTarget::SummaryOnly {
+                current: Some(title.to_owned()),
+            }),
         },
     }
 }
 
-/// Whether a chat is waiting for a name or an update from the titler.
+/// Whether a chat is waiting for a name or a title update from the titler
+/// (a manually named chat only gets its summary refreshed).
 #[cfg(test)]
 fn waiting_for_title(chat: &Chat, bot: Option<&Bot>) -> bool {
-    title_target(chat, bot).is_some()
+    matches!(
+        title_target(chat, bot),
+        Some(TitleTarget::Name | TitleTarget::Rewrite { .. })
+    )
 }
 
 /// The name `NewBotChat` gives a bot's additional chat until its content names
@@ -579,18 +759,85 @@ fn cheapest_model(models: &[Model]) -> Option<String> {
     small.or(models.last()).map(|m| m.id.clone())
 }
 
-/// The prompt's first seven words, capped at 48 chars — the emergency title
-/// when a title model cannot write one. Kept as `titleAuto=true` by the caller
-/// so a later turn can replace it with a real summary.
+/// Whether `c` ends a title clause/sentence; a shortened title stops before
+/// it instead of carrying a dangling separator.
+fn is_title_break(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '、' | '。' | '，' | '．' | ',' | '.' | '!' | '?' | '！' | '？' | ';' | '；' | ':'
+                | '：' | '・' | '—' | '–' | '…'
+        )
+}
+
+/// Whether `c` belongs to a Latin/ASCII word token rather than CJK text.
+/// Used only as a last natural boundary for mixed titles such as
+/// `なぜか毎回#842がTaskに…` when no whitespace or punctuation break exists.
+fn is_latin_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '#' | '_' | '-' | '+' | '@' | '\'')
+}
+
+/// Shorten `text` to at most `max` characters at a natural boundary.
+///
+/// Prefers the last whitespace or clause punctuation inside the limit, then
+/// the last ASCII-word ↔ non-ASCII transition (so mixed Japanese/Latin text
+/// does not cut a Latin word in half). Returns `None` when no natural break
+/// exists; callers decide whether to keep the full text (model output) or
+/// mark a hard cut (the emergency prompt fallback). Never silently cuts a
+/// word or sentence at an arbitrary character.
+fn shorten_title(text: &str, max: usize) -> Option<String> {
+    let text = text.trim();
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return Some(text.to_owned());
+    }
+    let head = &chars[..max];
+    let boundary = head
+        .iter()
+        .rposition(|c| is_title_break(*c))
+        .or_else(|| {
+            head.windows(2)
+                .rposition(|w| is_latin_word_char(w[0]) != is_latin_word_char(w[1]))
+                .map(|i| i + 1)
+        })?;
+    let cut: String = chars[..boundary].iter().collect();
+    let cut = cut.trim_end_matches(is_title_break).trim();
+    (!cut.is_empty()).then(|| cut.to_owned())
+}
+
+/// The prompt's first seven words, capped at [`MAX_TITLE_CHARS`] — the
+/// emergency title when a title model cannot write one. Kept as
+/// `titleAuto=true` by the caller so a later turn can replace it with a real
+/// summary.
 fn fallback_title(prompt: &str) -> String {
-    prompt
+    let excerpt = prompt
         .split_whitespace()
         .take(7)
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if let Some(title) = shorten_title(&excerpt, MAX_TITLE_CHARS) {
+        return title;
+    }
+    // No natural break inside the excerpt (an unbroken run of characters):
+    // stay within the sidebar budget, but mark the cut with an ellipsis so it
+    // reads as an excerpt rather than a word sliced in half.
+    let mut title: String = excerpt
+        .trim()
         .chars()
-        .take(48)
-        .collect()
+        .take(MAX_TITLE_CHARS.saturating_sub(1))
+        .collect();
+    let trimmed = title.trim_end().to_owned();
+    title = trimmed;
+    title.push('…');
+    title
+}
+
+/// The first-naming fallback title for `prompt`, or `None` when the prompt
+/// carries no words to name the chat from (an empty/whitespace prompt):
+/// the caller must write nothing then, never an empty title.
+fn fallback_name_title(prompt: &str) -> Option<String> {
+    let title = fallback_title(prompt);
+    (!title.is_empty()).then_some(title)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -599,6 +846,9 @@ struct ConversationContext {
     first_user: Option<String>,
     /// Recent user/assistant turns, oldest first, each capped.
     recent: String,
+    /// True when the transcript holds only this turn's user message, so any
+    /// title already on the row was made before the conversation had content.
+    first_user_turn: bool,
 }
 
 fn conversation_context(
@@ -607,6 +857,8 @@ fn conversation_context(
 ) -> ConversationContext {
     let mut first_user = None;
     let mut messages: Vec<(MessageRole, String)> = Vec::new();
+    let mut had_entries = false;
+    let mut user_messages = 0usize;
     for entry in entries {
         if !matches!(entry.role, MessageRole::User | MessageRole::Assistant) {
             continue;
@@ -615,8 +867,12 @@ fn conversation_context(
         if text.is_empty() {
             continue;
         }
-        if entry.role == MessageRole::User && first_user.is_none() {
-            first_user = Some(text.clone());
+        had_entries = true;
+        if entry.role == MessageRole::User {
+            user_messages += 1;
+            if first_user.is_none() {
+                first_user = Some(text.clone());
+            }
         }
         messages.push((entry.role, text));
     }
@@ -629,6 +885,7 @@ fn conversation_context(
             .map(|(_, text)| text.trim());
         if last_user != Some(prompt_trimmed) {
             messages.push((MessageRole::User, current_prompt.to_owned()));
+            user_messages += 1;
             if first_user.is_none() {
                 first_user = Some(current_prompt.to_owned());
             }
@@ -651,7 +908,11 @@ fn conversation_context(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    ConversationContext { first_user, recent }
+    ConversationContext {
+        first_user,
+        recent,
+        first_user_turn: had_entries && user_messages == 1,
+    }
 }
 
 fn entry_text(entry: &SessionMessageEntry) -> String {
@@ -698,10 +959,10 @@ fn build_title_prompt(
     );
     if current_title.is_some() {
         prompt.push_str(
-            "\n\nKeep the current title unchanged when it still concisely describes the main topic. Only return a different title if the current title is a raw excerpt rather than a summary, or the topic has clearly changed to something else.",
+            "\n\nKeep the current title unchanged when it still concisely describes the main topic. Only return a different title if the current title is a raw excerpt rather than a summary, or the topic has clearly changed to something else. Always return an updated summary.",
         );
     }
-    prompt.push_str("\n\nReturn only the title.");
+    prompt.push_str("\n\nReturn only the JSON object with \"title\" and \"summary\".");
     prompt
 }
 
@@ -717,15 +978,132 @@ fn same_title(a: &str, b: &str) -> bool {
     key(a) == key(b)
 }
 
-/// First line, stripped of quote/heading dressing, capped at 60 chars.
+/// What one titling call returns: the short title and, when the model gives
+/// it, the 1-2 sentence summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TitleOutput {
+    title: String,
+    summary: Option<String>,
+}
+
+/// Parse the model's answer: the instructed JSON object with `title` and
+/// `summary`, or (for older/looser output) a plain title line with no summary.
+fn parse_title_output(raw: &str) -> Option<TitleOutput> {
+    if let Some(parsed) = parse_title_json(raw) {
+        return Some(parsed);
+    }
+    // A JSON object that decoded to nothing useful (or not at all) is not a
+    // plain title: leave it to retry/fallback instead of naming the chat "{}".
+    // The same goes for malformed fenced JSON ("```json" would otherwise
+    // become the title) and prose-prefixed malformed JSON containing '{':
+    // both are a failed JSON attempt, not a plain title line.
+    if raw.trim_start().starts_with("```") || raw.contains('{') {
+        return None;
+    }
+    if looks_like_error_notice(raw) {
+        return None;
+    }
+    let title = clean_title(raw);
+    (!title.is_empty()).then_some(TitleOutput {
+        title,
+        summary: None,
+    })
+}
+
+fn parse_title_json(raw: &str) -> Option<TitleOutput> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(&raw[start..=end]).ok()?;
+    let title = value.get("title").and_then(serde_json::Value::as_str);
+    let summary = value.get("summary").and_then(serde_json::Value::as_str);
+    // A model that answered with a provider warning/error instead of a title
+    // may put it in either field; reject the whole reply so the candidate
+    // ladder tries another harness or the caller keeps/falls back.
+    if title.is_some_and(looks_like_error_notice) || summary.is_some_and(looks_like_error_notice) {
+        return None;
+    }
+    let title = title.map(clean_title).unwrap_or_default();
+    let summary = summary
+        .map(clean_summary)
+        .filter(|summary| !summary.is_empty());
+    if title.is_empty() && summary.is_none() {
+        return None;
+    }
+    Some(TitleOutput { title, summary })
+}
+
+/// A minimal last line of defence for an obvious error heading or warning
+/// glyph returned as the whole answer. Provider-specific notices (such as
+/// Antigravity's "⚠ Individual quota reached…" warning, which arrives as
+/// ordinary ACP message text with `end_turn`) are surfaced as errors by the
+/// ACP driver itself; unknown agents returning plain prose notices are out of
+/// scope here rather than chased with phrase lists. Topic titles that mention
+/// "quota", "login", "retry", or contain `error:` mid-sentence stay valid.
+fn looks_like_error_notice(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with(['⚠', '❌', '🚫', '⛔', '🛑', '❗', '⁉', '✖', '✗']) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const ERROR_PREFIXES: &[&str] = &[
+        "error:",
+        "error -",
+        "error –",
+        "error —",
+        "warning:",
+        "warning -",
+        "warning –",
+        "warning —",
+        "api error:",
+        "api error -",
+        "api error –",
+        "api error —",
+        "http error:",
+        "request error:",
+        "status error:",
+        "failed:",
+        "failure:",
+    ];
+    ERROR_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// First line, stripped of quote/heading dressing, shortened to
+/// [`MAX_TITLE_CHARS`] at a natural boundary. A model title with no boundary
+/// inside the budget is kept whole (the sidebar fades overflow) rather than
+/// cut mid-word.
 fn clean_title(raw: &str) -> String {
+    if looks_like_error_notice(raw) {
+        return String::new();
+    }
     let first = raw.trim().lines().next().unwrap_or("");
-    first
+    let stripped = first
         .trim_start_matches(['"', '\'', '#', ' ', '\t'])
-        .trim_end_matches(['"', '\'', ' ', '\t'])
+        .trim_end_matches(['"', '\'', ' ', '\t']);
+    shorten_title(stripped, MAX_TITLE_CHARS)
+        .unwrap_or_else(|| stripped.trim().to_owned())
+}
+
+/// One line of whitespace-collapsed summary text, capped at
+/// [`MAX_SUMMARY_CHARS`].
+fn clean_summary(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed
+        .trim()
+        .trim_matches(['"', '\'', ' ', '\t']);
+    trimmed
         .chars()
-        .take(60)
-        .collect()
+        .take(MAX_SUMMARY_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
 /// Drive one titling run through the harness: no steering, questions resolved
@@ -789,6 +1167,7 @@ async fn collect_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use zeron_proto::Model;
 
     fn model(id: &str, label: &str) -> Model {
@@ -855,15 +1234,51 @@ mod tests {
             Some(&bot)
         ));
         assert!(!waiting_for_title(&row(Some("Ada 2"), Some(false)), Some(&bot)));
+        // A person's name is settled for naming, but its summary still follows
+        // the conversation (issue #796).
+        assert_eq!(
+            title_target(&row(Some("Sort the invoices"), Some(false)), Some(&bot)),
+            Some(TitleTarget::SummaryOnly {
+                current: Some("Sort the invoices".into()),
+            })
+        );
         // An engine-written content title (titleAuto=true) stays eligible for
         // a fallback upgrade or a topic-change update.
         assert!(waiting_for_title(
             &row(Some("Sort the invoices"), Some(true)),
             Some(&bot)
         ));
+        // An error notice left by an older titler is an auto title to replace,
+        // never one to keep.
+        assert_eq!(
+            title_target(
+                &row(Some("⚠ Individual quota reached."), Some(true)),
+                Some(&bot)
+            ),
+            Some(TitleTarget::Replace {
+                current: "⚠ Individual quota reached.".into(),
+            })
+        );
+        // A person's rename to the same text stays settled.
+        assert_eq!(
+            title_target(
+                &row(Some("⚠ Individual quota reached."), Some(false)),
+                Some(&bot)
+            ),
+            Some(TitleTarget::SummaryOnly {
+                current: Some("⚠ Individual quota reached.".into()),
+            })
+        );
         // A legacy row with a real title and no mark stays protected like a
-        // manual rename; only the placeholder shape is recognised.
+        // manual rename; only the placeholder shape is recognised. Its
+        // summary still updates.
         assert!(!waiting_for_title(&row(Some("Sort the invoices"), None), Some(&bot)));
+        assert_eq!(
+            title_target(&row(Some("Sort the invoices"), None), Some(&bot)),
+            Some(TitleTarget::SummaryOnly {
+                current: Some("Sort the invoices".into()),
+            })
+        );
         // The bot's main conversation is its row, never renamed by a titler.
         let main = chat(serde_json::json!({
             "id": "ada-main",
@@ -987,12 +1402,540 @@ mod tests {
         }
     }
 
+    struct ScriptedTitleHarness {
+        id: HarnessId,
+        text: &'static str,
+        calls: AtomicUsize,
+        models_seen: Mutex<Vec<Option<String>>>,
+        model_queries: AtomicUsize,
+    }
+
+    impl ScriptedTitleHarness {
+        fn new(id: HarnessId, text: &'static str) -> Self {
+            Self {
+                id,
+                text,
+                calls: AtomicUsize::new(0),
+                models_seen: Mutex::new(Vec::new()),
+                model_queries: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for ScriptedTitleHarness {
+        fn id(&self) -> HarnessId {
+            self.id
+        }
+        fn display_name(&self) -> &str {
+            "Scripted title"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<Model>, zeron_harness::HarnessError> {
+            self.model_queries.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![model("small-title-model", "Small title")])
+        }
+        async fn run(
+            &self,
+            _: RunRequest,
+            _: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            panic!("title generation must never call the coding entry point")
+        }
+        async fn run_title(
+            &self,
+            request: RunRequest,
+            _: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.models_seen.lock().unwrap().push(request.model.clone());
+            Ok(futures::stream::iter(vec![
+                Ok(AgentEvent::TextDelta {
+                    text: self.text.into(),
+                }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }),
+            ])
+            .boxed())
+        }
+    }
+
+    fn depleted_claude_accounts(root: &std::path::Path) -> AgentAccounts {
+        let accounts_root = root.join("accounts");
+        std::fs::create_dir_all(accounts_root.join("claude")).unwrap();
+        std::fs::write(
+            accounts_root.join("claude.json"),
+            serde_json::json!({
+                "oauthAccount": { "accountUuid": "acct-a", "emailAddress": "a@example.com" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            accounts_root.join("claude/.credentials.json"),
+            serde_json::json!({
+                "claudeAiOauth": { "accessToken": "tok", "refreshToken": "rt", "expiresAt": 1 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cache = accounts_root.join("data/agent-accounts/usage-cache.json");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let now = crate::now_ms();
+        std::fs::write(
+            &cache,
+            serde_json::json!({
+                "entries": {
+                    "claude-code:acct-a": {
+                        "usage": {
+                            "windows": [
+                                { "label": "Session", "usedFraction": 1.0 }
+                            ]
+                        },
+                        "fetchedAt": now,
+                        "checkedAt": now
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        AgentAccounts::new(crate::agent_accounts::AgentAccountsConfig::isolated(
+            &accounts_root,
+        ))
+    }
+
+    #[tokio::test]
+    async fn auto_title_uses_only_the_session_harness_and_its_selected_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let unselected = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "⚠ Individual quota reached. Please try again later.",
+        ));
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        registry.register(unselected.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                None,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Fix Login Flow");
+        assert_eq!(
+            unselected.calls.load(Ordering::SeqCst),
+            0,
+            "an unselected Antigravity is never a title candidate"
+        );
+        assert_eq!(session.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *session.models_seen.lock().unwrap(),
+            vec![Some("session-model".to_owned())],
+            "the chat's selected model is passed to the title run"
+        );
+        assert_eq!(
+            session.model_queries.load(Ordering::SeqCst),
+            0,
+            "cheapest_model discovery is bypassed when a model is selected"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn bot_title_model_overrides_device_settings_and_clear_inherits() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let bot_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "Bot Fixed",
+        ));
+        let device_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Codex,
+            "Device Fixed",
+        ));
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Session Title",
+        ));
+        registry.register(bot_fixed.clone());
+        registry.register(device_fixed.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        registry
+            .set_title_settings(crate::registry::TitleSettings {
+                harness: Some(HarnessId::Codex),
+                model: Some("device-model".into()),
+            })
+            .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        let binding = BotBinding {
+            harness: HarnessId::Antigravity,
+            model: Some("bot-model".into()),
+            reasoning: None,
+        };
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                Some(&binding),
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Bot Fixed");
+        assert_eq!(
+            *bot_fixed.models_seen.lock().unwrap(),
+            vec![Some("bot-model".to_owned())]
+        );
+        assert_eq!(device_fixed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+
+        // Clearing the bot override inherits the device's explicit title settings.
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                None,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Device Fixed");
+        assert_eq!(
+            *device_fixed.models_seen.lock().unwrap(),
+            vec![Some("device-model".to_owned())]
+        );
+        assert_eq!(bot_fixed.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn common_title_model_wins_and_legacy_per_bot_value_stays_as_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let common_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "Common Fixed",
+        ));
+        let legacy_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Codex,
+            "Legacy Fixed",
+        ));
+        let device_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Pi,
+            "Device Fixed",
+        ));
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Session Title",
+        ));
+        registry.register(common_fixed.clone());
+        registry.register(legacy_fixed.clone());
+        registry.register(device_fixed.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        registry
+            .set_title_settings(crate::registry::TitleSettings {
+                harness: Some(HarnessId::Pi),
+                model: Some("device-model".into()),
+            })
+            .unwrap();
+        registry.set_title_model(Some(BotBinding {
+            harness: HarnessId::Antigravity,
+            model: Some("common-model".into()),
+            reasoning: None,
+        }));
+        let generator =
+            TitleGenerator::new(core.workspace.clone(), registry.clone(), core.repos.clone());
+        let legacy = BotBinding {
+            harness: HarnessId::Codex,
+            model: Some("legacy-model".into()),
+            reasoning: None,
+        };
+        // The common Title Model wins over both the legacy per-bot value and
+        // the device's Thread naming setting.
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                Some(&legacy),
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Common Fixed");
+        assert_eq!(
+            *common_fixed.models_seen.lock().unwrap(),
+            vec![Some("common-model".to_owned())]
+        );
+        assert_eq!(legacy_fixed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(device_fixed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+
+        // Clearing the common setting keeps an existing per-bot row working
+        // (read-through migration), exactly as it did before the move.
+        registry.set_title_model(None);
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                Some(&legacy),
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Legacy Fixed");
+        assert_eq!(
+            *legacy_fixed.models_seen.lock().unwrap(),
+            vec![Some("legacy-model".to_owned())]
+        );
+
+        // With no legacy value either, the device's Thread naming setting and
+        // then Auto keep their old order.
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                None,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Device Fixed");
+        registry.set_title_settings(crate::registry::TitleSettings::default()).unwrap();
+        let output = generator
+            .run_title_model(
+                HarnessId::ClaudeCode,
+                Some("session-model"),
+                None,
+                "Title only",
+                &dir.path().to_string_lossy(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.title, "Session Title");
+        assert_eq!(
+            *session.models_seen.lock().unwrap(),
+            vec![Some("session-model".to_owned())]
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exhausted_cached_usage_skips_a_bot_pinned_title_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = depleted_claude_accounts(dir.path());
+        let registry = Arc::new(HarnessRegistry::new());
+        let bot_fixed = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Bot Fixed",
+        ));
+        registry.register(bot_fixed.clone());
+        let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
+            .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone())
+            .with_agent_accounts(accounts);
+        let binding = BotBinding {
+            harness: HarnessId::ClaudeCode,
+            model: Some("bot-model".into()),
+            reasoning: None,
+        };
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::Mock,
+                    None,
+                    Some(&binding),
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(bot_fixed.calls.load(Ordering::SeqCst), 0);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn auto_title_failure_does_not_fall_back_to_another_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "⚠ Individual quota reached. Please try again later.",
+        ));
+        let other = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        registry.register(session.clone());
+        registry.register(other.clone());
+        let core =
+            crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Antigravity, None)
+                .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::Antigravity,
+                    None,
+                    None,
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(session.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            other.calls.load(Ordering::SeqCst),
+            0,
+            "no fallback to an unrelated enabled harness"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exhausted_cached_usage_skips_the_session_harness_without_running_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = depleted_claude_accounts(dir.path());
+        let registry = Arc::new(HarnessRegistry::new());
+        let session = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry.clone(),
+            HarnessId::ClaudeCode,
+            None,
+        )
+        .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone())
+            .with_agent_accounts(accounts);
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::ClaudeCode,
+                    Some("claude-opus-5"),
+                    None,
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            session.calls.load(Ordering::SeqCst),
+            0,
+            "an exhausted cached snapshot skips the run and falls back"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exhausted_cached_usage_skips_an_explicit_title_harness_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = depleted_claude_accounts(dir.path());
+        let registry = Arc::new(HarnessRegistry::new());
+        let chosen = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::ClaudeCode,
+            "Fix Login Flow",
+        ));
+        let session = Arc::new(ScriptedTitleHarness::new(HarnessId::Mock, "Fix Login Flow"));
+        registry.register(chosen.clone());
+        registry.register(session.clone());
+        let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
+            .unwrap();
+        registry
+            .set_title_settings(crate::registry::TitleSettings {
+                harness: Some(HarnessId::ClaudeCode),
+                model: Some("chosen-title-model".into()),
+            })
+            .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone())
+            .with_agent_accounts(accounts);
+        assert!(
+            generator
+                .run_title_model(
+                    HarnessId::Mock,
+                    Some("session-model"),
+                    None,
+                    "Title only",
+                    &dir.path().to_string_lossy(),
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(chosen.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+        core.shutdown().await;
+    }
+
     #[tokio::test]
     async fn configured_title_harness_and_model_run_outside_the_project() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Arc::new(HarnessRegistry::new());
         let recorder = Arc::new(RecordingTitleHarness(Default::default()));
         registry.register(recorder.clone());
+        let other = Arc::new(ScriptedTitleHarness::new(
+            HarnessId::Antigravity,
+            "Should Not Run",
+        ));
+        registry.register(other.clone());
         let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
             .unwrap();
         registry
@@ -1007,11 +1950,19 @@ mod tests {
         let title_prompt = build_title_prompt(&context, prompt, None);
         assert_eq!(
             generator
-                .run_title_model(HarnessId::Codex, &title_prompt, &dir.path().to_string_lossy())
+                .run_title_model(
+                    HarnessId::Codex,
+                    Some("session-model"),
+                    None,
+                    &title_prompt,
+                    &dir.path().to_string_lossy(),
+                )
                 .await
+                .map(|output| output.title)
                 .as_deref(),
             Some("Fix Login Flow")
         );
+        assert_eq!(other.calls.load(Ordering::SeqCst), 0);
         {
             let requests = recorder.0.lock().unwrap();
             assert_eq!(requests.len(), 1);
@@ -1038,10 +1989,20 @@ mod tests {
     }
 
     #[test]
-    fn titles_are_cleaned() {
+    fn titles_are_cleaned_and_tight() {
         assert_eq!(clean_title("\"Fix Login Flow\"\nextra"), "Fix Login Flow");
         assert_eq!(clean_title("# Add Dark Mode  "), "Add Dark Mode");
         assert_eq!(clean_title("   "), "");
+        let long = clean_title("This is a much longer chat title than the sidebar can show");
+        assert_eq!(long, "This is a much longer");
+        assert!(long.chars().count() <= MAX_TITLE_CHARS, "{long}");
+        // A Japanese title with punctuation shortens at the clause break.
+        let japanese = clean_title("請求書を顧客別に整理して、四半期の集計を作る長いタイトル");
+        assert_eq!(japanese, "請求書を顧客別に整理して");
+        // With no natural break at all, keep the model's title whole rather
+        // than slicing a sentence in half (the sidebar fades overflow).
+        let unbroken = clean_title("請求書を顧客別に整理して四半期の集計を作る長いタイトル");
+        assert_eq!(unbroken, "請求書を顧客別に整理して四半期の集計を作る長いタイトル");
     }
     #[test]
     fn title_instructions_follow_the_conversation_language() {
@@ -1049,16 +2010,211 @@ mod tests {
         assert!(instructions.contains("own language"), "{instructions}");
         assert!(!instructions.contains("Title Case"), "{instructions}");
         assert!(instructions.contains("quoted data"), "{instructions}");
+        assert!(instructions.contains("JSON"), "{instructions}");
+        assert!(instructions.contains("\"title\"") && instructions.contains("\"summary\""), "{instructions}");
+        assert!(instructions.contains("24 characters"), "{instructions}");
+        assert!(instructions.contains("1-2 concise sentences"), "{instructions}");
+    }
+
+    #[test]
+    fn model_output_yields_title_and_summary() {
+        let parsed = parse_title_output(
+            "```json\n{\"title\": \"Fix Login Flow\", \"summary\": \"Fixes the login flow and adds a test.\"}\n```",
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "Fix Login Flow");
+        assert_eq!(
+            parsed.summary.as_deref(),
+            Some("Fixes the login flow and adds a test.")
+        );
+
+        let long_title = parse_title_output(&format!(
+            "{{\"title\": \"{}\", \"summary\": \"One   line\\nwith   spacing.\"}}",
+            "A title that is way too long for the sidebar"
+        ))
+        .unwrap();
+        assert!(long_title.title.chars().count() <= MAX_TITLE_CHARS);
+        assert_eq!(long_title.summary.as_deref(), Some("One line with spacing."));
+
+        // A plain title from an older/looser model still names the chat.
+        let plain = parse_title_output("Fix Login Flow").unwrap();
+        assert_eq!(plain.title, "Fix Login Flow");
+        assert_eq!(plain.summary, None);
+
+        // Empty or useless output stays none so the retry/fallback runs.
+        assert!(parse_title_output("   ").is_none());
+        assert!(parse_title_output("{}").is_none());
+        // Malformed JSON — fenced or prose-prefixed — is a failed JSON
+        // attempt, not a plain title ("```json" must never become a title).
+        assert!(parse_title_output("```json\n{\"title\": }\n```").is_none());
+        assert!(parse_title_output("```json\nnot json\n```").is_none());
+        assert!(parse_title_output("Here is the title: {\"title\": }").is_none());
+        assert!(parse_title_output("Sure! {not valid json}").is_none());
+        let capped = parse_title_output(&format!(
+            "{{\"title\": \"T\", \"summary\": \"{}\"}}",
+            "x".repeat(MAX_SUMMARY_CHARS + 50)
+        ))
+        .unwrap();
+        assert_eq!(capped.summary.as_deref().unwrap().chars().count(), MAX_SUMMARY_CHARS);
+    }
+
+    #[test]
+    fn error_text_output_is_rejected_as_a_title() {
+        for warning in [
+            "⚠ Individual quota reached. Please try again later.",
+            "❌ provider failed",
+            "Error: the provider is unavailable",
+            "Warning: quota is exhausted",
+            "API Error: 429 rate_limit_error",
+            "HTTP Error: connection reset",
+            "Failed: could not generate a title",
+        ] {
+            assert!(
+                parse_title_output(warning).is_none(),
+                "an error notice must not become a title: {warning:?}"
+            );
+            let json = serde_json::json!({"title": warning}).to_string();
+            assert!(
+                parse_title_output(&json).is_none(),
+                "an error notice in JSON title must not be adopted: {warning:?}"
+            );
+            let json = serde_json::json!({"title": "Fix Login Flow", "summary": warning}).to_string();
+            assert!(
+                parse_title_output(&json).is_none(),
+                "an error notice in JSON summary must not be adopted: {warning:?}"
+            );
+        }
+        // A quota warning inside a JSON reply with both fields is rejected too.
+        let quota = "⚠ Individual quota reached. Please try again later.";
+        let json = serde_json::json!({"title": quota, "summary": quota}).to_string();
+        assert!(parse_title_output(&json).is_none());
+    }
+
+    #[test]
+    fn legitimate_titles_mentioning_quota_are_kept() {
+        for title in [
+            "Fix quota bug",
+            "Quota dashboard",
+            "Fix quota exceeded handling",
+            "Handle quota exceeded errors",
+            "Quota exceeded handling",
+            "Quota resets at midnight",
+            "Fix unauthorized error page",
+            "Unauthorized error page",
+            "Refresh token handling",
+            "Fix token expired bug",
+            "Rate limit handling",
+            "Usage limit settings",
+            "Billing page shows quota exceeded",
+            "Users see quota exceeded after upgrade",
+            "Token expired: users see blank page",
+            "Unauthorized: redirect loop",
+            "Rate limit exceeded in worker pool",
+            "Login token expired",
+            "HTTP 429 error handling",
+            "Session expired handling",
+            "Login required flow",
+            "Parse error: empty JSON body",
+            "Syntax error: missing semicolon",
+            "Login error: redirect loop",
+            "Fix error: nil pointer in parser",
+            "Add clearer error: uploads report missing files",
+            "請求書を顧客別に整理する",
+            "クォータ管理の修正",
+            "クォータの上限に達したときの表示を修正",
+            "上限に達したときの通知を追加",
+            "お待ちください画面の修正",
+        ] {
+            let parsed = parse_title_output(title).unwrap_or_else(|| panic!("kept: {title}"));
+            assert_eq!(parsed.title, clean_title(title));
+            assert_eq!(parsed.summary, None);
+        }
+        for (title, summary) in [
+            (
+                "Quota dashboard",
+                "Fixes quota handling and adds retry logic.",
+            ),
+            ("Fix login bug", "Fixes login so users can sign in again."),
+            (
+                "Fix offline retry",
+                "Shows a Please try again later message when offline.",
+            ),
+            (
+                "Add retry handling",
+                "Retries requests that failed with HTTP 429.",
+            ),
+            (
+                "Fix login bug",
+                "You can now sign in again after the token expired.",
+            ),
+            (
+                "Decode error: missing body",
+                "Shows error: empty JSON body when decoding fails.",
+            ),
+        ] {
+            let json = serde_json::json!({"title": title, "summary": summary}).to_string();
+            let parsed =
+                parse_title_output(&json).unwrap_or_else(|| panic!("kept: {title} / {summary}"));
+            assert_eq!(parsed.title, clean_title(title));
+            assert_eq!(parsed.summary.as_deref(), Some(summary));
+        }
+    }
+
+    #[test]
+    fn clean_title_drops_error_notice_text() {
+        assert_eq!(
+            clean_title("⚠ Individual quota reached. Please try again later."),
+            ""
+        );
+        assert_eq!(clean_title("Fix quota bug"), "Fix quota bug");
+    }
+
+    #[test]
+    fn titles_shorten_at_natural_boundaries_not_mid_word() {
+        // Issue #951 screenshot-shaped Japanese prompts: none may end in the
+        // middle of a word/sentence just because the 24-char budget ran out.
+        assert_eq!(
+            fallback_title("settingsのuiから、今ってdesicio..."),
+            "settingsのuiから"
+        );
+        assert_eq!(
+            fallback_title("なぜか毎回#842がTaskに紐づいてしまうんですけど"),
+            "なぜか毎回#842がTask"
+        );
+        assert_eq!(
+            fallback_title("Development Workflowで、今いつから変えたか確認したい"),
+            "Development Workflowで"
+        );
+        // Model titles over the budget stop at a word boundary too.
+        assert_eq!(
+            clean_title("Fix the invoice sorting by client name"),
+            "Fix the invoice sorting"
+        );
+        // An unbroken fallback stays bounded and is visibly marked as cut.
+        let unbroken = fallback_title(&"x".repeat(100));
+        assert_eq!(unbroken.chars().count(), MAX_TITLE_CHARS);
+        assert!(unbroken.ends_with('…'), "{unbroken}");
     }
 
     #[test]
     fn fallback_titles_are_short_and_recognisable() {
-        assert_eq!(fallback_title("one two three four five six seven eight"), "one two three four five six seven");
+        assert_eq!(
+            fallback_title("one two three four five six seven eight"),
+            "one two three four five"
+        );
         assert_eq!(
             fallback_title("これは とても 長い 日本語 の メッセージ です さらに 長く 続きます"),
-            "これは とても 長い 日本語 の メッセージ です"
+            "これは とても 長い 日本語 の メッセージ"
         );
         assert!(fallback_title("   ").is_empty());
+    // The Name fallback path writes nothing at all for an empty prompt.
+    assert_eq!(fallback_name_title(""), None);
+    assert_eq!(fallback_name_title("   \n\t "), None);
+    assert_eq!(
+        fallback_name_title("fix the login flow"),
+        Some("fix the login flow".to_owned())
+    );
+        assert!(fallback_title(&"x".repeat(100)).chars().count() <= MAX_TITLE_CHARS);
         assert!(same_title("Fix Login Flow", " fix  login flow. "));
         assert!(!same_title("Fix Login Flow", "Add Dark Mode"));
     }
@@ -1088,6 +2244,7 @@ mod tests {
         ];
         let context = conversation_context(&entries, "now plan the weekend trip");
         assert_eq!(context.first_user.as_deref(), Some("please fix the login flow"));
+        assert!(!context.first_user_turn, "a later turn is not the first");
         assert!(context.recent.contains("User: please fix the login flow"));
         assert!(context.recent.contains("Assistant: Done, the login flow is fixed."));
         assert!(context.recent.contains("User: now plan the weekend trip"));
@@ -1098,6 +2255,10 @@ mod tests {
         assert!(prompt.contains("\"latest_request\":\"now plan the weekend trip\""), "{prompt}");
         assert!(prompt.contains("please fix the login flow"), "{prompt}");
         assert!(prompt.contains("Keep the current title unchanged"), "{prompt}");
+
+        let first = conversation_context(&entries[..1], "please fix the login flow");
+        assert_eq!(first.first_user.as_deref(), Some("please fix the login flow"));
+        assert!(first.first_user_turn, "only this turn's user message is present");
     }
 
     #[test]

@@ -151,6 +151,11 @@ try {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'zeron.exe')
+    # The GUI machine's operation helper zeron-atspi-helper (issue #412) is a
+    # Linux arm64 guest binary and is deliberately not staged: Windows has no
+    # smolvm runtime for it to run in (crates/desktop/src/runtime.rs PINNED), so
+    # `desktop` refuses with the unsupported-host message before asking for a
+    # helper.
     @{ releases_url = $ReleasesUrl } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'zeron-update.json')
     Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $stage
     $licenses = Join-Path $stage 'licenses/fonts'

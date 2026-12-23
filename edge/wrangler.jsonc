@@ -134,8 +134,9 @@
     // (`wrangler secret put WORKOS_API_KEY`) powering the /auth/* routes.
     // Session push notifications (registry-room.ts) need two more secrets:
     // `wrangler secret put APNS_KEY_P8` (the AuthKey_XXXX.p8 file's contents)
-    // and `wrangler secret put APNS_KEY_ID`. Unset ⇒ decided and logged on
-    // /registry/:org/stats, not sent.
+    // and `wrangler secret put APNS_KEY_ID`. Android FCM needs the Firebase
+    // service-account JSON key: `wrangler secret put FCM_SERVICE_ACCOUNT_JSON`.
+    // Unset ⇒ decided and logged on /registry/:org/stats, not sent.
     //
     // Cloud device secrets (unset ⇒ /cloud answers `available: false`):
     //   BOAT_API_KEY            Boat provider API key. A scoped key needs:

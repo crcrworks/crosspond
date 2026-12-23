@@ -23,13 +23,21 @@ async function push(stub: DurableObjectStub, ops: Op[]) {
 }
 async function stats(stub: DurableObjectStub) {
   const r = await stub.fetch("https://registry/stats", { headers: H });
-  return r.json<{ pushTargets: Array<{ device: string; prefs: Record<string, boolean> }>; pushConfigured: boolean; pushLog: Array<{ chatId: string; category: string; device: string; result: string }> }>();
+  return r.json<{ pushTargets: Array<{ device: string; platform: string; prefs: Record<string, boolean> }>; pushConfigured: boolean; pushLog: Array<{ chatId: string; category: string; device: string; result: string }> }>();
 }
 async function register(stub: DurableObjectStub, device: string, prefs?: Record<string, boolean>) {
   return stub.fetch(`https://registry/push-target?device=${device}`, {
     method: "POST",
     headers: H,
     body: JSON.stringify({ token: "ab".repeat(32), environment: "production", prefs })
+  });
+}
+const FCM_TOKEN = "dGVzdC10b2tlbjpBUEE5MWI" + "x".repeat(40);
+async function registerAndroid(stub: DurableObjectStub, device: string, prefs?: Record<string, boolean>) {
+  return stub.fetch(`https://registry/push-target?device=${device}`, {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({ token: FCM_TOKEN, environment: "production", platform: "android", prefs })
   });
 }
 
@@ -39,12 +47,46 @@ describe("session notifications on a real RegistryRoom", () => {
     expect((await register(stub, "ios-1")).status).toBe(200);
     expect((await register(stub, "ios-1", { done: false })).status).toBe(200);
     let s = await stats(stub);
-    expect(s.pushTargets).toEqual([{ device: "ios-1", environment: "production", prefs: { done: false, input: true, failed: true } }]);
+    expect(s.pushTargets).toEqual([{ device: "ios-1", platform: "ios", environment: "production", prefs: { done: false, input: true, failed: true } }]);
     const bad = await stub.fetch("https://registry/push-target?device=ios-1", { method: "POST", headers: H, body: JSON.stringify({ token: "nope", environment: "production" }) });
     expect(bad.status).toBe(400);
     await stub.fetch("https://registry/push-target?device=ios-1", { method: "DELETE", headers: H });
     s = await stats(stub);
     expect(s.pushTargets).toEqual([]);
+  });
+
+  it("registers an Android FCM target beside an iOS APNs one", async () => {
+    const stub = room();
+    expect((await register(stub, "ios-1")).status).toBe(200);
+    expect((await registerAndroid(stub, "android-1")).status).toBe(200);
+    const s = await stats(stub);
+    expect(s.pushTargets).toEqual([
+      { device: "ios-1", platform: "ios", environment: "production", prefs: { done: true, input: true, failed: true } },
+      { device: "android-1", platform: "android", environment: "production", prefs: { done: true, input: true, failed: true } }
+    ]);
+    // APNs tokens stay hex; an FCM token is not accepted as an iOS token.
+    const wrong = await stub.fetch("https://registry/push-target?device=android-2", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ token: FCM_TOKEN, environment: "production" })
+    });
+    expect(wrong.status).toBe(400);
+    const unknown = await stub.fetch("https://registry/push-target?device=android-2", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ token: FCM_TOKEN, environment: "production", platform: "web" })
+    });
+    expect(unknown.status).toBe(400);
+    // No FCM key in tests: decided and logged, not sent.
+    await push(stub, [
+      { kind: "chats", id: "c1", op: "upsert", hlc: hlc(), set: { title: "Fix login" } },
+      session("working", null)
+    ]);
+    await push(stub, [session("idle", "turn-1")]);
+    expect((await stats(stub)).pushLog.map((e) => [e.category, e.device, e.result])).toEqual([
+      ["done", "ios-1", "not configured"],
+      ["done", "android-1", "not configured"]
+    ]);
   });
 
   it("decides one notification per transition, honoring the phone's choices", async () => {

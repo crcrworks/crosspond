@@ -83,6 +83,8 @@ object ZIcons {
     val Terminal = R.drawable.zi_terminal
     val Fork = R.drawable.zi_fork
     val Bot = R.drawable.zi_bot
+    val Task = R.drawable.zi_checklist
+    val Automation = R.drawable.zi_calendar
     val SideChats = R.drawable.zi_chats
     val Companions = R.drawable.zi_layers
     val Keyboard = R.drawable.zi_keyboard

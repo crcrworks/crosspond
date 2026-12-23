@@ -21,9 +21,8 @@
 //! The skills the settings bot ships with (`create-bot`, `configure-model`,
 //! `delete-bot`, `create-subbot`, under its home's `.agents/skills/`) are where
 //! the *discipline* lives — make a first version and say what you assumed,
-//! never guess a model id, confirm a delete in the person's words, give a
-//! reviewer `readOnly` and bind the roles. These descriptions only say what the
-//! tool does.
+//! never guess a model id, confirm a delete in the person's words, and bind the
+//! roles. These descriptions only say what the tool does.
 
 use anyhow::anyhow;
 use serde::Deserialize;
@@ -164,11 +163,10 @@ pub(super) struct CreateSubbotArgs {
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
-    /// `inherit` (the default), `own` or `off`.
+    /// `off` (the default), `inherit` or `own`.
     memory: Option<String>,
     skills: Option<Vec<String>>,
     mcp_servers: Option<Vec<String>>,
-    read_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +192,7 @@ pub(super) struct ConfigureSubbotArgs {
     memory: Option<String>,
     skills: Option<Vec<String>>,
     mcp_servers: Option<Vec<String>>,
+    /// Only for the legacy `worker` alias: the bot's threads read-only setting.
     read_only: Option<bool>,
 }
 
@@ -801,9 +800,6 @@ impl Tools {
         if let Some(servers) = args.mcp_servers {
             params["mcpServers"] = json!(servers);
         }
-        if let Some(read_only) = args.read_only {
-            params["readOnly"] = json!(read_only);
-        }
         let made = self.subbot_call(methods::CREATE_SUBBOT, params).await?;
         Ok(json!({
             "subbot": made,
@@ -949,20 +945,16 @@ impl Tools {
         if let Some(servers) = args.mcp_servers {
             params["mcpServers"] = json!(servers);
         }
-        if let Some(read_only) = args.read_only {
-            params["readOnly"] = json!(read_only);
-        }
         anyhow::ensure!(
             params.as_object().is_some_and(|fields| fields.len() > 1),
             "nothing to change: name at least one field (name, description, \
-             harness/model/reasoning, inheritModel, memory, skills, mcpServers or readOnly)"
+             harness/model/reasoning, inheritModel, memory, skills or mcpServers)"
         );
         let saved = self.subbot_call(methods::CONFIGURE_SUBBOT, params).await?;
         Ok(json!({
             "subbot": saved,
             "note": "Saved. A running thread keeps the identity it started with; the next one runs \
-                     this. Its skills and servers are clamped to the bot's at run time, and \
-                     readOnly narrows further.",
+                     this. Its skills and servers are clamped to the bot's at run time.",
         }))
     }
 
@@ -1170,7 +1162,7 @@ impl Tools {
         let row = find_subbot_row(&rows, named, scoped_bot.as_deref())?;
         Ok(json!({
             "subbot": row,
-            "note": "One subbot's current row: model, memory policy, skills, MCP servers, readOnly and whether it is retired. Its skills and servers are clamped to the bot's at run time.",
+            "note": "One subbot's current row: model, memory policy, skills, MCP servers and whether it is retired. Its skills and servers are clamped to the bot's at run time.",
         }))
     }
 
@@ -1220,7 +1212,7 @@ impl Tools {
             })?;
         Ok(json!({
             "bot": bot,
-            "note": "Read-only. Thread limits and send mode are the person's settings: a bot cannot raise its own limits or choose how its turns are driven, and archiving is the person's too. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. Change them only in Crosspond's Settings. `toolProfile` shows which optional plugin/template/theme categories the bot is offered; change it with configure_bot_capabilities.",
+            "note": "Read-only. Thread limits, send mode, archiving and `developmentWorkflow` are the person's settings: a bot cannot raise its own limits, choose how its turns are driven, archive itself or turn its development workflow on or off — change them only in Crosspond's Settings. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. `toolProfile` shows which optional plugin/template/theme categories the bot is offered; change it with configure_bot_capabilities. `developmentWorkflow` says whether the bot offers the built-in `development` workflow (true by default).",
         }))
     }
 
@@ -1501,8 +1493,8 @@ fn subbot_memory(memory: Option<&str>) -> anyhow::Result<Option<String>> {
         None | Some("") => Ok(None),
         Some("inherit" | "own" | "off") => Ok(memory.map(|memory| memory.trim().to_string())),
         Some(other) => anyhow::bail!(
-            "a subbot's memory is `inherit` (the bot's own, the default), `own` (its own files) or \
-             `off` (none), not `{other}`"
+            "a subbot's memory is `off` (none, the default), `inherit` (the bot's own) or \
+             `own` (its own files), not `{other}`"
         ),
     }
 }

@@ -49,6 +49,8 @@ BOUNDED_STEPS = [
     ("weekly-tests.yml", "Crates without a runner"),
     ("voice-tests.yml", "Native audio and WebRTC AEC3"),
     ("android.yml", "assemble release APK and Play App Bundle"),
+    ("android.yml", "Android unit tests"),
+    ("android.yml", "run instrumented tests"),
 ]
 
 
@@ -180,6 +182,67 @@ class UiParallelTests(unittest.TestCase):
         self.assertRegex(parallel, r'"app",\n?\s*(?:help=|\n)?')
         self.assertIn('"--zgx"', parallel)
         self.assertRegex(parallel, r'"-j", "--jobs"')
+
+
+class TestFlightWorkflowTests(unittest.TestCase):
+    """Release tags upload internal TestFlight builds via workflow_call; manual
+    dispatches stay main-only for external testers and ad-hoc builds."""
+
+    def test_it_is_both_callable_and_dispatchable(self):
+        triggers = spec("testflight.yml").get("on", spec("testflight.yml").get(True))
+        self.assertIn("workflow_call", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        call_audience = triggers["workflow_call"]["inputs"]["audience"]
+        self.assertEqual(call_audience["type"], "string")
+        self.assertEqual(call_audience["default"], "internal")
+        dispatch_audience = triggers["workflow_dispatch"]["inputs"]["audience"]
+        self.assertEqual(dispatch_audience["type"], "choice")
+        self.assertEqual(dispatch_audience["options"], ["internal", "external"])
+
+    def test_the_gate_is_main_for_dispatch_and_a_tag_for_call(self):
+        # A called reusable workflow sees the caller's github context, so a
+        # release.yml v* tag push reaches this job as event_name == 'push'.
+        condition = jobs("testflight.yml")["upload"]["if"]
+
+        def evaluate(event_name, ref):
+            expr = re.sub(r"startsWith\(([^,]+),\s*'([^']*)'\)", r"\1.startswith('\2')", condition)
+            expr = expr.replace("github.event_name", repr(event_name))
+            expr = expr.replace("github.ref", repr(ref))
+            expr = expr.replace("&&", " and ").replace("||", " or ")
+            return eval(expr, {"__builtins__": {}}, {})
+
+        cases = [
+            (("workflow_dispatch", "refs/heads/main"), True),
+            (("workflow_dispatch", "refs/heads/feature"), False),
+            (("push", "refs/tags/v1.0.2"), True),
+            (("push", "refs/tags/beta-v1.0.2"), False),
+            (("push", "refs/heads/main"), False),
+        ]
+        for (event_name, ref), expected in cases:
+            with self.subTest(event_name=event_name, ref=ref):
+                self.assertIs(evaluate(event_name, ref), expected)
+
+    def test_concurrency_moves_with_the_job(self):
+        workflow = spec("testflight.yml")
+        self.assertNotIn("concurrency", workflow)
+        concurrency = jobs("testflight.yml")["upload"]["concurrency"]
+        self.assertEqual(concurrency["group"], "testflight-release")
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_release_calls_internal_testflight_after_publish(self):
+        job = jobs("release.yml")["testflight"]
+        self.assertEqual(job["needs"], "publish")
+        self.assertEqual(job["uses"], "./.github/workflows/testflight.yml")
+        self.assertEqual(job["secrets"], "inherit")
+        self.assertEqual(job["with"], {"audience": "internal"})
+
+    def test_the_build_number_floor_is_unique_across_both_workflows(self):
+        # A called workflow sees the caller's run number, which collides with the
+        # standalone TestFlight workflow's own run number sequence; the run id is
+        # unique across both.
+        text = (WORKFLOWS / "testflight.yml").read_text()
+        self.assertIn('build_floor="$((GITHUB_RUN_ID * 10 + GITHUB_RUN_ATTEMPT))"', text)
+        self.assertNotIn("GITHUB_RUN_NUMBER * 10", text)
 
 
 if __name__ == "__main__":

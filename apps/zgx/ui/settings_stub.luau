@@ -176,6 +176,62 @@ local function preset_by_id(id: any): any?
 	return nil
 end
 
+-- Issue #849: a locally edited seeded workflow with a newer bundled copy,
+-- empty until a test's command publishes one.
+local workflow_updates = ui.state("settings_stub_workflow_updates", {} :: { any })
+local function sample_workflow_update(kept: boolean?): any
+	return {
+		botId = "sora",
+		botName = "Sora",
+		templateId = "development",
+		title = "Development",
+		bundledHash = "bundled-hash-2",
+		localHash = "local-hash-1",
+		locallyModified = true,
+		updateAvailable = true,
+		kept = kept == true,
+		files = {
+			{
+				name = "development.yaml",
+				kind = "template",
+				locallyModified = true,
+				updateAvailable = true,
+				localHash = "local-yaml",
+				bundledHash = "bundled-yaml",
+				diff = {
+					added = 1,
+					removed = 1,
+					more = 0,
+					lines = {
+						{ kind = "hunk", old = nil, new = nil, text = "@@ -1,3 +1,3 @@" },
+						{ kind = " ", old = 1, new = 1, text = "title: Development" },
+						{ kind = "-", old = 2, new = nil, text = "  review-fix limit: 5" },
+						{ kind = "+", old = nil, new = 2, text = "  review-fix limit: 3" },
+					},
+				},
+			},
+			{
+				name = "development.md",
+				kind = "skill",
+				locallyModified = false,
+				updateAvailable = true,
+				localHash = "local-md",
+				bundledHash = "bundled-md",
+				diff = {
+					added = 1,
+					removed = 0,
+					more = 0,
+					lines = {
+						{ kind = "hunk", old = nil, new = nil, text = "@@ -1,2 +1,3 @@" },
+						{ kind = " ", old = 1, new = 1, text = "# Development workflow" },
+						{ kind = "+", old = nil, new = 2, text = "A newer shipped sentence." },
+					},
+				},
+			},
+		},
+	}
+end
+
 local answers: { [string]: (arg: any) -> any } = {
 	-- Settings → Voice: Ultra downloaded; Cohere as `settings_stub_voice`
 	-- says ("absent", "partial": some files, "installed"), and whether this
@@ -443,6 +499,41 @@ local answers: { [string]: (arg: any) -> any } = {
 			},
 			rejected = {},
 		})
+	end,
+	-- Issue #849: locally modified seeded workflow updates, and their explicit
+	-- Update / Keep mine actions.
+	["workflows.updates"] = function()
+		return settled({ updates = workflow_updates:peek() })
+	end,
+	["workflows.update"] = function(arg: any)
+		local r = change({ updated = { "development.yaml" } })
+		if r.error then
+			return r
+		end
+		local next: { any } = {}
+		for _, u in workflow_updates:peek() do
+			if u.botId ~= arg.bot or u.templateId ~= arg.template then
+				table.insert(next, u)
+			end
+		end
+		workflow_updates:set(next)
+		return settled({ updated = { "development.yaml" } })
+	end,
+	["workflows.keep"] = function(arg: any)
+		local r = change({ kept = true })
+		if r.error then
+			return r
+		end
+		local next: { any } = {}
+		for _, u in workflow_updates:peek() do
+			local copy = if u.botId == arg.bot and u.templateId == arg.template then table.clone(u) else u
+			if u.botId == arg.bot and u.templateId == arg.template then
+				copy.kept = true
+			end
+			table.insert(next, copy)
+		end
+		workflow_updates:set(next)
+		return settled({ kept = true })
 	end,
 	["roles.list"] = function(arg: any)
 		if type(arg) == "table" and type(arg.bot) == "string" and arg.bot ~= "" then
@@ -1034,12 +1125,42 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_stub.workflow_updates",
+	title = "A locally modified workflow with a newer bundled copy",
+	run = function()
+		workflow_updates:set({ sample_workflow_update(false) })
+	end,
+}
+ui.command {
+	id = "settings_stub.workflow_updates_kept",
+	title = "The workflow update kept mine",
+	run = function()
+		workflow_updates:set({ sample_workflow_update(true) })
+	end,
+}
+ui.command {
 	id = "settings_stub.refuse_next",
 	title = "Refuse the next change",
 	run = function()
 		refuse:set(true)
 	end,
 }
+-- Issue #849: a fixture (or a test) may publish the locally modified workflow
+-- update before opening Settings → Workflow.
+function M.workflow_update(state: any)
+	if state == nil then
+		workflow_updates:set({})
+	elseif state == true then
+		workflow_updates:set({ sample_workflow_update(true) })
+	elseif state == false then
+		workflow_updates:set({ sample_workflow_update(false) })
+	elseif type(state) == "table" then
+		workflow_updates:set(state)
+	else
+		workflow_updates:set({ sample_workflow_update(false) })
+	end
+end
+
 -- Cloud, Billing and GitHub for Cloud (Settings → Cloud and → Billing),
 -- the same way: none until `cloud_stub.offer`.
 require("./cloud_stub")

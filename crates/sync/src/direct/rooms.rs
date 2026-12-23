@@ -395,9 +395,9 @@ pub struct ChatRoom {
     chat_id: String,
     state: Mutex<ChatState>,
     tx: broadcast::Sender<(Option<u64>, Vec<u8>)>,
-    /// Bumped when the room gains its **first** checkpoint. A reader that
-    /// joined the empty room has nothing to make it look again (the edge
-    /// closes sockets for the same reason): rejoin and import it.
+    /// Bumped when the room gains its **first** checkpoint. Joined sockets
+    /// announce the updated state in-band so readers import it without
+    /// dropping and rejoining.
     first_checkpoint: watch::Sender<u64>,
     /// Installed by [`DirectRooms`], shared with every room it creates.
     on_join: Arc<Mutex<Option<ChatJoinHandler>>>,
@@ -756,7 +756,7 @@ where
     let (mut sink, mut stream) = ws.split();
     let mut rx = room.tx.subscribe();
     // Subscribed before the state frame: a checkpoint posted between the two
-    // must still close this socket, and `borrow_and_update` below drops only
+    // must still notify this socket, and `borrow_and_update` below drops only
     // the ones the state frame already carried.
     let mut first_checkpoint = room.first_checkpoint_watch();
     // Hello first: the client waits for a state frame before anything else.
@@ -799,8 +799,7 @@ where
     // Mark the watch before reading the state: a checkpoint committed between
     // the read and the send is then both carried by `state` (if before the
     // read) or still fires `changed()` (if after the mark) — never marked seen
-    // without having been in the frame. The edge closes sockets for the same
-    // reason (a legacy reader only looks at the checkpoint when it joins).
+    // without having been in the frame.
     first_checkpoint.borrow_and_update();
     let (state, _, _) = room.state_frame(cursor);
     if sink.send(WsMessage::Binary(state.into())).await.is_err() {
@@ -815,9 +814,13 @@ where
                 if changed.is_err() {
                     return;
                 }
-                // Close so the client rejoins and imports it; there is no
-                // in-band "checkpoint updated" frame in this protocol.
-                return;
+                // Announce the new checkpoint in-band on the existing socket:
+                // the state frame carries the checkpoint header and frontier,
+                // and the client imports it without dropping and rejoining.
+                let (state, _, _) = room.state_frame(cursor);
+                if sink.send(WsMessage::Binary(state.into())).await.is_err() {
+                    return;
+                }
             }
             frame = stream.next() => {
                 let bytes = match frame {

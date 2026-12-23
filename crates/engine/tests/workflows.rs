@@ -1,5 +1,5 @@
 //! Workflows end to end: a task walks `implement → review → fix ×2 →
-//! merge-proposal → done` through the engine's MCP tools, the loop counts land
+//! merge-proposal → merge → done` through the engine's MCP tools, the loop counts land
 //! in a durable ledger, an engine restart mid-run resumes at the same stage with
 //! the same counts, and the frozen acceptance criteria cannot be rewritten
 //! (issue #46, ADR 0021).
@@ -22,12 +22,15 @@ use tempfile::TempDir;
 use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_engine::workflow_publish::{PublishFailure, PublishReceipt, PublishRequest};
-use zeron_engine::{EngineCore, ForgePublisher, HarnessRegistry};
+use zeron_engine::{EngineCore, ForgePublisher, HarnessRegistry, PublishRetryPolicy};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
-use zeron_proto::workflow::{ChildOutcome, PublishStep};
+use zeron_proto::workflow::{
+    ChildOutcome, PublicationStep, PublishStep, WaitKind, WaitStatus,
+};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+    AgentEvent, BotBinding, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
+    SteeringMode,
 };
 use zeron_rpc::methods;
 
@@ -47,10 +50,14 @@ struct RecordingForge {
     /// The pull request URLs the person has merged (issue #354): what
     /// `pull_request_merged` answers `true` for.
     merged: Mutex<Vec<String>>,
-    /// The pull request URLs a `merge-pr` step was asked to merge (issue #377),
-    /// in the order the gates asked. The step is idempotent at the forge, so a
-    /// URL appears here once however many gates ask.
+    /// Kept empty: the engine no longer executes a merge (issue #844), so a
+    /// test asserting this is empty proves no engine merge call was made.
     merges: Mutex<Vec<String>>,
+    /// When set, an unexpanded (`~`-prefixed or relative) cwd is answered as
+    /// `RepositoryUnavailable` — what `GitHubForge` does when the engine hands
+    /// it a literal `~` path instead of resolving the run's folder (issue
+    /// #991).
+    refuse_unexpanded_cwd: Mutex<bool>,
     counter: Mutex<u32>,
 }
 
@@ -76,10 +83,17 @@ impl RecordingForge {
         self.merged.lock().unwrap().push(url.to_string());
     }
 
-    /// The pull requests the `merge-pr` gate asked this forge to merge (issue
-    /// #377), oldest first.
+    /// The engine merge calls recorded: always empty since issue #844 moved
+    /// merge execution to the agent's `merge` stage.
     fn merges(&self) -> Vec<String> {
         self.merges.lock().unwrap().clone()
+    }
+
+    /// Make the forge behave like the real one before issue #991's fix: a cwd
+    /// still spelled with `~` (or relative) cannot be inspected and answers
+    /// `Unavailable` (`RepositoryUnavailable`).
+    fn refuse_unexpanded_cwd(&self) {
+        *self.refuse_unexpanded_cwd.lock().unwrap() = true;
     }
 }
 
@@ -92,6 +106,15 @@ impl ForgePublisher for RecordingForge {
         }
         if let Some(reason) = self.failures.lock().unwrap().pop() {
             return Err(PublishFailure::Failed(reason));
+        }
+        if *self.refuse_unexpanded_cwd.lock().unwrap()
+            && request.cwd.as_deref().is_none_or(|cwd| {
+                !cwd.is_absolute() || cwd.as_os_str().to_string_lossy().starts_with('~')
+            })
+        {
+            return Err(PublishFailure::Unavailable(
+                "RepositoryUnavailable: the run's cwd was not resolved".into(),
+            ));
         }
         // The issue the run is filed as is one per run, as the pull request is
         // one per branch: a retried start adopts it rather than filing twice,
@@ -158,6 +181,7 @@ impl ForgePublisher for RecordingForge {
                 detail: format!("{detail} ({url})"),
                 url,
                 number: Some(number),
+                head_oid: None,
             });
         }
         let mut counter = self.counter.lock().unwrap();
@@ -166,6 +190,24 @@ impl ForgePublisher for RecordingForge {
         // One pull request per branch, however many gates publish to it: the
         // second `publish-pr` (a fix round) adopts it, exactly as `GitHubForge`
         // does (ADR 0061 §2).
+        let head_oid = if request.step == zeron_proto::workflow::PublishStep::PullRequest {
+            request
+                .cwd
+                .as_deref()
+                .and_then(|cwd| {
+                    std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(cwd)
+                        .args(["rev-parse", "HEAD"])
+                        .output()
+                        .ok()
+                        .filter(|out| out.status.success())
+                        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                        .filter(|head| !head.is_empty())
+                })
+        } else {
+            None
+        };
         let url = match request.step {
             zeron_proto::workflow::PublishStep::Issue => unreachable!("handled above"),
             zeron_proto::workflow::PublishStep::PullRequest => {
@@ -175,22 +217,12 @@ impl ForgePublisher for RecordingForge {
                 "{}/#pullrequestreview-{n}",
                 request.pull_request.clone().unwrap_or_default()
             ),
-            zeron_proto::workflow::PublishStep::Merge => {
-                let url = request.pull_request.clone().unwrap_or_default();
-                // Idempotent at the forge (issue #377), and this scripted one
-                // behaves the same way: a pull request it was already told
-                // about is a receipt, not a second merge.
-                let mut merges = self.merges.lock().unwrap();
-                if !merges.contains(&url) {
-                    merges.push(url.clone());
-                }
-                url
-            }
         };
         Ok(PublishReceipt {
             detail: format!("scripted {}", request.step.as_str()),
             url,
             number: None,
+            head_oid,
         })
     }
 
@@ -293,6 +325,38 @@ impl Harness for Recorder {
     }
 }
 
+/// A checkout with a GitHub-shaped remote for `workflow_merge` to verify a
+/// receipt URL against (issue #844). Idempotent so a second boot on the same
+/// profile finds the same checkout.
+fn init_test_repo(repo: &std::path::Path) {
+    if repo.join(".git").is_dir() {
+        return;
+    }
+    std::fs::create_dir_all(repo).expect("create test repo");
+    let run = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git run");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run(&["init", "-q", "-b", "main"]);
+    run(&["remote", "add", "origin", "https://github.com/acme/zeron.git"]);
+    run(&[
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+}
+
 struct Rig {
     core: EngineCore,
     /// The profile directory this rig assembled: the bots' homes hang under
@@ -303,6 +367,9 @@ struct Rig {
     cwds: Arc<Mutex<Vec<(String, String)>>>,
     /// The forge every publish step in this rig writes to (issue #292).
     forge: Arc<RecordingForge>,
+    /// The git checkout the bot's chats work in, with a GitHub remote (issue
+    /// #844): `workflow_merge` verifies a receipt URL against it.
+    repo: std::path::PathBuf,
     /// Kept alive for a rig that made its own directory; `None` for one on a
     /// directory the test owns (the same profile booted twice).
     _dir: Option<TempDir>,
@@ -352,12 +419,15 @@ impl Rig {
         }
         let forge = Arc::new(RecordingForge::default());
         core.set_forge(forge.clone());
+        let repo = path.join("repo");
+        init_test_repo(&repo);
         Self {
             core,
             root: path.to_path_buf(),
             runs,
             cwds,
             forge,
+            repo,
             _dir: None,
         }
     }
@@ -465,6 +535,10 @@ impl Rig {
             .workspace
             .rename_chat(&chat_id, "Bot")
             .expect("pre-title");
+        self.core
+            .workspace
+            .set_chat_cwd(&chat_id, &self.repo.to_string_lossy())
+            .expect("set chat cwd to the test checkout");
         chat_id
     }
 
@@ -534,6 +608,29 @@ async fn rig_verdict(rig: &Rig, run: &str, verdict: &str, reason: &str) -> Value
     .expect("recordWorkflowVerdict")
 }
 
+/// Hand over the merge stage's verified receipt through `workflow_merge`
+/// (issue #844), using the run's published pull request URL when it has one.
+async fn record_merge(rig: &Rig, tools: &Tools) -> Value {
+    let state = call(tools, "workflow_state", json!({})).await;
+    let url = state["run"]["publications"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .rev()
+                .find(|row| row["step"] == "publish-pr" && row["url"].is_string())
+                .and_then(|row| row["url"].as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "https://github.com/acme/zeron/pull/1".to_string());
+    let _ = rig;
+    call(
+        tools,
+        "workflow_merge",
+        json!({ "url": url, "method": "scripted merge" }),
+    )
+    .await
+}
+
 /// Route the entry `triage` gate after a start (issue #810): tests about a
 /// subgraph's behavior start through the gate and let the person's verdict
 /// select the named route as the reviewer's does.
@@ -545,14 +642,17 @@ async fn route_started(rig: &Rig, mut started: Value, outcome: &str) -> Value {
         .as_str()
         .expect("a started run has an id")
         .to_string();
+    let decision_role = started["run"]["contract"]["decisionRole"]
+        .as_str()
+        .unwrap_or("reviewer");
     let reviewer = started["run"]["threads"]
         .as_array()
         .expect("threads")
         .iter()
-        .find(|thread| thread["role"] == "reviewer")
-        .expect("the triage reviewer thread is open")["chatId"]
+        .find(|thread| thread["role"] == decision_role)
+        .expect("the triage decision thread is open")["chatId"]
         .as_str()
-        .expect("a reviewer chat")
+        .expect("a decision chat")
         .to_string();
     let review = review_tools(rig, &reviewer, &run_id);
     let routed = call(
@@ -567,6 +667,24 @@ async fn route_started(rig: &Rig, mut started: Value, outcome: &str) -> Value {
     .await;
     started["run"] = routed["run"].clone();
     started
+}
+
+/// The recorded thread for a role in a run view, so tests do not depend on
+/// the order threads happen to be listed in.
+fn role_thread<'a>(run: &'a serde_json::Value, role: &str) -> &'a serde_json::Value {
+    run["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == role)
+        .unwrap_or_else(|| panic!("a `{role}` thread: {run}"))
+}
+
+fn role_chat(run: &serde_json::Value, role: &str) -> String {
+    role_thread(run, role)["chatId"]
+        .as_str()
+        .expect("a thread chat")
+        .to_string()
 }
 
 /// The walk itself: start, freeze, implement, review, two fix rounds, the merge
@@ -752,6 +870,16 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
     let tools = rig.tools(&chat_id);
     let resumed = call(&tools, "workflow_state", json!({})).await;
     let run = &resumed["run"];
+    let review_chat = run["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "reviewer")
+        .expect("the reviewer thread survived")["chatId"]
+        .as_str()
+        .expect("a reviewer chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
     assert_eq!(run["id"], run_id.as_str());
     assert_eq!(run["stage"], "fix", "the restart kept the position: {run}");
     assert_eq!(run["loopsView"]["review-fix"]["count"], 2, "{run}");
@@ -819,11 +947,10 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         json!({ "stage": "review", "edge": "fix-review" }),
     )
     .await;
-    rig_verdict(
-        &rig,
-        &run_id,
-        "advance",
-        "the guard test covers the finding",
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the guard test covers the finding" }),
     )
     .await;
     let moved = call(
@@ -845,26 +972,25 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         }),
     )
     .await;
-    rig_verdict(
-        &rig,
-        &run_id,
-        "advance",
-        "the proposal says what the person decides",
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal says what the person decides" }),
     )
     .await;
-    let finished = call(
-        &tools,
-        "advance",
-        json!({ "stage": "done", "edge": "merge-done", "note": "merged" }),
-    )
-    .await;
+    let merging = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+    assert_eq!(merging["run"]["owed"], json!(["merge-receipt"]), "{merging}");
+    let merged = record_merge(&rig, &tools).await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    let finished = call(&tools, "workflow_state", json!({})).await;
     assert_eq!(finished["run"]["stage"], "done");
     assert_eq!(finished["run"]["finished"], true);
     assert_eq!(finished["run"]["nextStages"], json!([]));
     assert_eq!(
         finished["run"]["history"].as_array().map(Vec::len),
-        Some(9),
-        "triage, the entry step and seven moves: {finished}"
+        Some(10),
+        "triage, the entry step and eight moves: {finished}"
     );
     assert_eq!(finished["run"]["loopsView"]["review-fix"]["count"], 2);
 
@@ -951,42 +1077,29 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
         "one key per edge, the workflow's spelling: {at_cap}"
     );
 
-    // A fourth round is a question for the person, not another iteration —
-    // and another case is the same edge, not a fresh one. The verdict comes
-    // first, so what refuses the round is the cap and not the missing judgment.
-    rig_verdict(&rig, &run_id, "loopBack", "a fourth round").await;
-    for spelling in ["review-fix", "Review-Fix", "REVIEW-FIX"] {
-        let refusal = refused(
-            &tools,
-            "advance",
-            json!({ "stage": "fix", "edge": spelling }),
-        )
-        .await;
-        assert!(refusal.contains("exhausted"), "{spelling}: {refusal}");
-        assert!(refusal.contains("at most 3 times"), "{spelling}: {refusal}");
-    }
-    let unchanged = call(&tools, "workflow_state", json!({})).await;
-    assert_eq!(unchanged["run"]["stage"], "review", "{unchanged}");
-    assert_eq!(
-        unchanged["run"]["loopsView"]["review-fix"]["count"], 3,
-        "{unchanged}"
-    );
-    // Triage → implement, implement → review, and three rounds of two moves.
-    assert_eq!(
-        unchanged["run"]["history"].as_array().map(Vec::len),
-        Some(9),
-        "{unchanged}"
-    );
-
-    // The cap ends the loop, not the task: the merge proposal is still a move,
-    // on the verdict the cap did not spend.
-    let moved = call(
-        &tools,
-        "advance",
-        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
-    )
-    .await;
+    // A fourth round is not counted: the declared `on_exhaust` fallback moves
+    // the run out of the exhausted loop to its proposal, and the history row
+    // records why.
+    let moved = rig_verdict(&rig, &run_id, "loopBack", "a fourth round").await;
     assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
+    assert_eq!(
+        moved["run"]["loopsView"]["review-fix"]["count"], 3,
+        "the exhausted edge is not counted again: {moved}"
+    );
+    assert_eq!(
+        moved["run"]["loopsView"]["review-fix"]["onExhaust"]["edge"], "merge-proposal",
+        "the structured exit is readable from workflow_state: {moved}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    let last = run.history.last().expect("a history row");
+    assert_eq!(last.to, "merge-proposal");
+    assert_eq!(last.edge.as_deref(), Some("review-merge"));
+    assert!(
+        last.note
+            .as_deref()
+            .is_some_and(|note| note.contains("exhausted") && note.contains("fallback")),
+        "the history row records the exhaustion fallback: {last:?}"
+    );
 }
 
 /// A run is walked by the chat that started it: another session reads nothing
@@ -1475,6 +1588,7 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         .as_str()
         .expect("the task's thread")
         .to_string();
+    let triage_chat = role_chat(&started["run"], "triage");
     // The implementer hands its report over; the move into the judged stage
     // is the engine's, and so is opening the reviewer.
     let worker = rig.tools_as(&worker_chat, None);
@@ -1558,8 +1672,8 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     );
     assert_eq!(
         threads.of_parent(&worker_chat).len(),
-        1,
-        "the edge the task's thread owns"
+        2,
+        "the task's thread owns the triage decision thread and the reviewer thread"
     );
     let listed = rig
         .rpc(methods::LIST_BOT_THREADS, json!({ "chatId": chat }))
@@ -1589,7 +1703,15 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         .iter()
         .map(|thread| thread.chat_id.as_str())
         .collect();
-    assert_eq!(held, [worker_chat.as_str(), review_chat.as_str()]);
+    assert_eq!(
+        held,
+        [
+            worker_chat.as_str(),
+            triage_chat.as_str(),
+            review_chat.as_str()
+        ],
+        "implementer, triage decision and reviewer threads are one task's threads"
+    );
     assert_eq!(
         tasks.of_chat(&review_chat).map(|task| task.task_id),
         Some(task_id.clone()),
@@ -1958,8 +2080,8 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
         "the engine opened the round: {second_round}"
     );
     assert_eq!(
-        second_round["run"]["threads"][1]["chatId"],
-        review_chat.as_str(),
+        role_chat(&second_round["run"], "reviewer"),
+        review_chat,
         "one reviewer thread per run, briefed again: {second_round}"
     );
     // A bot that follows the older procedure — read the verdict, then ask for
@@ -2012,7 +2134,7 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
         .expect("the confirm merge-proposal brief");
     assert!(
         stage_brief.contains("`mergeMode: confirm`")
-            && stage_brief.contains("Only `advance` ends the run")
+            && stage_brief.contains("Only `advance` finishes this stage's approval")
             && stage_brief.contains("Ask the person to decide")
             && stage_brief.contains("waits for the person's own verdict"),
         "the worker is told the proposal waits for the person: {stage_brief}"
@@ -2069,7 +2191,7 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
     let nobody_spoke = refused(
         &tools,
         "advance",
-        json!({ "stage": "done", "edge": "merge-done" }),
+        json!({ "stage": "merge", "edge": "merge-proposal-merge" }),
     )
     .await;
     assert!(nobody_spoke.contains("person"), "{nobody_spoke}");
@@ -2147,14 +2269,19 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
             .contains("merge-proposal"),
         "the refused last move is the run's recorded exception: {waiting}"
     );
-    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
-    let done = rig
+    rig_verdict(&rig, &run_id, "advance", "I approved the proposal").await;
+    let merging = rig
         .rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
         .await
         .expect("workflowState");
     assert_eq!(
+        merging["run"]["stage"], "merge",
+        "the person's word enters the merge stage: {merging}"
+    );
+    let done = record_merge(&rig, &tools).await;
+    assert_eq!(
         done["run"]["stage"], "done",
-        "the person's word let the engine finish the run: {done}"
+        "the merge receipt hands the stage over: {done}"
     );
     assert_eq!(done["run"]["finished"], true, "{done}");
 }
@@ -2187,10 +2314,7 @@ async fn the_engine_takes_the_happy_path_and_wakes_the_working_chat_only_for_the
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
     assert_eq!(handed["transition"]["reviewOpened"], true, "{handed}");
     assert_eq!(handed["transition"]["wokeChat"], false, "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     // Wait for the reviewer's brief to be dispatched, then check the working
     // chat got nothing: a prompt to it would be in the same list.
     rig.wait_for("the reviewer's brief", |rig| {
@@ -2269,10 +2393,7 @@ async fn a_refused_step_is_the_runs_recorded_attention_and_wakes_the_chat_once()
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     assert!(
         rig.store().get(&run_id).unwrap().attention.is_none(),
         "a stage that has just been entered has nothing waiting"
@@ -2709,10 +2830,7 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -2751,9 +2869,10 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
         .expect("the proposal's brief");
     assert!(
         proposal_brief.contains("`mergeMode: auto`")
-            && proposal_brief.contains("Only `advance` ends the run")
-            && proposal_brief.contains("merging the pull request"),
-        "the reviewer is told what its advance finishes: {proposal_brief}"
+            && proposal_brief.contains("Only `advance` finishes this stage's approval")
+            && proposal_brief.contains("workflow_merge")
+            && proposal_brief.contains("merge-receipt"),
+        "the reviewer is told what its advance moves into: {proposal_brief}"
     );
     let certified = call(
         &review,
@@ -2762,35 +2881,40 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
     )
     .await;
     assert_eq!(
-        certified["run"]["stage"], "done",
-        "the reviewer's verdict finished the run: {certified}"
+        certified["run"]["stage"], "merge",
+        "the reviewer's verdict enters the merge stage: {certified}"
     );
-    assert_eq!(certified["run"]["finished"], true, "{certified}");
-    assert_eq!(certified["transition"]["stage"], "done", "{certified}");
+    assert_eq!(certified["run"]["finished"], false, "{certified}");
+    assert_eq!(certified["transition"]["stage"], "merge", "{certified}");
     assert_eq!(
         certified["transition"]["waiting"],
         json!(null),
         "nothing waited for the person: {certified}"
     );
-    let run = rig.store().get(&run_id).expect("the run");
+    let merging = rig.store().get(&run_id).expect("the run");
     assert!(
-        run.verdicts.iter().all(|verdict| !verdict.is_person()),
-        "no person verdict is on the run: {run:?}"
+        merging.verdicts.iter().all(|verdict| !verdict.is_person()),
+        "no person verdict is on the run: {merging:?}"
     );
+    // Issue #578: the move into `done` wakes the run's own chat with the merge
+    // receipt it took, so the worker reports the finish instead of asking for it.
+    let merged_url = merging
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published a pull request");
+    let finished = record_merge(&rig, &tools).await;
+    assert_eq!(finished["run"]["stage"], "done", "{finished}");
+    assert_eq!(finished["run"]["finished"], true, "{finished}");
+    let run = rig.store().get(&run_id).expect("the run");
     assert_eq!(
         run.history.last().map(|step| step.edge.as_deref()),
         Some(Some("merge-done")),
         "the template's declared last step moved it: {run:?}"
     );
-    // Issue #578: the move into `done` wakes the run's own chat with the merge
-    // it took, so the worker reports the finish instead of asking for it.
-    let merged = run
-        .published_pull_request()
-        .and_then(|row| row.url.clone())
-        .expect("the run published a pull request");
     rig.wait_for("the completion brief", |rig| {
         rig.runs().iter().any(|(prompt, _)| {
-            prompt.contains("has reached its terminal stage `done`") && prompt.contains(&merged)
+            prompt.contains("has reached its terminal stage `done`")
+                && prompt.contains(&merged_url)
         })
     })
     .await;
@@ -2800,8 +2924,8 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
         .find(|(prompt, _)| prompt.contains("has reached its terminal stage `done`"))
         .expect("the completion brief");
     assert!(
-        completion.contains("merged the pull request") && completion.contains(&merged),
-        "the completion carries the merge row: {completion}"
+        completion.contains("merge receipt is on the record") && completion.contains(&merged_url),
+        "the completion carries the merge receipt: {completion}"
     );
     assert!(
         completion.contains("do not ask the person to approve or merge"),
@@ -3497,8 +3621,12 @@ async fn a_run_waiting_on_the_person_stands_the_task_waiting_user() {
         "{listed}"
     );
 
-    // The person decides; the engine takes the last move and the task closes.
-    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
+    // The person decides: the run enters the merge stage, where the worker
+    // records the verified receipt and the task closes on done.
+    rig_verdict(&rig, &run_id, "advance", "I approved the proposal").await;
+    assert_eq!(rig.store().get(&run_id).expect("the run").stage, "merge");
+    let merged = record_merge(&rig, &worker).await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
     let closed = rig.tasks().get(&task_id).expect("the task");
     assert_eq!(closed.status, zeron_proto::TaskStatus::Done, "{closed:?}");
     assert!(!closed.run_waiting, "{closed:?}");
@@ -4353,7 +4481,6 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
             "ownerBotId": "ada",
             "model": { "inheritParent": false, "binding": { "harness": "mock", "model": "mock-2", "reasoning": "high" } },
             "memory": "off",
-            "readOnly": true,
         }),
     )
     .await
@@ -4616,7 +4743,6 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
             memory: zeron_proto::SubbotMemory::Off,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: true,
             done_at: None,
             created_at: chrono::Utc::now(),
             updated_at: None,
@@ -4642,12 +4768,9 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     assert_eq!(
-        handed["run"]["threads"][1]["subbotId"], "reviewer",
+        role_thread(&handed["run"], "reviewer")["subbotId"], "reviewer",
         "the role's binding names the reviewer: {handed}"
     );
     let row = rig
@@ -4678,6 +4801,408 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     assert_eq!(
         brief.1, work,
         "the reviewer's turn stands where the run worked, not in its subbot home"
+    );
+}
+
+/// Issue #959: a workflow task started in a project opens its triage reviewer
+/// before the drain has cut the thread's worktree, so the reviewer is born in
+/// the shared checkout and reads whatever branch sits there. The reviewer must
+/// stand in the run's linked worktree, like the implementer's thread does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_reviewer_for_a_project_task_stands_in_the_threads_worktree() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let project_path = project.to_string_lossy().into_owned();
+    let worktrees = dir.path().join("worktrees");
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": project_path,
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the importer",
+            "brief": "Make the importer accept the sample file.",
+            "workflow": "development",
+            "criteria": ["the importer accepts the sample file"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task thread's chat")
+        .to_string();
+    let reviewer_chat = role_chat(&started["run"], "triage");
+
+    // The drain cuts the implementer's worktree and stamps every checkout
+    // field; the reviewer's row must follow it.
+    rig.wait_for("the task thread's worktree is cut and stamped", |rig| {
+        let Some(row) = rig.core.workspace.chat(&worker_chat).ok().flatten() else {
+            return false;
+        };
+        let Some(cwd) = row.cwd.filter(|cwd| *cwd != project_path) else {
+            return false;
+        };
+        let workspace = rig
+            .core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&worker_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path);
+        row.source_context.as_ref().map(|context| context.cwd.as_str()) == Some(cwd.as_str())
+            && workspace.as_deref() == Some(cwd.as_str())
+    })
+    .await;
+    let worker_row = rig
+        .core
+        .workspace
+        .chat(&worker_chat)
+        .unwrap()
+        .unwrap();
+    let worker_cwd = worker_row.cwd.clone().expect("the worker's cwd");
+    assert_ne!(worker_cwd, project_path, "the worker left the shared checkout");
+    let branch = worker_row.branch.clone().expect("the worker's branch");
+    assert!(branch.starts_with("zeron/"), "the worktree branch: {branch}");
+    let worker_context = worker_row
+        .source_context
+        .as_ref()
+        .expect("the worker's source context");
+    assert_eq!(worker_context.cwd, worker_cwd);
+    assert_eq!(worker_context.branch, branch);
+    assert_eq!(
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&worker_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path)
+            .as_deref(),
+        Some(worker_cwd.as_str()),
+        "the worker's BotThread workspace.path follows the worktree"
+    );
+
+    let reviewer_row = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_eq!(
+        reviewer_row.cwd.as_deref(),
+        Some(worker_cwd.as_str()),
+        "the triage reviewer must stand in the thread's worktree ({worker_cwd}), \
+         not the shared checkout ({project_path})"
+    );
+    let reviewer_context = reviewer_row
+        .source_context
+        .as_ref()
+        .expect("the reviewer's source context");
+    assert_eq!(reviewer_context.cwd, worker_cwd);
+    assert_eq!(reviewer_context.branch, branch);
+    assert_eq!(
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&reviewer_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path)
+            .as_deref(),
+        Some(worker_cwd.as_str()),
+        "the reviewer's BotThread workspace.path follows the worktree"
+    );
+    // And the reviewer's turn runs in that worktree, not the shared checkout.
+    rig.wait_for("the reviewer's brief was dispatched", |rig| {
+        rig.cwds().iter().any(|(prompt, cwd)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("the importer accepts the sample file")
+                && *cwd == worker_cwd
+        })
+    })
+    .await;
+}
+
+/// Issue #959: an existing reviewer thread re-pointed at a moved run checkout
+/// gets the checkout's cwd, branch, source context and BotThread workspace path,
+/// not only its cwd.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_reviewer_is_restamped_when_the_runs_checkout_moves() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let project_path = project.to_string_lossy().into_owned();
+    let worktrees = dir.path().join("worktrees");
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": project_path,
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the importer",
+            "brief": "Make the importer accept the sample file.",
+            "workflow": "development",
+            "criteria": ["the importer accepts the sample file"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"]
+        .as_str()
+        .expect("a run id")
+        .to_string();
+    let reviewer_chat = role_chat(&started["run"], "triage");
+
+    // The initial triage review was opened in the task's own worktree.
+    let initial = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_ne!(
+        initial.cwd.as_deref(),
+        Some(project_path.as_str()),
+        "the initial reviewer must not stand in the shared checkout"
+    );
+    let moved = worktrees.join("pond").join("second");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    git(&[
+        "worktree",
+        "add",
+        "-b",
+        "zeron/second",
+        &moved.to_string_lossy(),
+        "HEAD",
+    ]);
+    let moved_path = moved.to_string_lossy().into_owned();
+    rig.store()
+        .set_cwd(&run_id, &moved_path, chrono::Utc::now())
+        .expect("move the run's checkout");
+    rig.rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("re-open the existing review");
+
+    let row = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(moved_path.as_str()),
+        "the reviewer chat follows the run's checkout"
+    );
+    assert_eq!(
+        row.branch.as_deref(),
+        Some("zeron/second"),
+        "the reviewer branch follows the run's checkout"
+    );
+    let context = row
+        .source_context
+        .as_ref()
+        .expect("the reviewer's source context");
+    assert_eq!(context.cwd, moved_path);
+    assert_eq!(context.branch, "zeron/second");
+    assert_eq!(
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&reviewer_chat))
+            .and_then(|thread| thread.workspace)
+            .and_then(|workspace| workspace.path)
+            .as_deref(),
+        Some(moved_path.as_str()),
+        "the reviewer's BotThread workspace.path follows the run's checkout"
+    );
+}
+
+/// Issue #959: when the drain cannot cut the task's worktree, `triage` still
+/// opens its reviewer in bounded time instead of waiting forever for a checkout
+/// that will never appear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_reviewer_opens_when_the_worktree_cannot_be_cut() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let project_path = project.to_string_lossy().into_owned();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": project_path,
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    // A worktree root that contains the repository makes `git worktree add`
+    // refuse, so the drain cannot cut a checkout for this task.
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": dir.path() }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let tools = rig.tools(&chat);
+    let started_at = std::time::Instant::now();
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the importer",
+            "brief": "Make the importer accept the sample file.",
+            "workflow": "development",
+            "criteria": ["the importer accepts the sample file"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    assert!(
+        started_at.elapsed() < Duration::from_secs(15),
+        "triage must not stall when the worktree cannot be cut"
+    );
+    let reviewer_chat = role_chat(&started["run"], "triage");
+    let row = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists");
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(project_path.as_str()),
+        "the reviewer falls back to the run's current checkout"
     );
 }
 
@@ -4733,7 +5258,7 @@ async fn a_stage_publishes_its_declared_forge_steps_at_its_gate() {
     assert_eq!(run.publications.len(), 2, "{run:?}");
     assert_eq!(
         (run.publications[1].step, run.publications[1].published),
-        (PublishStep::PullRequest, false)
+        (PublicationStep::PullRequest, false)
     );
     assert!(run.publications[1].detail.contains("unreachable"));
     let attention = run
@@ -4805,7 +5330,7 @@ async fn a_stage_publishes_its_declared_forge_steps_at_its_gate() {
     );
     let run = rig.store().resolve(&run_id).expect("the run");
     let review = run.publications.last().expect("the review row");
-    assert_eq!((review.step, review.published), (PublishStep::Review, true));
+    assert_eq!((review.step, review.published), (PublicationStep::Review, true));
     assert!(
         review
             .url
@@ -4931,10 +5456,7 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -5021,8 +5543,8 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
     rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
     let run = rig.store().get(&run_id).expect("the run");
     assert_eq!(
-        run.stage, "done",
-        "the person's word finished the run: {run:?}"
+        run.stage, "merge",
+        "the person's word enters the merge stage: {run:?}"
     );
     assert_eq!(
         rig.forge
@@ -5035,6 +5557,9 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
         before,
         "the person's decision posted no second review"
     );
+    let finished = record_merge(&rig, &tools).await;
+    assert_eq!(finished["run"]["stage"], "done", "{finished}");
+    let run = rig.store().get(&run_id).expect("the run");
     let rows: Vec<&zeron_proto::workflow::WorkflowPublication> = run
         .publications
         .iter()
@@ -5100,10 +5625,7 @@ async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_a
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -5250,10 +5772,7 @@ async fn a_persons_loop_back_is_not_overwritten_by_a_merge() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -5499,6 +6018,62 @@ async fn a_run_files_its_issue_at_start_and_the_pull_request_closes_it() {
         1,
         "one issue per run, however many gates publish: {run:?}"
     );
+}
+
+/// Issue #861: a workflow task started by `start_task` runs the entry stage's
+/// forge step at birth too, so the issue it files is linked on the task — and an
+/// issue the caller named explicitly is never overwritten by that automatic link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_task_started_by_start_task_links_the_issue_it_files() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "file its issue",
+            "brief": "Do the work with the issue on the task.",
+            "workflow": "development",
+            "criteria": ["the issue is linked to the task"],
+        }),
+    )
+    .await;
+    assert_eq!(started["task"]["issue"]["number"], 9, "{started}");
+    assert_eq!(
+        started["task"]["issue"]["url"],
+        "https://github.com/acme/zeron/issues/9"
+    );
+    assert_eq!(started["run"]["issue"]["number"], 9, "{started}");
+
+    let explicit = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "keep the explicit issue",
+            "brief": "Do the work against the issue named already.",
+            "workflow": "development",
+            "criteria": ["the explicit issue stays linked"],
+            "issue": "acme/crosspond#861",
+        }),
+    )
+    .await;
+    assert_eq!(
+        explicit["task"]["issue"]["number"], 861,
+        "the explicit link is not overwritten by the workflow's filed issue: {explicit}"
+    );
+    assert_eq!(
+        explicit["run"]["issue"]["number"], 9,
+        "the run still filed its own issue: {explicit}"
+    );
+    let issue_requests = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::Issue)
+        .count();
+    assert_eq!(issue_requests, 2, "both task starts ran publish-issue");
 }
 
 /// A person who already has an issue gets it adopted rather than a second one
@@ -5802,6 +6377,12 @@ async fn publishing_a_pull_request_stamps_the_chats_checkout_source() {
             .any(|(prompt, _)| prompt.contains("implement the published change"))
     })
     .await;
+    // The chat row follows the checkout too, so a later briefed turn does not
+    // stamp the rig's own repo over the published branch.
+    rig.core
+        .workspace
+        .set_chat_cwd(&chat, &repo_path)
+        .expect("set chat cwd to the test checkout");
     // A stale stamp from an earlier branch: the publish gate replaces it.
     rig.core
         .workspace
@@ -6273,9 +6854,10 @@ async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
     // The worker thread is not woken about a decision it cannot take: its own
     // exception brief is for the steps it can still make.
     assert!(
-        !rig.runs()
-            .iter()
-            .any(|(prompt, _)| prompt.contains("This is the exception path")),
+        !rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("This is the exception path")
+                && prompt.contains("is `confirm`")
+        }),
         "the worker was asked for the person's word: {:?}",
         rig.runs()
             .iter()
@@ -6283,10 +6865,11 @@ async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
             .collect::<Vec<_>>()
     );
 
-    // The person decides, from the app: the run finishes, and no thread is
-    // handed the decision again.
-    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
-    assert_eq!(rig.store().get(&run_id).expect("the run").stage, "done");
+    // The person decides, from the app: the run moves into the merge stage,
+    // and no thread is handed the decision again.
+    rig_verdict(&rig, &run_id, "advance", "I approved the proposal").await;
+    let settled = rig.store().get(&run_id).expect("the run");
+    assert_eq!(settled.stage, "merge", "{settled:?}");
 }
 
 /// The other half of issue #353: a step the worker *can* take still wakes the
@@ -6398,24 +6981,14 @@ async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons()
             .collect::<Vec<_>>()
     );
 }
-/// The merge the person approves is merged by the engine (issue #377): the
-/// bundled `development` declares `merge-pr` on `merge-proposal`, so the move
-/// into `done` — which `mergeMode: confirm` only takes on the person's own
-/// `advance` — is what merges the pull request. The run then reads `merged`,
-/// with the ledger row saying which pull request and whose move did it.
-///
-/// The reviewer's certification does not merge anything: on a `confirm` stage
-/// the gate publishes before the decision (issue #338), and `merge-pr` is the
-/// decision itself. It would otherwise merge what the person has not approved.
+/// Issue #844: the agent merges in the dedicated `merge` stage after the
+/// approval verdict, and the engine verifies the receipt instead of calling
+/// GitHub itself. The auto run enters `merge`, records `merge-receipt` through
+/// `workflow_merge`, and only then reaches `done`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_persons_approval_merges_the_pull_request_and_only_then() {
+async fn the_agent_merges_in_the_merge_stage_and_the_engine_records_the_receipt() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
-
-    // The bundled `development` is `auto` (issue #379); this test is about the
-    // `confirm` gate a person takes, so the template says so in the bot's file.
-    rig.write_confirm_development("ada");
-
     let tools = rig.tools(&chat);
     let started = route_started(&rig, call(
         &tools,
@@ -6424,48 +6997,55 @@ async fn the_persons_approval_merges_the_pull_request_and_only_then() {
     ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
-    // Walk to the person's gate: implement, review, the proposal, and the
-    // reviewer's certification of it.
-    let handed = call(
+    // Walk through implement, review, and the merge proposal.
+    call(
         &tools,
         "workflow_artifact",
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
-    call(
+    let standard = call(
         &review,
         "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
     )
     .await;
-    let proposing = call(
+    assert_eq!(standard["run"]["stage"], "merge-proposal", "{standard}");
+    call(
         &tools,
         "workflow_artifact",
         json!({ "name": "merge-proposal", "content": "merge the change" }),
     )
     .await;
-    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
-
-    // The exported contract names the step, with the policy the bundled
-    // template gives it: a run with nowhere to merge still finishes.
-    let contract = &proposing["run"]["contract"]["publishes"];
+    let merging = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
     assert_eq!(
-        contract
-            .as_array()
-            .expect("the declared steps")
-            .iter()
-            .map(|declared| declared["step"].as_str().unwrap_or_default())
-            .collect::<Vec<&str>>(),
-        ["post-review", "merge-pr"],
-        "{contract}"
+        merging["run"]["stage"], "merge",
+        "the reviewer's approval enters the merge stage, not done directly: {merging}"
     );
-    assert_eq!(contract[1]["onUnavailable"], "skip", "{contract}");
+    assert_eq!(merging["run"]["finished"], false, "{merging}");
+    assert_eq!(merging["run"]["owed"], json!(["merge-receipt"]), "{merging}");
+    assert!(
+        rig.forge.merges().is_empty(),
+        "the engine did not call the forge to merge: {:?}",
+        rig.forge.merges()
+    );
+    rig.wait_for("the merge stage brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("into stage `merge`")
+                && prompt.contains("workflow_merge")
+                && prompt.contains("workflow_wait")
+                && prompt.contains("glab")
+        })
+    })
+    .await;
 
     let pull_request = rig
         .store()
@@ -6474,9 +7054,312 @@ async fn the_persons_approval_merges_the_pull_request_and_only_then() {
         .published_pull_request()
         .and_then(|row| row.url.clone())
         .expect("the run published its pull request");
+    let merged = call(
+        &tools,
+        "workflow_merge",
+        json!({
+            "url": pull_request,
+            "method": "gh pr merge --merge",
+        }),
+    )
+    .await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    assert_eq!(merged["run"]["finished"], true, "{merged}");
+    assert_eq!(merged["publication"]["step"], "merge", "{merged}");
+    assert_eq!(merged["publication"]["stage"], "merge", "{merged}");
+    assert_eq!(merged["publication"]["published"], true, "{merged}");
+    assert_eq!(merged["publication"]["url"], pull_request.as_str(), "{merged}");
+    assert_eq!(merged["artifact"]["name"], "merge-receipt", "{merged}");
+    assert_eq!(merged["artifact"]["stage"], "merge", "{merged}");
+    let run = rig.store().get(&run_id).expect("the run");
+    let row = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublicationStep::Merge)
+        .expect("the merge receipt row");
+    assert_eq!(row.stage, "merge");
+    assert_eq!(row.url.as_deref(), Some(pull_request.as_str()));
+    assert_eq!(row.by.as_deref(), Some(chat.as_str()), "{row:?}");
+    assert!(
+        row.verdict
+            .as_deref()
+            .is_some_and(|id| run.verdicts.iter().any(|v| v.id == id && !v.is_person())),
+        "the receipt names the reviewer approval it stands on: {row:?}"
+    );
+    assert!(
+        rig.forge.merges().is_empty(),
+        "still no engine merge call: {:?}",
+        rig.forge.merges()
+    );
+    let again = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(again["run"]["stage"], "done", "{again}");
+}
 
-    // The reviewer certifies the proposal. That posts the certification and
-    // merges nothing: the person has not decided.
+/// Issue #844 acceptance: the engine refuses a merge receipt by name with
+/// nothing written for every invalid case — outside `merge`, wrong repository,
+/// contradictory published row, mismatched head — and only records it when the
+/// approval and repository checks hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merge_receipt_is_refused_by_name_and_writes_nothing() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["only a verified merge receipt finishes"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let url = "https://github.com/acme/zeron/pull/1";
+
+    // Outside the merge stage: refused, nothing written.
+    let outside = refused(
+        &tools,
+        "workflow_merge",
+        json!({ "url": url }),
+    )
+    .await;
+    assert!(outside.contains("merge stage"), "{outside}");
+    assert!(rig.store().get(&run_id).unwrap().publications.iter().all(|r| r.step != PublicationStep::Merge));
+
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    let merging = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+    let fake = refused(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-receipt", "content": "a hand-written receipt" }),
+    )
+    .await;
+    assert!(fake.contains("workflow_merge"), "{fake}");
+
+    // A URL on another repository: refused, nothing written.
+    let other_repo = refused(
+        &tools,
+        "workflow_merge",
+        json!({ "url": "https://github.com/other/repo/pull/9" }),
+    )
+    .await;
+    assert!(other_repo.contains("checkout's repository"), "{other_repo}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.publications.iter().all(|row| row.step != PublicationStep::Merge),
+        "a refused receipt writes no publication row: {run:?}"
+    );
+    assert!(run.artifacts.iter().all(|a| a.name != "merge-receipt"));
+
+    // A URL contradicting the published pull request row for the covering
+    // head: refused.
+    let contradictory = refused(
+        &tools,
+        "workflow_merge",
+        json!({ "url": "https://github.com/acme/zeron/pull/99" }),
+    )
+    .await;
+    assert!(contradictory.contains("contradicts"), "{contradictory}");
+
+    // A pinned head that is not the checkout HEAD: refused.
+    let wrong_head = refused(
+        &tools,
+        "workflow_merge",
+        json!({ "url": url, "headOid": "0".repeat(40) }),
+    )
+    .await;
+    assert!(wrong_head.contains("checkout HEAD"), "{wrong_head}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.stage, "merge");
+    assert!(run.publications.iter().all(|row| row.step != PublicationStep::Merge));
+    assert!(run.artifacts.iter().all(|a| a.name != "merge-receipt"));
+
+    // The valid receipt records once and hands the stage over.
+    let head = rig
+        .core
+        .repos
+        .head_sha(&rig.repo)
+        .await
+        .expect("HEAD")
+        .expect("a commit");
+    let accepted = call(
+        &tools,
+        "workflow_merge",
+        json!({ "url": url, "headOid": head, "method": "gh pr merge" }),
+    )
+    .await;
+    assert_eq!(accepted["run"]["stage"], "done", "{accepted}");
+    assert_eq!(accepted["publication"]["headOid"], head.as_str(), "{accepted}");
+}
+
+/// Issue #844: a GitLab-shaped remote merges through the agent's receipt even
+/// when the engine's GitHub-only `publish-pr` was skipped; `skipped/no-repo` no
+/// longer means the run finishes unmerged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gitlab_remote_merges_with_an_agent_receipt_without_a_published_pull_request() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let gitlab = tempfile::tempdir().unwrap();
+    let gitlab_repo = gitlab.path().join("repo");
+    std::fs::create_dir_all(&gitlab_repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://gitlab.com/acme/zeron.git"],
+        vec![
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&gitlab_repo)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    }
+    rig.core
+        .workspace
+        .set_chat_cwd(&chat, &gitlab_repo.to_string_lossy())
+        .expect("set chat cwd");
+    let tools = rig.tools(&chat);
+    rig.forge.unavailable_next("the remote is gitlab, not github");
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["a GitLab remote can still merge"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    rig.forge.unavailable_next("the remote is gitlab, not github");
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    rig.forge.unavailable_next("the remote is gitlab, not github");
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    rig.forge.unavailable_next("the remote is gitlab, not github");
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    rig.forge.unavailable_next("the remote is gitlab, not github");
+    let merging = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(run.published_pull_request().is_none(), "GitHub publish-pr skipped");
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublicationStep::PullRequest && row.skipped),
+        "the ledger says publish-pr was skipped: {run:?}"
+    );
+
+    let wrong_host = refused(
+        &tools,
+        "workflow_merge",
+        json!({ "url": "https://github.com/acme/zeron/pull/1" }),
+    )
+    .await;
+    assert!(wrong_host.contains("checkout's repository"), "{wrong_host}");
+    let merged = call(
+        &tools,
+        "workflow_merge",
+        json!({
+            "url": "https://gitlab.com/acme/zeron/-/merge_requests/7",
+            "method": "glab mr merge 7",
+        }),
+    )
+    .await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    assert_eq!(
+        merged["publication"]["url"],
+        "https://gitlab.com/acme/zeron/-/merge_requests/7",
+        "{merged}"
+    );
+    assert_eq!(merged["publication"]["stage"], "merge", "{merged}");
+}
+
+/// Issue #844: `confirm` still gates entry to `merge` on the person's own
+/// verdict; a rejected proposal merges nothing, and the agent's receipt then
+/// finishes the approved run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirm_run_waits_for_the_person_to_enter_merge_and_a_rejection_merges_nothing() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["a confirm run merges only after the person approves"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
     let certified = call(
         &review,
         "workflow_verdict",
@@ -6485,544 +7368,314 @@ async fn the_persons_approval_merges_the_pull_request_and_only_then() {
     .await;
     assert_eq!(
         certified["run"]["stage"], "merge-proposal",
-        "the person's word is still missing: {certified}"
+        "the reviewer certifies, and the person's word is still missing: {certified}"
     );
-    assert!(
-        rig.forge.merges().is_empty(),
-        "a certification is not a merge: {:?}",
-        rig.forge.merges()
-    );
+    assert!(rig.forge.merges().is_empty());
 
-    // The person approves. The same engine step that moves the run merges the
-    // pull request the ledger recorded, and the run finishes on the merge.
-    let approved = rig_verdict(&rig, &run_id, "advance", "approved: merge it").await;
-    assert_eq!(approved["run"]["stage"], "done", "{approved}");
-    assert_eq!(
-        rig.forge.merges(),
-        [pull_request.clone()],
-        "the pull request the run published is the one merged"
-    );
-    let run = rig.store().get(&run_id).expect("the run");
-    let row = run
-        .publications
-        .iter()
-        .rev()
-        .find(|row| row.step == PublishStep::Merge)
-        .expect("the merge's publication row");
-    assert!(row.published, "{row:?}");
-    assert_eq!(row.stage, "merge-proposal");
-    assert_eq!(row.url.as_deref(), Some(pull_request.as_str()));
-    assert_eq!(
-        row.detail, "scripted merge-pr",
-        "the row's receipt: {row:?}"
-    );
-    assert!(
-        row.by.is_none(),
-        "the person's verdict came from the app, which has no chat to name: {row:?}"
-    );
-    let _ = &chat;
-
-    // Once: the run is finished and a later read merges nothing again.
-    let again = call(&tools, "workflow_state", json!({})).await;
-    assert_eq!(again["run"]["stage"], "done", "{again}");
-    assert_eq!(rig.forge.merges(), [pull_request], "one merge, not two");
-}
-
-/// A merge the forge refuses refuses the move (issue #377): a conflict leaves
-/// the run in `merge-proposal` with the reason recorded, rather than recording
-/// a finished task on an unmerged pull request. The person's verdict is still
-/// on the run, so the gate is retried by moving again once the conflict is
-/// resolved — and the retry publishes nothing twice.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_merge_keeps_the_run_in_the_proposal_and_is_retryable() {
-    let rig = Rig::new();
-    let chat = rig.chat("ada").await;
-
-    // The bundled `development` is `auto` (issue #379); this test is about the
-    // `confirm` gate a person takes, so the template says so in the bot's file.
-    rig.write_confirm_development("ada");
-
-    let tools = rig.tools(&chat);
-    let started = route_started(&rig, call(
-        &tools,
-        "workflow_state",
-        json!({ "action": "start", "criteria": ["a refused merge is not a finished task"] }),
-    ).await, "feature").await;
-    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-    let handed = call(
-        &tools,
-        "workflow_artifact",
-        json!({ "name": "implementation-report", "content": "the change, in full" }),
-    )
-    .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
-    let review = review_tools(&rig, &review_chat, &run_id);
-    call(
-        &review,
-        "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
-    )
-    .await;
-    call(
-        &tools,
-        "workflow_artifact",
-        json!({ "name": "merge-proposal", "content": "merge the change" }),
-    )
-    .await;
-    call(
-        &review,
-        "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
-    )
-    .await;
-
-    // The person approves, and the forge refuses the merge it asks for.
-    rig.forge
-        .refuse_next("GitHub says the pull request has a merge conflict");
-    let refused_move = rig
-        .rpc(
-            methods::RECORD_WORKFLOW_VERDICT,
-            json!({
-                "run": run_id,
-                "verdict": "advance",
-                "reason": "approved: merge it",
-                "judge": "person",
-            }),
-        )
-        .await
-        .expect("the verdict is recorded");
-    assert_eq!(
-        refused_move["run"]["stage"], "merge-proposal",
-        "a refused merge does not finish the run: {refused_move}"
-    );
-    let run = rig.store().get(&run_id).expect("the run");
-    let refused_row = run
-        .publications
-        .iter()
-        .rev()
-        .find(|row| row.step == PublishStep::Merge)
-        .expect("the refusal is recorded");
-    assert!(!refused_row.published, "{refused_row:?}");
-    assert!(
-        refused_row.detail.contains("merge conflict"),
-        "the reason the forge gave: {refused_row:?}"
-    );
-    assert!(
-        run.attention.is_some(),
-        "the run records the exception it is waiting on: {run:?}"
-    );
-    assert!(
-        rig.forge.merges().is_empty(),
-        "the scripted forge merged nothing: {:?}",
-        rig.forge.merges()
-    );
-
-    // The person's verdict is unspent, so the move is available again once the
-    // conflict is resolved: the retry merges the same pull request and the run
-    // finishes. Nothing else is published a second time.
-    let pull_request = run
-        .published_pull_request()
-        .and_then(|row| row.url.clone())
-        .expect("the published pull request");
-    let reviews_before = rig
-        .forge
-        .requests()
-        .iter()
-        .filter(|request| request.step == PublishStep::Review)
-        .count();
-    let moved = call(
-        &tools,
-        "advance",
-        json!({ "stage": "done", "edge": "merge-done" }),
-    )
-    .await;
-    assert_eq!(moved["run"]["stage"], "done", "{moved}");
-    assert_eq!(rig.forge.merges(), [pull_request], "the retry merged it");
-    assert_eq!(
-        rig.forge
-            .requests()
-            .iter()
-            .filter(|request| request.step == PublishStep::Review)
-            .count(),
-        reviews_before,
-        "the retry posted no second review"
-    );
-}
-
-/// An `auto` template that declares `merge-pr` merges on the reviewer's
-/// verdict, because that verdict is the move (issue #377): the step is not a
-/// `confirm` special case — it is the gate that runs when the stage is left,
-/// whichever word leaves it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_auto_template_that_declares_merge_pr_merges_on_the_reviewers_verdict() {
-    const AUTO_MERGE: &str = "\
-title: Auto Merge
-entry: draft
-terminal: shipped
-mergeMode: auto
-stages:
-  - draft
-  - review
-  - shipped
-contracts:
-  - stage: draft
-    produces:
-      - draft-report
-    publishes: [publish-pr]
-  - stage: review
-    judged: true
-    publishes: [post-review, merge-pr]
-    produces: []
-  - stage: shipped
-transitions:
-  - from: draft
-    on: deliverables
-    to: review
-  - from: review
-    on: advance
-    to: shipped
-";
-    let rig = Rig::new();
-    let chat = rig.chat("ada").await;
-    rig.write_template("ada", "auto-merge", AUTO_MERGE, "# Auto Merge\n");
-    let tools = rig.tools(&chat);
-    let started = route_started(&rig, call(
-        &tools,
-        "workflow_state",
-        json!({ "action": "start", "workflow": "auto-merge", "criteria": ["it merges itself"] }),
-    ).await, "feature").await;
-    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-    call(
-        &tools,
-        "workflow_artifact",
-        json!({ "name": "draft-report", "content": "the draft, in full" }),
-    )
-    .await;
-    // The declared transition took the draft into review by itself; the run
-    // has to have its review thread opened, which `review` is judged by.
-    let reviewing = call(&tools, "workflow_state", json!({})).await;
-    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing:?}");
-    let review_chat = reviewing["run"]["threads"][0]["chatId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a review chat: {reviewing}"))
-        .to_string();
-    let review = review_tools(&rig, &review_chat, &run_id);
-    let finished = call(
-        &review,
-        "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the draft is sound" }),
-    )
-    .await;
-    assert_eq!(finished["run"]["stage"], "shipped", "{finished}");
-    assert_eq!(
-        rig.forge.merges(),
-        ["https://github.com/acme/zeron/pull/1"],
-        "the reviewer's word left the stage, so its gate merged the pull request"
-    );
-    let run = rig.store().get(&run_id).expect("the run");
-    assert!(
-        run.publications
-            .iter()
-            .any(|row| row.step == PublishStep::Merge && row.published),
-        "the merge is on the ledger: {run:?}"
-    );
-}
-
-/// A run with nowhere to merge is not a run that cannot finish (issue #377):
-/// the bundled `development` declares `merge-pr` with the default `skip`, so a
-/// task with no pull request still moves on the person's verdict — and the
-/// ledger row says the merge did not happen, and why.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_with_nothing_to_merge_records_the_skip_and_finishes() {
-    let rig = Rig::new();
-    let chat = rig.chat("ada").await;
-
-    // The bundled `development` is `auto` (issue #379); this test is about the
-    // `confirm` gate a person takes, so the template says so in the bot's file.
-    rig.write_confirm_development("ada");
-
-    let tools = rig.tools(&chat);
-    let started = route_started(&rig, call(
-        &tools,
-        "workflow_state",
-        json!({ "action": "start", "criteria": ["a run without a repository still finishes"] }),
-    ).await, "feature").await;
-    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-    // The whole walk has nowhere to publish, as a task started outside a
-    // repository does: each gate records its omission and lets the stage move.
-    rig.forge.unavailable_next("this run names no checkout");
-    let handed = call(
-        &tools,
-        "workflow_artifact",
-        json!({ "name": "implementation-report", "content": "an investigation, no repository" }),
-    )
-    .await;
-    assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
-    let review = review_tools(&rig, &review_chat, &run_id);
-    rig.forge.unavailable_next("this run names no checkout");
-    call(
-        &review,
-        "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the investigation answers the question" }),
-    )
-    .await;
-    rig.forge.unavailable_next("this run names no checkout");
-    let proposing = call(
-        &tools,
-        "workflow_artifact",
-        json!({ "name": "merge-proposal", "content": "nothing to merge: the answer is in" }),
-    )
-    .await;
-    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
-    rig.forge.unavailable_next("this run names no checkout");
-    call(
-        &review,
-        "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the proposal is sound" }),
-    )
-    .await;
-
-    // The person approves: the `confirm` gate moves the run, the merge step
-    // finds no pull request, and the default policy skips it.
-    let finished = rig_verdict(&rig, &run_id, "advance", "the answer is the deliverable").await;
-    assert_eq!(
-        finished["run"]["stage"], "done",
-        "a run with no forge finishes: {finished}"
-    );
-    let run = rig.store().get(&run_id).expect("the run");
-    let row = run
-        .publications
-        .iter()
-        .rev()
-        .find(|row| row.step == PublishStep::Merge)
-        .expect("the merge's row");
-    assert!(!row.published, "{row:?}");
-    assert!(row.skipped, "{row:?}");
-    assert!(
-        row.detail.contains("skipped/no-repo"),
-        "the ledger says why nothing was merged: {row:?}"
-    );
-    assert!(row.url.is_none(), "{row:?}");
-    // The completion wake carries the skipped row's reason too (issue #578),
-    // so a run with no pull request still ends with a report, not a question.
-    rig.wait_for("the completion brief", |rig| {
-        rig.runs().iter().any(|(prompt, _)| {
-            prompt.contains("has reached its terminal stage `done`")
-                && prompt.contains("was skipped")
-                && prompt.contains("skipped/no-repo")
-        })
-    })
-    .await;
-}
-
-/// A proposal that is sent back for another round merges nothing (issue #377,
-/// review round 1). `merge-pr` is the step that *acts* on the person's decision,
-/// so it belongs to the move the decision allows — an `advance` out of
-/// `merge-proposal` into the terminal stage — and not to leaving the stage by
-/// any route: a `loopBack` is a "no", and a "no" merges nothing.
-///
-/// The reviewer found this by writing a probe test: before the fix the engine
-/// ran every step `merge-proposal` declared on the way back to `fix`, so a
-/// rejected proposal merged its pull request, and #354's settlement could then
-/// close the run as though the person had approved it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rejected_proposal_merges_nothing() {
-    for (judge, verdict) in [("reviewer", "loopBack"), ("person", "loopBack")] {
-        let rig = Rig::new();
-        let chat = rig.chat("ada").await;
-
-        // The bundled `development` is `auto` (issue #379); this test is about the
-        // `confirm` gate a person takes, so the template says so in the bot's file.
-        rig.write_confirm_development("ada");
-
-        let tools = rig.tools(&chat);
-        let started = route_started(&rig, call(
-            &tools,
-            "workflow_state",
-            json!({ "action": "start", "criteria": ["a rejected proposal merges nothing"] }),
-        ).await, "feature").await;
-        let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-
-        // Walk to a certified proposal: implement, review, proposal, and the
-        // reviewer's certification.
-        let handed = call(
-            &tools,
-            "workflow_artifact",
-            json!({ "name": "implementation-report", "content": "the change, in full" }),
-        )
-        .await;
-        let review_chat = handed["run"]["threads"][1]["chatId"]
-            .as_str()
-            .expect("a review chat")
-            .to_string();
-        let review = review_tools(&rig, &review_chat, &run_id);
-        call(
-            &review,
-            "workflow_verdict",
-            json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
-        )
-        .await;
-        let proposing = call(
-            &tools,
-            "workflow_artifact",
-            json!({ "name": "merge-proposal", "content": "merge the change" }),
-        )
-        .await;
-        assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
-        call(
-            &review,
-            "workflow_verdict",
-            json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
-        )
-        .await;
-        assert!(
-            rig.forge.merges().is_empty(),
-            "{judge}: a certification is not an approval: {:?}",
-            rig.forge.merges()
-        );
-
-        // The proposal is sent back for another round — by the reviewer, who
-        // judges the stage, and by the person, whose word outranks it. Either
-        // way the run leaves `merge-proposal` for `fix`, and the pull request
-        // it published is not merged on the way out.
-        let back = if judge == "reviewer" {
-            call(
-                &review,
-                "workflow_verdict",
-                json!({ "verdict": "loopBack", "reason": "not yet: one more round" }),
-            )
-            .await
-        } else {
-            rig_verdict(&rig, &run_id, "loopBack", "not yet: one more round").await
-        };
-        assert_eq!(
-            back["run"]["stage"], "fix",
-            "{judge}: the answer sends it back: {back}"
-        );
-        assert!(
-            rig.forge.merges().is_empty(),
-            "{judge}: a rejected proposal must not merge the pull request: {:?}",
-            rig.forge.merges()
-        );
-        let run = rig.store().get(&run_id).expect("the run");
-        assert!(
-            !run.publications
-                .iter()
-                .any(|row| row.step == PublishStep::Merge),
-            "{judge}: no merge row is recorded either: {run:?}"
-        );
-        // And the pull request is still open, so #354's settlement has nothing
-        // to read as the person's approval of a proposal they rejected.
-        let state = call(&tools, "workflow_state", json!({})).await;
-        assert_eq!(state["run"]["stage"], "fix", "{judge}: {state}");
-    }
-}
-
-/// The other half of that rule: the merge still happens on the move the person
-/// actually allows, and only once (issue #377). A `loopBack` merges nothing, an
-/// `advance` merges exactly the pull request the run published.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_back_and_then_an_approval_merges_once() {
-    let rig = Rig::new();
-    let chat = rig.chat("ada").await;
-
-    // The bundled `development` is `auto` (issue #379); this test is about the
-    // `confirm` gate a person takes, so the template says so in the bot's file.
-    rig.write_confirm_development("ada");
-
-    let tools = rig.tools(&chat);
-    let started = route_started(&rig, call(
-        &tools,
-        "workflow_state",
-        json!({ "action": "start", "criteria": ["the approval merges, the rejection does not"] }),
-    ).await, "feature").await;
-    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-    let handed = call(
-        &tools,
-        "workflow_artifact",
-        json!({ "name": "implementation-report", "content": "the change, in full" }),
-    )
-    .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
-    let review = review_tools(&rig, &review_chat, &run_id);
-    call(
-        &review,
-        "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
-    )
-    .await;
-    call(
-        &tools,
-        "workflow_artifact",
-        json!({ "name": "merge-proposal", "content": "merge the change" }),
-    )
-    .await;
-    call(
-        &review,
-        "workflow_verdict",
-        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
-    )
-    .await;
-
-    // Rejected once: no merge.
+    // Rejected by the person: no merge stage, no receipt, no merge.
     let rejected = rig_verdict(&rig, &run_id, "loopBack", "not yet").await;
     assert_eq!(rejected["run"]["stage"], "fix", "{rejected}");
-    assert!(rig.forge.merges().is_empty(), "{:?}", rig.forge.merges());
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(run.history.iter().all(|step| step.to != "merge"));
+    assert!(run.publications.iter().all(|row| row.step != PublicationStep::Merge));
+    assert!(run.artifacts.iter().all(|a| a.name != "merge-receipt"));
 
-    // The fix round goes back through review to the proposal, the reviewer
-    // certifies it again, and this time the person approves it.
+    // Fix round, proposal again, reviewer certifies, then the person approves.
     call(
         &tools,
         "workflow_artifact",
         json!({ "name": "fix-report", "content": "the finding, fixed" }),
     )
     .await;
-    let review_round_two = call(
+    call(
         &review,
         "workflow_verdict",
         json!({ "verdict": "advance", "reason": "the fix holds" }),
     )
     .await;
-    assert_eq!(
-        review_round_two["run"]["stage"], "merge-proposal",
-        "{review_round_two}"
-    );
     call(
         &tools,
         "workflow_artifact",
         json!({ "name": "merge-proposal", "content": "merge it, now fixed" }),
     )
     .await;
-    call(
+    let re_certified = call(
         &review,
         "workflow_verdict",
         json!({ "verdict": "advance", "reason": "the revised proposal is sound" }),
     )
     .await;
+    assert_eq!(re_certified["run"]["stage"], "merge-proposal", "{re_certified}");
+    let approved = rig_verdict(&rig, &run_id, "advance", "approved: merge it").await;
+    assert_eq!(
+        approved["run"]["stage"], "merge",
+        "the person's verdict enters the merge stage, not done: {approved}"
+    );
     let pull_request = rig
         .store()
         .get(&run_id)
-        .expect("the run")
+        .unwrap()
         .published_pull_request()
         .and_then(|row| row.url.clone())
-        .expect("the run published its pull request");
-    let approved = rig_verdict(&rig, &run_id, "advance", "approved").await;
-    assert_eq!(approved["run"]["stage"], "done", "{approved}");
-    assert_eq!(
-        rig.forge.merges(),
-        [pull_request],
-        "the approval is what merges, once"
+        .expect("published pull request");
+    let merged = call(
+        &tools,
+        "workflow_merge",
+        json!({ "url": pull_request, "method": "gh pr merge" }),
+    )
+    .await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    let run = rig.store().get(&run_id).unwrap();
+    let row = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublicationStep::Merge)
+        .expect("the receipt row");
+    assert!(
+        row.verdict
+            .as_deref()
+            .is_some_and(|id| run.verdicts.iter().any(|v| v.id == id && v.is_person())),
+        "the receipt stands on the person's approval: {row:?}"
     );
+}
+
+/// Issue #844: a person merging the pull request by hand on the forge still
+/// settles a `confirm` run in the merge stage — idempotent receipt, no error,
+/// no second merge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_merging_by_hand_settles_a_confirm_run_in_merge() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["person merged"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    let approved = rig_verdict(&rig, &run_id, "advance", "approved: merge it").await;
+    assert_eq!(approved["run"]["stage"], "merge", "{approved}");
+    let url = rig
+        .store()
+        .get(&run_id)
+        .unwrap()
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("published pull request");
+    rig.forge.merge(&url);
+    let settled = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        settled["run"]["stage"], "done",
+        "the forge read is the receipt and the run settles: {settled}"
+    );
+    let run = rig.store().get(&run_id).unwrap();
+    let row = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublicationStep::Merge)
+        .expect("the settled receipt row");
+    assert!(row.published);
+    assert_eq!(row.url.as_deref(), Some(url.as_str()));
+    assert_eq!(row.stage, "merge");
+    assert!(
+        row.detail.contains("merged https://github.com/acme/zeron/pull/1")
+            && row.detail.contains("person merged on the forge")
+            && row.verdict.as_deref().is_some_and(|id| {
+                run.verdicts.iter().any(|v| v.id == id && v.is_person())
+            }),
+        "the receipt names the person's forged merge and verdict: {row:?}"
+    );
+    // A second read finds the finished run and writes nothing more.
+    let again = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(again["run"]["stage"], "done");
+    assert_eq!(
+        rig.store()
+            .get(&run_id)
+            .unwrap()
+            .publications
+            .iter()
+            .filter(|row| row.step == PublicationStep::Merge)
+            .count(),
+        1,
+        "one receipt, not two"
+    );
+}
+
+/// Issue #844: when the published pull request row's head has been superseded
+/// by a newer checkout head, a receipt may name the new change request; the
+/// covering-head check is what distinguishes contradiction from a new round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_superseded_publish_row_allows_a_new_change_request_url() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["a new head may have a new change request"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    let merging = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+    let run = rig.store().get(&run_id).unwrap();
+    let row = run.published_pull_request().expect("published pull request");
+    assert!(row.head_oid.is_some(), "the publish row records its head: {row:?}");
+
+    // A new commit moves the checkout HEAD past the published row's head.
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&rig.repo)
+        .args([
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "supersede",
+        ])
+        .status()
+        .expect("git commit");
+    assert!(status.success());
+
+    let merged = call(
+        &tools,
+        "workflow_merge",
+        json!({
+            "url": "https://github.com/acme/zeron/pull/99",
+            "method": "gh pr merge",
+        }),
+    )
+    .await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    assert_eq!(merged["publication"]["url"], "https://github.com/acme/zeron/pull/99");
+}
+
+/// Issue #844: a `loopBack` from `review` or `merge-proposal` never enters
+/// `merge` and records no receipt, leaving the change for another round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_back_never_enters_merge_or_records_a_receipt() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["a rejected change merges nothing"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let back = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "not yet: the finding is untested" }),
+    )
+    .await;
+    assert_eq!(back["run"]["stage"], "fix", "{back}");
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "the finding is fixed and tested" }),
+    )
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the fix holds" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    let rejected = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "still not ready: rework the proposal" }),
+    )
+    .await;
+    assert_eq!(rejected["run"]["stage"], "fix", "{rejected}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.history.iter().all(|step| step.to != "merge"),
+        "a loopBack never enters merge: {:?}",
+        run.history
+    );
+    assert!(
+        run.publications
+            .iter()
+            .all(|row| row.step != PublicationStep::Merge),
+        "a loopBack records no merge receipt: {:?}",
+        run.publications
+    );
+    assert!(run.artifacts.iter().all(|a| a.name != "merge-receipt"));
 }
 
 /// Issue #420: the engine's default method is the same kind of thing as a
@@ -7062,9 +7715,10 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
     assert_eq!(
         development["description"],
         json!(
-            "Code work in a repository: new features, bug fixes, performance work, research \
-             (\"why\"), refactoring, parallel attempts, prototypes, specs, evals and visual \
-             parity; triage routes the run to the path it needs."
+            "Use by default for repository work (features, bug fixes, perf, \"why\", \
+             refactoring, swarm-race, prototypes, specs, evals, visual parity): run via \
+             start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks; \
+             clarify unclear criteria with the person before starting. Triage picks the path."
         ),
         "{development}"
     );
@@ -7080,7 +7734,7 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
     );
     assert_eq!(
         development["paths"][0]["stages"],
-        json!(["triage", "implement", "review", "fix", "merge-proposal", "done"])
+        json!(["triage", "implement", "review", "fix", "merge-proposal", "merge", "done"])
     );
 
     // The procedure the tool hands back is the file's own text: editing the
@@ -7222,6 +7876,109 @@ async fn an_existing_home_is_seeded_at_boot() {
     assert!(workflows.join("development.yaml").is_file());
 }
 
+/// Issue #849: the IPC behind Settings → Workflow lists locally modified
+/// seeded pairs with diffs, records Keep mine, and explicitly updates a pair
+/// with the bundled copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn locally_modified_seeded_workflows_are_listed_kept_and_explicitly_updated() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let yaml = rig.home("ada").join("workflows").join("development.yaml");
+    let old_body = zeron_engine::workflows::DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+    let old_hash = zeron_engine::seeded::content_hash(&old_body);
+    let edited = format!(
+        "{}{}\n{}",
+        zeron_engine::workflows::SEED_MARKER,
+        old_hash,
+        old_body.replace("    limit: 4", "    limit: 6")
+    );
+    std::fs::write(&yaml, &edited).unwrap();
+
+    let tools = rig.tools(&chat);
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("development");
+    assert_eq!(development["locallyModified"], json!(true), "{development}");
+    assert_eq!(development["updateAvailable"], json!(true), "{development}");
+    assert_eq!(development["staleSeeded"], json!(false), "{development}");
+
+    let updates = rig
+        .rpc(methods::LIST_WORKFLOW_UPDATES, json!({}))
+        .await
+        .expect("listWorkflowUpdates");
+    let update = updates["updates"]
+        .as_array()
+        .expect("updates")
+        .iter()
+        .find(|update| update["botId"] == "ada")
+        .expect("ada's update");
+    assert_eq!(update["templateId"], "development");
+    assert_eq!(update["locallyModified"], json!(true));
+    assert_eq!(update["updateAvailable"], json!(true));
+    assert_eq!(update["kept"], json!(false));
+    let files = update["files"].as_array().expect("files");
+    let template = files
+        .iter()
+        .find(|file| file["name"] == "development.yaml")
+        .expect("the template diff");
+    assert_eq!(template["locallyModified"], json!(true));
+    assert!(
+        template["diff"]["lines"]
+            .as_array()
+            .expect("diff lines")
+            .iter()
+            .any(|line| line["kind"] == "-" || line["kind"] == "+"),
+        "{template}"
+    );
+
+    rig.rpc(
+        methods::KEEP_WORKFLOW_SEED,
+        json!({ "botId": "ada", "templateId": "development" }),
+    )
+    .await
+    .expect("keepWorkflowSeed");
+    let kept = rig
+        .rpc(methods::LIST_WORKFLOW_UPDATES, json!({}))
+        .await
+        .expect("listWorkflowUpdates");
+    let kept_update = kept["updates"]
+        .as_array()
+        .expect("updates")
+        .iter()
+        .find(|update| update["botId"] == "ada")
+        .expect("ada's update");
+    assert_eq!(kept_update["kept"], json!(true), "{kept_update}");
+    assert_eq!(std::fs::read_to_string(&yaml).unwrap(), edited, "Keep mine leaves the file");
+
+    rig.rpc(
+        methods::UPDATE_WORKFLOW_SEED,
+        json!({ "botId": "ada", "templateId": "development" }),
+    )
+    .await
+    .expect("updateWorkflowSeed");
+    assert_eq!(
+        std::fs::read_to_string(&yaml).unwrap(),
+        zeron_engine::workflows::seeded_template_text(),
+        "explicit Update writes the bundled copy"
+    );
+    let after = rig
+        .rpc(methods::LIST_WORKFLOW_UPDATES, json!({}))
+        .await
+        .expect("listWorkflowUpdates");
+    assert!(
+        !after["updates"]
+            .as_array()
+            .expect("updates")
+            .iter()
+            .any(|update| update["botId"] == "ada"),
+        "{after}"
+    );
+}
+
 /// Issue #444: the boot walk is not the only path an existing home has to take.
 /// A home that is unseeded when the engine is already running — a bot whose
 /// `workflows/` was made by something else, or a home that appeared later — is
@@ -7301,7 +8058,7 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
             .unwrap()
             .starts_with("# zeron-seed: ")
     );
-    let seeded_skill = zeron_engine::workflows::DEVELOPMENT_SKILL;
+    let seeded_skill = zeron_engine::workflows::development_skill_body();
 
     // Deleted: the engine's copy answers, and the list says so. The engine
     // never writes the file back (issue #80).
@@ -7322,6 +8079,11 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
     )
     .await;
     assert_eq!(skill["workflow"]["skill"], seeded_skill);
+    assert!(
+        seeded_skill.starts_with("# Development workflow\n"),
+        "the procedure body starts at the heading, without frontmatter"
+    );
+    assert!(!seeded_skill.starts_with("---"), "{seeded_skill}");
     // A run with no workflow named still starts: the default is not something a
     // deleted file can take away.
     let started = route_started(&rig, call(
@@ -7498,10 +8260,7 @@ async fn a_bug_fix_run_reaches_done_on_no_change_without_entering_fix() {
     )
     .await;
     assert_eq!(rooted["run"]["stage"], "root-cause", "{rooted}");
-    let review_chat = rooted["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&rooted["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
 
     // The named outcome ends the run: the report is the conclusion, and no pull
@@ -7601,10 +8360,7 @@ async fn a_perf_run_reaches_done_when_the_budget_is_already_met() {
             && !measure_brief.contains("Only the outcome `improved` ends the run"),
         "a branching stage does not mistake `improved` for the conclusion: {measure_brief}"
     );
-    let review_chat = evidence["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&evidence["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let judged = call(
         &review,
@@ -7692,10 +8448,7 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
         }),
     )
     .await;
-    let review_chat = rooted["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&rooted["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let confirmed = call(
         &review,
@@ -7718,10 +8471,7 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
     )
     .await;
     assert_eq!(decided["run"]["stage"], "decide", "{decided}");
-    let second_chat = decided["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("the review chat")
-        .to_string();
+    let second_chat = role_chat(&decided["run"], "reviewer");
     assert_eq!(
         second_chat, review_chat,
         "one reviewer thread across stages"
@@ -7796,10 +8546,7 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
         json!({ "name": "measurement-report", "content": "still 180 ms" }),
     )
     .await;
-    let review_chat = evidence["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&evidence["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let refusal = refused(
         &review,
@@ -7847,10 +8594,7 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
         json!(["trivial", "standard", "escalate"]),
         "{handed}"
     );
-    let plain_review = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let plain_review = role_chat(&handed["run"], "reviewer");
     let plain_review = review_tools(&rig, &plain_review, &plain_id);
     let refusal = refused(
         &plain_review,
@@ -8004,10 +8748,10 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     // Issue #810: every run enters the triage gate; no `tiny` path is named at
-    // start, and the reviewer's thread is already open at the gate.
+    // start, and the triage decision thread is already open at the gate.
     assert_eq!(started["run"]["stage"], "triage", "{started}");
     assert_eq!(started["run"]["path"], json!(null), "{started}");
-    assert_eq!(started["run"]["threads"][1]["role"], "reviewer");
+    assert_eq!(started["run"]["threads"][1]["role"], "triage");
     assert_eq!(started["run"]["publications"][0]["step"], "publish-issue");
     assert_eq!(started["run"]["publications"][0]["stage"], "triage");
 
@@ -8027,7 +8771,7 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
     assert_eq!(
         handed["run"]["nextStages"],
-        json!(["done", "merge-proposal", "fix"]),
+        json!(["merge", "merge-proposal", "fix"]),
         "{handed}"
     );
     assert_eq!(
@@ -8048,10 +8792,7 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     assert_eq!(rows[1]["published"], true);
     assert_eq!(rows[1]["url"], "https://github.com/acme/zeron/pull/1");
 
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("the reviewer's chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
 
     // loopBack → fix → review stays on the shared capped loop and publishes the
@@ -8085,8 +8826,9 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     assert_eq!(pushes, ["implement", "fix"], "{fixed}");
 
     // The reviewer sees the actual diff is genuinely trivial: `trivial` goes
-    // straight to done, posting the review and merging the pull request.
-    let finished = call(
+    // straight to the merge stage (not through a proposal), posting the review;
+    // the agent records the receipt and the run reaches `done`.
+    let merging = call(
         &review,
         "workflow_verdict",
         json!({
@@ -8097,16 +8839,20 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
         }),
     )
     .await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+    assert_eq!(merging["run"]["finished"], false, "{merging}");
+    assert_eq!(merging["run"]["owed"], json!(["merge-receipt"]), "{merging}");
+    assert_eq!(merging["run"]["loopsView"]["review-merge"]["count"], 1);
+    let finished = record_merge(&rig, &tools).await;
     assert_eq!(finished["run"]["stage"], "done", "{finished}");
     assert_eq!(finished["run"]["finished"], true, "{finished}");
     assert_eq!(finished["run"]["nextStages"], json!([]));
-    assert_eq!(finished["run"]["loopsView"]["review-done"]["count"], 1);
     let run = rig.store().get(&run_id).expect("the run");
     assert!(run.history.iter().all(|step| step.to != "merge-proposal"));
     assert_eq!(
         run.publications
             .iter()
-            .filter(|row| row.stage == "review" && row.step == PublishStep::Review)
+            .filter(|row| row.stage == "review" && row.step == PublicationStep::Review)
             .count(),
         2,
         "both verdicts posted to the pull request: {run:?}"
@@ -8114,16 +8860,19 @@ async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     let merge = run
         .publications
         .iter()
-        .find(|row| row.step == PublishStep::Merge)
-        .expect("the terminal review move merged the pull request");
-    assert_eq!(merge.stage, "review", "{merge:?}");
+        .find(|row| row.step == PublicationStep::Merge)
+        .expect("the verified merge receipt is on the ledger");
+    assert_eq!(merge.stage, "merge", "{merge:?}");
     assert_eq!(merge.published, true, "{merge:?}");
     assert_eq!(
         merge.url.as_deref(),
         Some("https://github.com/acme/zeron/pull/1"),
         "{merge:?}"
     );
-    assert_eq!(rig.forge.merges(), ["https://github.com/acme/zeron/pull/1"]);
+    assert!(
+        rig.forge.merges().is_empty(),
+        "the engine did not merge: the agent did, and recorded the receipt"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -8148,10 +8897,7 @@ async fn a_confirm_review_trivial_outcome_finishes_after_the_person_approves() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let trivial = call(
         &review,
@@ -8172,11 +8918,18 @@ async fn a_confirm_review_trivial_outcome_finishes_after_the_person_approves() {
         "the wait is the person's: {trivial}"
     );
     let approved = rig_verdict(&rig, &run_id, "advance", "approved").await;
-    assert_eq!(approved["run"]["stage"], "done", "{approved}");
+    assert_eq!(approved["run"]["stage"], "merge", "{approved}");
+    let finished = record_merge(&rig, &tools).await;
+    assert_eq!(finished["run"]["stage"], "done", "{finished}");
     let run = rig.store().get(&run_id).expect("the run");
     assert!(
-        run.history.iter().any(|step| step.to == "done" && step.edge.as_deref() == Some("review-done")),
-        "the person's approval finishes the reviewer's trivial route: {:?}",
+        run.history.iter().any(|step| step.to == "merge" && step.edge.as_deref() == Some("review-merge")),
+        "the person's approval enters the merge stage on the reviewer's trivial route: {:?}",
+        run.history
+    );
+    assert!(
+        run.history.iter().any(|step| step.to == "done" && step.edge.as_deref() == Some("merge-done")),
+        "the receipt hands over to done: {:?}",
         run.history
     );
     assert!(
@@ -8187,8 +8940,8 @@ async fn a_confirm_review_trivial_outcome_finishes_after_the_person_approves() {
     assert!(
         run.publications
             .iter()
-            .any(|row| row.step == PublishStep::Merge && row.stage == "review" && row.published),
-        "the terminal review move merges the pull request: {:?}",
+            .any(|row| row.step == PublicationStep::Merge && row.stage == "merge" && row.published),
+        "the verified receipt is on the ledger: {:?}",
         run.publications
     );
 }
@@ -8214,10 +8967,7 @@ async fn a_merged_pull_request_settles_a_confirm_trivial_review() {
         json!({ "name": "implementation-report", "content": "fixed the typo in the parser." }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let trivial = call(
         &review,
@@ -8246,11 +8996,15 @@ async fn a_merged_pull_request_settles_a_confirm_trivial_review() {
     );
     let run = rig.store().get(&run_id).expect("the run");
     assert!(
-        run.history
-            .iter()
-            .any(|step| step.to == "done" && step.edge.as_deref() == Some("review-done")),
+        run.history.iter().any(|step| step.to == "merge")
+            && run.history.iter().any(|step| step.to == "done" && step.edge.as_deref() == Some("merge-done")),
         "{:?}",
         run.history
+    );
+    assert!(
+        run.publications.iter().any(|row| row.step == PublicationStep::Merge && row.published),
+        "the forge read recorded the receipt: {:?}",
+        run.publications
     );
     assert!(
         !run.history.iter().any(|step| step.to == "merge-proposal"),
@@ -8276,10 +9030,7 @@ async fn a_triage_outcome_outside_the_frozen_path_is_refused() {
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "triage", "{started}");
-    let review_chat = started["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&started["run"], "triage");
     let review = review_tools(&rig, &review_chat, &run_id);
     let refusal = refused(
         &review,
@@ -8334,10 +9085,7 @@ async fn triage_visual_parity_without_a_start_path_enters_parity_and_confirm() {
     )
     .await;
     assert_eq!(parity["run"]["stage"], "visual-review", "{parity}");
-    let review_chat = parity["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&parity["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let visual = call(
         &review,
@@ -8362,11 +9110,18 @@ async fn triage_visual_parity_without_a_start_path_enters_parity_and_confirm() {
         "visual-parity keeps mergeMode confirm: {trivial}"
     );
     let approved = rig_verdict(&rig, &run_id, "advance", "approved").await;
-    assert_eq!(approved["run"]["stage"], "done", "{approved}");
+    assert_eq!(approved["run"]["stage"], "merge", "{approved}");
+    let finished = record_merge(&rig, &tools).await;
+    assert_eq!(finished["run"]["stage"], "done", "{finished}");
     let run = rig.store().get(&run_id).expect("the run");
     assert!(run.history.iter().any(|step| step.to == "parity"));
     assert!(
-        run.history.iter().any(|step| step.to == "done" && step.edge.as_deref() == Some("review-done")),
+        run.history.iter().any(|step| step.to == "merge" && step.edge.as_deref() == Some("review-merge")),
+        "{:?}",
+        run.history
+    );
+    assert!(
+        run.history.iter().any(|step| step.to == "done" && step.edge.as_deref() == Some("merge-done")),
         "{:?}",
         run.history
     );
@@ -8392,10 +9147,7 @@ async fn a_review_standard_outcome_goes_through_merge_proposal() {
         json!({ "name": "implementation-report", "content": "the flag is gone; tests pass." }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     let standard = call(
         &review,
@@ -8416,26 +9168,25 @@ async fn a_review_standard_outcome_goes_through_merge_proposal() {
     )
     .await;
     assert_eq!(proposed["run"]["stage"], "merge-proposal", "{proposed}");
-    let review_chat = proposed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&proposed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
-    let done = call(
+    let merging = call(
         &review,
         "workflow_verdict",
         json!({ "verdict": "advance", "reason": "the proposal is ready" }),
     )
     .await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+    let done = record_merge(&rig, &tools).await;
     assert_eq!(done["run"]["stage"], "done", "{done}");
     let run = rig.store().get(&run_id).expect("the run");
     assert_eq!(run.loop_count("review-merge"), 1);
-    assert_eq!(run.loop_count("review-done"), 0);
+    assert_eq!(run.loop_count("merge-proposal-merge"), 1);
     assert!(
         run.publications
             .iter()
-            .any(|row| row.step == PublishStep::Merge && row.stage == "merge-proposal"),
-        "the proposal's terminal move merges: {run:?}"
+            .any(|row| row.step == PublicationStep::Merge && row.stage == "merge" && row.published),
+        "the verified receipt finishes the merge stage: {run:?}"
     );
 }
 
@@ -8586,10 +9337,7 @@ async fn an_escalated_review_is_a_person_only_approval_card() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -8743,10 +9491,7 @@ async fn a_triage_escalation_card_answer_moves_the_run() {
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "triage", "{started}");
-    let review_chat = started["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&started["run"], "triage");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -8827,10 +9572,7 @@ async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
         json!({ "name": "implementation-report", "content": "the change, in full" }),
     )
     .await;
-    let review_chat = handed["run"]["threads"][1]["chatId"]
-        .as_str()
-        .expect("a review chat")
-        .to_string();
+    let review_chat = role_chat(&handed["run"], "reviewer");
     let review = review_tools(&rig, &review_chat, &run_id);
     call(
         &review,
@@ -8889,15 +9631,15 @@ async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
     )
     .await
     .expect("person approves the confirm card");
-    rig.wait_for("the confirm to merge and finish", |rig| {
+    rig.wait_for("the confirm to enter merge", |rig| {
         rig.store()
             .get(&run_id)
-            .is_some_and(|run| run.stage == "done")
+            .is_some_and(|run| run.stage == "merge")
     })
     .await;
-    let run = rig.store().get(&run_id).expect("the run");
-    assert_eq!(run.stage, "done");
-    let person = run
+    let merging = rig.store().get(&run_id).expect("the run");
+    assert_eq!(merging.stage, "merge");
+    let person = merging
         .verdicts
         .iter()
         .rev()
@@ -8906,14 +9648,15 @@ async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
     assert_eq!(person.stage, "merge-proposal");
     assert_eq!(person.verdict, zeron_proto::Verdict::Advance);
     assert!(
-        rig.forge
-            .merges()
-            .iter()
-            .any(|url| url.ends_with("/pull/1")),
-        "the person's approval drove the merge step: {:?}",
+        rig.forge.merges().is_empty(),
+        "the engine does not merge: the agent records the receipt: {:?}",
         rig.forge.merges()
     );
-    assert!(rig.forge.requests().len() > before);
+    let finished = record_merge(&rig, &tools).await;
+    assert_eq!(finished["run"]["stage"], "done", "{finished}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "done");
+    assert!(rig.forge.requests().len() >= before);
     let row = rig
         .core
         .doc_host
@@ -9116,6 +9859,7 @@ transitions:
   - { from: draft, on: deliverables, to: review, edge: draft-review }
   - { from: review, on: advance, to: shipped, edge: review-shipped }
   - { from: review, on: advance, to: fix, edge: review-fix, path: tiny }
+  - { from: review, on: advance, to: fix, edge: review-fix, path: full }
   - { from: fix, on: deliverables, to: shipped, edge: fix-shipped }
 ";
     let rig = Rig::new();
@@ -9176,4 +9920,2566 @@ transitions:
     let run = rig.store().get(&run_id).expect("the run");
     assert_eq!(run.stage, "fix");
     assert_eq!(run.loop_count("review-fix"), 1);
+}
+
+
+/// Issue #810's follow-up: a judged stage can name a dedicated decision role,
+/// and that role's per-bot binding supplies both its model and identity. Triage
+/// runs on the decision role's model; a later stage that keeps the default
+/// reviewer role gets the reviewer thread and model instead, and the verdict,
+/// outcome and score validation is the same whichever role decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_judged_stage_decides_on_the_decision_roles_model_and_thread() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let mut template = zeron_engine::workflows::development_template();
+    for contract in &mut template.contracts {
+        if contract.stage == "triage" {
+            contract.decision_role = Some("decision".into());
+        }
+    }
+    let mut value = serde_json::to_value(&template).expect("the template as data");
+    value.as_object_mut().expect("an object").remove("id");
+    rig.write_template(
+        "ada",
+        "development",
+        &serde_json::to_string_pretty(&value).expect("the template as JSON"),
+        zeron_engine::workflows::DEVELOPMENT_SKILL,
+    );
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "decision",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+        }),
+    )
+    .await
+    .expect("bind the decision role's model");
+    // The stage-specific role binding outranks the bot's decision model; set
+    // one here so the test proves the stage override wins.
+    rig.rpc(
+        methods::SET_BOT_DECISION_MODEL,
+        json!({
+            "botId": "ada",
+            "model": { "harness": "mock", "model": "mock-1" },
+        }),
+    )
+    .await
+    .expect("set the bot decision model");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["triage picks the right route"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(
+        started["run"]["contract"]["decisionRole"], "decision",
+        "the triage contract says which role decides it: {started}"
+    );
+    let threads = started["run"]["threads"].as_array().expect("threads");
+    let decision_thread = threads
+        .iter()
+        .find(|thread| thread["role"] == "decision")
+        .expect("the triage decision thread is open");
+    assert!(
+        threads.iter().all(|thread| thread["role"] != "reviewer"),
+        "triage's reviewer default was replaced by its decision role: {threads:?}"
+    );
+    let decision_chat = decision_thread["chatId"]
+        .as_str()
+        .expect("the decision chat")
+        .to_string();
+    assert!(decision_thread["subbotId"].is_null(), "{decision_thread}");
+    let row = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .expect("the decision chat exists");
+    let config = row.config.clone().expect("a configuration");
+    assert_eq!(config.model.as_deref(), Some("mock-2"));
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+    assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+    assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+    rig.wait_for("the decision thread's triage brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `triage` (visit 1)")
+        })
+    })
+    .await;
+
+    let decision = review_tools(&rig, &decision_chat, &run_id);
+    // The existing judgment contract is enforced on the decision model too: a
+    // word the gate does not declare and a malformed score row are refused by
+    // name, with nothing moved or counted.
+    let bad_outcome = refused(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "not-a-route",
+            "reason": "an undeclared word",
+        }),
+    )
+    .await;
+    assert!(bad_outcome.contains("not-a-route"), "{bad_outcome}");
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "triage");
+    let bad_scores = refused(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the score row names no result",
+            "scores": [{ "criterion": "route", "note": "no result" }],
+        }),
+    )
+    .await;
+    assert!(
+        bad_scores.contains("score") || bad_scores.contains("pass"),
+        "{bad_scores}"
+    );
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "triage");
+    assert!(
+        rig.store()
+            .get(&run_id)
+            .unwrap()
+            .verdicts
+            .is_empty(),
+        "no refused verdict was counted"
+    );
+
+    let routed = call(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the frozen criteria ask for new behaviour",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+
+    // `review` keeps the default reviewer role: it gets its own thread, on the
+    // bot's ordinary model, and the triage decision thread cannot judge it.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "content": "the parser change; tests pass.",
+        }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(
+        handed["run"]["contract"]["decisionRole"], "reviewer",
+        "{handed}"
+    );
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.thread("decision").unwrap().chat_id, decision_chat);
+    let reviewer_chat = run
+        .thread("reviewer")
+        .expect("the review stage opened its own reviewer thread")
+        .chat_id
+        .clone();
+    assert_ne!(reviewer_chat, decision_chat);
+    let reviewer_config = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .unwrap()
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        reviewer_config.model.as_deref(),
+        Some("mock-1"),
+        "the default reviewer role kept the bot's ordinary model"
+    );
+    let old_decision = review_tools(&rig, &decision_chat, &run_id);
+    let wrong_thread = refused(
+        &old_decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "standard",
+            "reason": "trying to judge another stage from the triage thread",
+        }),
+    )
+    .await;
+    assert!(
+        wrong_thread.contains("thread") || wrong_thread.contains("reviewer"),
+        "{wrong_thread}"
+    );
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+
+    let review = review_tools(&rig, &reviewer_chat, &run_id);
+    let moved = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "standard",
+            "reason": "the change needs a normal proposal",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
+}
+
+/// The bundled `development` template names `triage` as the entry gate's
+/// decision role: binding that role gives triage its own model (and subbot)
+/// without touching the reviewer used by later judged stages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bundled_triage_stage_decides_on_its_own_role_binding() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "reviewer",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-1" },
+        }),
+    )
+    .await
+    .expect("bind the reviewer role's model");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "triage",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+        }),
+    )
+    .await
+    .expect("bind the triage role's model");
+    // The role listing discovers `triage` from the bundled template and shows
+    // its resolved model, so the existing settings surface can select it.
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let triage_row = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "triage")
+        .expect("the bundled template's triage role is listed: {listed}");
+    assert_eq!(triage_row["templates"], json!(["development"]), "{triage_row}");
+    assert_eq!(triage_row["resolved"]["role"], "triage", "{triage_row}");
+    assert_eq!(triage_row["resolved"]["model"], "mock-2", "{triage_row}");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["triage picks the right route"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(
+        started["run"]["contract"]["decisionRole"], "triage",
+        "the bundled triage gate names its own decision role: {started}"
+    );
+    let triage_thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "triage")
+        .expect("the triage decision thread is open: {started}");
+    let triage_chat = triage_thread["chatId"]
+        .as_str()
+        .expect("the triage chat")
+        .to_string();
+    let triage_config = rig
+        .core
+        .workspace
+        .chat(&triage_chat)
+        .unwrap()
+        .expect("the triage chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        triage_config.model.as_deref(),
+        Some("mock-2"),
+        "triage ran on its own role's model, not the reviewer's"
+    );
+    assert_eq!(triage_config.reasoning, Some(ReasoningLevel::High));
+
+    let triage = review_tools(&rig, &triage_chat, &run_id);
+    let routed = call(
+        &triage,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the work is a feature",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change and its test" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(handed["run"]["contract"]["decisionRole"], "reviewer", "{handed}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.thread("triage").unwrap().chat_id, triage_chat);
+    let reviewer_chat = run
+        .thread("reviewer")
+        .expect("review opened its own reviewer thread")
+        .chat_id
+        .clone();
+    assert_ne!(reviewer_chat, triage_chat);
+    let reviewer_config = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .expect("the reviewer chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        reviewer_config.model.as_deref(),
+        Some("mock-1"),
+        "the reviewer kept its own role's model"
+    );
+}
+
+/// With no `triage` role binding, the bundled entry gate falls back to the
+/// `reviewer` role exactly as it did before the dedicated role existed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bundled_triage_stage_falls_back_to_the_reviewer_when_unbound() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "reviewer",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-2" },
+        }),
+    )
+    .await
+    .expect("bind the reviewer role's model");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["triage picks the right route"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["contract"]["decisionRole"], "triage", "{started}");
+    let triage_thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "triage")
+        .expect("the declared triage role keys the thread: {started}");
+    let triage_chat = triage_thread["chatId"]
+        .as_str()
+        .expect("the triage chat")
+        .to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&triage_chat)
+        .unwrap()
+        .expect("the triage chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-2"),
+        "the unbound triage role fell back to the reviewer role's model"
+    );
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let triage_row = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "triage")
+        .expect("the triage role is listed: {listed}");
+    assert_eq!(triage_row["resolved"]["role"], "reviewer", "{triage_row}");
+    assert_eq!(triage_row["resolved"]["model"], "mock-2", "{triage_row}");
+
+    let triage = review_tools(&rig, &triage_chat, &run_id);
+    let routed = call(
+        &triage,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the work is a feature",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+}
+
+/// A stage may declare its decision role before the bot binds it: the declared
+/// role is recorded as the stage's decision thread, but with no binding it
+/// resolves through the reviewer role (a bound reviewer subbot here), keeping
+/// the existing reviewer → bot fallback intact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_decision_role_without_a_binding_falls_back_to_the_reviewer() {
+    const GATE_YAML: &str = "\
+title: Decision gate
+entry: gate
+terminal: done
+stages: [gate, done]
+contracts:
+  - stage: gate
+    judged: true
+    decisionRole: decision
+    outcomes: [go, escalate]
+  - stage: done
+loops:
+  - edge: gate-done
+transitions:
+  - from: gate
+    on: outcome
+    outcome: go
+    to: done
+    edge: gate-done
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "gate", GATE_YAML, "# Gate\n");
+    rig.rpc(
+        methods::CREATE_SUBBOT,
+        json!({
+            "subbotId": "ada-reviewer",
+            "name": "reviewer",
+            "scope": "own",
+            "ownerBotId": "ada",
+            "model": {
+                "inheritParent": false,
+                "binding": { "harness": "mock", "model": "mock-2" },
+            },
+            "memory": "off",
+            "readOnly": true,
+        }),
+    )
+    .await
+    .expect("createSubbot");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "reviewer", "bot": "ada", "subbot": "ada-reviewer" }),
+    )
+    .await
+    .expect("bind reviewer");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "gate",
+            "criteria": ["the gate routes the work"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "gate", "{started}");
+    assert_eq!(started["run"]["contract"]["decisionRole"], "decision");
+    let thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "decision")
+        .expect("the declared decision role is the thread's key");
+    assert_eq!(
+        thread["subbotId"], "ada-reviewer",
+        "the unbound decision role fell back to the reviewer binding: {thread}"
+    );
+    let decision_chat = thread["chatId"].as_str().expect("a chat").to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .unwrap()
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-2"),
+        "the reviewer subbot's model answered the fallback"
+    );
+    // The binding listing surfaces the decision role and says what answers it.
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let decision_row = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "decision")
+        .expect("the decision role is listed for binding: {listed}");
+    assert_eq!(decision_row["resolved"]["role"], "reviewer", "{decision_row}");
+    assert_eq!(
+        decision_row["resolved"]["subbotId"], "ada-reviewer",
+        "{decision_row}"
+    );
+    assert_eq!(decision_row["resolved"]["model"], "mock-2", "{decision_row}");
+
+    let decision = review_tools(&rig, &decision_chat, &run_id);
+    let done = call(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "go",
+            "reason": "the gate routes the work",
+        }),
+    )
+    .await;
+    assert_eq!(done["run"]["stage"], "done", "{done}");
+}
+
+/// The bot's own dedicated decision model setting: when set, every judged
+/// stage's decision thread runs it even if the reviewer role names another
+/// model; the identity stays the reviewer role's, the contract is unchanged,
+/// and clearing the setting returns the bot to the existing resolution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bots_decision_model_decides_every_judged_stage() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // The reviewer role's own model is mock-1; the dedicated decision model is
+    // mock-2 and must win on triage and review.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "reviewer",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-1" },
+        }),
+    )
+    .await
+    .expect("bind the reviewer role's model");
+    let updated = rig
+        .rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({
+                "botId": "ada",
+                "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+            }),
+        )
+        .await
+        .expect("set the bot decision model");
+    assert_eq!(
+        updated["decisionModel"]["model"], "mock-2",
+        "the bot row carries the decision model: {updated}"
+    );
+    let stored = rig.core.workspace.bot("ada").unwrap().expect("bot row");
+    assert_eq!(
+        stored
+            .decision_model
+            .as_ref()
+            .and_then(|model| model.model.as_deref()),
+        Some("mock-2"),
+        "the bot row persists the decision model"
+    );
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the decision model judges triage"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(started["run"]["contract"]["decisionRole"], "triage");
+    let triage_thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "triage")
+        .expect("the triage role thread carries the decision model");
+    let decision_chat = triage_thread["chatId"]
+        .as_str()
+        .expect("the decision chat")
+        .to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .expect("the decision chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-2"),
+        "the bot's decision model won over the reviewer role's model"
+    );
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    let review = review_tools(&rig, &decision_chat, &run_id);
+    let routed = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the work is a feature",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change and its test" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.thread("triage").unwrap().chat_id, decision_chat);
+    let reviewer_chat = run
+        .thread("reviewer")
+        .expect("review has its own reviewer-role thread")
+        .chat_id
+        .clone();
+    assert_ne!(
+        reviewer_chat, decision_chat,
+        "the triage role and the reviewer role keep separate threads"
+    );
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&reviewer_chat)
+            .unwrap()
+            .unwrap()
+            .config
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("mock-2"),
+        "review also runs on the bot's decision model"
+    );
+
+    let cleared = rig
+        .rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({ "botId": "ada", "clearModel": true }),
+        )
+        .await
+        .expect("clear the bot decision model");
+    assert!(
+        cleared["decisionModel"].is_null(),
+        "clearing removes the setting: {cleared}"
+    );
+    let cleared_row = rig.core.workspace.bot("ada").unwrap().expect("bot row");
+    assert!(
+        cleared_row.decision_model.is_none(),
+        "clearing removes the decision model from the row"
+    );
+}
+
+/// The device-wide common Decision Model (Settings → Bot): when set, every
+/// bot's judged stages run it, winning over a legacy per-bot value and the
+/// reviewer role. Clearing it leaves a legacy per-bot value to decide as it
+/// did before the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_common_decision_model_decides_every_bot_and_clears_back_to_legacy() {
+    let rig = Rig::new();
+    let ada_chat = rig.chat("ada").await;
+    let umi_chat = rig.chat("umi").await;
+    let kai_chat = rig.chat("kai").await;
+    for bot in ["ada", "umi", "kai"] {
+        rig.rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({
+                "botId": bot,
+                "model": { "harness": "mock", "model": "mock-1", "reasoning": "minimal" },
+            }),
+        )
+        .await
+        .expect("set the bot's legacy decision model");
+    }
+    let saved = rig
+        .rpc(
+            methods::SET_DECISION_MODEL,
+            json!({
+                "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+            }),
+        )
+        .await
+        .expect("set the common decision model");
+    assert_eq!(saved["model"]["model"], "mock-2", "{saved}");
+    let read = rig
+        .rpc(methods::GET_DECISION_MODEL, json!({}))
+        .await
+        .expect("read the common decision model");
+    assert_eq!(read["model"]["model"], "mock-2", "{read}");
+    assert!(
+        rig.rpc(
+            methods::SET_DECISION_MODEL,
+            json!({ "model": { "harness": "mock", "model": "not-offered" } }),
+        )
+        .await
+        .is_err(),
+        "the common setting is checked exactly as a bot's binding"
+    );
+
+    // Every bot uses the common value, over its legacy per-bot value and the
+    // reviewer role.
+    for (bot, chat) in [("ada", &ada_chat), ("umi", &umi_chat)] {
+        let tools = rig.tools_as(chat, Some(bot));
+        let started = call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "criteria": ["the common decision model judges triage"],
+            }),
+        )
+        .await;
+        let triage = started["run"]["threads"]
+            .as_array()
+            .expect("threads")
+            .iter()
+            .find(|thread| thread["role"] == "triage")
+            .expect("the triage decision thread");
+        let decision_chat = triage["chatId"].as_str().expect("a chat").to_string();
+        let config = rig
+            .core
+            .workspace
+            .chat(&decision_chat)
+            .unwrap()
+            .unwrap()
+            .config
+            .clone()
+            .expect("a configuration");
+        assert_eq!(
+            config.model.as_deref(),
+            Some("mock-2"),
+            "{bot}'s judged stage did not use the common decision model"
+        );
+        assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+    }
+
+    let cleared = rig
+        .rpc(methods::SET_DECISION_MODEL, json!({ "clearModel": true }))
+        .await
+        .expect("clear the common decision model");
+    assert!(cleared["model"].is_null(), "{cleared}");
+    let read = rig
+        .rpc(methods::GET_DECISION_MODEL, json!({}))
+        .await
+        .expect("read the cleared common decision model");
+    assert!(read["model"].is_null(), "{read}");
+
+    // Clearing returns each bot to its legacy per-bot value (read-through).
+    let kai_tools = rig.tools_as(&kai_chat, Some("kai"));
+    let started = call(
+        &kai_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "development",
+            "criteria": ["the legacy per-bot value still decides"],
+        }),
+    )
+    .await;
+    let triage = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "triage")
+        .expect("the triage decision thread");
+    let decision_chat = triage["chatId"].as_str().expect("a chat").to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .unwrap()
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(config.model.as_deref(), Some("mock-1"));
+    assert_eq!(config.reasoning, Some(ReasoningLevel::Minimal));
+}
+
+/// The device-wide common Title Model round-trips through its RPC, is checked
+/// exactly as a bot's binding, and clears back to unset (legacy per-bot,
+/// device Thread naming, then Auto).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_common_title_model_round_trips_and_is_checked() {
+    let rig = Rig::new();
+    let saved = rig
+        .rpc(
+            methods::SET_TITLE_MODEL,
+            json!({
+                "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+            }),
+        )
+        .await
+        .expect("set the common title model");
+    assert_eq!(saved["model"]["model"], "mock-2", "{saved}");
+    let read = rig
+        .rpc(methods::GET_TITLE_MODEL, json!({}))
+        .await
+        .expect("read the common title model");
+    assert_eq!(read["model"]["model"], "mock-2", "{read}");
+    assert!(
+        rig.rpc(
+            methods::SET_TITLE_MODEL,
+            json!({ "model": { "harness": "mock", "model": "not-offered" } }),
+        )
+        .await
+        .is_err(),
+        "the common title model is checked exactly as a bot's binding"
+    );
+    let cleared = rig
+        .rpc(methods::SET_TITLE_MODEL, json!({ "clearModel": true }))
+        .await
+        .expect("clear the common title model");
+    assert!(cleared["model"].is_null(), "{cleared}");
+    let read = rig
+        .rpc(methods::GET_TITLE_MODEL, json!({}))
+        .await
+        .expect("read the cleared common title model");
+    assert!(read["model"].is_null(), "{read}");
+}
+
+/// A decision role bound to a model this device cannot run is refused by name
+/// when the stage opens its decision thread; the stage stays where it is with
+/// the refusal recorded, and the reviewer fallback is not silently used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unavailable_decision_model_is_refused_and_not_swapped_for_the_reviewer() {
+    const JURY_YAML: &str = "\
+title: Decision jury
+entry: draft
+terminal: done
+stages: [draft, jury, done]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: jury
+    judged: true
+    decisionRole: decision
+  - stage: done
+loops:
+  - edge: draft-jury
+  - edge: jury-done
+transitions:
+  - from: draft
+    on: deliverables
+    to: jury
+    edge: draft-jury
+  - from: jury
+    on: advance
+    to: done
+    edge: jury-done
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "jury", JURY_YAML, "# Jury\n");
+    // A stale binding (for example one synced from a device that had the
+    // harness): the API refuses it on write, but the run must refuse it too
+    // rather than quietly running the reviewer instead.
+    let unavailable = BotBinding {
+        harness: HarnessId::Grok,
+        model: Some("grok-1".into()),
+        reasoning: None,
+    };
+    rig.core
+        .workspace
+        .write_role_binding(Some("ada"), "decision", None, Some(Some(&unavailable)))
+        .expect("write a stale role binding");
+    let refused_write = rig
+        .rpc(
+            methods::SET_ROLE_BINDING,
+            json!({
+                "role": "decision",
+                "bot": "ada",
+                "model": { "harness": "grok", "model": "grok-1" },
+            }),
+        )
+        .await
+        .expect_err("the API refuses a model this device cannot run");
+    assert!(
+        refused_write.to_lowercase().contains("grok"),
+        "the write refusal names the harness: {refused_write}"
+    );
+    let refused_decision = rig
+        .rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({
+                "botId": "ada",
+                "model": { "harness": "grok", "model": "grok-1" },
+            }),
+        )
+        .await
+        .expect_err("the bot decision-model write checks availability too");
+    assert!(
+        refused_decision.to_lowercase().contains("grok"),
+        "the refusal names the harness: {refused_decision}"
+    );
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "jury", "criteria": ["the draft is judged"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let moved = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "jury", "{moved}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.threads
+            .iter()
+            .all(|thread| thread.role != "decision" && thread.role != "reviewer"),
+        "no decision or fallback reviewer thread was opened: {:?}",
+        run.threads
+    );
+    let attention = run.attention.expect("the refusal is recorded on the run");
+    assert!(
+        attention.reason.contains("`decision`") && attention.reason.contains("cannot run"),
+        "the refusal names the decision role and why: {}",
+        attention.reason
+    );
+    let refusal = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect_err("explicitly opening the review reports the same refusal");
+    assert!(
+        refusal.contains("`decision`") && refusal.contains("cannot run"),
+        "{refusal}"
+    );
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().stage,
+        "jury",
+        "the run did not move past a refused decision model"
+    );
+}
+
+
+/// A `decisionRole` naming the role the work chat is recorded under must not
+/// adopt that chat as the decision thread: the work context cannot judge its
+/// own stage. The engine refuses the collision by name and records the
+/// refusal on the run instead of exposing a review thread that can never
+/// produce an accepted verdict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let mut template = zeron_engine::workflows::development_template();
+    template
+        .contracts
+        .iter_mut()
+        .find(|contract| contract.stage == "triage")
+        .unwrap()
+        .decision_role = Some("implementer".into());
+    let mut value = serde_json::to_value(&template).expect("the template as data");
+    value.as_object_mut().expect("an object").remove("id");
+    rig.write_template(
+        "ada",
+        "development",
+        &serde_json::to_string_pretty(&value).expect("the template as JSON"),
+        zeron_engine::workflows::DEVELOPMENT_SKILL,
+    );
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the decision role is usable"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(
+        started["run"]["contract"]["decisionRole"], "implementer",
+        "{started}"
+    );
+    assert_eq!(
+        started["run"]["reviewRunning"], false,
+        "the work chat is not an open decision thread: {started}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(
+        run.threads.len(),
+        1,
+        "only the entry implementer thread is recorded: {:?}",
+        run.threads
+    );
+    assert_eq!(run.threads[0].role, "implementer");
+    assert_eq!(run.threads[0].chat_id, chat);
+    assert_eq!(run.stage, "triage");
+    let attention = run.attention.expect("the collision is recorded on the run");
+    assert!(
+        attention.reason.contains("work thread")
+            && attention.reason.contains("implementer")
+            && attention.reason.contains("cannot judge it"),
+        "the refusal names the role and why: {}",
+        attention.reason
+    );
+}
+
+/// Issue review: `start_task` runs the entry stage's declared forge steps too,
+/// so the task it starts files (or adopts) its issue before the run exists;
+/// a forge that refuses refuses the start and leaves no task or run behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_started_task_files_its_issue_at_start_and_a_refusal_leaves_nothing() {
+    let rig = Rig::new();
+    let _chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "File the issue",
+                "brief": "do the work",
+                "workflow": "development",
+                "criteria": ["the task has an issue before the work"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let issue = &started["run"]["issue"];
+    assert_eq!(issue["step"], "publish-issue", "{started}");
+    assert_eq!(issue["stage"], "triage", "{started}");
+    assert_eq!(issue["published"], true, "{started}");
+    assert_eq!(issue["number"], 9, "{started}");
+    let request = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::Issue)
+        .expect("the issue request");
+    assert!(request.title.contains("the task has an issue"), "{request:?}");
+
+    // A refused start releases the held thread row: no task, no run, and the
+    // thread never sent.
+    let rig = Rig::new();
+    let _chat = rig.chat("bob").await;
+    rig.forge.refuse_next("the token cannot file issues");
+    let refusal = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "bob",
+                "title": "Refused start",
+                "brief": "do not run",
+                "workflow": "development",
+                "criteria": ["this must not start"],
+            }),
+        )
+        .await
+        .expect_err("a refused issue refuses the start")
+        .to_string();
+    assert!(refusal.contains("publish-issue"), "{refusal}");
+    assert!(refusal.contains("cannot file issues"), "{refusal}");
+    assert!(rig.tasks().all().is_empty(), "no task was written");
+    assert!(rig.store().all().is_empty(), "no run was written");
+
+    // A task whose criteria already name an issue adopts it through the same
+    // start path, rather than filing a second issue beside it.
+    let rig = Rig::new();
+    let _chat = rig.chat("carol").await;
+    let adopted = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "carol",
+                "title": "Adopt the issue",
+                "brief": "work the existing issue",
+                "workflow": "development",
+                "criteria": ["implement #292", "the tests are green"],
+            }),
+        )
+        .await
+        .expect("startTask adopts the named issue");
+    assert_eq!(adopted["run"]["issue"]["number"], 292, "{adopted}");
+    assert_eq!(adopted["run"]["issue"]["published"], true, "{adopted}");
+}
+
+/// Issue review: a manual `advance` is bound to the verdict it consumes and
+/// cannot jump across triggers; the declared edge is derived and counted even
+/// when the caller omits it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_advance_follows_the_verdict_word_and_counts_its_edge() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the guard is fixed"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    let review_chat = role_chat(&handed["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    // The `post-review` publish is refused so the verdict stays unspent on the
+    // stage while the caller tries to move it by hand.
+    rig.forge.refuse_next("permanent refusal");
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "a finding" }),
+    )
+    .await;
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
+    )
+    .await;
+    assert!(
+        refusal.contains("routes that word to `fix`"),
+        "a loopBack cannot be advanced along the advance route: {refusal}"
+    );
+    let moved = call(&tools, "advance", json!({ "stage": "fix" })).await;
+    assert_eq!(moved["run"]["stage"], "fix", "{moved}");
+    assert_eq!(
+        moved["run"]["loopsView"]["review-fix"]["count"], 1,
+        "the declared edge is counted even without the caller naming it: {moved}"
+    );
+}
+
+/// Issue review: a hand `advance` along a judgement's conclusion outcome keeps
+/// the conclusion's publication semantics — no `publish-pr` for a conclusion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_advance_on_a_conclusion_runs_no_publish_pr() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "path": "perf", "criteria": ["the budget is met"] }),
+        )
+        .await,
+        "perf",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "baseline-report", "content": "baseline" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "change-report", "content": "change" }),
+    )
+    .await;
+    let at_measure = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "measurement-report", "content": "already in budget" }),
+    )
+    .await;
+    assert_eq!(at_measure["run"]["stage"], "measure", "{at_measure}");
+    let run = rig.store().get(&run_id).unwrap();
+    let reviewer = run.thread("reviewer").expect("the measure reviewer thread");
+    rig.store()
+        .record_verdict(
+            &run_id,
+            zeron_proto::workflow::Verdict::Advance,
+            Some("budget-met"),
+            "the baseline already met the budget",
+            &[],
+            &[],
+            &reviewer.chat_id,
+            Some(&reviewer.chat_id),
+            reviewer.subbot_id.as_deref(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    let done = call(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "measure-done" }),
+    )
+    .await;
+    assert_eq!(done["run"]["stage"], "done", "{done}");
+    assert!(
+        rig.forge
+            .requests()
+            .iter()
+            .all(|request| request.step != PublishStep::PullRequest),
+        "a conclusion opened no pull request: {:?}",
+        rig.forge.requests()
+    );
+}
+
+/// Issue review: a contradictory triage outcome is refused without recording
+/// anything, and the same review thread recovers by naming the frozen path's
+/// outcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frozen_path_triage_refusal_is_recoverable() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "feature",
+            "criteria": ["the parser change is behaviour-preserving"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    let review_chat = role_chat(&started["run"], "triage");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let refused = refused(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "visual-parity", "reason": "visual" }),
+    )
+    .await;
+    assert!(refused.contains("feature"), "{refused}");
+    assert!(refused.contains("visual-parity"), "{refused}");
+    assert!(rig.store().get(&run_id).unwrap().verdicts.is_empty());
+    let routed = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "feature", "reason": "the path is feature" }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+    assert_eq!(routed["run"]["path"], "feature", "{routed}");
+}
+
+/// Issue review: a capped loop with no eligible `on_exhaust` fallback leaves a
+/// person-only `workflow_force_advance` card, and approving it moves the run
+/// out of the exhausted loop without a fourth traversal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_loop_without_a_fallback_issues_a_force_advance_card() {
+    const CAPPED_YAML: &str = "\
+title: Capped
+entry: draft
+terminal: done
+stages: [draft, review, fix, done]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+  - stage: fix
+    produces: [fix-report]
+loops:
+  - edge: draft-review
+  - edge: review-fix
+    limit: 1
+  - edge: fix-review
+  - edge: review-done
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: loopBack, to: fix, edge: review-fix }
+  - { from: fix, on: deliverables, to: review, edge: fix-review }
+  - { from: review, on: advance, to: done, edge: review-done }
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "capped", CAPPED_YAML, "# Capped\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "capped",
+            "criteria": ["capped twice"]
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "draft" }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let review_chat = run.thread("reviewer").unwrap().chat_id.clone();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "one finding" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "fixed" }),
+    )
+    .await;
+    let exhausted = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "still a finding" }),
+    )
+    .await;
+    assert_eq!(exhausted["run"]["stage"], "review", "{exhausted}");
+    assert_eq!(
+        exhausted["run"]["attention"]["forPerson"], true,
+        "an exhausted loop is the person's: {exhausted}"
+    );
+    let card = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": chat }))
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["kind"] == "workflow_force_advance"
+                && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str()
+        })
+        .cloned()
+        .expect("a workflow_force_advance card");
+    let card_chat = card["chatId"].as_str().unwrap().to_string();
+    let request_id = card["id"].as_str().unwrap().to_string();
+    let question_id = card["questions"][0]["id"].as_str().unwrap().to_string();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person answers the force-advance card");
+    rig.wait_for("the force-advance card to finish the run", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "done")
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.stage, "done");
+    assert_eq!(run.loop_count("review-fix"), 1);
+}
+
+/// Issue review: a reviewer thread that settles without recording a verdict is
+/// re-woken once for that brief with a reminder of the one call it owes, and
+/// the run is not stranded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_settled_reviewer_thread_without_a_verdict_is_woken_again() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the task is routed"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    let review_chat = role_chat(&started["run"], "triage");
+    rig.wait_for("the reviewer watchdog reminder", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(review_chat.as_str())
+                && prompt.contains("without recording a verdict")
+                && prompt.contains("workflow_verdict")
+        })
+    })
+    .await;
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let routed = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "feature", "reason": "feature" }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+}
+
+/// Issue review: a transient `publish-pr` failure is retried automatically; a
+/// permanent refusal still fails fast.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transient_publish_pr_failure_is_retried() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the gate holds"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    rig.forge.refuse_next("HTTP 503 service unavailable");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(
+        handed["run"]["stage"], "review",
+        "the transient failure was retried and the gate moved: {handed}"
+    );
+    let pulls = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::PullRequest)
+        .count();
+    assert_eq!(pulls, 2, "one failed attempt and one retry");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "{run:?}"
+    );
+}
+
+/// Issue #911: a rate-limited `publish-pr` (429 / API rate limit) is not a
+/// short 5xx: the gate parks a durable `publishRetry` wait, the run stays in
+/// its stage, and when the window passes the engine retries by itself and
+/// records the receipt and the move without a manual `advance`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rate_limited_publish_pr_parks_a_durable_wait_and_recovers_without_advance() {
+    let rig = Rig::new();
+    rig.core.set_publish_retry_policy(PublishRetryPolicy {
+        short_attempts: 2,
+        short_delay: Duration::from_millis(5),
+        min_wait: Duration::from_millis(20),
+        default_wait: Duration::from_millis(40),
+        max_wait: Duration::from_secs(2),
+        max_attempts: 3,
+    });
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the gate recovers"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    rig.forge
+        .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded (Retry-After: 0)");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(
+        handed["run"]["stage"], "implement",
+        "a rate limit parks the gate instead of moving or failing immediately: {handed}"
+    );
+    let wait_id = handed["transition"]["wait"]
+        .as_str()
+        .expect("the reply names the parked wait")
+        .to_string();
+    let state = call(&tools, "workflow_state", json!({})).await;
+    let wait = &state["run"]["wait"];
+    assert_eq!(wait["id"], wait_id.as_str(), "{state}");
+    assert_eq!(wait["kind"], "publishRetry", "{state}");
+    assert_eq!(wait["status"], "open", "{state}");
+    assert_eq!(wait["publishRetry"]["step"], "publish-pr", "{state}");
+    assert!(
+        wait["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("rate limit")),
+        "{state}"
+    );
+    assert!(
+        state["run"]["attention"].is_null(),
+        "a parked rate limit is not an exception wake: {state}"
+    );
+
+    rig.wait_for("the rate-limited publish to recover automatically", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.stage == "review"
+                && run
+                    .publications
+                    .iter()
+                    .any(|row| row.step == PublishStep::PullRequest && row.published)
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let closed = run
+        .waits
+        .iter()
+        .find(|wait| wait.id == wait_id)
+        .expect("the publish retry wait row");
+    assert_eq!(closed.status, WaitStatus::Satisfied, "{closed:?}");
+    assert!(
+        closed
+            .evidence
+            .as_deref()
+            .is_some_and(|evidence| evidence.contains("rate-limit window passed")),
+        "{closed:?}"
+    );
+    let pulls = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::PullRequest)
+        .count();
+    assert_eq!(pulls, 2, "the initial failure and one automatic retry");
+}
+
+/// Issue #911: a permanent refusal still fails fast on one attempt with no
+/// durable wait — the retry budget is for transient/rate-limit conditions only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permanent_publish_pr_refusal_does_not_wait_or_retry() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the gate fails fast"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    rig.forge
+        .refuse_next("the checkout is on a detached HEAD: publish a branch first");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+    assert!(
+        handed["transition"]["waiting"]
+            .as_str()
+            .is_some_and(|waiting| waiting.contains("detached HEAD")),
+        "{handed}"
+    );
+    assert!(handed["transition"]["wait"].is_null(), "{handed}");
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert!(state["run"]["wait"].is_null(), "{state}");
+    let pulls = rig
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.step == PublishStep::PullRequest)
+        .count();
+    assert_eq!(pulls, 1, "a permanent refusal is not retried");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        !run.waits
+            .iter()
+            .any(|wait| wait.kind == WaitKind::PublishRetry),
+        "{run:?}"
+    );
+}
+
+/// Issue #911: the retry budget is bounded; when it is exhausted the wait
+/// closes as failed, the chat is woken with the refusal, and a manual
+/// `advance` still finishes the gate once the forge is healthy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_rate_limit_retry_falls_back_to_manual_advance() {
+    let rig = Rig::new();
+    rig.core.set_publish_retry_policy(PublishRetryPolicy {
+        short_attempts: 2,
+        short_delay: Duration::from_millis(5),
+        min_wait: Duration::from_millis(15),
+        default_wait: Duration::from_millis(25),
+        max_wait: Duration::from_secs(2),
+        max_attempts: 1,
+    });
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the fallback still works"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    // Two failures: the first schedule and the single automatic retry.
+    rig.forge
+        .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+    rig.forge
+        .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+    rig.wait_for("the exhausted retry wait to close", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.waits
+                .iter()
+                .any(|wait| wait.kind == WaitKind::PublishRetry && !wait.status.is_open())
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let closed = run
+        .waits
+        .iter()
+        .find(|wait| wait.kind == WaitKind::PublishRetry)
+        .unwrap();
+    assert_eq!(closed.status, WaitStatus::Failed, "{closed:?}");
+    assert_eq!(
+        run.stage, "implement",
+        "exhaustion leaves the run for a manual move"
+    );
+    rig.wait_for("the chat to be woken with the exhausted retry", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("rate-limit retry is exhausted"))
+    })
+    .await;
+
+    // The forge is healthy now; the fallback manual advance retries the gate
+    // and moves the run.
+    let moved = call(
+        &tools,
+        "advance",
+        json!({
+            "stage": "review",
+            "edge": "implement-review",
+            "note": "the forge is healthy again",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "{run:?}"
+    );
+}
+
+/// Issue #911: a `publishRetry` wait open across an engine restart re-arms from
+/// the ledger and still recovers automatically, with no manual advance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rate_limit_publish_wait_rearms_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (chat, run_id);
+    {
+        let rig = Rig::at(&path);
+        rig.core.set_publish_retry_policy(PublishRetryPolicy {
+            short_attempts: 2,
+            short_delay: Duration::from_millis(5),
+            min_wait: Duration::from_millis(400),
+            default_wait: Duration::from_millis(400),
+            max_wait: Duration::from_secs(5),
+            max_attempts: 3,
+        });
+        chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+        let started = route_started(
+            &rig,
+            call(
+                &tools,
+                "workflow_state",
+                json!({ "action": "start", "criteria": ["the wait survives a restart"] }),
+            )
+            .await,
+            "feature",
+        )
+        .await;
+        run_id = started["run"]["id"].as_str().unwrap().to_string();
+        rig.forge
+            .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+        let handed = call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "implementation-report", "content": "the change" }),
+        )
+        .await;
+        assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+        let state = call(&tools, "workflow_state", json!({})).await;
+        assert_eq!(state["run"]["wait"]["kind"], "publishRetry", "{state}");
+        rig.core.shutdown().await;
+    }
+    let rig = Rig::at(&path);
+    rig.wait_for("the restarted watcher to retry and move the run", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.stage == "review"
+                && run
+                    .publications
+                    .iter()
+                    .any(|row| row.step == PublishStep::PullRequest && row.published)
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    let closed = run
+        .waits
+        .iter()
+        .find(|wait| wait.kind == WaitKind::PublishRetry)
+        .unwrap();
+    assert_eq!(closed.status, WaitStatus::Satisfied, "{closed:?}");
+}
+
+/// Issue #911: a publish retry wait that outlives its deadline expires across a
+/// restart, waking the chat and leaving the run in its stage where a manual
+/// `advance` still retries the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_publish_retry_wait_falls_back_to_manual_advance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (chat, run_id, wait_id);
+    {
+        let rig = Rig::at(&path);
+        rig.core.set_publish_retry_policy(PublishRetryPolicy {
+            short_attempts: 2,
+            short_delay: Duration::from_millis(5),
+            min_wait: Duration::from_millis(1000),
+            default_wait: Duration::from_millis(1000),
+            max_wait: Duration::from_millis(1200),
+            max_attempts: 5,
+        });
+        chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+        let started = route_started(
+            &rig,
+            call(
+                &tools,
+                "workflow_state",
+                json!({ "action": "start", "criteria": ["the expiry leaves a fallback"] }),
+            )
+            .await,
+            "feature",
+        )
+        .await;
+        run_id = started["run"]["id"].as_str().unwrap().to_string();
+        rig.forge
+            .refuse_next("HTTP 429 Too Many Requests: API rate limit exceeded");
+        let handed = call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "implementation-report", "content": "the change" }),
+        )
+        .await;
+        assert_eq!(handed["run"]["stage"], "implement", "{handed}");
+        wait_id = handed["transition"]["wait"]
+            .as_str()
+            .expect("the rate-limit wait is open")
+            .to_string();
+        rig.core.shutdown().await;
+    }
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    let rig = Rig::at(&path);
+    rig.wait_for("the expired publish wait to close", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.waits
+                .iter()
+                .any(|wait| wait.id == wait_id && wait.status == WaitStatus::TimedOut)
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.stage, "implement", "expiry does not move the run");
+    assert!(
+        !run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "no automatic retry succeeded past the deadline: {run:?}"
+    );
+    let tools = rig.tools(&chat);
+    let moved = call(
+        &tools,
+        "advance",
+        json!({
+            "stage": "review",
+            "edge": "implement-review",
+            "note": "the forge is healthy again",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::PullRequest && row.published),
+        "{run:?}"
+    );
+}
+
+/// Issue review: each writing fan-out child needs its own distinct `cwd`; a
+/// missing or shared checkout is refused before any child chat is built.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writing_fanout_children_need_distinct_checkouts() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["two attempts"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let missing = refused(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "do a", "readOnly": false },
+            { "label": "b", "brief": "do b", "readOnly": false },
+        ]}),
+    )
+    .await;
+    assert!(missing.contains("cwd"), "{missing}");
+    let shared = refused(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "do a", "readOnly": false, "cwd": "/tmp/same" },
+            { "label": "b", "brief": "do b", "readOnly": false, "cwd": "/tmp/same" },
+        ]}),
+    )
+    .await;
+    assert!(shared.contains("distinct"), "{shared}");
+    let started = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "do a", "readOnly": false, "cwd": "/tmp/one" },
+            { "label": "b", "brief": "do b", "readOnly": false, "cwd": "/tmp/two" },
+        ]}),
+    )
+    .await;
+    assert_eq!(started["fanout"]["children"].as_array().unwrap().len(), 2);
+}
+
+/// Issue review: a verdict recorded while a judged stage's fan-out is still
+/// open is held for the join, which then takes the verdict's route instead of
+/// dangling the stage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_judged_stage_fanout_consumes_the_verdict_at_join() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the change is reviewed"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().unwrap().to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = role_chat(&handed["run"], "reviewer");
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "a", "brief": "verify a" },
+            { "label": "b", "brief": "verify b" },
+        ]}),
+    )
+    .await;
+    let children = fanned["fanout"]["children"].as_array().unwrap().clone();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let judged = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "normal change" }),
+    )
+    .await;
+    assert_eq!(
+        judged["run"]["stage"], "review",
+        "the live fan-out holds the verdict: {judged}"
+    );
+    for child in &children {
+        let child_chat = child["chatId"].as_str().unwrap().to_string();
+        let child_tools = Tools::new(Arc::new(Crosspond::with_client(
+            zeron_rpc::memory_client(zeron_rpc::agent_service(
+                rig.core.rpc_service(),
+                child_chat.clone(),
+            )),
+            Origin {
+                chat_id: Some(child_chat),
+                device_id: Some(rig.core.device_id.clone()),
+                workflow_child: Some(child["id"].as_str().unwrap().to_string()),
+                ..Default::default()
+            },
+        )));
+        call(
+            &child_tools,
+            "workflow_child_report",
+            json!({ "outcome": "succeeded", "reason": "checked", "content": "ok" }),
+        )
+        .await;
+    }
+    let joined = call(&tools, "workflow_fanout", json!({ "action": "join" })).await;
+    assert_eq!(
+        joined["run"]["stage"], "merge-proposal",
+        "the join takes the held verdict's route: {joined}"
+    );
+}
+
+/// Issue #991: a run's cwd may be stored home-relative (`~/.zeron/bots/<name>`
+/// for a projectless task, or a `~`-spelled checkout). The publish path used to
+/// hand that literal path to `git`, which failed with `RepositoryUnavailable`
+/// and silently skipped every forge step. The cwd is resolved through
+/// `resolve_chat_cwd` before the forge sees it, so both `publish-issue` at start
+/// and `publish-pr` at the implement gate reach the forge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tilde_cwd_is_resolved_before_publishing() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // Rig::chat points at the test repo; put this chat back on a `~`-spelled
+    // bot-home cwd, which is what a projectless task used to publish from.
+    rig.core
+        .workspace
+        .set_chat_cwd(&chat, "~/.zeron/bots/ada")
+        .expect("set the chat to its ~ bot home");
+    let tools = rig.tools(&chat);
+    // The scripted forge now refuses an unexpanded cwd the way GitHubForge
+    // did: without the resolution this start would record `skipped/no-repo`.
+    rig.forge.refuse_unexpanded_cwd();
+
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "criteria": ["the publish path resolves the run's cwd"],
+            }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+
+    assert_eq!(
+        started["run"]["cwd"].as_str(),
+        Some(rig.root.join("bots").join("ada").to_string_lossy().as_ref()),
+        "the run persists the resolved absolute cwd, never the `~` spelling: {started}"
+    );
+    let issue_row = &started["run"]["publications"][0];
+    assert_eq!(issue_row["step"], "publish-issue", "{started}");
+    assert_eq!(
+        issue_row["published"], true,
+        "the ~-derived RepositoryUnavailable no longer skips publish-issue: {issue_row}"
+    );
+    assert_eq!(issue_row["skipped"], false);
+
+    let issue_request = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::Issue)
+        .expect("publish-issue reached the forge");
+    let issue_cwd = issue_request.cwd.expect("publish-issue had a cwd");
+    assert!(issue_cwd.is_absolute(), "{issue_cwd:?}");
+    assert_eq!(issue_cwd, rig.root.join("bots").join("ada"));
+
+    let moved = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "content": "the publish path now resolves ~ before calling the forge",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
+    let pr_row = moved["run"]["publications"]
+        .as_array()
+        .expect("publications")
+        .iter()
+        .find(|row| row["step"] == "publish-pr")
+        .expect("publish-pr row");
+    assert_eq!(pr_row["published"], true, "{pr_row}");
+    assert_eq!(pr_row["skipped"], false, "{pr_row}");
+    let pr_request = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::PullRequest)
+        .expect("publish-pr reached the forge");
+    let pr_cwd = pr_request.cwd.expect("publish-pr had a cwd");
+    assert!(pr_cwd.is_absolute(), "{pr_cwd:?}");
+    assert_eq!(pr_cwd, rig.root.join("bots").join("ada"));
+}
+
+/// Issue #991: a template that declares forge publish steps, starting a thread
+/// with no project in a folder that is not a GitHub checkout, warns in the
+/// start reply — for both `start_task` and `workflow_state action start` — but
+/// still starts the run. The warning is advice, not a refusal: the run walks on
+/// and the publish step skips as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projectless_run_warns_at_start_that_publish_will_skip() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.core
+        .workspace
+        .set_chat_cwd(&chat, "~/.zeron/bots/ada")
+        .expect("set the chat to its ~ bot home");
+    let tools = rig.tools(&chat);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "local investigation",
+            "brief": "investigate the local folder",
+            "workflow": "development",
+            "criteria": ["the local investigation completes"],
+        }),
+    )
+    .await;
+    let warning = started["warning"]
+        .as_str()
+        .unwrap_or_else(|| panic!("start_task warned: {started}"));
+    assert!(warning.contains("skipped"), "{warning}");
+    assert!(warning.contains("project"), "{warning}");
+    assert!(warning.contains("GitHub"), "{warning}");
+    assert_eq!(
+        started["run"]["stage"], "triage",
+        "the warning did not refuse the start: {started}"
+    );
+    assert_eq!(
+        started["run"]["cwd"].as_str(),
+        Some(rig.root.join("bots").join("ada").to_string_lossy().as_ref()),
+        "start_task persists the resolved absolute cwd, never the `~` spelling: {started}"
+    );
+    assert_eq!(started["run"]["finished"], false, "{started}");
+    let task_id = started["task"]["taskId"]
+        .as_str()
+        .expect("the task exists")
+        .to_string();
+    assert_eq!(
+        rig.tasks().get(&task_id).expect("stored task").title,
+        "local investigation"
+    );
+    let thread_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread chat")
+        .to_string();
+    let thread_tools = rig.tools_as(&thread_chat, None);
+
+    // It walks on as before: when the forge has nowhere to publish to, the
+    // implement gate records `skipped/no-repo` and still moves to review.
+    let started = route_started(&rig, started, "feature").await;
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+    rig.forge
+        .unavailable_next("RepositoryUnavailable: no GitHub checkout");
+    let moved = call(
+        &thread_tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "content": "the local investigation is done",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review", "{moved}");
+    let skipped = moved["run"]["publications"]
+        .as_array()
+        .expect("publications")
+        .iter()
+        .find(|row| row["step"] == "publish-pr")
+        .expect("publish-pr row");
+    assert_eq!(skipped["skipped"], true, "{skipped}");
+    assert!(
+        skipped["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("skipped/no-repo"),
+        "{skipped}"
+    );
+
+    // The same warning reaches `start_workflow` (the `workflow_state` start
+    // action) from another projectless bot conversation.
+    let second = rig.chat("bob").await;
+    rig.core
+        .workspace
+        .set_chat_cwd(&second, "~/.zeron/bots/bob")
+        .expect("set bob's chat to its ~ bot home");
+    let second_tools = rig.tools_as(&second, Some("bob"));
+    let workflow_started = call(
+        &second_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["a local run still starts with a warning"],
+        }),
+    )
+    .await;
+    let warning = workflow_started["warning"]
+        .as_str()
+        .unwrap_or_else(|| panic!("start_workflow warned: {workflow_started}"));
+    assert!(warning.contains("skipped"), "{warning}");
+    assert!(warning.contains("project"), "{warning}");
+    assert_eq!(
+        workflow_started["run"]["stage"], "triage",
+        "the warning did not refuse the start: {workflow_started}"
+    );
+}
+
+/// Issue #991: the warning is only for the projectless, non-GitHub case. A
+/// thread started in a project (even a local-only folder), or a projectless
+/// chat whose folder is a GitHub checkout, starts with no warning — those are
+/// the normal cases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_or_github_checkout_starts_without_publish_warning() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+
+    // A project folder that is not a GitHub checkout: the project is named, so
+    // the start is the deliberate local-project case and carries no warning.
+    let project_dir = rig.root.join("local-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "space-local",
+            "deviceId": rig.core.device_id,
+            "path": project_dir.to_string_lossy(),
+            "name": "local",
+            "gitDetected": false,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "name": "local" }),
+    )
+    .await
+    .expect("link the project");
+
+    let in_project = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "work in the local project",
+            "brief": "edit the project folder",
+            "workflow": "development",
+            "criteria": ["the local project task runs"],
+            "project": "local",
+        }),
+    )
+    .await;
+    assert!(
+        in_project.get("warning").is_none(),
+        "a task naming a project does not warn: {in_project}"
+    );
+    assert_eq!(in_project["run"]["stage"], "triage", "{in_project}");
+
+    // A projectless chat whose folder is a GitHub checkout: publish can work,
+    // so there is no warning either — for both start doors.
+    let checkout = rig.root.join("github-checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/pond.git",
+    ]);
+    let checkout_path = checkout.to_string_lossy().into_owned();
+
+    let github_chat = rig.chat("bob").await;
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatCwd", "chatId": github_chat, "cwd": checkout_path }),
+    )
+    .await
+    .expect("setChatCwd");
+    let github_tools = rig.tools_as(&github_chat, Some("bob"));
+    let started = call(
+        &github_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the GitHub checkout publishes normally"],
+        }),
+    )
+    .await;
+    assert!(
+        started.get("warning").is_none(),
+        "a projectless GitHub checkout does not warn: {started}"
+    );
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+
+    let third_chat = rig.chat("cleo").await;
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatCwd", "chatId": third_chat, "cwd": checkout_path }),
+    )
+    .await
+    .expect("setChatCwd");
+    let third_tools = rig.tools_as(&third_chat, Some("cleo"));
+    let task_started = call(
+        &third_tools,
+        "start_task",
+        json!({
+            "title": "work on the GitHub checkout",
+            "brief": "open the change",
+            "workflow": "development",
+            "criteria": ["the GitHub checkout task publishes"],
+        }),
+    )
+    .await;
+    assert!(
+        task_started.get("warning").is_none(),
+        "a task in a GitHub checkout does not warn: {task_started}"
+    );
+    assert_eq!(task_started["run"]["stage"], "triage", "{task_started}");
+}
+
+/// Issue #1004: a run that still stores its checkout home-relative (a legacy
+/// `~` spelling from before runs resolved their cwd at start) can still record
+/// its merge receipt: both the remote URL check and the HEAD pin resolve the
+/// folder before asking Git.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_tilde_cwd_still_records_its_merge_receipt() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["a legacy ~ run can merge"] }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_state = call(&tools, "workflow_state", json!({})).await;
+    let review_chat = role_chat(&review_state["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "outcome": "standard", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    let merging = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(merging["run"]["stage"], "merge", "{merging}");
+
+    // A checkout under the bot home, reachable through the stored `~` spelling
+    // legacy runs kept, with the same GitHub remote the published PR names.
+    let tilde_repo = rig.home("ada").join("repo");
+    init_test_repo(&tilde_repo);
+    let head = rig
+        .core
+        .repos
+        .head_sha(&tilde_repo)
+        .await
+        .expect("HEAD")
+        .expect("a commit");
+    rig.store()
+        .set_cwd(&run_id, "~/.zeron/bots/ada/repo", chrono::Utc::now())
+        .expect("store a legacy ~ cwd");
+
+    let merged = call(
+        &tools,
+        "workflow_merge",
+        json!({
+            "url": "https://github.com/acme/zeron/pull/1",
+            "headOid": head,
+            "method": "scripted merge",
+        }),
+    )
+    .await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    assert_eq!(merged["publication"]["step"], "merge", "{merged}");
+    assert_eq!(merged["publication"]["headOid"], head.as_str(), "{merged}");
+}
+
+/// Issue #999: the `development` workflow is enabled per bot by default and can
+/// be turned off. A disabled bot's `workflow_templates` does not offer it, its
+/// `workflow_skill`/`workflow_state`/`start_task` refuse it by name, its role
+/// listing stays empty even with the seeded home file present (issue #987),
+/// the setting survives a restart, and turning it back on restores the seeded
+/// workflow without reseeding anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disabled_bot_is_not_offered_or_started_on_development() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    {
+        let rig = Rig::at(&path);
+        let chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+
+        // The default for a new bot is enabled: the seeded file is offered and
+        // the default skill/start paths work.
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let offered = listed["templates"].as_array().expect("templates");
+        assert!(
+            offered.iter().any(|template| template["id"] == "development"),
+            "{listed}"
+        );
+        let skill = call(&tools, "workflow_skill", json!({})).await;
+        assert_eq!(skill["workflow"]["id"], "development");
+
+        // Turning it off lands on the bot row and is what BotSettings reports.
+        let updated = rig
+            .rpc(
+                methods::SET_BOT_DEVELOPMENT_WORKFLOW,
+                json!({ "botId": "ada", "enabled": false }),
+            )
+            .await
+            .expect("setBotDevelopmentWorkflow");
+        assert_eq!(updated["developmentWorkflow"], json!(false));
+        let row = rig.core.workspace.bot("ada").unwrap().unwrap();
+        assert!(!row.development_workflow);
+
+        // It is gone from the template list, and naming it is refused by name.
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let ids: Vec<&str> = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|template| template["id"].as_str())
+            .collect();
+        assert!(
+            !ids.contains(&"development"),
+            "a disabled bot is not offered development: {listed}"
+        );
+        assert_eq!(listed["rejected"], json!([]), "{listed}");
+        let refusal = refused(&tools, "workflow_skill", json!({})).await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+        let refusal = refused(
+            &tools,
+            "workflow_skill",
+            json!({ "workflow": "development" }),
+        )
+        .await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+
+        // A workflow run cannot start on it either: not by default, not named.
+        let refusal = refused(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["the default is refused"] }),
+        )
+        .await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+        let refusal = refused(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "workflow": "development",
+                "criteria": ["the default is refused"],
+            }),
+        )
+        .await;
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+
+        // start_task refuses it before any task or thread is written.
+        let refusal = tools
+            .call(
+                "start_task",
+                json!({
+                    "title": "Ship the thing",
+                    "brief": "ship it",
+                    "workflow": "development",
+                    "criteria": ["it ships"],
+                }),
+            )
+            .await
+            .expect_err("a disabled bot cannot start a development task")
+            .to_string();
+        assert!(refusal.contains("disabled for this bot"), "{refusal}");
+        assert!(
+            rig.tasks().all().is_empty(),
+            "a refused workflow wrote no task"
+        );
+
+        // Issue #987 still holds: a disabled bot has no role rows, even though
+        // the seeded development file still exists in its home.
+        let roles = rig
+            .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+            .await
+            .expect("listRoleBindings");
+        assert_eq!(roles["roles"], json!([]), "{roles}");
+        assert!(
+            rig.home("ada")
+                .join("workflows")
+                .join("development.yaml")
+                .is_file(),
+            "turning it off does not delete the seeded home files"
+        );
+        rig.core.shutdown().await;
+    }
+
+    // A restart reads the setting from the bot row, and turning it back on
+    // offers the seeded workflow again without a reseed.
+    {
+        let rig = Rig::at(&path);
+        let chat = "ada-chat".to_string();
+        let tools = rig.tools(&chat);
+        let row = rig.core.workspace.bot("ada").unwrap().unwrap();
+        assert!(
+            !row.development_workflow,
+            "the setting survived the restart on the bot row"
+        );
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let ids: Vec<&str> = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|template| template["id"].as_str())
+            .collect();
+        assert!(!ids.contains(&"development"), "{listed}");
+
+        let updated = rig
+            .rpc(
+                methods::SET_BOT_DEVELOPMENT_WORKFLOW,
+                json!({ "botId": "ada", "enabled": true }),
+            )
+            .await
+            .expect("re-enable");
+        assert_eq_or_true(&updated, "developmentWorkflow");
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let ids: Vec<&str> = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|template| template["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"development"), "{listed}");
+        let skill = call(&tools, "workflow_skill", json!({})).await;
+        assert_eq!(skill["workflow"]["id"], "development");
+        rig.core.shutdown().await;
+    }
+}
+
+/// `developmentWorkflow` is serialized only when false (the default true is
+/// omitted), so re-enabling it reads back as the enabled default.
+fn assert_eq_or_true(updated: &Value, key: &str) {
+    assert!(
+        updated.get(key).is_none() || updated[key] == json!(true),
+        "{key} should be true or omitted: {updated}"
+    );
 }

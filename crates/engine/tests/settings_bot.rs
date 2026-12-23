@@ -1078,23 +1078,23 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
                 "name": "Reviewer",
                 "scope": "own",
                 "ownerBotId": builder,
-                "readOnly": true,
+                "description": "Reviews a diff.",
             }),
         )
         .await
         .expect("createSubbot");
-    assert_eq!(subbot["readOnly"], json!(true));
+    assert_eq!(subbot["description"], json!("Reviews a diff."));
 
     // Configure the row it made for Builder: same surface, same conversation.
     let saved = rig
         .as_agent(
             &settings_chat,
             methods::CONFIGURE_SUBBOT,
-            json!({ "subbotId": "builder-reviewer", "readOnly": false }),
+            json!({ "subbotId": "builder-reviewer", "description": "Reviews a plan." }),
         )
         .await
         .expect("the settings surface configures what it made");
-    assert_eq!(saved["readOnly"], json!(false));
+    assert_eq!(saved["description"], json!("Reviews a plan."));
 
     // And bind it to the role the workflow will fill.
     let bound = rig
@@ -1138,7 +1138,7 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
         .as_agent(
             &builder_chat,
             methods::CONFIGURE_SUBBOT,
-            json!({ "subbotId": "builder-reviewer", "readOnly": true }),
+            json!({ "subbotId": "builder-reviewer", "name": "Reviewer Two" }),
         )
         .await
         .expect_err("not the settings surface");
@@ -1225,6 +1225,128 @@ async fn a_new_bot_can_be_given_a_folder_that_is_no_project_yet() {
         .expect_err("no such folder");
     assert!(refused.contains("no such project"), "{refused}");
     assert_eq!(rig.core.workspace.read_bots().unwrap().len(), before);
+
+    rig.core.shutdown().await;
+}
+
+/// A GitHub repository URL registers a project in one call and links the
+/// target bot; an existing project/clone of the same repository is reused
+/// rather than cloned per bot, and invalid or non-GitHub URLs fail without
+/// creating a project (issue #990).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_github_repository_url_reuses_the_existing_clone_and_links_the_target_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot");
+    let ada_id = made["id"].as_str().unwrap().to_string();
+    let ada_chat = made["conversationChatId"].as_str().unwrap().to_string();
+
+    // A local checkout whose origin names the GitHub repository.
+    let rocket = dir.path().join("rocket");
+    std::fs::create_dir_all(&rocket).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["remote", "add", "origin", "https://github.com/acme/rocket.git"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&rocket)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "createSpace", "spaceId": "space-rocket",
+            "deviceId": rig.core.device_id, "path": rocket.to_string_lossy(),
+            "gitDetected": true }),
+    )
+    .await
+    .expect("createSpace");
+
+    // The full URL and the short form both resolve to that project, link the
+    // named bot, and do not clone a second copy into the bot's home.
+    let added = rig
+        .rpc(
+            methods::REGISTER_PROJECT,
+            json!({ "url": "https://github.com/acme/rocket", "bot": ada_id }),
+        )
+        .await
+        .expect("register project from URL");
+    assert_eq!(added["project"]["id"], json!("space-rocket"));
+    assert_eq!(added["alreadyRegistered"], json!(true));
+    assert_eq!(added["cloned"], json!(false));
+    assert_eq!(added["linkedBotId"], json!(ada_id));
+    let ada = rig.core.workspace.bot(&ada_id).unwrap().unwrap();
+    assert!(ada.project_link("space-rocket").is_some(), "{ada:#?}");
+    assert!(
+        !dir.path()
+            .join("bots")
+            .join(&ada_id)
+            .join("repos")
+            .join("rocket")
+            .exists(),
+        "reused the existing clone, no per-bot copy"
+    );
+
+    // From Ada's own conversation the URL reuses the same project and links
+    // her in the same call.
+    let added = rig
+        .as_agent(
+            &ada_chat,
+            methods::REGISTER_PROJECT,
+            json!({ "url": "acme/rocket" }),
+        )
+        .await
+        .expect("register from the bot's own conversation");
+    assert_eq!(added["project"]["id"], json!("space-rocket"));
+    assert_eq!(added["linkedBotId"], json!(ada_id));
+
+    // Settings making a bot with a URL in its projects list reuses the same
+    // project and links the new bot.
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Bea", "harness": "mock",
+                "projects": ["https://github.com/acme/rocket.git"] }),
+        )
+        .await
+        .expect("newBot with a repository URL");
+    let bea = rig
+        .core
+        .workspace
+        .bot(made["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(bea.projects.len(), 1, "{bea:#?}");
+    assert_eq!(bea.projects[0].space_id, "space-rocket");
+
+    // Non-GitHub and malformed URLs fail visibly and make no project.
+    let before = rig.core.workspace.read_spaces().unwrap().len();
+    for bad in [
+        "https://gitlab.com/acme/rocket",
+        "https://github.com/acme",
+        "not a repository",
+    ] {
+        let refused = rig
+            .rpc(methods::REGISTER_PROJECT, json!({ "url": bad }))
+            .await
+            .expect_err("not a GitHub repository URL");
+        assert!(
+            refused.to_lowercase().contains("github"),
+            "{bad}: {refused}"
+        );
+    }
+    assert_eq!(rig.core.workspace.read_spaces().unwrap().len(), before);
 
     rig.core.shutdown().await;
 }

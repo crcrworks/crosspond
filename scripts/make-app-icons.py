@@ -222,13 +222,12 @@ def main():
     dark = fullbleed(BG_DARK)
 
     # Master art + the Liquid Glass documents (macOS and iOS share the art;
-    # the iOS copy is written by hand/Wired in the Xcode project — see the
-    # copy below so both stay in sync when this runs).
+    # the iOS copy below so both stay in sync when this runs).
     finished(BG).save(ART / "crosspond-solid-macos-Default.png")
     finished(BG_DARK).save(ART / "crosspond-solid-macos-Dark.png")
     for doc in (
         DOCUMENT,
-        ROOT / "apps/ios/Zeron/Assets.xcassets/AppIcon.icon",
+        ROOT / "apps/ios/Zeron/AppIcon.icon",
     ):
         (doc / "Assets").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ART / "crosspond-mark.svg", doc / "Assets/mark.svg")
@@ -242,16 +241,17 @@ def main():
     windows_ico(dark, ROOT / "dist/windows/zeron.ico")
     (ROOT / "dist/zeron.svg").write_text(tile_svg(BG))
 
-    # iOS flattened appiconset (the AppIcon.icon Liquid Glass bundle beside
-    # it is the primary source on iOS 26+; these PNGs stay as the fallback
-    # set the generator has always shipped). Tinted is white on black, which
-    # the system colours itself.
-    ios = ROOT / "apps/ios/Zeron/Assets.xcassets/AppIcon.appiconset"
-    light.convert("RGB").save(ios / "AppIcon1024.png")
-    dark.convert("RGB").save(ios / "AppIcon1024-dark.png")
-    tinted_bg = Image.new("RGBA", (1024, 1024), (0, 0, 0, 255))
-    tinted_bg.alpha_composite(fullbleed("#000000", mono=True))
-    tinted_bg.convert("RGB").save(ios / "AppIcon1024-tinted.png")
+    # iOS: AppIcon.icon (written above, a sibling of Assets.xcassets in the
+    # Zeron folder — actool only recognises .icon as a standalone input,
+    # never nested inside a catalog) is the sole icon source. A flattened
+    # AppIcon.appiconset under the same name conflicts with it (Xcode picks
+    # the appiconset renditions and drops the Liquid Glass layering), so
+    # remove one if it reappears; Xcode/actool derive every iOS rendition
+    # (Default/Dark/Clear/Tinted) from the .icon document.
+    shutil.rmtree(
+        ROOT / "apps/ios/Zeron/Assets.xcassets/AppIcon.appiconset",
+        ignore_errors=True,
+    )
 
     # Android.
     (ROOT / "apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml").write_text(android_foreground())
