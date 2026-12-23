@@ -99,7 +99,7 @@ final class VoiceStageViewController: UIViewController {
             view.addSubview(label)
         }
 
-        minimize.accessibilityLabel = "Back to Zeron"
+        minimize.accessibilityLabel = "Back to Crosspond"
         minimize.accessibilityIdentifier = "voice-minimize"
         transcript.accessibilityLabel = "Open the voice transcript"
         transcript.accessibilityIdentifier = "voice-transcript"

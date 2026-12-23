@@ -43,6 +43,7 @@ M.TITLE = "Bot"
 
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
+	{ key = "common", title = ui.t("settings.bots.common.title"), terms = ui.t("settings.bots.common.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
 	{ key = "limits", title = ui.t("settings.bots.limits.title"), terms = ui.t("settings.bots.limits.terms") },
 })
@@ -399,35 +400,37 @@ local function trail(): Node
 	}
 end
 
--- The device's shared **bot default** (issue #85): the binding a bot whose
--- own binding pins no model runs in its conversation — above the agent's own
--- default, under a bot's pinned model. The engine resolves it on every turn,
--- so a pick here reaches every unpinned bot from its next turn with nothing
--- written and no restart. "Agent default" clears it, and the agent's own
--- default decides again.
-local function bot_default_picker(): Node
-	local function binding(): models.Binding?
-		return models.bot_default:get()
-	end
-	-- A refused pick is said out loud and the picker goes back to what is
-	-- stored, so it only ever shows a default the engine kept.
+-- One device-wide model setting, in the composer's own picker (ds.ModelSetting):
+-- its stored binding, a pick written through `write`, and a clear (nil) that
+-- returns the setting to its fallback. A refused pick is said out loud and the
+-- picker goes back to what is stored, so it only ever shows a value the engine
+-- kept.
+local function device_model_picker(opts: {
+	id: string,
+	label: any,
+	none: any,
+	failed: any,
+	binding: () -> models.Binding?,
+	load: () -> (),
+	write: (models.Binding?) -> any,
+}): Node
 	local function refused(revert: (() -> ())?)
 		return function(err: any)
 			toast.show {
-				title = ui.t("settings.bots.defaults.bot_failed"):get(),
+				title = opts.failed:get(),
 				body = said(err),
 				tone = "danger",
 			}
 			if revert then
 				revert()
 			end
-			models.load_default()
+			opts.load()
 		end
 	end
-	local function write(value: string, effort: string?, revert: (() -> ())?)
+	local function pick(value: string, effort: string?, revert: (() -> ())?)
 		if value == "" then
-			models.set_bot_default(nil):after(function()
-				models.load_default()
+			opts.write(nil):after(function()
+				opts.load()
 			end, refused(revert))
 			return
 		end
@@ -435,27 +438,83 @@ local function bot_default_picker(): Node
 		if m == nil then
 			return
 		end
-		models.set_bot_default({ harness = m.harness or "", model = declared(m.harness, value), reasoning = effort }):after(function()
-			models.load_default()
+		opts.write({ harness = m.harness or "", model = declared(m.harness, value), reasoning = effort }):after(function()
+			opts.load()
 		end, refused(revert))
 	end
 	return ds.ModelSetting {
-		id = "settings-bots-default-bot",
+		id = opts.id,
 		model = function(): string
-			return wired(binding())
+			return wired(opts.binding())
 		end,
 		effort = function(): string?
-			return level_of(binding())
+			return level_of(opts.binding())
 		end,
-		none = ui.t("settings.bots.defaults.bot_none"),
-		label = ui.t("settings.bots.defaults.bot"),
+		none = opts.none,
+		label = opts.label,
 		harnesses = harnesses,
 		models = catalog_models,
 		loading = catalog_loading,
-		on_write = write,
+		on_write = pick,
 		on_clear = function(revert: (() -> ())?)
-			write("", nil, revert)
+			pick("", nil, revert)
 		end,
+	}
+end
+
+-- The device's shared **bot default** (issue #85): the binding a bot whose
+-- own binding pins no model runs in its conversation — above the agent's own
+-- default, under a bot's pinned model. The engine resolves it on every turn,
+-- so a pick here reaches every unpinned bot from its next turn with nothing
+-- written and no restart. "Agent default" clears it, and the agent's own
+-- default decides again.
+local function bot_default_picker(): Node
+	return device_model_picker {
+		id = "settings-bots-default-bot",
+		label = ui.t("settings.bots.defaults.bot"),
+		none = ui.t("settings.bots.defaults.bot_none"),
+		failed = ui.t("settings.bots.defaults.bot_failed"),
+		binding = function(): models.Binding?
+			return models.bot_default:get()
+		end,
+		load = models.load_default,
+		write = models.set_bot_default,
+	}
+end
+
+-- The device-wide common Decision Model (Settings → Bot): one model every
+-- bot's judged workflow stages decide with. Unset, each bot's legacy per-bot
+-- value (if a row still carries one) and then the stage's decision role or
+-- reviewer fallback decide.
+local function decision_model_picker(): Node
+	return device_model_picker {
+		id = "settings-bots-decision-model",
+		label = ui.t("settings.bots.common.decision_model"),
+		none = ui.t("settings.bots.common.decision_model_none"),
+		failed = ui.t("settings.bots.common.decision_model_failed"),
+		binding = function(): models.Binding?
+			return models.decision_model:get()
+		end,
+		load = models.load_decision_model,
+		write = models.set_decision_model,
+	}
+end
+
+-- The device-wide common Title Model (Settings → Bot): one harness/model every
+-- bot's automatic chat titles use. Unset, each bot's legacy per-bot value (if a
+-- row still carries one), then the device's Thread naming setting and Auto
+-- decide.
+local function title_model_picker(): Node
+	return device_model_picker {
+		id = "settings-bots-title-model",
+		label = ui.t("settings.bots.common.title_model"),
+		none = ui.t("settings.bots.common.title_model_none"),
+		failed = ui.t("settings.bots.common.title_model_failed"),
+		binding = function(): models.Binding?
+			return models.title_model:get()
+		end,
+		load = models.load_title_model,
+		write = models.set_title_model,
 	}
 end
 
@@ -543,10 +602,12 @@ function M.view(): Node
 			pcall(chat_store.load_catalog)
 		end
 	end)
-	-- The shared bot default is its own setting, read once while the page is up
-	-- and again after a pick (issue #85).
+	-- The shared bot default and the common Decision/Title Model are their own
+	-- settings, read once while the page is up and again after a pick.
 	ui.effect(function()
 		pcall(models.load_default)
+		pcall(models.load_decision_model)
+		pcall(models.load_title_model)
 	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
@@ -564,6 +625,27 @@ function M.view(): Node
 						label = ui.t("settings.bots.defaults.bot"),
 						description = ui.t("settings.bots.defaults.bot_description"),
 						control = bot_default_picker(),
+					},
+				}
+			),
+		},
+		-- The two models shared by every bot on this device: one card, apart
+		-- from the bots table, because neither is one bot's setting.
+		ds.Settings.Section {
+			title = ui.t("settings.bots.common.title"),
+			description = ui.t("settings.bots.common.description"),
+			search.anchor(
+				"common",
+				ds.Settings.Group {
+					ds.Settings.Row {
+						label = ui.t("settings.bots.common.decision_model"),
+						description = ui.t("settings.bots.common.decision_model_description"),
+						control = decision_model_picker(),
+					},
+					ds.Settings.Row {
+						label = ui.t("settings.bots.common.title_model"),
+						description = ui.t("settings.bots.common.title_model_description"),
+						control = title_model_picker(),
 					},
 				}
 			),

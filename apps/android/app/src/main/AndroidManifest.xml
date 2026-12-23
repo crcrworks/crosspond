@@ -6,6 +6,10 @@
     <!-- Direct connections to a computer on the same network, for chats and terminals
          (RequestLocalNetworkOnce). Without it they fall back to the relay. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Scanning a host's pairing QR code (PairingScannerScreen). Optional so a
+         device without a camera still installs and can paste the string. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- A few seconds of delivery after leaving right after Send (DeliveryService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SHORT_SERVICE" />
@@ -65,6 +69,21 @@
             android:name=".core.DeliveryService"
             android:exported="false"
             android:foregroundServiceType="shortService|dataSync" />
+        <!-- Session notifications from FCM (data + notification; dormant without
+             google-services.json). Taps carry chatId into MainActivity. -->
+        <service
+            android:name=".push.ZeronFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="session_notifications" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/zi_bell" />
         <!-- The ongoing voice call: keeps the microphone with the screen locked. -->
         <service
             android:name=".voice.VoiceCallService"

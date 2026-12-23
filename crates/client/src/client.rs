@@ -1014,6 +1014,7 @@ impl Client {
             id,
             device_id,
             title: new.title.filter(|t| !t.trim().is_empty()),
+            summary: None,
             archived: false,
             cwd: Some(cwd),
             branch: new.branch,
@@ -1682,9 +1683,10 @@ impl Client {
 
     // ── push notifications ────────────────────────────────────────────────
 
-    /// Ask for session notifications on this device: its APNs `token` (hex),
-    /// the APNs `environment` it came from ("production" | "sandbox"), and
-    /// which kinds to send. Re-register whenever any of them changes.
+    /// Ask for session notifications on this device: its push `token` (APNs
+    /// hex on iOS, an FCM token on Android), the APNs `environment` it came
+    /// from ("production" | "sandbox"; ignored for Android), and which kinds
+    /// to send. Re-register whenever any of them changes.
     pub async fn register_push_target(
         &self,
         token: &str,
@@ -1703,6 +1705,7 @@ impl Client {
         let body = serde_json::json!({
             "token": token,
             "environment": environment,
+            "platform": self.inner.config.platform,
             "prefs": { "done": prefs.done, "input": prefs.input, "failed": prefs.failed },
         });
         let response = crate::auth::http()

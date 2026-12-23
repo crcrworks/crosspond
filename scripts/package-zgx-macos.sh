@@ -141,7 +141,18 @@ plutil -lint "$PLIST" >/dev/null
 # plugins live in the data dir). Not zgx's generated types or the tests.
 # The GUI machine's operation helper (issue #412): a guest binary the engine
 # installs from beside itself at boot. `Supervisor::shipped_helper` looks in
-# `Contents/MacOS` and `Contents/Resources`.
+# `Contents/MacOS` and `Contents/Resources` (the latter as `../Resources`
+# beside the bundled executables).
+#
+# It goes in `Contents/Resources`, not `Contents/MacOS`, on purpose: the
+# helper `scripts/desktop/build-helper.sh` produces is a static Linux-musl
+# ELF for the guest, never a macOS executable. Anything in `Contents/MacOS`
+# is a code subcomponent to `codesign`, so there it failed
+# `codesign --verify --strict` as "code object is not signed at all" (#751)
+# — and it is not Mach-O to sign for the host in the first place. As a
+# resource it is sealed by the bundle signature like any other payload and
+# `codesign --verify --deep --strict` passes; the engine still finds it via
+# `../Resources`.
 #
 # The **runtime** (smolvm) is deliberately not in this bundle (issue #474): the
 # engine fetches upstream's pinned, checksum-verified release into the data dir
@@ -150,7 +161,7 @@ plutil -lint "$PLIST" >/dev/null
 # here when the pinned version moves.
 DESKTOP_HELPER="${DESKTOP_HELPER:-$ROOT/crates/desktop/helper/dist/zeron-atspi-helper}"
 if [[ -f "$DESKTOP_HELPER" ]]; then
-  install -m 755 "$DESKTOP_HELPER" "$APP/Contents/MacOS/zeron-atspi-helper"
+  install -m 755 "$DESKTOP_HELPER" "$APP/Contents/Resources/zeron-atspi-helper"
 else
   echo "warning: no GUI helper at $DESKTOP_HELPER; \`desktop\` will refuse to start a machine" >&2
 fi
@@ -172,16 +183,31 @@ cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-model
 # Crosspond's icon.
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
 
-# Signed inside out: the engine (its identifier), then the bundle that seals
-# it. Hardened runtime and a secure timestamp are notarization's requirements.
+# Signed inside out: nested executables first, then the bundle that seals
+# them. Hardened runtime and a secure timestamp are notarization's
+# requirements, and apply identically to every binary signed here. Signing
+# the bundle alone does not sign other executables in `Contents/MacOS`:
+# they stay unsigned subcomponents and `--verify --strict` rejects the app
+# (#751) — so sign each Mach-O helper explicitly, before the bundle. (The
+# Linux guest helper above is deliberately not here: not Mach-O, shipped as
+# a sealed resource.) The main executable (`zeron`) is the bundle's own
+# code and is signed with the bundle; the engine is signed just below it.
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.crosspond.app.engine "$APP/Contents/MacOS/Crosspond Engine"
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+  SIGN_FLAGS=(--force --options runtime --timestamp --sign "$CODESIGN_IDENTITY")
 else
-  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.crosspond.app.engine "$APP/Contents/MacOS/Crosspond Engine"
-  codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
+  SIGN_FLAGS=(--force --sign -)
 fi
-codesign --verify --strict --verbose=2 "$APP"
+codesign "${SIGN_FLAGS[@]}" --entitlements "$ENTITLEMENTS" --identifier sh.crosspond.app.engine "$APP/Contents/MacOS/Crosspond Engine"
+for nested in "$APP"/Contents/MacOS/*; do
+  [[ -f "$nested" ]] || continue
+  case "$nested" in
+    */zeron | *"/Crosspond Engine") continue ;;
+  esac
+  file -b "$nested" | grep -q '^Mach-O' || continue
+  codesign "${SIGN_FLAGS[@]}" --entitlements "$ENTITLEMENTS" "$nested"
+done
+codesign "${SIGN_FLAGS[@]}" --entitlements "$ENTITLEMENTS" "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
 
 notarize() {
   xcrun notarytool submit "$1" \

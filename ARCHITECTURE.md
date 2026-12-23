@@ -105,7 +105,7 @@ Two persistent doc kinds. When sync is enabled, session docs ride the `chat2` ro
 
 1. **Session doc** (per chat) — the transcript + durable command queue (`crates/doc`): `meta` map, `messages` list (parts as list-of-maps with **LoroText bodies** — the measured 1.03× oplog shape; never LWW value rewrites), `commands` list with ledger rules 1–3 (append-only per-device entries; host-only outcomes; dedupe/TTL/supersede evaluation). Continuation splitting at 256 KB, render-only tool parts (full inputs stay in the host's local run journal), tail/diff sidecars. Constants: `STREAM_COMMIT_MS=120`, `DO_FLUSH_MS=5s`, compaction at 8 MB, retain 30 d, tail 64.
 
-2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`, `createdByChatId?` — the chat whose agent registered it, ADR 0057), the chats index (`id`, `deviceId`, `title`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `unreadCount`, `lastMessagePreview/At`, `titleAuto`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
+2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`, `createdByChatId?` — the chat whose agent registered it, ADR 0057), the chats index (`id`, `deviceId`, `title`, `summary`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `unreadCount`, `lastMessagePreview/At`, `titleAuto`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
 
    Writer discipline: each device writes its own device and session-status rows, rows for chats it hosts, and git stamps for spaces it owns. Creates, renames, archives, and seen marks are LWW sets accepted from any device. `deleteSpace` tombstones the space and every chat/session row in it in one commit. Presence uses ephemeral room frames rather than durable heartbeat writes.
 
@@ -200,8 +200,8 @@ never speaks to the person (no row in the person's bot list, no chat anyone type
 in; it acts in threads, and those threads report back to the bot). Its
 capability is an intersection, not a grant: `Subbot::skills_for` /
 `mcp_servers_for` clamp its list to the acting bot's, so a shared subbot can
-never reach past the bot it runs for, and `readOnly` builds its runs read-only —
-a reviewer is least capability by construction. A subbot's home is bot-shaped and
+never reach past the bot it runs for; a bot whose threads are configured
+read-only has every run clamped to `ReadOnly`, whichever identity acts. A subbot's home is bot-shaped and
 lives in the same root (`{data}/bots/<id>`: `BOTS.md`, `MEMORY.md`, `memory/`),
 so the memory index, the home-relative chat cwd and the skill sync work for it
 unchanged; a subbot's id may not collide with a bot's, refused when the row is
@@ -210,7 +210,7 @@ subbot's) and for the `<botId>:worker` shape, which is a bot's reserved worker.
 
 The row is a registry row (`subbots`, `crates/doc/src/registry.rs`), so it syncs
 and survives a restart with the chats: `{id, name, description?, scope,
-ownerBotId?, deviceId, home?, model, memory, skills, mcpServers, readOnly,
+ownerBotId?, deviceId, home?, model, memory, skills, mcpServers,
 doneAt?, createdAt, updatedAt}`.
 
 `description` (issue #452) says **when to use it**, in the person's words — one
@@ -226,9 +226,8 @@ a stray newline is still the name.
 It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
 subbots a bot may run (its own and the shared ones, retired ones left out;
 there is no synthetic worker) in its own conversation's prompt, with each one's
-`name`, `description` and `readOnly`, the same way skills introduce themselves —
-so a bot can name a specialist on `create_thread` instead of guessing from a
-name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
+`name` and `description`, the same way skills introduce themselves — so a bot can
+name a specialist on `create_thread` instead of guessing from a name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
 away.
 
 `SubbotScope` is ownership: `own` means the bot `ownerBotId` names may use it,
@@ -266,23 +265,22 @@ of a workflow run is the exception: it stands where the run works (ADR 0057), so
 a reviewer reads the checkout the work was done in, while its identity, skills
 and memory are still read from its home by path. A subbot's home
 is made on its own device, and a thread placed elsewhere is refused by name.
-`readOnly` is enforced, not stored: the child chat is born with
-`SandboxLevel::ReadOnly` as its config *and* every dispatch clamps the run
-(`DocHost::harness_for_turn` → `apply_subbot_capability`, `crates/engine/src/
-doc_host.rs`), so a chat row loosened later — or a run rebuilt from the row after
-another device takes it over — is still narrowed. The clamp only ever moves
-toward less capability, and nothing that reaches a chat can widen a read-only
-subbot's run. A legacy `worker` row has no fields of its own to edit: issue #639
-moved its model/read-only into `Bot.threads` and tombstoned it, and the reserved
-`worker` name is a legacy alias for the bot itself rather than a configurable row.
+A bot's `threads.readOnly` is enforced, not merely stored: every dispatch
+clamps the run (`DocHost::harness_for_turn` → `apply_subbot_capability`,
+`crates/engine/src/doc_host.rs`), whether the bot itself or a named subbot acts,
+so a chat row loosened later — or a run rebuilt from the row after another
+device takes it over — is still narrowed. The clamp only ever moves toward less
+capability, and nothing that reaches a chat can widen a read-only bot's run. A
+legacy `worker` row has no fields of its own to edit: issue #639 moved its
+model/read-only into `Bot.threads` and tombstoned it, and the reserved `worker`
+name is a legacy alias for the bot itself rather than a configurable row.
 **Memory is part of the definition, not a property of its folder** (ADR 0046,
-amendment 2026-12-03): `SubbotMemory` is `inherit` (the parent bot's `MEMORY.md`
-and `memory/` — every unconfigured subbot's default, which is what a thread
-running as the bot itself always read), `own` (its own home, kept across tasks; when it is
-shared, what it learns about one bot's sites is filed under `memory/<botId>/` so
-it never follows the subbot to another bot), or `off` (nothing at all: a
-reviewer-type subbot, whose home is made without a memory index and whose prompt
-says so rather than leaving it to read as an empty memory). The run's `cwd` still
+amendment 2026-12-03): `SubbotMemory` is `off` (nothing at all, the default: a
+subbot's home is made without a memory index and its prompt says so rather than
+leaving it to read as an empty memory), `inherit` (the parent bot's `MEMORY.md`
+and `memory/`), or `own` (its own home, kept across tasks; when it is shared,
+what it learns about one bot's sites is filed under `memory/<botId>/` so it never
+follows the subbot to another bot). The run's `cwd` still
 follows the identity's home while its memory comes from `DocHost::run_memory`, so
 `memory_search` answers for the policy — the bot's memory for an inheriting run,
 the subbot's own for an `own` one, and a refusal **by name** for `off`, since an
@@ -569,7 +567,11 @@ fact is cleared by its own flag so clearing a model leaves the identity alone.
 `overrideSubbotId` / `overrideModel`, and `resolved` (`{layer, subbotId,
 harness, model, reasoning, explanation}`, from that bot's own row only) — or
 `resolvedError` when the role is bound to something the bot cannot run, said in
-the row rather than failing the listing a person is looking at to fix it. A
+the row rather than failing the listing a person is looking at to fix it. With
+`bot` the role names come only from that bot's own workflow files
+(`<home>/workflows/*.yaml`, not the engine's bundled `development` fallback and
+not other bots' templates): a bot with no workflow of its own has no role rows
+(issue #987). Without `bot`, the account listing folds every bot's templates. A
 workflow template still names roles and never identities or models (decision 5),
 and there is no per-template level (issue #365). A task's entry-stage role and
 the `reviewer` role resolve through this chain, and the thread's row takes the
@@ -872,29 +874,33 @@ is prompt guidance only (`## Answering`: the person reads the message, the rest
 is the bot's working page) — Jaz's tool-level separation is a follow-up, and the
 voice does not wait on it.
 
-### Coordination is thread-first: the conversation talks, threads work (ADR 0020)
+### Coordination: the conversation talks, heavy work goes to threads (ADR 0020, #985)
 
-A bot walks the same line every turn: speak to the person, or hand the work to a
-thread. `crates/engine/src/bots.rs::WORK_BOUNDARY` names both sides of it in the
-prompt of the bot's **own conversation only**, right after `VOICE`. The
-conversation keeps quick factual answers and clarifying questions, decisions and
-preference questions, thinking a choice through with the person, coordination
-with the person and the other bots, and auditing and synthesising what threads
-return before passing it on. A thread (`create_thread`) owns code or file
-changes; repository, source or multi-file investigation and diagnosis even when
-brief; command execution and verification (tests, logs, builds); creating or
-changing an artifact; research beyond a quick factual lookup; and anything
-long-running or potentially long-running. One thread per independent task: not
-one per step, and not the conversation itself. The bot starts the thread first
-and acknowledges it in one line afterwards — a turn that only says it is looking
-into it has started nothing (issue #437) — then ends its turn; the result comes
-back as a `[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
-(`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
-discipline (one paragraph, usually under 100 words, links over copied state, the
-approach belongs to the thread). Worker threads are unchanged: `VOICE` and
-`WORK_BOUNDARY` are not in the thread prompt, because a thread is the worker and
-has no threads of its own. The split is prompt and tool-contract text only — no
-scheduling, ledger or telemetry rides on it.
+A bot walks the same line every turn: speak to the person, or hand heavy work to
+a thread. `crates/engine/src/bots.rs::WORK_BOUNDARY` names both sides of it in
+the prompt of the bot's **own conversation only**, right after `VOICE`. The
+conversation keeps quick factual answers, light questions and consultation,
+clarifying questions, decisions and preference questions, thinking a choice
+through with the person, coordination with the person and the other bots, and
+auditing and synthesising what threads return before passing it on. A thread
+(`create_thread`) is for work heavy enough to warrant one: code or file changes;
+repository, source or multi-file investigation and diagnosis; command execution
+and verification (tests, logs, builds); creating or changing an artifact;
+long-running investigation or research beyond a quick factual lookup; and
+anything long-running or potentially long-running. One thread per independent
+task: not one per step, and not the conversation itself. When the work needs a
+thread, the bot starts it first and acknowledges it in one line afterwards — a
+turn that only says it is looking into it has started nothing (issue #437) —
+then ends its turn; the result comes back as a `[result for …]` turn to audit
+against the brief. An ambiguous development request whose acceptance criteria
+cannot be restated without guessing stays in the conversation for confirmation
+before a workflow starts. `CREATE_THREAD_DESCRIPTION` and
+`START_TASK_DESCRIPTION` (`crates/mcp/src/tools.rs`) state the same boundary and
+keep the brief discipline (one paragraph, usually under 100 words, links over
+copied state, the approach belongs to the thread). Worker threads are unchanged:
+`VOICE` and `WORK_BOUNDARY` are not in the thread prompt, because a thread is the
+worker and has no threads of its own. The split is prompt and tool-contract text
+only — no scheduling, ledger or telemetry rides on it.
 
 ### A bot's automations: one entity, and firing is only an enqueue (ADR 0017)
 
@@ -1065,13 +1071,22 @@ person.
   existed, by `seed_development_for_bots` over the profile at boot and by
   `Sessions::seed_development` on a run's own home before its turn — ADR 0072)
   and carries the five methods as named paths — `feature`
-  (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
+  (the default route: `implement, review, fix, merge-proposal, merge, done`), `bug-fix`,
   `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
   set (ADR 0073). A bot's own templates are
   `<home>/workflows/<id>.yaml`, parsed into the same type, with the procedure as
   a sibling markdown (`<id>.md`, or the file's `skill:`); `TemplateLibrary`
   offers the bundled one plus every file that loads, keeps the rest with their
-  reasons, and a bot's file shadows the bundled template of the same id. Loading
+  reasons, and a bot's file shadows the bundled template of the same id. Whether
+  a bot offers `development` is its own setting on the bot row
+  (`developmentWorkflow`, default true including on rows written before it
+  existed; `SetBotDevelopmentWorkflow` toggles it, and the bot detail card in
+  Settings → Bot carries the switch): `TemplateLibrary::for_bot` hides the
+  `development` entry (and any rejected file under that id) when it is off,
+  leaving the bot's `workflows/` files untouched and other workflows offered, so
+  `workflow_templates`, `workflow_skill`, `start_task`, `workflow_state` start
+  and the prompt's workflow index all agree, and a disabled bot with only the
+  seeded pair shows no workflow roles (issue #987). Loading
   validates shape only — parseable, spelled as declared, entry and terminal
   declared, edge halves naming stages, contracts on declared stages — never a
   graph (ADR 0030). The skill is served at runtime by `GetWorkflowSkill`; the
@@ -1082,9 +1097,11 @@ person.
   is judged.** A `StageContract` (`stage, role?, produces, judged, fanout,
   publishes`) is data on the template: `implement` produces
   `implementation-report`, `fix`
-  produces `fix-report`, `merge-proposal` produces `merge-proposal`;
-  `implement`/`fix` name the `implementer` role, `review`/`merge-proposal` the
-  `reviewer`, and the latter two are judged (ADR 0025, ADR 0052). A judged
+  produces `fix-report`, `merge-proposal` produces `merge-proposal`, and
+  `merge` produces `merge-receipt` (the agent-merged, engine-verified receipt,
+  issue #844); `implement`/`fix`/`merge` name the `implementer` role,
+  `review`/`merge-proposal` the `reviewer`, and the latter two are judged
+  (ADR 0025, ADR 0052). A judged
   stage is reviewed by the `reviewer` role whatever its contract names: a
   bot-written template that says `judged: true` with no role, or a role of its
   own, stays reviewable without editing.
@@ -1151,33 +1168,24 @@ person.
   `publishes` (ADR 0061, issue #292; issue #362; issue #377) lists
   `publish-issue` (file the run's task as an issue, or adopt the one its
   criteria/`note` already name), `publish-pr` (push the branch, open or adopt
-  its pull request, with `Closes #<issue>` when the run has an issue),
+  its pull request, with `Closes #<issue>` when the run has an issue), and
   `post-review` (post the stage's unspent verdict to that pull request as a
-  `COMMENT` review) and `merge-pr` (merge the pull request the run published — ADR 0069, issue
-  #377);
-  the bundled `development` declares the issue and the pull request on
-  `implement`, the pull request again on `fix` (a fix round's commits go on the
-  pull request the first gate opened, so the second review certifies what the
-  forge holds), the review on `review` and `merge-proposal`, and `merge-pr` on
-  `merge-proposal` after that review, so the person's `advance` — the move that
-  leaves the stage for `done` — is what merges it. A bot's YAML spells the same
-  names — an unknown step, `post-review` on a stage that is not judged,
-  `publish-issue` on a stage that is not the entry stage (a run is filed once,
-  when it starts), or `merge-pr` on a template that never publishes a pull
-  request, is a load error. `merge-pr` is idempotent at the forge
-  (`GitHubCli::merge` reads the state first: an already-merged pull request is a
-  receipt, which is how it coexists with the merge settlement below), a merge
-  the forge refuses refuses the move with the reason (`publications` records the
-  attempt), and a run that published no pull request has nowhere to merge —
-  `Unavailable`, which the declaration's `on_unavailable: skip` forgives. What
-  it acts on is the **move**, not only the stage: it runs on the move the
-  decision allows (the person's `advance` out of a `confirm` stage into the
-  terminal one, or an `auto` template's advance) and never on the `loopBack`
-  that sends the proposal back for another round — a rejected proposal merges
-  nothing. It also does not run at a `confirm` stage's early publication: while
-  the run only waits for the person, the evidence they decide on is published
-  (`post-review`) and `merge-pr` is not. `AdvanceWorkflow` is `async` for
-  this reason: it checks the move (`preview_advance`, the same `check_move`
+  `COMMENT` review). Merge execution is no longer an engine forge step (issue
+  #844, ADR 0090): a template declaring `merge-pr` is refused at load with the
+  migration named, and the bundled `development` routes the approved gate into
+  a dedicated `merge` stage whose `merge-receipt` deliverable the agent records
+  through `workflow_merge` after merging with the checkout remote's own forge
+  CLI (`gh`, `glab`, `tea`, `git`, …). The engine verifies the approval verdict
+  that entered `merge` (reviewer on `auto`, person on `confirm`), this visit's
+  absence of a receipt, the https change-request URL against the checkout
+  remote's repository (forge-agnostic), the pinned head and any covering
+  `publish-pr` row, then writes the `merge` publication and `merge-receipt` and
+  lets the run reach `done`; every refusal writes nothing and names its check.
+  A run whose `publish-pr` was skipped on a non-GitHub remote can still merge
+  and record the receipt. `workflow_wait` (issue #845) is how the merge stage
+  waits for green CI before merging, across turns and restarts.
+  `AdvanceWorkflow` is `async` for this reason: it checks the move
+  (`preview_advance`, the same `check_move`
   `advance` runs), publishes the leaving stage's steps, then moves — so a move
   that will be refused writes nothing to a forge, and a step the forge refuses
   refuses the move. `StartWorkflow` is `async` for the same reason on the other

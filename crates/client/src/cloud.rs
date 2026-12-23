@@ -680,6 +680,7 @@ impl Client {
             id: chat_id.clone(),
             device_id: session.device_id,
             title: title.filter(|t| !t.trim().is_empty()),
+            summary: None,
             archived: false,
             cwd: session.path.or_else(|| {
                 let name = repo.full_name.rsplit('/').next().unwrap_or("repo");
