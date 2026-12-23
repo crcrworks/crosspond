@@ -4162,15 +4162,17 @@ pub(crate) fn rfc3339(secs: i64) -> String {
 /// stage it is in, and what the last move's forge writes produced (the pull
 /// request's address is what the person opens before deciding).
 ///
-/// The engine's own `workflow_view` is the source, and only the parts a person
-/// reads before giving the run their word are kept: the whole row carries the
-/// template, every artifact and every thread, which the detail does not draw.
-/// `Value::Nil` for a plain task, and for a run whose stage is already the
-/// terminal one — there is nothing to decide on a finished run.
+/// The engine's own `workflow_view` is the source, narrowed to what the pane
+/// draws: the decision section's fields, and the frozen template, route and
+/// history the task detail's workflow graph needs. The whole row also carries
+/// every artifact and every thread, which the detail does not draw.
+/// `Value::Nil` for a plain task; a finished run still carries its graph, with
+/// `finished` so the decision section stays closed.
 fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value) -> Value {
-    if !run.is_object() || run["finished"].as_bool().unwrap_or(false) {
+    if !run.is_object() {
         return Value::Nil;
     }
+    let finished = run["finished"].as_bool().unwrap_or(false);
     let words = |value: &serde_json::Value, key: &str| {
         value[key]
             .as_str()
@@ -4189,6 +4191,74 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
                 .into(),
         )
     };
+    // (The frozen template, in the shape the task detail's workflow graph reads:
+    // its stages, named paths and transitions, without the contracts and
+    // procedure text the graph never draws. `workflow_view` fills the template
+    // even for a row written before templates were data.)
+    let template = if run["template"].is_object() {
+        let template = &run["template"];
+        let paths = Value::List(
+            template["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|path| path.is_object())
+                .map(|path| {
+                    Value::record([
+                        ("name", words(path, "name")),
+                        ("entry", words(path, "entry")),
+                        ("stages", strings(path, "stages")),
+                    ])
+                })
+                .collect::<Vec<Value>>()
+                .into(),
+        );
+        let transitions = Value::List(
+            template["transitions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|step| step.is_object())
+                .map(|step| {
+                    Value::record([
+                        ("from", words(step, "from")),
+                        ("to", words(step, "to")),
+                        ("on", words(step, "on")),
+                        ("outcome", words(step, "outcome")),
+                        ("path", words(step, "path")),
+                    ])
+                })
+                .collect::<Vec<Value>>()
+                .into(),
+        );
+        Value::record([
+            ("id", words(template, "id")),
+            ("title", words(template, "title")),
+            ("entry", words(template, "entry")),
+            ("terminal", words(template, "terminal")),
+            ("stages", strings(template, "stages")),
+            ("paths", paths),
+            ("transitions", transitions),
+        ])
+    } else {
+        Value::Nil
+    };
+    // The route's crossed stages: the graph only needs where each move went.
+    let history = Value::List(
+        run["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|step| step.is_object())
+            .map(|step| {
+                Value::record([
+                    ("from", words(step, "from")),
+                    ("to", words(step, "to")),
+                ])
+            })
+            .collect::<Vec<Value>>()
+            .into(),
+    );
     let verdict = |value: &serde_json::Value| {
         if !value.is_object() {
             return Value::Nil;
@@ -4296,10 +4366,25 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
         })
         .unwrap_or(Value::Nil);
     let attention = &run["attention"];
+    let decisions = if finished {
+        Value::record([
+            ("advance", Value::from(false)),
+            ("loopBack", Value::from(false)),
+            ("escalate", Value::from(false)),
+        ])
+    } else {
+        decisions
+    };
     Value::record([
         ("id", words(run, "id")),
         ("stage", words(run, "stage")),
         ("summary", words(run, "summary")),
+        ("finished", Value::from(finished)),
+        // (The route and template the workflow graph draws, and the stages it
+        // crossed.)
+        ("path", words(run, "path")),
+        ("history", history),
+        ("template", template),
         // Who says done (ADR 0058): `confirm` waits for the person's own word
         // before the run enters its terminal stage, and `auto` takes the
         // reviewer's.
@@ -4818,6 +4903,21 @@ mod tests {
             "id": "workflow-r1",
             "stage": "merge-proposal",
             "summary": "merge-proposal (development)",
+            "finished": false,
+            "path": null,
+            "history": [],
+            "template": {
+                "id": null,
+                "title": null,
+                "entry": null,
+                "terminal": "done",
+                "stages": [],
+                "paths": [],
+                "transitions": [
+                    { "from": "merge-proposal", "to": "done", "on": "advance", "outcome": null, "path": null },
+                    { "from": "merge-proposal", "to": "fix", "on": "loopBack", "outcome": null, "path": null }
+                ]
+            },
             "mergeMode": "confirm",
             "terminal": "done",
             "nextStages": ["done", "fix"],
@@ -4907,12 +5007,34 @@ mod tests {
             json!(null)
         );
 
-        // (A plain task, a finished run and no run at all draw nothing: there is
-        // no decision to offer.)
+        // (A plain task and no run at all draw nothing.)
         assert_eq!(super::task_run(&json!(null), &secs), Value::Nil);
+        // (A finished run carries no decision, but its task detail still draws
+        // the graph: the template, route and history stay in the row.)
         let mut done = run.clone();
         done["finished"] = json!(true);
-        assert_eq!(super::task_run(&done, &secs), Value::Nil);
+        done["path"] = json!("feature");
+        done["history"] = json!([{ "from": "implement", "to": "review", "verdict": "verdict-1" }]);
+        done["template"]["id"] = json!("development");
+        done["template"]["stages"] = json!(["triage", "implement", "review", "done"]);
+        done["template"]["paths"] = json!([
+            { "name": "feature", "entry": "triage", "stages": ["triage", "implement", "review", "done"] }
+        ]);
+        let finished = super::task_run(&done, &secs);
+        assert_eq!(read(&finished, "finished"), json!(true));
+        assert_eq!(read(&finished, "path"), json!("feature"));
+        assert_eq!(read(&finished, "history"), json!([{ "from": "implement", "to": "review" }]));
+        assert_eq!(read(&finished, "template")["id"], json!("development"));
+        assert_eq!(
+            read(&finished, "template")["stages"],
+            json!(["triage", "implement", "review", "done"])
+        );
+        assert_eq!(
+            read(&finished, "template")["paths"][0]["name"],
+            json!("feature")
+        );
+        assert_eq!(read(&finished, "decisions")["advance"], json!(false));
+        assert_eq!(read(&finished, "decisions")["loopBack"], json!(false));
     }
 
     /// The connection line says what production's pill says, a chat's
