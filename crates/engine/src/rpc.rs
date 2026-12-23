@@ -491,7 +491,7 @@ const CANVAS_TERMINAL_PREFIX: &str = "space-canvas:";
 /// while `{data}` and above still do not. A bypass keyed on the cwd text would
 /// not be safe — `~/.zeron/bots/ada/../..` reads as a home and canonicalizes
 /// to the whole data dir.
-fn chat_image_folder(
+pub(crate) fn chat_image_folder(
     cwd: Option<&str>,
     scratch_root: &std::path::Path,
     home: &std::path::Path,

@@ -774,7 +774,16 @@ impl Supervisor {
         let reply = match reply {
             Some(reply) => Some(reply.to_owned()),
             None => read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id),
-        };
+        }
+        .map(|reply| {
+            crate::reply_images::rewrite_result_images(
+                &self.doc_host,
+                &self.workspace,
+                &thread.child_chat_id,
+                &thread.parent_chat_id,
+                &reply,
+            )
+        });
         let body = zeron_proto::bot_thread::result_body(
             thread,
             reply.as_deref().filter(|r| !r.trim().is_empty()),
