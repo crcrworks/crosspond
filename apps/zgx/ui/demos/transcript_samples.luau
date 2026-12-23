@@ -176,7 +176,7 @@ Next: replies.]],
 	[[No. The reply's text is committed on its own timer, about 30 times a second, and each commit parses only the text added since the last one. The display then draws at its own rate.
 
 - Faster commits make no visible difference above roughly 30 a second.
-- Slower ones (Zeron's 8 a second) make the text arrive in visible lumps.
+- Slower ones (Crosspond's 8 a second) make the text arrive in visible lumps.
 
 So the cadence is fixed, and the cost of each commit is the size of what arrived, not the size of the reply.]],
 }

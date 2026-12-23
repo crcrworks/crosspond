@@ -1302,8 +1302,9 @@ async fn verify_staged_binary(binary: &Path, version: &str) -> anyhow::Result<()
     .with_context(|| format!("running {} --version", binary.display()))?;
     let reported = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     anyhow::ensure!(
-        output.status.success() && reported == format!("zeron {version}"),
-        "staged binary reported {reported:?} (exit {}), expected \"zeron {version}\"",
+        output.status.success()
+            && (reported == format!("Crosspond {version}") || reported == format!("zeron {version}")),
+        "staged binary reported {reported:?} (exit {}), expected \"Crosspond {version}\"",
         output.status
     );
     Ok(())
@@ -4475,7 +4476,7 @@ mod tests {
         let root = dir.join("zeron-pkg");
         std::fs::create_dir_all(&root).unwrap();
         let binary = root.join("zeron");
-        std::fs::write(&binary, format!("#!/bin/sh\necho \"zeron {reported}\"\n")).unwrap();
+        std::fs::write(&binary, format!("#!/bin/sh\necho \"Crosspond {reported}\"\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tarball = dir.join("pkg.tar.gz");
         run(
@@ -4517,7 +4518,7 @@ mod tests {
             .unwrap_err();
         server.abort();
         assert!(
-            format!("{error:#}").contains("expected \"zeron 9.9.9\""),
+            format!("{error:#}").contains("expected \"Crosspond 9.9.9\""),
             "unexpected error: {error:#}"
         );
         assert!(!app_root.join("9.9.9").exists());

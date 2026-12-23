@@ -232,26 +232,14 @@ local function state(): string
 	return if all_done then "done" else "download"
 end
 
+-- Crosspond's own full app icon: the violet tile with its gradient mark, not
+-- the bare glyph on the agents' white tile.
+local CROSSPOND_ICON = "assets/icons/crosspond-icon.svg"
+
 -- A row's mark on its tile, whatever it's on.
 local function mark_of(r: any, size: number, bare: boolean?): Node
 	if r.kind == "zeron" then
-		if bare then
-			return ui.svg { src = "assets/icons/zeron-mark.svg", w = size, h = size, shrink = 0 }
-		end
-		-- (Its logo on the white tile the agents' marks wear.)
-		return ui.row {
-			w = size,
-			h = size,
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = ui.raw(size * 0.25, "as a mark's tile"),
-			bg = "$zeron.mark.bg",
-			border = 1,
-			border_color = "$zeron.mark.border",
-			shadow = "$shadow.sm",
-			ui.svg { src = "assets/icons/zeron-mark.svg", w = size * 0.62, h = size * 0.62, shrink = 0 },
-		}
+		return ui.svg { src = CROSSPOND_ICON, w = size, h = size, shrink = 0 }
 	end
 	return ds.AgentMark {
 		label = r.name or "",
@@ -876,6 +864,10 @@ local function tile(at: number): Node
 			end, function(id: string): Node
 				for _, r in marks:peek() do
 					if r.id == id then
+						if r.kind == "zeron" then
+							-- (Crosspond's full icon fills its circle.)
+							return ui.svg { src = CROSSPOND_ICON, w = TILE, h = TILE, shrink = 0 }
+						end
 						return mark_of(r, MARK_SIDE, true)
 					end
 				end

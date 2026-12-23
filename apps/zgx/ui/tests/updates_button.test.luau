@@ -64,6 +64,38 @@ test("each mark sits in the middle of its own circle", function()
 	end
 end)
 
+test("Crosspond's row and button wear its full app icon", function()
+	local app = open({
+		{
+			id = "metal:zeron",
+			device = "metal",
+			device_name = "metal",
+			here = false,
+			connected = true,
+			kind = "zeron",
+			phase = "available",
+			installed = "1.0",
+			latest = "1.1",
+			action = "update",
+			active = false,
+		},
+	})
+	local function img_size(tree: string): (number, number)
+		local w, h = tree:match("img %-?%d+,%-?%d+ (%d+)x(%d+)")
+		return tonumber(w) or 0, tonumber(h) or 0
+	end
+	-- The button's circle holds the full 20px icon, not a small bare glyph.
+	local bw, bh = img_size(app:tree("#updates-mark-1-glyph"))
+	expect(bw).to_be(20)
+	expect(bh).to_be(20)
+	app:click("#updates-button")
+	app:frames(10)
+	-- The row's leading icon is the full 28px icon, with no white tile around it.
+	local rw, rh = img_size(app:tree("#update-row-metal:zeron"))
+	expect(rw).to_be(28)
+	expect(rh).to_be(28)
+end)
+
 test("the same thing on two devices is one mark", function()
 	local app = open({
 		row("here", "Claude Code", "claude-code", "update"),

@@ -430,7 +430,7 @@ private fun GithubPage(model: AppModel, onConnect: () -> Unit) {
 }
 
 /**
- * The agents Zeron can run: Cloud's (signed in from here, with your own
+ * The agents Crosspond can run: Cloud's (signed in from here, with your own
  * subscriptions) and the ones found on each of your computers.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -459,9 +459,9 @@ private fun AgentsPage(model: AppModel, cloudWithheld: Boolean) {
     val names = found.values.filterNotNull().flatten().distinct()
     val detail = when {
         cloudShown -> "Cloud runs ${join(CloudStore.agents.map { it.name })} with your own subscriptions. Sign in to any you'd like to use."
-        hosts.isEmpty() -> "Zeron runs the coding agents you already use. Install Zeron on a computer and they'll show up here."
+        hosts.isEmpty() -> "Crosspond runs the coding agents you already use. Install Crosspond on a computer and they'll show up here."
         found.values.any { it == null } -> "Looking for coding agents…"
-        names.isEmpty() -> "Zeron runs the coding agents you already use, and none are on your computers yet."
+        names.isEmpty() -> "Crosspond runs the coding agents you already use, and none are on your computers yet."
         else -> "Found ${if (names.size > 3) "${names.size} agents" else join(names)} on your computers. Turn them on or off any time in Settings → Providers."
     }
     Heading("Your agents", detail)
