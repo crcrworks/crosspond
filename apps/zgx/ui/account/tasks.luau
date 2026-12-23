@@ -96,6 +96,9 @@ export type Run = {
 	template: RunTemplate?,
 	stage: string,
 	summary: string,
+	-- (Whether the run reached its terminal stage: a finished run keeps its
+	-- graph in the detail, but has no decision to offer.)
+	finished: boolean?,
 	-- Who says done (ADR 0058): `confirm` waits for the person's own verdict
 	-- before the run enters `terminal`, `auto` takes the reviewer's.
 	mergeMode: string,

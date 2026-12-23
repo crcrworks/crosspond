@@ -1654,7 +1654,7 @@ end
 -- The moves it offers come from the template, not from the stage count: a
 -- template that declares no `loopBack` out of this stage is not offered one.
 local function awaiting_person(r: TasksStore.Run?): boolean
-	if r == nil or r.mergeMode ~= "confirm" then
+	if r == nil or r.finished == true or r.mergeMode ~= "confirm" then
 		return false
 	end
 	-- (The last move is the one the `confirm` gate holds: no `advance` into the

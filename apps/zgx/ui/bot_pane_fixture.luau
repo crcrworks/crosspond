@@ -1198,6 +1198,126 @@ tasks.seed("z1", {
 -- Ada's automations: none until a test asks for one (the card's state with
 -- rows — the one a bot's pane mostly shows — is the section under the title's
 -- hairline, and that hairline is the only one the card draws).
+-- A task on the real `development` template (28 stages, 10 paths and all
+-- their transitions), for the workflow graph test: a path-frozen run still
+-- draws the whole connected template, in columns, with the current stage
+-- marked.
+ui.command {
+	id = "test.bot_pane_development_task",
+	title = "A task on the development workflow",
+	run = function()
+		local stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done", "reproduce", "root-cause", "baseline", "change", "measure", "observe", "interrogate", "cause", "decide", "characterize", "restructure", "attempt", "synthesize", "prototype", "prototype-review", "spec", "spec-review", "eval", "eval-review", "parity", "visual-review" }
+		local transitions = {
+			{ from = "triage", to = "implement", on = "outcome", outcome = "feature" },
+			{ from = "triage", to = "reproduce", on = "outcome", outcome = "bug-fix" },
+			{ from = "triage", to = "baseline", on = "outcome", outcome = "perf" },
+			{ from = "triage", to = "observe", on = "outcome", outcome = "why" },
+			{ from = "triage", to = "characterize", on = "outcome", outcome = "refactoring" },
+			{ from = "triage", to = "attempt", on = "outcome", outcome = "swarm-race" },
+			{ from = "triage", to = "prototype", on = "outcome", outcome = "prototype" },
+			{ from = "triage", to = "spec", on = "outcome", outcome = "spec" },
+			{ from = "triage", to = "eval", on = "outcome", outcome = "eval" },
+			{ from = "triage", to = "implement", on = "outcome", outcome = "visual-parity" },
+			{ from = "implement", to = "review", on = "deliverables" },
+			{ from = "review", to = "merge", on = "outcome", outcome = "trivial" },
+			{ from = "review", to = "merge-proposal", on = "outcome", outcome = "standard" },
+			{ from = "review", to = "merge-proposal", on = "advance" },
+			{ from = "review", to = "fix", on = "loopBack" },
+			{ from = "fix", to = "review", on = "deliverables" },
+			{ from = "merge-proposal", to = "merge", on = "advance" },
+			{ from = "merge-proposal", to = "fix", on = "loopBack" },
+			{ from = "merge", to = "done", on = "deliverables" },
+			{ from = "reproduce", to = "root-cause", on = "deliverables" },
+			{ from = "root-cause", to = "fix", on = "outcome", outcome = "defect" },
+			{ from = "root-cause", to = "done", on = "outcome", outcome = "no-change" },
+			{ from = "root-cause", to = "reproduce", on = "loopBack" },
+			{ from = "baseline", to = "change", on = "deliverables" },
+			{ from = "change", to = "measure", on = "deliverables" },
+			{ from = "measure", to = "merge-proposal", on = "outcome", outcome = "improved" },
+			{ from = "measure", to = "done", on = "outcome", outcome = "budget-met" },
+			{ from = "measure", to = "change", on = "outcome", outcome = "needs-more-work" },
+			{ from = "measure", to = "change", on = "loopBack" },
+			{ from = "observe", to = "interrogate", on = "deliverables" },
+			{ from = "interrogate", to = "cause", on = "deliverables" },
+			{ from = "cause", to = "decide", on = "outcome", outcome = "confirmed" },
+			{ from = "cause", to = "done", on = "outcome", outcome = "no-change" },
+			{ from = "cause", to = "interrogate", on = "loopBack" },
+			{ from = "decide", to = "done", on = "outcome", outcome = "conclusion" },
+			{ from = "decide", to = "cause", on = "outcome", outcome = "needs-more-evidence" },
+			{ from = "decide", to = "cause", on = "loopBack" },
+			{ from = "characterize", to = "restructure", on = "deliverables" },
+			{ from = "restructure", to = "review", on = "deliverables" },
+			{ from = "attempt", to = "synthesize", on = "deliverables" },
+			{ from = "synthesize", to = "review", on = "deliverables" },
+			{ from = "prototype", to = "prototype-review", on = "deliverables" },
+			{ from = "prototype-review", to = "done", on = "advance" },
+			{ from = "prototype-review", to = "prototype", on = "loopBack" },
+			{ from = "spec", to = "spec-review", on = "deliverables" },
+			{ from = "spec-review", to = "implement", on = "advance" },
+			{ from = "spec-review", to = "spec", on = "loopBack" },
+			{ from = "eval", to = "eval-review", on = "deliverables" },
+			{ from = "eval-review", to = "implement", on = "outcome", outcome = "implement" },
+			{ from = "eval-review", to = "done", on = "outcome", outcome = "conclude" },
+			{ from = "eval-review", to = "eval", on = "outcome", outcome = "needs-more-evidence" },
+			{ from = "implement", to = "parity", on = "deliverables", path = "visual-parity" },
+			{ from = "parity", to = "visual-review", on = "deliverables" },
+			{ from = "visual-review", to = "review", on = "advance" },
+			{ from = "visual-review", to = "fix", on = "loopBack" },
+			{ from = "fix", to = "parity", on = "deliverables", path = "visual-parity" },
+		}
+		local rows = {}
+		for _, t in tasks.of("z1") do
+			table.insert(rows, table.clone(t))
+		end
+		table.insert(rows, {
+			id = "tkdev",
+			bot = "Ada",
+			chat = "z1",
+			title = "Fix the development workflow graph",
+			status = "inProgress",
+			open = true,
+			workflow = "development",
+			stage = "reproduce",
+			criteria = { "Every stage is drawn" },
+			threads = {},
+			created = at + 10,
+			updated = at + 10,
+			closed = 0,
+			run = {
+				id = "workflow-dev",
+				stage = "reproduce",
+				summary = "reproduce (development)",
+				finished = false,
+				path = "bug-fix",
+				mergeMode = "auto",
+				terminal = "done",
+				nextStages = { "root-cause" },
+				decisions = { advance = false, loopBack = false, escalate = false },
+				history = {
+					{ to = "triage" },
+					{ from = "triage", to = "implement" },
+					{ from = "implement", to = "review" },
+					{ from = "review", to = "fix" },
+					{ from = "fix", to = "review" },
+					{ from = "review", to = "merge-proposal" },
+					{ from = "merge-proposal", to = "fix" },
+					{ from = "root-cause", to = "reproduce" },
+				},
+				template = {
+					id = "development",
+					title = "Development",
+					entry = "triage",
+					terminal = "done",
+					stages = stages,
+					paths = { { name = "bug-fix", entry = "triage", stages = stages } },
+					transitions = transitions,
+				},
+			},
+		})
+		tasks.seed("z1", rows)
+	end,
+}
+
 ui.command {
 	id = "test.bot_pane_automation",
 	title = "An automation to list",

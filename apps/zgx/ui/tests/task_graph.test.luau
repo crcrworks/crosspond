@@ -97,6 +97,67 @@ test("a workflow graph still draws its current node when no template was frozen"
 	local app = mount("bot_pane_fixture.luau")
 	open_task(app, "Publish the release notes")
 	expect(app:has(".task-graph-node--current.task-graph-node--review")).to_be(true)
+	local rx, ry, rw, rh = bounds(app, "#panel-bot-info-task-graph-node-review")
+	local nx, ny, nw, nh = bounds(app, "#panel-bot-info-task-graph-now-review")
+	expect(nx >= rx and nx + nw <= rx + rw + 0.5).to_be(true)
+	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
 	expect(app:has("#panel-bot-info-task-criteria-empty")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a workflow graph leaves room for every node and keeps the current stage's Now label inside its node", function()
+	local app = mount("bot_pane_fixture.luau")
+	open_task(app, "Fix the invoice import")
+	local gx, gy, gw, gh = bounds(app, "#panel-bot-info-task-graph")
+	local _, _, _, node_h = bounds(app, "#panel-bot-info-task-graph-node-triage")
+	expect(gh >= node_h * 3).to_be(true)
+	local rx, ry, rw, rh = bounds(app, "#panel-bot-info-task-graph-node-review")
+	local nx, ny, nw, nh = bounds(app, "#panel-bot-info-task-graph-now-review")
+	expect(nx >= rx and nx + nw <= rx + rw + 0.5).to_be(true)
+	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
+	-- Every node stands wholly inside the graph with clear space around it.
+	for _, stage in { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } do
+		local x, y, w, h = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
+		expect(x >= gx and x + w <= gx + gw + 0.5).to_be(true)
+		expect(y >= gy and y + h <= gy + gh + 0.5).to_be(true)
+		expect(x > gx and y > gy and x + w < gx + gw and y + h < gy + gh).to_be(true)
+	end
+	expect(app:error()).to_be(nil)
+end)
+
+test("a workflow graph draws every stage of the real development template, not only the run's path stages", function()
+	local app = mount("bot_pane_fixture.luau")
+	local stages = {
+		"triage", "implement", "review", "fix", "merge-proposal", "merge", "done",
+		"reproduce", "root-cause", "baseline", "change", "measure", "observe",
+		"interrogate", "cause", "decide", "characterize", "restructure", "attempt",
+		"synthesize", "prototype", "prototype-review", "spec", "spec-review",
+		"eval", "eval-review", "parity", "visual-review",
+	}
+	app:resize(460, 900)
+	app:frames(30)
+	app:command("test.bot_pane_development_task")
+	app:frames(30)
+	app:click('role:button "Open task Fix the development workflow graph"')
+	app:frames(30)
+	local gx, gy, gw, gh = bounds(app, "#panel-bot-info-task-graph")
+	local _, _, _, node_h = bounds(app, "#panel-bot-info-task-graph-node-triage")
+	for _, stage in stages do
+		expect(app:has(`#panel-bot-info-task-graph-node-{stage}`)).to_be(true)
+		local x, y, w, h = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
+		expect(x >= gx and x + w <= gx + gw + 0.5).to_be(true)
+		expect(y >= gy and y + h <= gy + gh + 0.5).to_be(true)
+		expect(h >= node_h).to_be(true)
+	end
+	-- 28 stages in two columns give 14 rows, not one extremely tall strip.
+	expect(gh >= node_h * 14 and gh < node_h * 24).to_be(true)
+	expect(app:has(".task-graph-node--current.task-graph-node--reproduce")).to_be(true)
+	expect(app:has('#panel-bot-info-task-graph-now-reproduce >> ~"Now"')).to_be(true)
+	local rx, ry, rw, rh = bounds(app, "#panel-bot-info-task-graph-node-reproduce")
+	local nx, ny, nw, nh = bounds(app, "#panel-bot-info-task-graph-now-reproduce")
+	expect(nx >= rx and nx + nw <= rx + rw + 0.5).to_be(true)
+	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
+	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
+	expect(app:has(".task-graph-node--visited.task-graph-node--triage")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
