@@ -112,6 +112,7 @@ pub mod project_actions;
 pub mod registry;
 mod remote_transport;
 pub mod remote_terminals;
+mod reply_images;
 pub mod reply_expectations;
 pub mod repos;
 pub mod rpc;

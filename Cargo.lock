@@ -8590,6 +8590,7 @@ dependencies = [
  "zeron-doc",
  "zeron-harness",
  "zeron-launch",
+ "zeron-markdown",
  "zeron-mcp",
  "zeron-notify",
  "zeron-plugin-guard",

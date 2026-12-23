@@ -2219,6 +2219,16 @@ impl DocHost {
         let _ = self.inner.repos.set(repos);
     }
 
+    /// The device's repos/tooling store (engine assembly), when wired.
+    pub(crate) fn repos(&self) -> Option<crate::repos::Repos> {
+        self.inner.repos.get().cloned()
+    }
+
+    /// The profile's uploads store (engine assembly), when wired.
+    pub(crate) fn uploads_store(&self) -> Option<crate::uploads::Uploads> {
+        self.inner.uploads.get().cloned()
+    }
+
     /// This device's thread limits for bots (issue #406), as an admission check
     /// reads them: the tier under a bot's own overrides. An assembly with no
     /// repos engine has no device tier, and the built-in defaults answer.

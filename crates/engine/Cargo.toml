@@ -11,6 +11,8 @@ zeron-launch.workspace = true
 alacritty_terminal.workspace = true
 zeron-preview.workspace = true
 zeron-proto.workspace = true
+# Rewriting Markdown image destinations (reply_images.rs): the shared parser.
+zeron-markdown.workspace = true
 zeron-theme.workspace = true
 zeron-doc.workspace = true
 zeron-sync.workspace = true
