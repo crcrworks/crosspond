@@ -251,7 +251,7 @@ final class RemoteVoiceController {
         case .usageUnavailable: return "Codex usage is currently unavailable on \(host)."
         case .busy: return "\(host) is already on a voice call."
         case .hostUnavailable: return "\(host) isn't reachable right now."
-        case .hostIncompatible: return "Update Zeron on \(host) and enable remote voice there."
+        case .hostIncompatible: return "Update Crosspond on \(host) and enable remote voice there."
         case .connectionLost: return "The call dropped. Start a new one to reconnect."
         }
     }

@@ -66,11 +66,22 @@ try {
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $null = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'Installed version probe timed out' }
-    if ($process.ExitCode -ne 0 -or $stdout.Result.Trim() -ne "zeron $version") {
-        throw "Installed executable reports '$($stdout.Result.Trim())', expected 'zeron $version'"
+    if ($process.ExitCode -ne 0 -or $stdout.Result.Trim() -ne "Crosspond $version") {
+        throw "Installed executable reports '$($stdout.Result.Trim())', expected 'Crosspond $version'"
     }
 } finally { $process.Dispose() }
 Write-Output "PASS: installed executable is $version"
+
+# The exe's VERSIONINFO names the product Crosspond (dist/windows/zeron.rc):
+# without it the taskbar falls back to the exe's file name, `zeron`.
+$versionInfo = (Get-Item -LiteralPath $exe).VersionInfo
+if ($versionInfo.FileDescription -ne 'Crosspond' -or $versionInfo.ProductName -ne 'Crosspond') {
+    throw "VERSIONINFO names '$($versionInfo.FileDescription)' / '$($versionInfo.ProductName)', expected Crosspond"
+}
+if ($versionInfo.FileVersion -ne $version) {
+    throw "VERSIONINFO FileVersion is '$($versionInfo.FileVersion)', expected '$version'"
+}
+Write-Output 'PASS: executable VERSIONINFO names Crosspond'
 
 $entry = Get-ItemProperty -LiteralPath $uninstallKey
 if ($entry.DisplayVersion -ne $version) { throw "DisplayVersion is '$($entry.DisplayVersion)', expected '$version'" }

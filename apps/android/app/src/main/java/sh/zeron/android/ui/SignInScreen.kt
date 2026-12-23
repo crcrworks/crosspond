@@ -47,7 +47,7 @@ fun SignInScreen(model: AppModel, onConnectToHost: () -> Unit = {}, onScanPairin
                 .background(colorResource(R.color.icon_background)),
         )
         Spacer(Modifier.height(32.dp))
-        Text("Zeron", style = MaterialTheme.typography.displayMedium)
+        Text("Crosspond", style = MaterialTheme.typography.displayMedium)
         Spacer(Modifier.height(10.dp))
         Text(
             "Follow and steer your coding agents from anywhere.",

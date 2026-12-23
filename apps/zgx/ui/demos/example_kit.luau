@@ -162,8 +162,8 @@ function M.window(props: { narrow: (() -> boolean)?, fixed: boolean?, [number]: 
 end
 
 -- Each page's glyph says what the page is: a person, tuning
--- dials, a keyboard; Zeron's own widget for Providers; people, a
--- plug, a wallet (Solar Linear, as Zeron's settings use).
+-- dials, a keyboard; Crosspond's own widget for Providers; people, a
+-- plug, a wallet (Solar Linear, as Crosspond's settings use).
 local PAGES: { SettingsTypes.NavItem } = {
 	{ heading = "Personal" },
 	{ value = "profile", label = "Profile", icon = "user-rounded" },

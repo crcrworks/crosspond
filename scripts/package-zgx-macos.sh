@@ -93,7 +93,7 @@ if [[ -z "$ZGX_BIN" ]]; then
 fi
 # Only an app build of this version may go in: the updater stages it by
 # `zeron --version`, and a development build is staging's.
-[[ "$("$ZGX_BIN" --version)" == "zeron $VERSION" ]] ||
+[[ "$("$ZGX_BIN" --version)" == "Crosspond $VERSION" ]] ||
   die "$ZGX_BIN isn't the $VERSION app (it says '$("$ZGX_BIN" --version)')"
 # Luau without its asserts (a fifth of script time): zgx-script compiles its
 # warning about them in only when they're on (cfg luau_asserts).

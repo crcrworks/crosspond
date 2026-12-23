@@ -49,12 +49,12 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
 }
 
 #[test]
-fn version_is_zeron_and_this_build_s() {
+fn version_is_crosspond_and_this_build_s() {
     let out = Command::new(env!("CARGO_BIN_EXE_zeron-zgx")).arg("--version").output().unwrap();
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("zeron {}", env!("ZERON_APP_VERSION"))
+        format!("Crosspond {}", env!("ZERON_APP_VERSION"))
     );
 }
 
