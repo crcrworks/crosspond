@@ -862,8 +862,7 @@ final class AppModel {
                     lastActivity: TimeInterval(row.lastActivityMs) / 1000,
                     unreadCount: Int(row.unreadCount),
                     runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
-                ),
-                timeLabel: row.timeLabel
+                )
             )
         }
     }
@@ -1164,7 +1163,6 @@ final class AppModel {
             },
             prNumber: r.pullRequest?.number,
             status: status(r.indicator),
-            timeLabel: r.timeLabel,
             unseen: r.unseen,
             unreadCount: Int(r.unreadCount),
             runningSubagents: Int(r.runningSubagents) + Int(r.workingSideChats),

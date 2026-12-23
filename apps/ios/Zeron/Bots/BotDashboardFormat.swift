@@ -39,9 +39,9 @@ enum BotDashboardFormat {
         }
     }
 
-    /// "Main conversation · claude-code @ Studio · 34m": what the chat is to
-    /// the bot first, then where it runs, then when it last moved. An
-    /// archived chat says so instead of its age.
+    /// "Main conversation · claude-code @ Studio": what the chat is to the
+    /// bot first, then where it runs. An archived chat says so after that.
+    /// The relative time is gone from chat rows (issue #1019).
     static func conversationSubtitle(
         _ conversation: BotConversationSummary,
         deviceName: String
@@ -57,8 +57,6 @@ enum BotDashboardFormat {
         }
         if conversation.archived {
             parts.append("archived")
-        } else if !conversation.timeLabel.isEmpty {
-            parts.append(conversation.timeLabel)
         }
         return parts.joined(separator: " · ")
     }

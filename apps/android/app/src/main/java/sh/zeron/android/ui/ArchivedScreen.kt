@@ -111,7 +111,6 @@ private fun ArchivedRow(model: AppModel, row: SessionRow, index: Int, count: Int
                 supportingContent = {
                     Text(row.project?.name ?: "No project", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
-                trailingContent = { Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline) },
             ) { Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             ActionMenu(
                 menu,
