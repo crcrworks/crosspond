@@ -128,7 +128,23 @@ test("an update under way can't be dismissed", function()
 	expect(app:has(`{SIDE} >> #updates-card-dismiss`)).to_be(false)
 end)
 
-test("several updates make an Update all card that still asks first", function()
+local function zeron(device: string): any
+	return {
+		id = `{device}:zeron`,
+		device = device,
+		device_name = device,
+		here = false,
+		connected = true,
+		kind = "zeron",
+		phase = "available",
+		installed = "0.170.0",
+		latest = "0.179.0",
+		action = "update",
+		active = false,
+	}
+end
+
+test("agents alone make no card, though the top bar still counts them", function()
 	local app = open()
 	app:set_state("updates", {
 		rows = {
@@ -137,12 +153,95 @@ test("several updates make an Update all card that still asks first", function()
 		},
 	})
 	app:frames(10)
+	expect(app:has(`{SIDE} >> #updates-card`)).to_be(false)
+	expect(app:has("#updates-button")).to_be(true)
+	expect(app:has('role:button "2 updates"')).to_be(true)
+end)
+
+test("the card counts and shows Crosspond alone, not the agents beside it", function()
+	local app = open()
+	about(app, { self_updating = false, engine_version = "0.2.131", latest = "0.2.140", available = true, flow = "idle" })
+	app:set_state("updates", {
+		rows = {
+			row("claude-code", "Claude Code", "claude-code"),
+			row("codex", "Codex", "codex"),
+		},
+	})
+	app:frames(10)
+	-- One Crosspond update, though three things wait in all.
+	expect(app:has(`{SIDE} >> #updates-card >> "Crosspond"`)).to_be(true)
+	expect(app:has(`{SIDE} >> #updates-card >> "0.2.131 → 0.2.140"`)).to_be(true)
+	expect(app:has(`{SIDE} >> #updates-card >> "3 updates"`)).to_be(false)
+	expect(app:has(`{SIDE} >> #updates-card >> "Claude Code"`)).to_be(false)
+	-- Nothing to run together: no Update all for a lone Crosspond.
+	expect(app:has(`{SIDE} >> #updates-card-update-all`)).to_be(false)
+	-- The top bar's list still holds them all.
+	expect(app:has('role:button "3 updates"')).to_be(true)
+end)
+
+test("dismissing the card skips Crosspond alone, not the agents beside it", function()
+	local app = open()
+	about(app, { self_updating = false, engine_version = "0.2.131", latest = "0.2.140", available = true, flow = "idle" })
+	app:set_state("updates", { rows = { row("claude-code", "Claude Code", "claude-code") } })
+	app:frames(10)
+	app:click(`{SIDE} >> #updates-card >> role:button "Skip"`)
+	app:frames(10)
+	expect(app:has(`{SIDE} >> #updates-card`)).to_be(false)
+	local skipped = app:state("shell_updates_skipped") :: any
+	expect(skipped["here:zeron"]).to_be("0.2.140")
+	expect(skipped["here:claude-code"]).to_be(nil)
+	-- The agent is still waiting in the top bar's list.
+	expect(app:has("#updates-button")).to_be(true)
+end)
+
+test("several Crosspond updates make an Update all card that still asks first, agents left out", function()
+	local app = open()
+	app:set_state("updates", {
+		rows = {
+			zeron("box-a"),
+			zeron("box-b"),
+			row("claude-code", "Claude Code", "claude-code"),
+			row("codex", "Codex", "codex"),
+		},
+	})
+	app:frames(10)
 	expect(app:has(`{SIDE} >> #updates-card >> "2 updates"`)).to_be(true)
+	expect(app:has(`{SIDE} >> #updates-card >> "0.170.0 → 0.179.0"`)).to_be(true)
 	app:click(`{SIDE} >> #updates-card-update-all`)
 	app:frames(20)
 	expect(app:has("#updates-review")).to_be(true)
 	expect(app:has('"Update all?"')).to_be(true)
-	app:click('role:button "Cancel"')
+	expect(app:has('"2 updates across 2 devices"')).to_be(true)
+	-- The review is the card's: Crosspond on both devices, no agents.
+	expect(app:has('#updates-review >> "Claude Code"')).to_be(false)
+	expect(app:has('#updates-review >> "Codex"')).to_be(false)
+	-- Confirm runs Crosspond's updates alone, never the agents'.
+	app:click('role:dialog "Update all?" >> role:button "Update all"')
+	app:frames(10)
+	expect(asked(app, "updates.apply_zeron")).to_be(2)
+	expect(asked(app, "updates.run")).to_be(0)
+end)
+
+test("the card's Update all review skips Crosspond alone, not the agents beside it", function()
+	local app = open()
+	app:set_state("updates", {
+		rows = {
+			zeron("box-a"),
+			zeron("box-b"),
+			row("claude-code", "Claude Code", "claude-code"),
+		},
+	})
+	app:frames(10)
+	app:click(`{SIDE} >> #updates-card-update-all`)
+	app:frames(20)
+	app:click('role:dialog "Update all?" >> role:button "Skip all"')
 	app:wait('"never shown, only waited past"', { timeout_ms = 200 })
 	app:frames(10)
+	local skipped = app:state("shell_updates_skipped") :: any
+	expect(skipped["box-a:zeron"]).to_be("0.179.0")
+	expect(skipped["box-b:zeron"]).to_be("0.179.0")
+	expect(skipped["here:claude-code"]).to_be(nil)
+	expect(app:has(`{SIDE} >> #updates-card`)).to_be(false)
+	-- The agent is still waiting in the top bar's list.
+	expect(app:has("#updates-button")).to_be(true)
 end)
