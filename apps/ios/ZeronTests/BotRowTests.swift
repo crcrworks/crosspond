@@ -125,8 +125,7 @@ final class BotRowTests: XCTestCase {
         device: String = "dev_1",
         created: TimeInterval = 0,
         empty: Bool = false,
-        activity: BotActivity = BotActivity(),
-        time: String = "1h"
+        activity: BotActivity = BotActivity()
     ) -> BotChatRow {
         BotChatRow(
             id: id,
@@ -142,8 +141,7 @@ final class BotRowTests: XCTestCase {
             parentChatId: parent,
             archived: archived,
             empty: empty,
-            activity: activity,
-            timeLabel: time
+            activity: activity
         )
     }
 
@@ -283,7 +281,7 @@ final class BotRowTests: XCTestCase {
     /// line is when it was last known. Its synced unread count still shows
     /// beside the unseen title (issue #811).
     func testOfflineHostChildrenClaimNothing() {
-        let chats = [chat("chat_second", userChat: true, activity: BotActivity(needsInput: true, unseen: true, lastActivity: 10, unreadCount: 2), time: "2h")]
+        let chats = [chat("chat_second", userChat: true, activity: BotActivity(needsInput: true, unseen: true, lastActivity: 10, unreadCount: 2))]
         let row = BotRows.row(input(online: false), chats: chats)
         let child = row.children.first
         XCTAssertEqual(child?.state, .offline)
@@ -603,6 +601,17 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(child?.subline, "")
     }
 
+    /// An idle bot chat has no corner word: its relative time is gone (issue
+    /// #1019) and the title keeps its right edge.
+    func testIdleBotChatRowShowsNoTime() {
+        let vm = BotRows.row(input(), chats: [chat("chat_idle", userChat: true)]).children[0]
+        XCTAssertNil(BotChildCell.corner(vm).word)
+        let cell = BotChildCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotChildCell.height))
+        cell.configure(vm, last: true)
+        cell.layoutIfNeeded()
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.chatIcon.frame))
+    }
+
     /// A read bot chat shows its chat icon; an unread one replaces it with the
     /// solid unread pill, and running threads sit beside the corner (Desktop
     /// #728 / #692).
@@ -651,7 +660,6 @@ final class BotRowTests: XCTestCase {
             pr: nil,
             prNumber: nil,
             status: .working,
-            timeLabel: "now",
             unseen: false,
             unreadCount: 4,
             runningSubagents: 2,

@@ -110,8 +110,6 @@ struct BotChildRowVM: Hashable {
     /// chats (`SessionRow.runningSubagents + workingSideChats`), the sum
     /// the desktop sidebar shows.
     let runningSubagents: Int
-    /// Its own last-move label (`12m`), the idle row's corner.
-    let timeLabel: String
     let lastActivity: TimeInterval
 
     var stateLabel: String { state.label }
@@ -164,7 +162,6 @@ struct BotChatRow: Hashable {
     /// another (ADR 0044, issues #212, #672).
     let empty: Bool
     let activity: BotActivity
-    let timeLabel: String
 }
 
 /// What one of a bot's chats is doing, as the home row counts it.
@@ -372,7 +369,6 @@ enum BotRows {
             unseen: chat.activity.unseen || unread > 0,
             unreadCount: unread,
             runningSubagents: running,
-            timeLabel: chat.timeLabel,
             lastActivity: chat.activity.lastActivity
         )
     }
