@@ -6,8 +6,9 @@
 --
 --   Updates.Bar {}       the development chip, then the button and its panel
 --   Updates.Button {}    the button and its panel
---   Updates.Card {}      the card at the sidebar's foot, with the version, its
---                        action and its skip
+--   Updates.Card {}      the card at the sidebar's foot: Crosspond's own
+--                        updates only (agents stay in the list above), with
+--                        the version, the action and the skip
 --   Updates.width()      how much of the bar it takes (0 with nothing to say)
 --
 -- What each row offers is as the shipping app's agent list has it
@@ -223,12 +224,14 @@ local function shown(): boolean
 	return #rows:get() > 0
 end
 
--- What the sidebar's card says: what still wants doing (an update already
--- done has nothing to offer and nothing to skip).
+-- What the sidebar's card says: Crosspond itself only (this Mac's and other
+-- devices'; agents stay in the top bar's list), and still wanting doing (an
+-- update already done has nothing to offer and nothing to skip). The card's
+-- count, words, Update all and skipping are all over this list alone.
 local card_rows = ui.computed(function(): { any }
 	local out: { any } = {}
 	for _, r in rows:get() do
-		if r.phase ~= "updated" then
+		if r.kind == "zeron" and r.phase ~= "updated" then
 			table.insert(out, r)
 		end
 	end
@@ -598,8 +601,8 @@ end
 
 -- Everything it can do, in the order that strands nothing: agents, other
 -- devices' Crosspond, then this Mac's, which ends by asking to restart.
-local function update_all()
-	local p = plan(rows:peek())
+local function update_all(source: any)
+	local p = plan(source:peek())
 	local function close() end
 	for _, r in p.agents do
 		act(r, close)
@@ -612,8 +615,8 @@ local function update_all()
 	end
 end
 
-local function can_update_all(): boolean
-	local p = plan(rows:get())
+local function can_update_all(source: any): boolean
+	local p = plan(source:get())
 	return #p.agents + #p.zerons + (if p.here then 1 else 0) > 1
 end
 
@@ -667,8 +670,8 @@ local function going_to(r: any): string
 end
 
 -- What's in the list, built as it opens: what goes, by device, then what can't.
-local function review_list(): Node
-	local p = plan(rows:peek())
+local function review_list(source: any): Node
+	local p = plan(source:peek())
 	local going: { any } = {}
 	for _, list in { p.agents, p.zerons } do
 		for _, r in list do
@@ -732,12 +735,12 @@ local function review_list(): Node
 end
 
 -- Update all's second look: what it will do, before it does.
-local function review(open: any): Node
+local function review(open: any, source: any): Node
 	return ds.Dialog {
 		open = open,
 		title = ui.t("shell.updates.all_title"),
 		body = function(): string
-			local p = plan(rows:get())
+			local p = plan(source:get())
 			local n = #p.agents + #p.zerons + (if p.here then 1 else 0)
 			local devices: { [string]: boolean } = {}
 			for _, list in { p.agents, p.zerons } do
@@ -758,18 +761,25 @@ local function review(open: any): Node
 			return locale.s("shell.updates.all_count", { n = n })
 		end,
 		size = "md",
-		build = review_list,
+		build = function(): Node
+			return review_list(source)
+		end,
 		aside = {
 			label = ui.t("shell.updates.skip_all"),
 			on_click = function()
 				-- (Once it has left: the button it hangs from goes with the last.)
-				local list = rows:peek()
+				local list = source:peek()
 				ui.after(DIALOG_GONE_MS, function()
 					skip(list)
 				end)
 			end,
 		},
-		confirm = { label = ui.t("shell.updates.update_all"), on_click = update_all },
+		confirm = {
+			label = ui.t("shell.updates.update_all"),
+			on_click = function()
+				update_all(source)
+			end,
+		},
 	}
 end
 
@@ -787,7 +797,7 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 			local offset = ui.use_state(0)
 			-- The room over the first row: Update all's, when it's there.
 			local function above(): number
-				return if can_update_all() then HEAD_H else TOP_ROOM
+				return if can_update_all(rows) then HEAD_H else TOP_ROOM
 			end
 			-- How tall its rows are: a fair guess as it opens, then measured.
 			local content_h = ui.use_state(above() + #rows:peek() * ROW_H)
@@ -820,7 +830,7 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 						-- (Nothing over the rows: the same room under them, so they sit
 						-- in the middle.)
 						pb = function(): any
-							return if can_update_all() then "$space.1" else ui.raw(TOP_ROOM, "as much as over them")
+							return if can_update_all(rows) then "$space.1" else ui.raw(TOP_ROOM, "as much as over them")
 						end,
 						on_resize = function(size: { w: number, h: number })
 							if math.abs(size.h - content_h:peek()) >= 0.5 then
@@ -854,7 +864,9 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 				-- takes its own presses: a row faded out beneath it isn't there to
 				-- be pressed.)
 				ui.show(
-					can_update_all,
+					function(): boolean
+						return can_update_all(rows)
+					end,
 					ui.row {
 						absolute = true,
 						left = 0,
@@ -969,7 +981,7 @@ local function card_dismiss(list: { any }): Node?
 		size = "sm",
 		tone = "quiet",
 		on_click = function()
-			skip(rows:peek())
+			skip(list)
 		end,
 	}
 end
@@ -1014,7 +1026,7 @@ local function card_body(open_review: () -> ()): Node
 		if first.action then
 			action = action_button(first, function() end, `updates-card-action-{first.id}`, true)
 		end
-	elseif can_update_all() then
+	elseif can_update_all(card_rows) then
 		action = ui.button {
 			id = "updates-card-update-all",
 			label = ui.t("shell.updates.update_all"),
@@ -1093,7 +1105,7 @@ M.Card = ui.component(function(): Node
 				reviewing:set(true)
 			end)
 		end)),
-		review(reviewing),
+		review(reviewing, card_rows),
 	}
 end)
 
@@ -1152,7 +1164,7 @@ M.Button = ui.component(function(): Node
 	}
 	-- (The popover draws its anchor. The dialog stands apart from it: a press
 	-- in one reads as a press outside the other.)
-	return ui.div { shrink = 0, panel(open, trigger, reviewing), review(reviewing) }
+	return ui.div { shrink = 0, panel(open, trigger, reviewing), review(reviewing, rows) }
 end)
 
 M.shown = shown
