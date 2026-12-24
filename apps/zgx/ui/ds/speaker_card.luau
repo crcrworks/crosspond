@@ -13,8 +13,10 @@
 -- row's own `speaker` (a bot's id, or the name the turn's label named), so a
 -- card can't be mistaken for the chat agent's words or the person's.
 --
---   SpeakerCard { speaker = s, id = m.id, note = …, body = … }
+--   SpeakerCard { speaker = s, id = m.id, time = … note = …, body = … }
 --
+-- `time`: when it was said, shown quiet beside the speaker's name (nil while
+-- it is still being written, or when the host had no clock).
 -- `note`: a quiet line beside the name (how a bot was named, what it is to
 -- this conversation); nothing for the conversation's own bot.
 
@@ -35,16 +37,13 @@ export type Props = {
 	-- The transcript row it draws: what lands in it, and a plugin's selector.
 	id: string?,
 	-- (Built where it's shown: a translated message is the runtime's, not state.)
+	time: (() -> string?)?,
 	note: (() -> (Message | string))?,
 	label: (() -> (Message | string))?,
 	-- Its words and everything that belongs to the same turn (its work, its
 	-- status), built inside the card. (A builder, not made beforehand: a
 	-- component's props are copied, and elements aren't.)
 	body: () -> Node,
-	-- Its foot, for a card that draws no reply of its own (a bot's message
-	-- posted here, issue #293): the lane holding its time, its Reply and its
-	-- Copy. Inside the card, so the card keeps the cards' rhythm.
-	footer: (() -> Node)?,
 	hook: string?,
 	class: string?,
 }
@@ -62,6 +61,13 @@ return ui.component(function(props: Props): Node
 	local function name(): string
 		local said = speaker().name
 		return if said and said ~= "" then said else locale.s("ds.speaker_card.a_bot")
+	end
+	local function time(): string?
+		if not props.time then
+			return nil
+		end
+		local said = props.time()
+		return if said and said ~= "" then said else nil
 	end
 	return ui.column {
 		role = "article",
@@ -128,6 +134,18 @@ return ui.component(function(props: Props): Node
 				weight = "$font.weight.medium",
 				text_size = "$font.size.sm",
 			},
+			ui.show(function(): boolean
+				return time() ~= nil
+			end, ui.text {
+				function(): string
+					return time() or ""
+				end,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.xs",
+				color = "$text.secondary",
+				opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
+			}),
 			if props.note
 				then ui.text {
 					props.note(),
@@ -138,8 +156,8 @@ return ui.component(function(props: Props): Node
 					color = "$text.tertiary",
 				}
 				else nil,
+			ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 		},
 		props.body(),
-		if props.footer then props.footer() else nil,
 	}
 end)
