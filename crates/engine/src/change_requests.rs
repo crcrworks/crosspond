@@ -57,15 +57,17 @@ pub struct ChangeRequestCacheKey {
     pub remote: String,
 }
 
+/// Refresh schedule for [`CheckoutChangeRequests`]. Public so tests can script
+/// fast refreshes through the same seam production uses.
 #[derive(Debug, Clone, Copy)]
-struct Timing {
-    with_change_request_ttl: Duration,
-    without_change_request_ttl: Duration,
-    failure_initial_backoff: Duration,
-    failure_max_backoff: Duration,
-    context_poll_interval: Duration,
-    default_branch_ttl: Duration,
-    git_event_settle: Duration,
+pub struct Timing {
+    pub with_change_request_ttl: Duration,
+    pub without_change_request_ttl: Duration,
+    pub failure_initial_backoff: Duration,
+    pub failure_max_backoff: Duration,
+    pub context_poll_interval: Duration,
+    pub default_branch_ttl: Duration,
+    pub git_event_settle: Duration,
 }
 
 impl Default for Timing {
@@ -316,7 +318,7 @@ impl CheckoutChangeRequests {
         Self::with_timing(repos, device_id, lookup, Timing::default())
     }
 
-    fn with_timing(
+    pub fn with_timing(
         repos: Repos,
         device_id: &str,
         lookup: Arc<dyn CheckoutChangeRequestLookup>,
@@ -895,6 +897,7 @@ mod tests {
             state: ChangeRequestState::Open,
             base_ref: "main".into(),
             head_ref: "feature/status".into(),
+            head_ref_oid: String::new(),
             signals: None,
         }
     }

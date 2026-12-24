@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use zeron_harness::{Harness, HarnessError, mock::MockHarness};
-use zeron_proto::{AccessMode, AgentEvent, DoneStatus, HarnessId, ReasoningLevel, SteeringMode};
+use zeron_proto::{
+    AccessMode, AgentEvent, BotBinding, DoneStatus, HarnessId, ReasoningLevel, SteeringMode,
+};
 
 /// What `ListHarnesses` reports per harness.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +110,18 @@ struct HarnessPrefsFile {
     /// on without a trip to Settings.
     disabled: Vec<HarnessId>,
     titles: TitleSettings,
+    /// The device-wide Decision Model (Settings → Bot): the binding every bot's
+    /// workflow judged stages run, when the person sets one. Absent leaves each
+    /// bot's legacy per-bot `decisionModel`, then the stage's decision role or
+    /// reviewer resolution, in charge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decision_model: Option<BotBinding>,
+    /// The device-wide Title Model (Settings → Bot): the binding every bot's
+    /// automatic chat titles run, when the person sets one. Absent leaves each
+    /// bot's legacy per-bot `titleModel`, then the device's `titles` setting,
+    /// then Auto, in charge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_model: Option<BotBinding>,
     /// Harnesses the user turned native subagents off for: their runs
     /// delegate through side chats only.
     native_subagents_off: Vec<HarnessId>,
@@ -140,6 +154,16 @@ pub struct NativeSubagentSettings {
     pub switchable: Vec<HarnessId>,
     /// The ones turned off: their runs delegate through side chats only.
     pub off: Vec<HarnessId>,
+}
+
+/// A stored binding with an empty model read as *not pinned*, the same
+/// reading every binding has, rather than a model called "".
+fn clean_binding(mut binding: BotBinding) -> BotBinding {
+    binding.model = binding
+        .model
+        .map(|model| model.trim().to_string())
+        .filter(|model| !model.is_empty());
+    binding
 }
 
 /// Per-device "Only Crosspond's MCP servers" preferences (Settings →
@@ -766,6 +790,39 @@ impl HarnessRegistry {
         Ok(())
     }
 
+    /// The device-wide Decision Model every bot's judged workflow stages run,
+    /// when the person set one. `None` leaves the legacy per-bot value and the
+    /// stage's decision-role/reviewer resolution to decide.
+    pub fn decision_model(&self) -> Option<BotBinding> {
+        self.prefs().decision_model.clone()
+    }
+
+    /// Set (or clear, with `None`) the device-wide Decision Model. Validation
+    /// is the RPC's (`check_binding`, exactly as for a bot's own binding), so
+    /// this store only cleans and persists the checked binding.
+    pub fn set_decision_model(&self, model: Option<BotBinding>) -> Option<BotBinding> {
+        let model = model.map(clean_binding);
+        self.prefs().decision_model = model.clone();
+        self.persist_prefs();
+        model
+    }
+
+    /// The device-wide Title Model every bot's automatic chat titles run, when
+    /// the person set one. `None` leaves the legacy per-bot value, the device's
+    /// `titles` setting and Auto to decide.
+    pub fn title_model(&self) -> Option<BotBinding> {
+        self.prefs().title_model.clone()
+    }
+
+    /// Set (or clear, with `None`) the device-wide Title Model. Validation is
+    /// the RPC's (`check_binding`), so this store only cleans and persists it.
+    pub fn set_title_model(&self, model: Option<BotBinding>) -> Option<BotBinding> {
+        let model = model.map(clean_binding);
+        self.prefs().title_model = model.clone();
+        self.persist_prefs();
+        model
+    }
+
     /// Whether runs of `id` keep the provider's own subagent tools. Off only
     /// by the user's choice, for a driver that can launch without them.
     pub fn native_subagents(&self, id: HarnessId) -> bool {
@@ -1365,6 +1422,29 @@ fn full_registry() -> HarnessRegistry {
         Box::new(|| zeron_harness::MuseHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zeron_harness::MuseHarness::new()) as Arc<dyn Harness>)),
     );
+    // Gemini Decision 2 over the Gemini Decisions API (`POST /v1beta/decisions`):
+    // a typed decision model, not a conversational agent. Its catalog row is
+    // marked `ModelKind::Decision`, so chat pickers show it disabled and only
+    // the Decision Model picker offers it.
+    registry.register_lazy(
+        HarnessDescriptor {
+            icon: None,
+            id: HarnessId::GeminiDecision,
+            name: "Gemini Decision".into(),
+            supports_steering: false,
+            steering_mode: SteeringMode::TurnBoundary,
+            reasoning_levels: Vec::new(),
+            installed: true,
+            can_install: false,
+            enabled: None,
+            access_modes: vec![AccessMode::FullAccess],
+            supports_plan: false,
+        },
+        Box::new(|| zeron_harness::GeminiDecisionHarness::new().installed()),
+        Box::new(|| {
+            Ok(Arc::new(zeron_harness::GeminiDecisionHarness::new()) as Arc<dyn Harness>)
+        }),
+    );
     registry
 }
 
@@ -1482,7 +1562,8 @@ mod tests {
                 HarnessId::Pi,
                 HarnessId::Opencode,
                 HarnessId::Antigravity,
-                HarnessId::Muse
+                HarnessId::Muse,
+                HarnessId::GeminiDecision
             ]
         );
         assert!(registry.resolve(HarnessId::Mock).is_ok());
@@ -2105,9 +2186,63 @@ mod title_tests {
     fn old_harness_preferences_default_to_automatic_titles() {
         let prefs: HarnessPrefsFile = serde_json::from_str(r#"{"disabled":["codex"]}"#).unwrap();
         assert_eq!(prefs.titles, TitleSettings::default());
+        assert!(prefs.decision_model.is_none());
+        assert!(prefs.title_model.is_none());
         assert_eq!(prefs.disabled, vec![HarnessId::Codex]);
         assert!(prefs.native_subagents_off.is_empty());
         assert!(prefs.code_mode_on.is_empty());
+    }
+
+    #[test]
+    fn common_decision_and_title_models_persist_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::new();
+        registry.load_prefs(dir.path());
+        let decision = BotBinding {
+            harness: HarnessId::ClaudeCode,
+            model: Some("  decision-model  ".into()),
+            reasoning: Some(ReasoningLevel::High),
+        };
+        let title = BotBinding {
+            harness: HarnessId::Codex,
+            model: Some(" ".into()),
+            reasoning: None,
+        };
+        let saved = registry.set_decision_model(Some(decision.clone()));
+        assert_eq!(
+            saved.as_ref().and_then(|b| b.model.as_deref()),
+            Some("decision-model"),
+            "a model is trimmed, as every binding is"
+        );
+        let saved_title = registry.set_title_model(Some(title));
+        assert_eq!(
+            saved_title.as_ref().map(|b| b.harness),
+            Some(HarnessId::Codex)
+        );
+        assert_eq!(
+            saved_title.as_ref().and_then(|b| b.model.as_deref()),
+            None,
+            "an empty model is not pinned"
+        );
+        let reloaded = HarnessRegistry::new();
+        reloaded.load_prefs(dir.path());
+        assert_eq!(
+            reloaded
+                .decision_model()
+                .and_then(|b| b.model)
+                .as_deref(),
+            Some("decision-model")
+        );
+        assert_eq!(
+            reloaded.title_model().map(|b| b.harness),
+            Some(HarnessId::Codex)
+        );
+        assert_eq!(reloaded.set_decision_model(None), None);
+        assert_eq!(reloaded.set_title_model(None), None);
+        let reloaded = HarnessRegistry::new();
+        reloaded.load_prefs(dir.path());
+        assert!(reloaded.decision_model().is_none());
+        assert!(reloaded.title_model().is_none());
     }
 }
 

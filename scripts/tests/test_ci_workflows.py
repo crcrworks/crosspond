@@ -49,6 +49,8 @@ BOUNDED_STEPS = [
     ("weekly-tests.yml", "Crates without a runner"),
     ("voice-tests.yml", "Native audio and WebRTC AEC3"),
     ("android.yml", "assemble release APK and Play App Bundle"),
+    ("android.yml", "Android unit tests"),
+    ("android.yml", "run instrumented tests"),
 ]
 
 
@@ -144,6 +146,142 @@ class ZgxSuiteTests(unittest.TestCase):
                          [("ios-core", "linux"), ("ios-tests", "macos"), ("macos-native", "macos")])
 
 
+class ZgxBuildMacSelfHostedTests(unittest.TestCase):
+    """The zgx-build macOS job runs on the dedicated self-hosted Mac runner.
+
+    The repository is public, so the label is a trust boundary, and the host
+    keeps tools, keychains, caches and workspace between jobs: every one of
+    those assumptions is guarded in the workflow.
+    """
+
+    def setUp(self):
+        self.workflow = spec("zgx-build.yml")
+        self.macos = self.workflow["jobs"]["macos"]
+
+    def _step(self, name):
+        matches = [step for step in self.macos["steps"] if step.get("name") == name]
+        self.assertEqual(len(matches), 1, name)
+        return matches[0]
+
+    def test_macos_runs_on_the_dedicated_self_hosted_runner(self):
+        self.assertEqual(self.macos["runs-on"],
+                         ["self-hosted", "macOS", "ARM64", "crosspond-ios"])
+
+    def test_zgx_build_has_no_untrusted_trigger(self):
+        triggers = self.workflow.get("on", self.workflow.get(True))
+        self.assertEqual(set(triggers), {"workflow_call"})
+        self.assertNotIn("pull_request", triggers)
+
+    def test_macos_concurrency_queues_without_cancelling(self):
+        concurrency = self.macos["concurrency"]
+        self.assertTrue(concurrency["group"])
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_keychain_is_temporary_and_cleaned_up(self):
+        import_step = self._step("import Developer ID certificate")
+        self.assertIn("mktemp -d", import_step["run"])
+        self.assertIn("security list-keychains -d user >", import_step["run"])
+        self.assertIn("ZGX_KEYCHAIN_SEARCH_LIST", import_step["run"])
+        cleanup = self._step("clean up signing material and temporary caches")
+        self.assertEqual(" ".join(cleanup["if"].split()), "always()")
+        self.assertIn("security delete-keychain", cleanup["run"])
+        self.assertIn('security list-keychains -d user -s "${restore[@]}"', cleanup["run"])
+        self.assertIn("ac_api_key.p8", cleanup["run"])
+
+    def test_caches_are_isolated_from_the_host_home(self):
+        env = self.macos["env"]
+        self.assertIn(".cache/zgx-ghostty", env["ZGX_GHOSTTY_CACHE"])
+        self.assertIn(".cache/cargo", env["CARGO_HOME"])
+        self.assertEqual(env["ZIG_GLOBAL_CACHE_DIR"],
+                         env["ZGX_GHOSTTY_CACHE"] + "/zig-global")
+        cache_steps = [step for step in self.macos["steps"]
+                       if step.get("uses", "").startswith("actions/cache")]
+        self.assertTrue(cache_steps)
+        for step in cache_steps:
+            path = step["with"]["path"]
+            self.assertNotIn("~/Library/Caches", path)
+            self.assertIn(".cache/", path)
+            self.assertNotEqual(path, "${{ github.workspace }}/.cache/zig")
+        self.assertIn("git clean -ffdx", self._step("clean self-hosted workspace residue")["run"])
+
+    def test_rust_cache_is_confined_to_the_workspace_cargo_home(self):
+        rust_cache = next(step for step in self.macos["steps"]
+                          if step.get("uses", "").startswith("Swatinem/rust-cache"))
+        self.assertIs(rust_cache["with"]["cache-bin"], False)
+        cleanup = self._step("clean up signing material and temporary caches")["run"]
+        self.assertIn("$CARGO_HOME", cleanup)
+        self.assertIn('"${GITHUB_REF:-}" != "refs/heads/main"', cleanup)
+
+    def test_existing_tools_are_verified_and_pinned(self):
+        self.assertIn("RUSTUP_TOOLCHAIN",
+                      self._step("rust toolchain (rust-toolchain.toml)")["run"])
+        self.assertIn('echo "ZIG=$zig_bin"', self._step("pin and verify Zig 0.16.0")["run"])
+        preflight = self._step("self-hosted Mac preflight")["run"]
+        for tool in ("cmake", "pkg-config", "python3"):
+            self.assertIn(tool, preflight)
+
+    def test_packaging_does_not_touch_the_runner_users_python(self):
+        env = self._step("package dmg")["env"]
+        self.assertIn(".cache/python-user", env["PYTHONUSERBASE"])
+        self.assertIn(".cache/pip", env["PIP_CACHE_DIR"])
+
+    def test_signing_and_inspection_steps_remain(self):
+        names = {step.get("name") for step in self.macos["steps"]}
+        for name in ("import Developer ID certificate", "notary credentials",
+                     "package dmg", "inspect the bundle"):
+            self.assertIn(name, names)
+        inspect = self._step("inspect the bundle")["run"]
+        for check in ("codesign --verify", "spctl --assess", "stapler validate"):
+            self.assertIn(check, inspect)
+
+    def test_linux_and_windows_jobs_are_preserved(self):
+        jobs_ = self.workflow["jobs"]
+        self.assertEqual(jobs_["linux"]["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(jobs_["windows"]["runs-on"], "windows-2025")
+
+
+class TestFlightRunnerTests(unittest.TestCase):
+    """The TestFlight job runs on the dedicated self-hosted Mac.
+
+    The repository is public, so a self-hosted label is only safe if
+    nothing untrusted can reach it: the workflow must have no
+    `pull_request` trigger, the job `if` must admit only a `main`
+    dispatch and a `v*` tag push (reached via release.yml's
+    `workflow_call`), the credentials must stay in the `apple-release`
+    environment, and no other workflow may pick up the label
+    (zgx-build.yml is the one other admitted user: `workflow_call` only,
+    guarded by ZgxBuildMacSelfHostedTests above).
+    """
+
+    def test_upload_runs_on_the_dedicated_self_hosted_label(self):
+        runs_on = jobs("testflight.yml")["upload"]["runs-on"]
+        self.assertEqual(runs_on, ["self-hosted", "macOS", "ARM64", "crosspond-ios"])
+
+    def test_no_other_workflow_uses_the_self_hosted_label(self):
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            if path.name in {"testflight.yml", "zgx-build.yml"}:
+                continue
+            with self.subTest(workflow=path.name):
+                self.assertNotIn("crosspond-ios", path.read_text(), path.name)
+
+    def test_no_untrusted_trigger_can_reach_the_job(self):
+        document = spec("testflight.yml")
+        # PyYAML reads the bare key `on` as the boolean True (YAML 1.1).
+        # Only a manual dispatch and a call from release.yml may enter;
+        # the caller context the `if` sees is then checked below.
+        triggers = document.get(True, document.get("on"))
+        self.assertEqual(set(triggers), {"workflow_dispatch", "workflow_call"})
+
+    def test_the_job_if_admits_only_main_dispatch_and_v_tag_push(self):
+        upload = jobs("testflight.yml")["upload"]
+        self.assertEqual(
+            " ".join(upload["if"].split()),
+            "(github.event_name == 'workflow_dispatch' && "
+            "github.ref == 'refs/heads/main') || "
+            "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))")
+        self.assertEqual(upload["environment"], "apple-release")
+
+
 class UiParallelTests(unittest.TestCase):
     """Issue #460, lever 4: `test-zgx.sh ui` runs the files in parallel."""
 
@@ -180,6 +318,67 @@ class UiParallelTests(unittest.TestCase):
         self.assertRegex(parallel, r'"app",\n?\s*(?:help=|\n)?')
         self.assertIn('"--zgx"', parallel)
         self.assertRegex(parallel, r'"-j", "--jobs"')
+
+
+class TestFlightWorkflowTests(unittest.TestCase):
+    """Release tags upload internal TestFlight builds via workflow_call; manual
+    dispatches stay main-only for external testers and ad-hoc builds."""
+
+    def test_it_is_both_callable_and_dispatchable(self):
+        triggers = spec("testflight.yml").get("on", spec("testflight.yml").get(True))
+        self.assertIn("workflow_call", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        call_audience = triggers["workflow_call"]["inputs"]["audience"]
+        self.assertEqual(call_audience["type"], "string")
+        self.assertEqual(call_audience["default"], "internal")
+        dispatch_audience = triggers["workflow_dispatch"]["inputs"]["audience"]
+        self.assertEqual(dispatch_audience["type"], "choice")
+        self.assertEqual(dispatch_audience["options"], ["internal", "external"])
+
+    def test_the_gate_is_main_for_dispatch_and_a_tag_for_call(self):
+        # A called reusable workflow sees the caller's github context, so a
+        # release.yml v* tag push reaches this job as event_name == 'push'.
+        condition = jobs("testflight.yml")["upload"]["if"]
+
+        def evaluate(event_name, ref):
+            expr = re.sub(r"startsWith\(([^,]+),\s*'([^']*)'\)", r"\1.startswith('\2')", condition)
+            expr = expr.replace("github.event_name", repr(event_name))
+            expr = expr.replace("github.ref", repr(ref))
+            expr = expr.replace("&&", " and ").replace("||", " or ")
+            return eval(expr, {"__builtins__": {}}, {})
+
+        cases = [
+            (("workflow_dispatch", "refs/heads/main"), True),
+            (("workflow_dispatch", "refs/heads/feature"), False),
+            (("push", "refs/tags/v1.0.2"), True),
+            (("push", "refs/tags/beta-v1.0.2"), False),
+            (("push", "refs/heads/main"), False),
+        ]
+        for (event_name, ref), expected in cases:
+            with self.subTest(event_name=event_name, ref=ref):
+                self.assertIs(evaluate(event_name, ref), expected)
+
+    def test_concurrency_moves_with_the_job(self):
+        workflow = spec("testflight.yml")
+        self.assertNotIn("concurrency", workflow)
+        concurrency = jobs("testflight.yml")["upload"]["concurrency"]
+        self.assertEqual(concurrency["group"], "testflight-release")
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_release_calls_internal_testflight_after_publish(self):
+        job = jobs("release.yml")["testflight"]
+        self.assertEqual(job["needs"], "publish")
+        self.assertEqual(job["uses"], "./.github/workflows/testflight.yml")
+        self.assertEqual(job["secrets"], "inherit")
+        self.assertEqual(job["with"], {"audience": "internal"})
+
+    def test_the_build_number_floor_is_unique_across_both_workflows(self):
+        # A called workflow sees the caller's run number, which collides with the
+        # standalone TestFlight workflow's own run number sequence; the run id is
+        # unique across both.
+        text = (WORKFLOWS / "testflight.yml").read_text()
+        self.assertIn('build_floor="$((GITHUB_RUN_ID * 10 + GITHUB_RUN_ATTEMPT))"', text)
+        self.assertNotIn("GITHUB_RUN_NUMBER * 10", text)
 
 
 if __name__ == "__main__":

@@ -417,6 +417,24 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue((input.value as? String ?? "").contains("@mod.rs"), "token inserted: \(input.value ?? "")")
     }
 
+    /// The `@` list's bot rows keep the bot's identity (its seeded wash avatar,
+    /// its handle and its name/device subtitle) and inserting one writes the
+    /// textual `@handle` the send resolves.
+    func testBotMentionSuggestions() {
+        let app = launch(["-route", "chat:chat-deploy"])
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("@her")
+        let first = app.buttons["mention-0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("@hermes"), "bot row names its handle: \(first.label)")
+        XCTAssertTrue(first.label.contains("Hermes"), "bot row keeps its name/subtitle: \(first.label)")
+        snapshot(app, "bot-mentions")
+        first.tap()
+        XCTAssertTrue((input.value as? String ?? "").contains("@hermes "), "bot handle inserted: \(input.value ?? "")")
+    }
+
     func testArchiveWithUndo() {
         let app = launch()
         let cell = app.cells["session-chat-deploy"]
@@ -430,6 +448,22 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "archive-undo")
         undo.tap()
         XCTAssertTrue(app.cells["session-chat-deploy"].waitForExistence(timeout: 5), "unarchived session returns")
+    }
+
+    /// A bot's chat under its home row opens the same long-press menu, and
+    /// Archive acts on the pressed chat alone; the other chats stay.
+    func testBotChatLongPressMenuArchivesOnlyThatChat() {
+        let app = launch()
+        let chat = app.cells["bot-chat-chat-atlas-sweep"]
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<6 where !(chat.exists && chat.isHittable) { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.waitForExistence(timeout: 10), "Atlas's chat row")
+        chat.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5), "Archive in a bot chat's menu")
+        snapshot(app, "bot-chat-menu")
+        app.buttons["Archive"].tap()
+        XCTAssertTrue(chat.waitForNonExistence(timeout: 5), "archived bot chat leaves the tree")
+        XCTAssertTrue(app.cells["bot-chat-chat-atlas"].exists, "another chat of the bot stays")
     }
 
     /// The ⋯ menu is headed by the session's title and where it runs, and
@@ -449,6 +483,11 @@ final class SessionFlowTests: XCTestCase {
 
         cell.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars.staticTexts["多言語テキストのレイアウト 🌏"].waitForExistence(timeout: 5), "title in the centre of the bar")
+        // The bar keeps only ⋯, and the menu no longer carries Fork or Terminal.
+        XCTAssertFalse(app.buttons["session-companions"].exists)
+        XCTAssertFalse(app.buttons["session-bot-info"].exists)
+        XCTAssertFalse(app.buttons["voice-bar"].exists)
         // On iPhone Duo's vertical bar the session menu is the system ⋯.
         let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-menu', 'BottomOverflowBarButtonItem'}")).firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
@@ -456,6 +495,8 @@ final class SessionFlowTests: XCTestCase {
         menu.tap()
         let header = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '多言語'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 5), "title heads the menu")
+        XCTAssertFalse(app.buttons["Fork Into Side Chat"].exists)
+        XCTAssertFalse(app.buttons["Terminal"].exists)
         snapshot(app, "session-menu")
         app.buttons["Delete"].tap()
         XCTAssertTrue(app.alerts["Delete session?"].waitForExistence(timeout: 5))
@@ -679,7 +720,7 @@ final class SessionFlowTests: XCTestCase {
         older.buttons["composer-chip-model"].tap()
         XCTAssertTrue(older.collectionViews.matching(NSPredicate(format: "identifier BEGINSWITH 'model-picker-list'")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(older.buttons["model-picker-tab-codex"].exists, "an older host keeps its provider")
-        XCTAssertTrue(older.staticTexts["This computer needs a newer Zeron to switch provider."].exists)
+        XCTAssertTrue(older.staticTexts["This computer needs a newer Crosspond to switch provider."].exists)
         // A chat started without picking a model runs (and shows) the default.
         XCTAssertTrue(older.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'model-picker-row-' AND value == 'Current'")).firstMatch.waitForExistence(timeout: 5), "the default model is ticked")
         older.buttons["model-picker-close"].tap()

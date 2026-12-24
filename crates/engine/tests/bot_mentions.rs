@@ -54,6 +54,7 @@ impl Harness for Recorder {
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![Model {
+            kind: Default::default(),
             default: true,
             id: "mock-1".into(),
             label: "Mock 1".into(),
@@ -83,10 +84,17 @@ impl Harness for Recorder {
             .and_then(|(_, rest)| rest.split_once("</message>"))
             .map(|(message, _)| message.trim())
             .filter(|message| !message.is_empty());
-        let said = match quoted {
+        let mut said = match quoted {
             Some(message) => format!("done: {who} read “{message}”"),
             None => format!("done: {who} looked at it"),
         };
+        for path in request
+            .prompt
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("SHOW "))
+        {
+            said.push_str(&format!("\n\n![shot]({})", path.trim()));
+        }
         let events = vec![
             Ok(AgentEvent::TextDelta { text: said }),
             Ok(AgentEvent::Done {
@@ -338,6 +346,83 @@ async fn a_mention_in_a_thread_gets_its_answer_back_there() {
     rig.core.shutdown().await;
 }
 
+/// A mention reply naming a Markdown image inside the bot's own folder has
+/// that image copied into the naming chat's folder and the reference rewritten
+/// so the naming chat can show it under its own reply-image jail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mention_reply_image_is_copied_into_the_naming_chat() {
+    use base64::Engine as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let naming_dir = tempfile::tempdir().unwrap();
+    let naming = "naming";
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": naming,
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+            "cwd": naming_dir.path().to_string_lossy(),
+        }),
+    )
+    .await
+    .expect("create the naming chat");
+    rig.core
+        .workspace
+        .rename_chat(naming, "the naming chat")
+        .expect("title the naming chat");
+    let png = {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let bot_home = zeron_engine::bots::BotStore::new(dir.path()).home("ada");
+    let child_image = bot_home.join("shot.png");
+    std::fs::write(&child_image, &png).unwrap();
+    let child_image_text = child_image.to_string_lossy().into_owned();
+
+    rig.mention(
+        naming,
+        &format!("@ada look at this\n\nSHOW {child_image_text}"),
+    )
+    .await
+    .expect("mentionBots");
+    rig.wait_for("the mention's answer came back", |rig| !rig.replies(naming).is_empty())
+        .await;
+    let text = rig.replies(naming)[0].2.clone();
+    let (_, at) = text.split_once("![shot](").expect("the Markdown image");
+    let (shown, _) = at.split_once(')').expect("the image path's end");
+    let shown = shown.trim().to_string();
+    assert_ne!(shown, child_image_text, "{text}");
+    let refused = rig
+        .rpc(
+            methods::READ_CHAT_IMAGE_CHUNK,
+            json!({ "chatId": naming, "path": child_image_text, "offset": 0 }),
+        )
+        .await
+        .expect_err("the bot's folder stays outside the naming chat's jail");
+    assert!(refused.contains("outside the chat's folder"), "{refused}");
+    let chunk = rig
+        .rpc(
+            methods::READ_CHAT_IMAGE_CHUNK,
+            json!({ "chatId": naming, "path": shown, "offset": 0 }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("naming chat cannot show {shown}: {e}\n{text}"));
+    let data = chunk["data"].as_str().expect("the image chunk");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(data).unwrap(),
+        png
+    );
+    assert_eq!(chunk["mimeType"], "image/png");
+    rig.core.shutdown().await;
+}
+
 /// A later turn in the bot's conversation is not this mention's answer: the
 /// reply posted into the naming chat is the words of the turn the mention
 /// started, and stops where that turn did.
@@ -519,7 +604,6 @@ async fn a_subbot_mention_in_the_bots_chat_answers_there() {
         "scope": "own",
         "ownerBotId": "ada",
         "memory": "off",
-        "readOnly": true,
     }))
     .await;
 

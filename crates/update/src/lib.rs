@@ -1285,6 +1285,13 @@ fn run(program: &str, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether a staged binary's `--version` names the release the manifest
+/// promised: `zeron <version>` (the longstanding name old updaters check for)
+/// or `Crosspond <version>` (the display name a release may switch to).
+fn version_report_matches(reported: &str, version: &str) -> bool {
+    reported == format!("zeron {version}") || reported == format!("Crosspond {version}")
+}
+
 /// Run a freshly unpacked binary's `--version` before it can replace anything:
 /// proves the payload is complete, executable on this machine, and the release
 /// the manifest promised.
@@ -1302,8 +1309,8 @@ async fn verify_staged_binary(binary: &Path, version: &str) -> anyhow::Result<()
     .with_context(|| format!("running {} --version", binary.display()))?;
     let reported = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     anyhow::ensure!(
-        output.status.success() && reported == format!("zeron {version}"),
-        "staged binary reported {reported:?} (exit {}), expected \"zeron {version}\"",
+        output.status.success() && version_report_matches(&reported, version),
+        "staged binary reported {reported:?} (exit {}), expected \"zeron {version}\" or \"Crosspond {version}\"",
         output.status
     );
     Ok(())
@@ -3176,6 +3183,16 @@ fn now_ms() -> i64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_staged_binary_may_report_zeron_or_crosspond() {
+        for name in ["zeron", "Crosspond"] {
+            assert!(version_report_matches(&format!("{name} 9.9.9"), "9.9.9"));
+        }
+        assert!(!version_report_matches("zeron 1.0.0", "9.9.9"));
+        assert!(!version_report_matches("Crosspond 9.9.9 extra", "9.9.9"));
+        assert!(!version_report_matches("Zeron 9.9.9", "9.9.9"));
+    }
+
     fn managed() -> InstallKind {
         InstallKind::Managed {
             app_root: PathBuf::from("/home/me/.zeron/app"),
@@ -3340,7 +3357,7 @@ mod tests {
             ..Manifest::default()
         };
         let limit = Duration::from_secs(30);
-        let good = fake_headless_tarball(&tmp.path().join("good"), "9.9.9");
+        let good = fake_headless_tarball(&tmp.path().join("good"), "zeron 9.9.9");
 
         // Bytes that aren't what the feed promised.
         let (base, server) = serve_forever(b"truncated".to_vec()).await;
@@ -4475,7 +4492,7 @@ mod tests {
         let root = dir.join("zeron-pkg");
         std::fs::create_dir_all(&root).unwrap();
         let binary = root.join("zeron");
-        std::fs::write(&binary, format!("#!/bin/sh\necho \"zeron {reported}\"\n")).unwrap();
+        std::fs::write(&binary, format!("#!/bin/sh\necho \"{reported}\"\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tarball = dir.join("pkg.tar.gz");
         run(
@@ -4510,27 +4527,33 @@ mod tests {
             ..Manifest::default()
         };
 
-        let wrong = fake_headless_tarball(&tmp.path().join("wrong"), "1.0.0");
+        let wrong = fake_headless_tarball(&tmp.path().join("wrong"), "Crosspond 1.0.0");
         let (base, server) = serve_forever(wrong.clone()).await;
         let error = stage_headless(&base, &manifest(&wrong), &app_root)
             .await
             .unwrap_err();
         server.abort();
         assert!(
-            format!("{error:#}").contains("expected \"zeron 9.9.9\""),
+            format!("{error:#}").contains("expected \"zeron 9.9.9\" or \"Crosspond 9.9.9\""),
             "unexpected error: {error:#}"
         );
         assert!(!app_root.join("9.9.9").exists());
         assert_eq!(std::fs::read_dir(&app_root).unwrap().count(), 0);
 
-        let right = fake_headless_tarball(&tmp.path().join("right"), "9.9.9");
-        let (base, server) = serve_forever(right.clone()).await;
-        let staged = stage_headless(&base, &manifest(&right), &app_root)
-            .await
-            .unwrap();
-        server.abort();
-        assert_eq!(staged, app_root.join("9.9.9"));
-        assert!(staged.join("zeron").is_file());
+        // Both the longstanding `zeron` and the renamed `Crosspond` report
+        // name the promised release.
+        for (label, reported) in [("zeron", "zeron 9.9.9"), ("crosspond", "Crosspond 9.9.9")] {
+            let app_root = tmp.path().join(format!("app-{label}"));
+            std::fs::create_dir_all(&app_root).unwrap();
+            let right = fake_headless_tarball(&tmp.path().join(format!("right-{label}")), reported);
+            let (base, server) = serve_forever(right.clone()).await;
+            let staged = stage_headless(&base, &manifest(&right), &app_root)
+                .await
+                .unwrap();
+            server.abort();
+            assert_eq!(staged, app_root.join("9.9.9"));
+            assert!(staged.join("zeron").is_file());
+        }
     }
 
     /// The release carries `zeron-engine`, which `zeron headless` runs: a
@@ -4542,7 +4565,7 @@ mod tests {
         let pkg = tmp.path().join("pkg");
         std::fs::create_dir_all(pkg.join("zeron-pkg")).unwrap();
         std::fs::write(pkg.join("zeron-pkg").join("zeron-engine"), "desktop").unwrap();
-        let bytes = fake_headless_tarball(&pkg, "9.9.9");
+        let bytes = fake_headless_tarball(&pkg, "zeron 9.9.9");
         let manifest = Manifest {
             version: "9.9.9".into(),
             files: [(

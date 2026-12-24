@@ -61,7 +61,7 @@ SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "windows": [("tests", "windows"), ("app", "windows")],  # windows.yml
     "macos": [("macos-native", "macos")],  # macos.yml
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],  # macos.yml (+ android publish below)
-    "android": [("apk", "linux")],  # android.yml (+ publish on main, added below)
+    "android": [("apk", "linux"), ("instrumented", "linux")],  # android.yml (+ publish on main, added below)
     "zgx": [("zgx-linux", "linux")],  # zgx-tests.yml (macOS went with #460)
 }
 # Run only nightly, manually or with `ci:full` (see the module docstring): voice

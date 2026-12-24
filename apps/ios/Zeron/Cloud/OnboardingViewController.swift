@@ -296,7 +296,7 @@ final class OnboardingViewController: UIViewController {
             if cloud {
                 detail?.text = "Cloud runs \(Self.join(names)) with your own subscriptions. Sign in to any you'd like to use."
             } else if names.isEmpty {
-                detail?.text = "Zeron runs the coding agents you already use, and none are on \(place) yet."
+                detail?.text = "Crosspond runs the coding agents you already use, and none are on \(place) yet."
             } else {
                 detail?.text = "Found \(names.count > 3 ? "\(names.count) agents" : Self.join(names)) on \(place). Turn on the ones you'd like to use."
             }

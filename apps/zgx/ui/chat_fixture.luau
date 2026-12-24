@@ -185,6 +185,38 @@ local calls = ui.state("calls", "")
 -- is what decides a thread store re-reads, and a review thread is a
 -- grandchild of the conversation it belongs to (issue #408).
 local stamp_seen = ui.state("thread_stamp", "")
+-- The GitHub plugin's pull-request chip in the thread slots (issue #857): off
+-- until a test asks for it, then a compact 18-point chip, the same shape the
+-- plugin contributes to `zeron.thread.pr`.
+local thread_chip_pr = ui.state("thread_chip_pr", false)
+ui.contribute("zeron.thread.pr", ui.show(function(): boolean
+	return thread_chip_pr:get()
+end, ui.row {
+	class = "github-pr-chip",
+	id = "thread-pr-chip",
+	relative = true,
+	shrink = 0,
+	h = 18,
+	min_w = 18,
+	px = "$zeron.space.tight",
+	gap = "$zeron.space.hair",
+	items = "center",
+	justify = "center",
+	rounded = "$radius.sm",
+	color = "$zeron.pr.open",
+	ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.sm", bg = "$zeron.pr.open", opacity = 0.1 },
+	ui.text { "#842", literal = true, shrink = 0, tabular = true, text_size = "$font.size.xs", weight = "$font.weight.medium" },
+	ui.div {
+		class = "github-pr-chip-failing",
+		w = 10,
+		h = 10,
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		color = "$zeron.checks.failing",
+		ui.div { w = 10, h = 10, shrink = 0, bg = "$zeron.checks.failing", rounded = "$radius.full" },
+	},
+}))
 local function note(what: string)
 	table.insert(said, what)
 	calls:set(table.concat(said, ","))
@@ -451,6 +483,70 @@ do
 		run = function()
 			local bot_threads = require("@account/bot_threads")
 			bot_threads.seed("s2", threads_of_x1("completed", os.time()))
+		end,
+	}
+	-- A long, unspaced Japanese title with a subbot name beside it: the title
+	-- must fill the chip's room before the shrink=0 name and status word, not
+	-- collapse and leave a wide gap (issue #857).
+	ui.command {
+		id = "thread_chips_japanese",
+		title = "A long unspaced Japanese thread title with its subbot name",
+		run = function()
+			local at = os.time()
+			require("@account/subbots").seed(({
+				{
+					id = "s11",
+					name = "Ada's reviewer",
+					description = "Reviews a diff, never the author.",
+					scope = "own",
+					owner = "Ada",
+					device = "mac",
+					model = { inherit = true },
+					memory = "own",
+					readOnly = true,
+					done = false,
+					worker = false,
+				},
+				{
+					id = "s12",
+					name = "Q&A",
+					description = "Answers questions about the code.",
+					scope = "own",
+					owner = "Ada",
+					device = "mac",
+					model = { inherit = true },
+					memory = "own",
+					readOnly = true,
+					done = false,
+					worker = false,
+				},
+			}) :: any)
+			require("@account/bot_threads").seed("s2", {
+				{
+					id = "btja",
+					bot = "Ada",
+					subbot = "s12",
+					chat = "k30",
+					parent = "s2",
+					turn = "x1",
+					title = "解析結果を確認して修正内容と残っている問題点をすべて日本語で丁寧にまとめてください",
+					brief = "Read the results and summarize the remaining issues.",
+					device = "mac",
+					status = "completed",
+					created = at - 60,
+					updated = at - 30,
+					settled = 0,
+				},
+			})
+		end,
+	}
+	-- A pull request chip in the thread chip slot (issue #857): the plugin's
+	-- compact 18-point badge beside the title.
+	ui.command {
+		id = "thread_chips_pr",
+		title = "The thread chip has a pull request badge",
+		run = function()
+			thread_chip_pr:set(true)
 		end,
 	}
 	-- Threads whose status the engine has not named, or this build does not
@@ -1322,6 +1418,26 @@ do
 				group = "result:The parser audit",
 				speaker = { kind = "system" },
 				turn = "notice1",
+			}
+		end,
+	}
+	-- A finished thread whose title is long enough to outgrow the transcript's
+	-- measure unless the row gives the title room to shorten.
+	ui.command {
+		id = "notice_ran_long",
+		title = "s2 has a notice with a long thread title",
+		run = function()
+			local long = "Development workflowを持たないbotにもWorkflow roles (implementer/reviewer/triage) が表示される問題を直す"
+			store.messages:push {
+				id = "notice-long",
+				role = "notice",
+				text = "",
+				notice = { kind = "result", about = long, chat = "k3" },
+				detail = `A thread you started finished.\n\n<result thread="t3" chat="k3" status="completed" title="{long}">\nDone.\n</result>`,
+				group = `result:{long}`,
+				speaker = { kind = "system" },
+				turn = "notice-long",
+				at = "Dec 22, 8:36 PM",
 			}
 		end,
 	}

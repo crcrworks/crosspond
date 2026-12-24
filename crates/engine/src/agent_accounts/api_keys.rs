@@ -29,18 +29,34 @@
 //! only over this device's own IPC (`zeron_rpc::local_only`), and a request
 //! naming another device is refused rather than forwarded.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
 use zeron_proto::providers::api_key_option;
+use zeron_proto::AgentApiKeyProvider;
 
 use super::*;
 
-/// How a provider's key is checked: the cheapest authenticated call it has.
-struct KeyCheck {
-    vendor: &'static str,
-    base: &'static str,
-    path: &'static str,
-    auth: KeyAuth,
+/// A small authenticated request used to check a custom provider whose
+/// models endpoint is public (it proves the key is accepted by the API).
+#[derive(Clone)]
+struct KeyProbe {
+    path: String,
+    body: serde_json::Value,
 }
 
+/// How a provider's key is checked: the cheapest authenticated call it has.
+#[derive(Clone)]
+struct KeyCheck {
+    vendor: String,
+    base: String,
+    path: String,
+    auth: KeyAuth,
+    probes: Vec<KeyProbe>,
+}
+
+#[derive(Clone, Copy)]
 enum KeyAuth {
     Bearer,
     /// Anthropic's `x-api-key` (+ `anthropic-version`).
@@ -50,11 +66,12 @@ enum KeyAuth {
 }
 
 fn key_check(provider: &str) -> Option<KeyCheck> {
-    let check = |vendor, base, path, auth| KeyCheck {
-        vendor,
-        base,
-        path,
+    let check = |vendor: &str, base: &str, path: &str, auth: KeyAuth| KeyCheck {
+        vendor: vendor.to_string(),
+        base: base.to_string(),
+        path: path.to_string(),
         auth,
+        probes: Vec::new(),
     };
     Some(match provider {
         "openai" | "openai-api" => check(
@@ -102,6 +119,424 @@ fn key_check(provider: &str) -> Option<KeyCheck> {
         ),
         _ => return None,
     })
+}
+
+/// One built-in provider as Pi's own `builtinProviders()` reports it.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PiBuiltinJson {
+    id: String,
+    name: Option<String>,
+    api_key: bool,
+    check_base: Option<String>,
+    check_api: Option<String>,
+    #[serde(default)]
+    probe_models: Vec<String>,
+}
+
+static PI_BUILTINS: OnceLock<Mutex<Option<(PathBuf, Vec<PiBuiltinJson>)>>> = OnceLock::new();
+
+/// Locates Pi's `@earendil-works/pi-ai/dist/providers/all.js` from the
+/// installed Pi executable (npm / mise layouts), or `PI_AI_MODULE` in tests.
+fn find_pi_ai_module() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PI_AI_MODULE") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let exe = zeron_harness::PiHarness::new().resolve_executable().ok()?;
+    let mut candidates = vec![std::fs::canonicalize(&exe).unwrap_or(exe.clone()), exe.clone()];
+    // A bin shim (aube/mise) names its real target in a `target=` line.
+    if let Ok(text) = std::fs::read_to_string(&exe) {
+        for line in text.lines() {
+            if let Some(target) = line.trim().strip_prefix("target=") {
+                let target = target.trim();
+                let path = if Path::new(target).is_absolute() {
+                    PathBuf::from(target)
+                } else {
+                    exe.parent().unwrap_or(Path::new(".")).join(target)
+                };
+                candidates.push(path);
+            }
+        }
+    }
+    for candidate in candidates {
+        if let Some(found) = find_pi_ai_near(&candidate) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_pi_ai_near(path: &Path) -> Option<PathBuf> {
+    let mut current = Some(path);
+    let mut depth = 0;
+    while let Some(p) = current {
+        let dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+        for rel in [
+            "node_modules/@earendil-works/pi-ai/dist/providers/all.js",
+            "@earendil-works/pi-ai/dist/providers/all.js",
+            "../pi-ai/dist/providers/all.js",
+            "pi-ai/dist/providers/all.js",
+        ] {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+            }
+        }
+        for mise in [dir.join("node_modules/.mise"), dir.join(".mise")] {
+            if let Ok(entries) = std::fs::read_dir(&mise) {
+                for entry in entries.flatten() {
+                    let candidate = entry
+                        .path()
+                        .join("node_modules/@earendil-works/pi-ai/dist/providers/all.js");
+                    if candidate.is_file() {
+                        return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+                    }
+                }
+            }
+        }
+        current = dir.parent();
+        depth += 1;
+        if depth > 10 {
+            break;
+        }
+    }
+    None
+}
+
+/// Pi's built-in provider catalog, read from Pi itself (cached by module path).
+fn pi_builtin_catalog() -> Vec<PiBuiltinJson> {
+    let Some(module) = find_pi_ai_module() else {
+        return Vec::new();
+    };
+    let cache = PI_BUILTINS.get_or_init(|| Mutex::new(None));
+    if let Ok(cache) = cache.lock()
+        && let Some((path, list)) = cache.as_ref()
+        && path == &module
+    {
+        return list.clone();
+    }
+    let script = r#"
+import { pathToFileURL } from "node:url";
+const { builtinProviders } = await import(pathToFileURL(process.argv[1]).href);
+const preferred = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "mistral-conversations"];
+const out = builtinProviders().map((p) => {
+  const models = p.getModels?.() ?? [];
+  const bases = {};
+  for (const m of models) {
+    if (m && m.baseUrl && m.api && !bases[m.api]) bases[m.api] = m.baseUrl;
+  }
+  const preferredApi = preferred.find((api) => bases[api]) ?? Object.keys(bases)[0] ?? null;
+  const checkBase = (preferredApi ? bases[preferredApi] : null) ?? p.baseUrl ?? null;
+  const checkApi = preferredApi ?? (p.baseUrl ? "openai-completions" : null);
+  const ids = [];
+  for (const m of models) {
+    if ((m.type ?? "chat") !== "chat" || !m.id) continue;
+    if (checkApi && m.api !== checkApi) continue;
+    if (checkBase && m.baseUrl !== checkBase) continue;
+    if (!ids.includes(m.id)) ids.push(m.id);
+  }
+  const probeModels = ids.length > 8 ? [...ids.slice(0, 4), ...ids.slice(-4)] : ids;
+  return {
+    id: p.id,
+    name: p.name ?? null,
+    apiKey: Boolean(p.auth?.apiKey),
+    checkBase: checkBase ?? null,
+    checkApi: checkApi ?? null,
+    probeModels,
+  };
+});
+process.stdout.write(JSON.stringify(out));
+"#;
+    let output = std::process::Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&module)
+        .output()
+        .ok();
+    let list = output
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<Vec<PiBuiltinJson>>(&o.stdout).ok())
+        .unwrap_or_default();
+    if let Ok(mut cache) = cache.lock() {
+        *cache = Some((module, list.clone()));
+    }
+    list
+}
+
+#[derive(Clone)]
+struct PiProvider {
+    id: String,
+    label: String,
+    check: KeyCheck,
+}
+
+fn pi_title(id: &str) -> String {
+    zeron_proto::providers::account_group_label(HarnessId::Pi, id)
+}
+
+fn pi_probe(api: &str, base: &str, model: &str) -> Option<KeyProbe> {
+    let (path, body) = match api {
+        "openai-completions" => (
+            "/chat/completions",
+            serde_json::json!({
+                "model": model,
+                "messages": [{ "role": "user", "content": "ping" }],
+                "max_tokens": 1,
+                "stream": false,
+            }),
+        ),
+        "openai-responses" => (
+            "/responses",
+            serde_json::json!({ "model": model, "input": "ping", "max_output_tokens": 1 }),
+        ),
+        "anthropic-messages" => (
+            if base.ends_with("/v1") { "/messages" } else { "/v1/messages" },
+            serde_json::json!({
+                "model": model,
+                "max_tokens": 1,
+                "messages": [{ "role": "user", "content": "ping" }],
+            }),
+        ),
+        _ => return None,
+    };
+    Some(KeyProbe {
+        path: path.to_string(),
+        body,
+    })
+}
+
+fn pi_empty_check(label: &str) -> KeyCheck {
+    KeyCheck {
+        vendor: label.to_string(),
+        base: String::new(),
+        path: String::new(),
+        auth: KeyAuth::Bearer,
+        probes: Vec::new(),
+    }
+}
+
+fn pi_api_check(api: &str, base: &str, label: &str, probe_models: &[String]) -> KeyCheck {
+    let mut base = base.trim_end_matches('/').to_string();
+    if base.is_empty()
+        || base.contains('{')
+        || !(base.starts_with("https://") || base.starts_with("http://"))
+    {
+        return pi_empty_check(label);
+    }
+    let (path, auth) = match api {
+        "anthropic-messages" => (
+            if base.ends_with("/v1") { "/models" } else { "/v1/models" },
+            KeyAuth::Anthropic,
+        ),
+        "google-generative-ai" => ("/models", KeyAuth::Google),
+        "mistral-conversations" => {
+            if !base.ends_with("/v1") {
+                base.push_str("/v1");
+            }
+            ("/models", KeyAuth::Bearer)
+        }
+        "openai-completions" | "openai-responses" => ("/models", KeyAuth::Bearer),
+        _ => return pi_empty_check(label),
+    };
+    let probes = probe_models
+        .iter()
+        .filter_map(|model| pi_probe(api, &base, model))
+        .collect();
+    KeyCheck {
+        vendor: label.to_string(),
+        base,
+        path: path.to_string(),
+        auth,
+        probes,
+    }
+}
+
+/// Pi's API-key providers beyond the fixed list: its built-in catalog (read
+/// from Pi's installed `pi-ai` provider definitions), then
+/// `$PI_CODING_AGENT_DIR/models.json` (custom providers and overrides), then
+/// any extra API-key credential in `auth.json` (never OAuth logins). Only
+/// definitions and display labels leave this function — never a key, header
+/// or other configured value.
+fn pi_providers(agent_dir: &Path) -> Vec<PiProvider> {
+    let mut map: BTreeMap<String, PiProvider> = BTreeMap::new();
+    let mut non_key_builtins: BTreeSet<String> = BTreeSet::new();
+    for p in pi_builtin_catalog() {
+        if !p.api_key {
+            non_key_builtins.insert(p.id);
+            continue;
+        }
+        let label = p.name.unwrap_or_else(|| pi_title(&p.id));
+        let base = p.check_base.unwrap_or_default();
+        let api = p.check_api.unwrap_or_default();
+        let check = if base.is_empty() {
+            pi_empty_check(&label)
+        } else {
+            pi_api_check(&api, &base, &label, &p.probe_models)
+        };
+        map.insert(
+            p.id.clone(),
+            PiProvider {
+                id: p.id,
+                label,
+                check,
+            },
+        );
+    }
+    if let Some(config) = read_json(&agent_dir.join("models.json"))
+        && let Some(providers) = config.get("providers").and_then(serde_json::Value::as_object)
+    {
+        for (id, cfg) in providers {
+            let builtin = map.get(id);
+            let first_model = cfg.get("models").and_then(serde_json::Value::as_array).and_then(|m| m.first());
+            let label = str_field(cfg, "name")
+                .or_else(|| builtin.map(|p| p.label.clone()))
+                .unwrap_or_else(|| pi_title(id));
+            let base = str_field(cfg, "baseUrl")
+                .or_else(|| first_model.and_then(|m| str_field(m, "baseUrl")))
+                .or_else(|| builtin.map(|p| p.check.base.clone()));
+            let api = str_field(cfg, "api")
+                .or_else(|| first_model.and_then(|m| str_field(m, "api")))
+                .unwrap_or_else(|| "openai-completions".into());
+            if let Some(base) = base {
+                let mut probe_models: Vec<String> = cfg
+                    .get("models")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| str_field(m, "id"))
+                    .collect();
+                if probe_models.len() > 8 {
+                    let tail = probe_models.split_off(probe_models.len() - 4);
+                    probe_models.truncate(4);
+                    probe_models.extend(tail);
+                }
+                map.insert(
+                    id.clone(),
+                    PiProvider {
+                        id: id.clone(),
+                        label: label.clone(),
+                        check: pi_api_check(&api, &base, &label, &probe_models),
+                    },
+                );
+            }
+        }
+    }
+    if let Some(auth) = read_json(&agent_dir.join("auth.json"))
+        && let Some(entries) = auth.as_object()
+    {
+        for (id, entry) in entries {
+            if map.contains_key(id)
+                || api_key_option(HarnessId::Pi, id).is_some()
+                || non_key_builtins.contains(id)
+            {
+                continue;
+            }
+            // Only stored API-key entries are key providers. An OAuth login
+            // (`openai-codex`, Claude, Copilot) is a sign-in, not a key.
+            if entry.get("type").and_then(serde_json::Value::as_str) != Some("api_key") {
+                continue;
+            }
+            let label = pi_title(id);
+            map.insert(
+                id.clone(),
+                PiProvider {
+                    id: id.clone(),
+                    label: label.clone(),
+                    check: pi_empty_check(&label),
+                },
+            );
+        }
+    }
+    map.retain(|id, _| api_key_option(HarnessId::Pi, id).is_none());
+    map.into_values().collect()
+}
+
+/// The Pi providers beyond the fixed list, for the settings snapshot.
+pub(super) fn pi_api_key_providers(agent_dir: &Path) -> Vec<AgentApiKeyProvider> {
+    pi_providers(agent_dir)
+        .into_iter()
+        .map(|p| AgentApiKeyProvider {
+            harness: HarnessId::Pi,
+            provider: p.id,
+            label: p.label,
+        })
+        .collect()
+}
+
+/// One dynamic Pi provider's label and key check (a provider with no check
+/// endpoint keeps its key without a network check).
+fn pi_provider_check(agent_dir: &Path, provider: &str) -> Option<PiProvider> {
+    pi_providers(agent_dir)
+        .into_iter()
+        .find(|p| p.id == provider)
+}
+
+#[cfg(test)]
+mod pi_check_tests {
+    use super::*;
+
+    #[test]
+    fn pi_check_derives_versioned_paths_and_skips_uncheckable_providers() {
+        // Mistral's provider base lacks /v1; its models API is /v1/models.
+        let mistral = pi_api_check("mistral-conversations", "https://api.mistral.ai", "Mistral", &[]);
+        assert_eq!(mistral.base, "https://api.mistral.ai/v1");
+        assert_eq!(mistral.path, "/models");
+        assert!(mistral.probes.is_empty());
+
+        // Fireworks' openai-completions base already carries /v1.
+        let fireworks = pi_api_check(
+            "openai-completions",
+            "https://api.fireworks.ai/inference/v1",
+            "Fireworks",
+            &["m1".to_string(), "m2".to_string()],
+        );
+        assert_eq!(fireworks.base, "https://api.fireworks.ai/inference/v1");
+        assert_eq!(fireworks.path, "/models");
+        assert_eq!(fireworks.probes.len(), 2);
+        assert_eq!(fireworks.probes[0].path, "/chat/completions");
+
+        // Template bases (Cloudflare/Vertex) and unsupported APIs are listed
+        // but saved without a network check.
+        let template = pi_api_check(
+            "openai-completions",
+            "https://gateway.ai.cloudflare.com/v1/{ACCOUNT}/{GW}/compat",
+            "Cloudflare",
+            &[],
+        );
+        assert!(template.base.is_empty());
+        let bedrock = pi_api_check(
+            "bedrock-converse-stream",
+            "https://bedrock-runtime.us-east-1.amazonaws.com",
+            "Amazon Bedrock",
+            &[],
+        );
+        assert!(bedrock.base.is_empty());
+    }
+
+    #[test]
+    fn pi_builtin_catalog_derives_working_checks() {
+        if zeron_harness::PiHarness::new().resolve_executable().is_err() {
+            return;
+        }
+        let providers = pi_providers(Path::new("/nonexistent-pi-agent-dir"));
+        let find = |id: &str| providers.iter().find(|p| p.id == id);
+        let mistral = find("mistral").expect("mistral");
+        assert_eq!(mistral.check.base, "https://api.mistral.ai/v1");
+        assert_eq!(mistral.check.path, "/models");
+        let fireworks = find("fireworks").expect("fireworks");
+        assert_eq!(fireworks.check.base, "https://api.fireworks.ai/inference/v1");
+        assert!(!fireworks.check.probes.is_empty());
+        let huggingface = find("huggingface").expect("huggingface");
+        assert!(!huggingface.check.probes.is_empty());
+        // Template bases and special APIs are listed but not network-checked.
+        assert!(find("amazon-bedrock").expect("bedrock").check.base.is_empty());
+        assert!(find("cloudflare-ai-gateway").expect("cloudflare").check.base.is_empty());
+        assert!(find("google-vertex").expect("vertex").check.base.is_empty());
+    }
 }
 
 /// A key as zeron accepts it: one plain token of 8 to 512 characters from
@@ -212,7 +647,7 @@ fn looks_like_a_key(text: &str) -> bool {
 /// `api_key`, OpenCode `api`).
 pub(super) fn key_entry_secret(harness: HarnessId, entry: &serde_json::Value) -> Option<String> {
     let kind = match harness {
-        HarnessId::Pi => "api_key",
+        HarnessId::Pi | HarnessId::GeminiDecision => "api_key",
         HarnessId::Opencode => "api",
         _ => return None,
     };
@@ -282,6 +717,30 @@ fn without(text: &str, key: &str) -> String {
     text.replace(key, "[key]")
 }
 
+fn key_auth(
+    request: reqwest::RequestBuilder,
+    auth: KeyAuth,
+    key: &str,
+) -> reqwest::RequestBuilder {
+    match auth {
+        KeyAuth::Bearer => request.bearer_auth(key),
+        KeyAuth::Anthropic => request
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01"),
+        KeyAuth::Google => request.header("x-goog-api-key", key),
+    }
+}
+
+/// Never the body: some providers echo what they were sent.
+fn key_status_error(vendor: &str, status: reqwest::StatusCode) -> EngineError {
+    EngineError::Other(match status.as_u16() {
+        400 | 401 | 403 => format!("{vendor} didn't accept that key — check it and try again."),
+        402 => format!("{vendor} accepted the key, but its account has no credit."),
+        429 => format!("{vendor} is rate limiting right now — try the key again in a minute."),
+        _ => format!("{vendor} couldn't check the key ({status}) — try again."),
+    })
+}
+
 impl AgentAccounts {
     /// Add `key` for `provider` of `harness` (an `api_key_options` pair),
     /// checked with the provider first. Pi / OpenCode: written to the
@@ -308,7 +767,36 @@ impl AgentAccounts {
         name: Option<&str>,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         let key = key.trim();
-        let Some(option) = api_key_option(harness, provider) else {
+        // Gemini Decision's key is Google's key. Accept the harness/model's
+        // own obvious spellings as aliases for the provider group's id.
+        let provider = if harness == HarnessId::GeminiDecision
+            && matches!(
+                provider,
+                "gemini-decision" | "gemini-decision-2" | "google"
+            ) {
+            "gemini"
+        } else {
+            provider
+        };
+        // The fixed vendors (proto) or, for Pi, a provider its own definitions
+        // name (models.json / built-in catalog / auth.json).
+        let (label, check) = if let Some(option) = api_key_option(harness, provider) {
+            (
+                option.label.to_string(),
+                key_check(provider).ok_or_else(|| {
+                    EngineError::Other("Crosspond can't check that provider's keys yet.".into())
+                })?,
+            )
+        } else if harness == HarnessId::Pi {
+            let dynamic = pi_provider_check(&self.inner.config.pi_agent_dir, provider)
+                .ok_or_else(|| {
+                    EngineError::Other(format!(
+                        "Crosspond doesn't add {provider} keys for {}.",
+                        stores::cli_name(harness)
+                    ))
+                })?;
+            (dynamic.label, dynamic.check)
+        } else {
             return Err(EngineError::Other(format!(
                 "Crosspond doesn't add {provider} keys for {}.",
                 stores::cli_name(harness)
@@ -317,7 +805,7 @@ impl AgentAccounts {
         if !valid_key(key) {
             return Err(EngineError::Other(format!(
                 "That doesn't look like a {} API key — paste the whole key, nothing else.",
-                option.label
+                label
             )));
         }
         let name = key_name(name.unwrap_or_default())?;
@@ -328,8 +816,43 @@ impl AgentAccounts {
                     .into(),
             ));
         }
-        self.check_api_key(provider, key).await?;
+        if !check.base.is_empty() {
+            self.check_api_key(&check, key).await?;
+        }
         match harness {
+            HarnessId::GeminiDecision => {
+                // The Gemini Decisions API key is kept in this device's own
+                // owner-only slot, with the group and row words every other
+                // API key uses.
+                let digest = crate::repos::hex(&Sha256::digest(key.as_bytes()))[..16].to_string();
+                let mut profile = SlotProfile {
+                    email: String::new(),
+                    display_name: None,
+                    organization: None,
+                    plan: None,
+                    auth_kind: AgentAuthKind::ApiKey,
+                };
+                name_key_profile(&mut profile, &label, Some(key), name.as_deref());
+                let mut detected = Detected::known(
+                    format!("{provider}:key:{digest}"),
+                    profile,
+                    serde_json::json!({ "type": "api_key", "key": key }),
+                )
+                .keyed(provider);
+                detected.identity_known = false;
+                self.save_new_login(harness, &detected).await?;
+                if let Some(name) = name
+                    && let Some(mut slot) =
+                        self.read_slot(harness, &slot_id_for(harness, &detected.account_key))
+                    && slot.profile.display_name.as_deref() != Some(name.as_str())
+                {
+                    name_key_profile(&mut slot.profile, &label, Some(key), Some(&name));
+                    self.write_slot(&slot)?;
+                }
+                self.set_gemini_decision_active(Some(&detected.account_key))?;
+                let _ops = self.inner.ops.lock().await;
+                self.list_locked(false).await
+            }
             HarnessId::Hermes => {
                 self.add_hermes_key(provider, key, name.as_deref()).await?;
                 let _ops = self.inner.ops.lock().await;
@@ -339,7 +862,7 @@ impl AgentAccounts {
                 let entry = key_entry(harness, key);
                 let mut detected = key_detected(harness, provider, &entry)
                     .ok_or_else(|| EngineError::Other("That key couldn't be stored.".into()))?;
-                let group = zeron_proto::providers::account_group_label(harness, provider);
+                let group = label;
                 name_key_profile(&mut detected.profile, &group, Some(key), name.as_deref());
                 self.save_new_login(harness, &detected).await?;
                 let _ops = self.inner.ops.lock().await;
@@ -360,50 +883,77 @@ impl AgentAccounts {
 
     /// Ask the provider whether it takes `key` — the one request the key is
     /// ever sent in by zeron, over https to the provider's own host.
-    async fn check_api_key(&self, provider: &str, key: &str) -> Result<(), EngineError> {
-        let Some(check) = key_check(provider) else {
-            return Err(EngineError::Other(
-                "Crosspond can't check that provider's keys yet.".into(),
-            ));
-        };
+    async fn check_api_key(&self, check: &KeyCheck, key: &str) -> Result<(), EngineError> {
+        let google_base = matches!(check.auth, KeyAuth::Google)
+            .then(|| zeron_harness::gemini_decision::api_base())
+            .filter(|base| !base.is_empty());
         let base = self
             .inner
             .endpoints
             .api_key_check
             .as_deref()
-            .unwrap_or(check.base)
+            .or(google_base.as_deref())
+            .unwrap_or(&check.base)
             .trim_end_matches('/');
+        let vendor = check.vendor.as_str();
         let request = self
             .inner
             .http
             .get(format!("{base}{}", check.path))
             .header("Accept", "application/json")
             .timeout(Duration::from_secs(10));
-        let request = match check.auth {
-            KeyAuth::Bearer => request.bearer_auth(key),
-            KeyAuth::Anthropic => request
-                .header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01"),
-            KeyAuth::Google => request.header("x-goog-api-key", key),
-        };
-        let vendor = check.vendor;
         // (The error is reqwest's, which names the url, never a header.)
-        let response = request.send().await.map_err(|_| {
+        let response = key_auth(request, check.auth, key).send().await.map_err(|_| {
             EngineError::Other(format!(
                 "Couldn't reach {vendor} to check the key — try again."
             ))
         })?;
         let status = response.status();
-        if status.is_success() {
-            return Ok(());
+        if matches!(status.as_u16(), 400 | 401 | 402 | 403 | 429) {
+            return Err(key_status_error(vendor, status));
         }
-        // Never the body: some providers echo what they were sent.
-        Err(EngineError::Other(match status.as_u16() {
-            400 | 401 | 403 => format!("{vendor} didn't accept that key — check it and try again."),
-            402 => format!("{vendor} accepted the key, but its account has no credit."),
-            429 => format!("{vendor} is rate limiting right now — try the key again in a minute."),
-            _ => format!("{vendor} couldn't check the key ({status}) — try again."),
-        }))
+        if check.probes.is_empty() {
+            return if status.is_success() {
+                Ok(())
+            } else {
+                Err(key_status_error(vendor, status))
+            };
+        }
+        // A provider whose models endpoint is public (commandcode, Hugging
+        // Face, NVIDIA) still needs an authenticated call to prove the key
+        // itself is accepted. Try a few of the provider's own models: some
+        // catalogs list retired models that answer 410 before auth.
+        let mut last_status = None;
+        for probe in &check.probes {
+            let request = self
+                .inner
+                .http
+                .post(format!("{base}{}", probe.path))
+                .header("Accept", "application/json")
+                .json(&probe.body)
+                .timeout(Duration::from_secs(10));
+            let response = key_auth(request, check.auth, key).send().await.map_err(|_| {
+                EngineError::Other(format!(
+                    "Couldn't reach {vendor} to check the key — try again."
+                ))
+            })?;
+            let probe_status = response.status();
+            if probe_status.is_success() {
+                return Ok(());
+            }
+            if matches!(probe_status.as_u16(), 401 | 402 | 403 | 429) {
+                return Err(key_status_error(vendor, probe_status));
+            }
+            if matches!(probe_status.as_u16(), 404 | 405) && status.is_success() {
+                // The provider exposes no such probe endpoint; its models
+                // check already passed with the key attached.
+                return Ok(());
+            }
+            last_status = Some(probe_status);
+        }
+        Err(last_status
+            .map(|s| key_status_error(vendor, s))
+            .unwrap_or_else(|| key_status_error(vendor, status)))
     }
 
     /// `hermes auth add <provider> --type api-key`, the key written to its

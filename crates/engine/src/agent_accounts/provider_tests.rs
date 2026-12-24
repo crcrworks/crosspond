@@ -3458,6 +3458,159 @@ async fn a_refused_or_malformed_key_is_never_stored_echoed_or_sent_on() {
     assert!(!every_file(tmp.path()).contains("WRONG"));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn pi_discovers_its_own_api_key_providers_and_stores_their_keys() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/models") => (200, r#"{"data":[]}"#.into()),
+        ("POST", "/chat/completions") => (200, r#"{"choices":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    write(
+        &config.pi_agent_dir.join("models.json"),
+        &serde_json::json!({
+            "providers": {
+                "commandcode": {
+                    "name": "Command Code",
+                    "baseUrl": "https://api.commandcode.ai/provider/v1",
+                    "api": "openai-completions",
+                    "authHeader": true,
+                    "models": [{ "id": "meta/muse-ember-1.1:free" }]
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    // The snapshot carries Pi's own providers: its installed built-in catalog
+    // (`opencode`, `github-copilot`, …) and the custom one from models.json
+    // (`commandcode`).
+    let snapshot = accounts.list(false).await.unwrap();
+    let discovered: Vec<(&str, &str)> = snapshot
+        .api_key_providers
+        .iter()
+        .filter(|p| p.harness == HarnessId::Pi)
+        .map(|p| (p.provider.as_str(), p.label.as_str()))
+        .collect();
+    if zeron_harness::PiHarness::new().resolve_executable().is_ok() {
+        assert!(
+            discovered.iter().any(|(provider, label)| *provider == "opencode" && label.contains("OpenCode")),
+            "{discovered:?}"
+        );
+        assert!(
+            discovered.iter().any(|(provider, _)| *provider == "github-copilot"),
+            "{discovered:?}"
+        );
+    }
+    assert!(
+        discovered.contains(&("commandcode", "Command Code")),
+        "{discovered:?}"
+    );
+    let has_opencode = discovered.iter().any(|(provider, _)| *provider == "opencode");
+
+    // A key for the custom provider is checked with its own base URL and
+    // stored in Pi's own auth.json shape, under the models.json label.
+    let (snapshot, log) =
+        logged(accounts.add_api_key(HarnessId::Pi, "commandcode", OR_KEY, None)).await;
+    let snapshot = snapshot.unwrap();
+    assert_eq!(server.hits("GET /models"), 1);
+    assert_eq!(server.hits("POST /chat/completions"), 1);
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
+            .unwrap();
+    assert_eq!(live["commandcode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    let key_row = rows(&snapshot, HarnessId::Pi)
+        .into_iter()
+        .find(|a| a.provider.as_deref() == Some("commandcode"))
+        .unwrap();
+    assert_eq!(key_row.plan_label.as_deref(), Some("Command Code"));
+    assert_eq!(key_row.email.as_deref(), Some("API key ···WXYZ"));
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(OR_KEY) && !wire.contains("ZEROTESTkey"), "{wire}");
+    assert!(!log.contains(OR_KEY) && !log.contains("ZEROTESTkey"), "{log}");
+
+    // A built-in provider Pi knows (`opencode`) takes a key the same way
+    // (only when Pi's installed catalog is present on this machine).
+    if has_opencode {
+        accounts.add_api_key(HarnessId::Pi, "opencode", OR_KEY, None).await.unwrap();
+        let live: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
+                .unwrap();
+        assert_eq!(live["opencode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    }
+    // An unknown provider is still refused.
+    assert!(accounts.add_api_key(HarnessId::Pi, "acme", OR_KEY, None).await.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pi_oauth_logins_are_not_offered_as_api_key_providers() {
+    let server = key_server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    let file = config.pi_agent_dir.join("auth.json");
+    let chatgpt = openai_entry("a@example.com", "acct-a");
+    write(&file, &serde_json::json!({ "openai-codex": chatgpt }).to_string());
+
+    let snapshot = accounts.list(false).await.unwrap();
+    let discovered: Vec<&str> = snapshot
+        .api_key_providers
+        .iter()
+        .filter(|p| p.harness == HarnessId::Pi)
+        .map(|p| p.provider.as_str())
+        .collect();
+    assert!(!discovered.contains(&"openai-codex"), "{discovered:?}");
+    let err = accounts
+        .add_api_key(HarnessId::Pi, "openai-codex", OR_KEY, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("doesn't add openai-codex keys"), "{err}");
+    // The live ChatGPT OAuth entry is untouched.
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(live["openai-codex"]["type"], "oauth");
+    assert_eq!(live["openai-codex"]["access"], chatgpt["access"]);
+    assert_eq!(server.hits("GET"), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pi_custom_provider_key_check_refuses_a_key_the_provider_rejects() {
+    // A public /models endpoint answers 200, but the authenticated API call
+    // refuses the key: it must not be stored.
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/models") => (200, r#"{"data":[]}"#.into()),
+        ("POST", "/chat/completions") => (401, r#"{"error":"unauthorized"}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    write(
+        &config.pi_agent_dir.join("models.json"),
+        &serde_json::json!({
+            "providers": {
+                "commandcode": {
+                    "name": "Command Code",
+                    "baseUrl": "https://api.commandcode.ai/provider/v1",
+                    "api": "openai-completions",
+                    "models": [{ "id": "meta/muse-ember-1.1:free" }]
+                }
+            }
+        })
+        .to_string(),
+    );
+    let err = accounts
+        .add_api_key(HarnessId::Pi, "commandcode", OR_KEY, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("didn't accept that key"), "{err}");
+    assert!(!config.pi_agent_dir.join("auth.json").exists());
+    assert_eq!(server.hits("POST /chat/completions"), 1);
+}
+
 #[tokio::test]
 async fn opencode_keys_use_its_shape_and_opencode_2s_own_database_is_left_alone() {
     let server = key_server().await;
@@ -3939,4 +4092,70 @@ async fn a_switch_over_a_login_it_cant_identify_is_refused_and_the_login_kept() 
     let live: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(live["anthropic"], claude);
+}
+
+
+/// Gemini Decision 2's API key is added under Settings → Providers as its own
+/// provider group, checked with Google, kept in an owner-only slot, listed as
+/// a key row and returned for the Decisions API call.
+#[tokio::test(flavor = "current_thread")]
+async fn gemini_decision_api_key_is_added_listed_and_returned_for_decisions() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/v1beta/models") => (200, r#"{"models":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, _config) = accounts_with(tmp.path(), mocked(&server.base));
+    assert!(accounts.gemini_decision_api_key().is_none());
+    let key = "AIza-test-GEMINIDECISIONKEY-1234";
+    let snapshot = accounts
+        .add_api_key(HarnessId::GeminiDecision, "gemini", key, Some("Decision"))
+        .await
+        .unwrap();
+    assert_eq!(server.hits("GET /v1beta/models"), 1);
+    let row = rows(&snapshot, HarnessId::GeminiDecision)
+        .into_iter()
+        .next()
+        .expect("the key row");
+    assert_eq!(row.provider.as_deref(), Some("gemini"));
+    assert_eq!(row.auth_kind, Some(AgentAuthKind::ApiKey));
+    assert_eq!(row.display_name.as_deref(), Some("Decision"));
+    assert!(row.active && row.switchable);
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(key), "{wire}");
+    assert_eq!(accounts.gemini_decision_api_key().as_deref(), Some(key));
+    // The stored slot is owner-only, and a wrong key is refused before store.
+    let slot = accounts.read_slots(HarnessId::GeminiDecision).pop().unwrap();
+    #[cfg(unix)]
+    {
+        let file = accounts
+            .slots_dir(HarnessId::GeminiDecision)
+            .unwrap()
+            .join(format!("{}.json", slot.id));
+        assert_eq!(mode(&file), 0o600);
+    }
+    let refused_server = MockServer::start(|_, _, _| (401, r#"{"error":"bad"}"#.into())).await;
+    let (refusing, _) = accounts_with(tmp.path(), mocked(&refused_server.base));
+    let err = refusing
+        .add_api_key(HarnessId::GeminiDecision, "gemini", "AIza-wrong-key-0000", None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("didn't accept that key"), "{err}");
+    assert!(!err.contains("AIza-wrong"), "{err}");
+    // Renaming a key works like any API-key row.
+    let renamed = accounts
+        .rename_account(HarnessId::GeminiDecision, &row.id, "New name")
+        .await
+        .unwrap();
+    let row = rows(&renamed, HarnessId::GeminiDecision).into_iter().next().unwrap();
+    assert_eq!(row.display_name.as_deref(), Some("New name"));
+    // Forgetting the active key clears the selected key too.
+    let left = accounts
+        .forget(HarnessId::GeminiDecision, &row.id)
+        .await
+        .unwrap();
+    assert!(rows(&left, HarnessId::GeminiDecision).is_empty());
+    assert!(accounts.gemini_decision_api_key().is_none());
 }

@@ -20,7 +20,7 @@
 //!   `SignOut`, `ListOrgs`, `AccessToken`, `StepUp`, `DeleteAccount`) are gone
 //!   with the account (ADR 0083).
 //! - Repos (§3.5): `ListRepos`, `AddRepo {path}`, `CloneRepo {url}`,
-//!   `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
+//!   `RegisterProject {url, bot?}`, `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
 //!   `ListFolders {path?}`, `CreateWorktree {repoPath, branch}`, `DeleteWorktree
 //!   {repoPath, worktreePath}`; `WatchCheckoutDiffs` → stream of `CheckoutDiff[]`
 //! - Workspace files: lazy directory listing, recursive path search, bounded text
@@ -66,12 +66,14 @@ mod automations;
 mod bot_threads;
 mod bot_model_default;
 mod bots;
+mod common_models;
 mod collaborations;
 mod commitments;
 mod device_stats;
 mod direct_hosts_rpc;
 mod remote_plugins;
 mod presets;
+mod projects;
 mod usage;
 mod input_requests;
 mod reply_expectations;
@@ -324,6 +326,10 @@ struct DeleteWorktreeParams {
     repo_path: String,
     #[serde(alias = "path")]
     worktree_path: String,
+    /// Explicit opt-in to delete the retained `zeron/…` branch too; the
+    /// default preserves the branch (issue #1038).
+    #[serde(default, alias = "delete_branch")]
+    delete_branch: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -491,7 +497,7 @@ const CANVAS_TERMINAL_PREFIX: &str = "space-canvas:";
 /// while `{data}` and above still do not. A bypass keyed on the cwd text would
 /// not be safe — `~/.zeron/bots/ada/../..` reads as a home and canonicalizes
 /// to the whole data dir.
-fn chat_image_folder(
+pub(crate) fn chat_image_folder(
     cwd: Option<&str>,
     scratch_root: &std::path::Path,
     home: &std::path::Path,
@@ -1049,6 +1055,12 @@ pub struct EngineRpc {
     /// Whether `forge` is still the default one that follows the shared
     /// GitHub client (a substituted forge is left as it is).
     forge_is_default: bool,
+    /// How a rate-limited `publish-pr` waits and retries (issue #911).
+    publish_retry_policy:
+        std::sync::Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
+    /// The durable workflow wait service (issue #845): status reads its
+    /// cache, and event intake hands posted events to open waits.
+    workflow_waits: Option<crate::WorkflowWaits>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1150,6 +1162,10 @@ impl EngineRpc {
             github,
             forge,
             forge_is_default: true,
+            publish_retry_policy: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::workflow_publish::PublishRetryPolicy::default(),
+            )),
+            workflow_waits: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1267,6 +1283,21 @@ impl EngineRpc {
     pub fn with_forge(mut self, forge: std::sync::Arc<dyn crate::ForgePublisher>) -> Self {
         self.forge = forge;
         self.forge_is_default = false;
+        self
+    }
+
+    /// Share the engine's rate-limited `publish-pr` retry policy (issue #911).
+    pub fn with_publish_retry_policy(
+        mut self,
+        policy: std::sync::Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
+    ) -> Self {
+        self.publish_retry_policy = policy;
+        self
+    }
+
+    /// Attach the durable workflow wait service (issue #845).
+    pub fn with_workflow_waits(mut self, waits: crate::WorkflowWaits) -> Self {
+        self.workflow_waits = Some(waits);
         self
     }
 
@@ -2221,14 +2252,6 @@ impl EngineRpc {
         target: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if let Some(links) = &self.links
-            && let Err(err) = links.client(target).await
-        {
-            tracing::info!(%target, error = %err, "update asked of a device that can't be reached");
-            return Err(RpcError::Failed(
-                "That device can't be reached right now, so the update didn't start.".into(),
-            ));
-        }
         self.forward(target, methods::APPLY_UPDATE, params).await
     }
 
@@ -2244,7 +2267,16 @@ impl EngineRpc {
             self.peer_links.clone(),
         )
         .await
-        .map_err(|error| error.into_rpc_error())?;
+        .map_err(|error| {
+            if method == methods::APPLY_UPDATE {
+                tracing::info!(%target, error = %error, "update asked of a device that can't be reached");
+                RpcError::Failed(
+                    "That device can't be reached right now, so the update didn't start.".into(),
+                )
+            } else {
+                error.into_rpc_error()
+            }
+        })?;
         let client = resolved.client;
         let transport = resolved.transport;
         let invalidate = |target: &str| transport.invalidate(target);
@@ -2916,7 +2948,9 @@ fn change_request_rpc_error(error: ChangeRequestError) -> RpcError {
     let code = match error {
         ChangeRequestError::CliUnavailable => capability_errors::PULL_REQUESTS_CLI_UNAVAILABLE,
         ChangeRequestError::Authentication => capability_errors::PULL_REQUESTS_AUTHENTICATION,
-        ChangeRequestError::RateLimited => capability_errors::PULL_REQUESTS_RATE_LIMITED,
+        ChangeRequestError::RateLimited | ChangeRequestError::RateLimitedWindow(_) => {
+            capability_errors::PULL_REQUESTS_RATE_LIMITED
+        }
         ChangeRequestError::Timeout => capability_errors::PULL_REQUESTS_TIMEOUT,
         ChangeRequestError::Decode => capability_errors::PULL_REQUESTS_DECODE,
         ChangeRequestError::RepositoryUnavailable
@@ -3037,9 +3071,10 @@ fn forward_deadline(method: &str) -> std::time::Duration {
     }
     use std::time::Duration;
     match method {
-        methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
-            Duration::from_secs(15 * 60)
-        }
+        methods::CLONE_REPO
+        | methods::REGISTER_PROJECT
+        | methods::FETCH_ALL
+        | methods::APPLY_UPDATE => Duration::from_secs(15 * 60),
         methods::INSTALL_HARNESS | methods::ADD_ACP_AGENT => Duration::from_secs(15 * 60),
         methods::LIST_ACP_REGISTRY => Duration::from_secs(60),
         // An agent started, then asked for a session (its own timeouts).
@@ -3127,6 +3162,10 @@ fn forwardable(method: &str) -> bool {
             | methods::CANCEL_INSTALL
             | methods::GET_TITLE_SETTINGS
             | methods::SET_TITLE_SETTINGS
+            | methods::GET_DECISION_MODEL
+            | methods::SET_DECISION_MODEL
+            | methods::GET_TITLE_MODEL
+            | methods::SET_TITLE_MODEL
             | methods::GET_COMMIT_CREDIT
             | methods::SET_COMMIT_CREDIT
             | methods::GET_ASYNC_DELEGATION
@@ -3170,6 +3209,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_REPOS
             | methods::ADD_REPO
             | methods::CLONE_REPO
+            | methods::REGISTER_PROJECT
             // Answered by the Cloud device, which holds the GitHub grant.
             | methods::LIST_GITHUB_REPOS
             | methods::CREATE_REPO
@@ -3314,12 +3354,28 @@ fn forwardable(method: &str) -> bool {
             // the app reads them and records the person's verdict there.
             | methods::LIST_BOT_THREADS
             | methods::LIST_TASKS
+            | methods::SET_TASK_ISSUE
             | methods::LIST_COLLABORATIONS
             | methods::GET_WORKFLOW_STATE
+            | methods::WORKFLOW_WAIT
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            | methods::WORKFLOW_MERGE
             | methods::RECORD_WORKFLOW_VERDICT
+            // GUI machines run on the device that hosts the chat: its viewer
+            // asks the host's supervisor for the row, ticket and runtime, opens
+            // the host's display stream, and sends the person's input there.
+            | methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_MACHINES
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
+            | methods::WATCH_DESKTOP
+            | methods::DESKTOP_FRAMES
+            | methods::DESKTOP_TAKEOVER
+            | methods::DESKTOP_INPUT
+            | methods::DESKTOP_RUNTIME
     )
 }
 
@@ -4373,6 +4429,10 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.title_settings())
             }
+            methods::GET_DECISION_MODEL => self.get_decision_model(params),
+            methods::SET_DECISION_MODEL => Box::pin(self.set_decision_model(params)).await,
+            methods::GET_TITLE_MODEL => self.get_title_model(params),
+            methods::SET_TITLE_MODEL => Box::pin(self.set_title_model(params)).await,
             methods::GET_NATIVE_SUBAGENTS => {
                 RpcReply::value(&self.registry.native_subagent_settings())
             }
@@ -5374,6 +5434,14 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 Box::pin(self.set_bot_threads(params)).await
             }
+            methods::SET_BOT_DECISION_MODEL => {
+                self.settings_writer()?;
+                Box::pin(self.set_bot_decision_model(params)).await
+            }
+            methods::SET_BOT_TITLE_MODEL => {
+                self.settings_writer()?;
+                Box::pin(self.set_bot_title_model(params)).await
+            }
             // A bot's capability set (ADR 0023): the same gate as the binding
             // — the app's settings surface, and the settings bot's own
             // conversation, which is the machine-operable half.
@@ -5384,6 +5452,10 @@ impl RpcService for EngineRpc {
             methods::SET_BOT_MCP_SERVERS => {
                 self.settings_writer()?;
                 self.set_bot_mcp_servers(params)
+            }
+            methods::SET_BOT_DEVELOPMENT_WORKFLOW => {
+                self.settings_writer()?;
+                self.set_bot_development_workflow(params)
             }
             methods::SET_BOT_TOOL_PROFILE => {
                 self.settings_writer()?;
@@ -5480,6 +5552,7 @@ impl RpcService for EngineRpc {
             methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),
             methods::SET_TASK_STATUS => self.set_task_status(params),
+            methods::SET_TASK_ISSUE => self.set_task_issue(params),
             methods::GET_BOT_MODEL_DEFAULT => self.get_bot_model_default(params),
             // The shared bot default (issue #85): the same gate a bot's own
             // binding has — the person's app, and the settings bot.
@@ -5530,6 +5603,15 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::LIST_WORKFLOW_UPDATES => self.list_workflow_updates(params),
+            methods::UPDATE_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.update_workflow_seed(params)
+            }
+            methods::KEEP_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.keep_workflow_seed(params)
+            }
             methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
             methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
             methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
@@ -5540,16 +5622,20 @@ impl RpcService for EngineRpc {
             methods::RECORD_WORKFLOW_ARTIFACT => {
                 Box::pin(self.record_workflow_artifact(params)).await
             }
+            methods::WORKFLOW_MERGE => Box::pin(self.record_workflow_merge(params)).await,
             // A review thread's creation is a large future (chat, subbot row,
             // brief, ledger): box it so the dispatcher's own frame stays small.
             methods::START_WORKFLOW_REVIEW => Box::pin(self.start_workflow_review(params)).await,
             methods::RECORD_WORKFLOW_VERDICT => {
                 Box::pin(self.record_workflow_verdict(params)).await
             }
+            methods::WORKFLOW_WAIT => Box::pin(self.workflow_wait(params)).await,
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
             methods::JOIN_WORKFLOW_FAN_OUT => Box::pin(self.join_workflow_fanout(params)).await,
-            methods::ABANDON_WORKFLOW_FAN_OUT => self.abandon_workflow_fanout(params),
+            methods::ABANDON_WORKFLOW_FAN_OUT => {
+                Box::pin(self.abandon_workflow_fanout(params)).await
+            }
             methods::MENTION_BOTS => Box::pin(self.mention_bots(params)).await,
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
@@ -5741,7 +5827,36 @@ impl RpcService for EngineRpc {
                     }));
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
+                let archived_chat = match &p {
+                    MutateParams::SetChatArchived {
+                        chat_id,
+                        archived: true,
+                    } => Some(chat_id.clone()),
+                    _ => None,
+                };
                 self.mutate(p)?;
+                if let Some(chat_id) = archived_chat {
+                    let threads = self.doc_host.bot_threads();
+                    let workflows = self.doc_host.workflows();
+                    let report = crate::worktree_cleanup::cleanup_after_archive(
+                        &self.workspace,
+                        threads.as_ref(),
+                        workflows.as_ref(),
+                        &self.repos,
+                        &chat_id,
+                        chrono::Utc::now(),
+                        crate::worktree_cleanup::DEFAULT_IDLE,
+                    )
+                    .await;
+                    if report.changed() {
+                        tracing::info!(
+                            chat = %chat_id,
+                            removed = report.removed.len(),
+                            cleaned_ignored = report.cleaned_ignored.len(),
+                            "archived chat's worktree cleanup finished"
+                        );
+                    }
+                }
                 if sidebar_pins {
                     return RpcReply::value(&serde_json::json!({
                         "ok": true, "sidebarPreferences": self.workspace.sidebar_preferences_snapshot(),
@@ -6350,6 +6465,7 @@ impl RpcService for EngineRpc {
                 };
                 RpcReply::value(&serde_json::json!({ "repos": repos }))
             }
+            methods::REGISTER_PROJECT => Box::pin(self.register_project(params)).await,
             methods::CLONE_REPO => {
                 #[derive(Deserialize)]
                 struct P {
@@ -6814,9 +6930,10 @@ impl RpcService for EngineRpc {
             methods::DELETE_WORKTREE => {
                 let p: DeleteWorktreeParams = parse_params(params)?;
                 self.repos
-                    .delete_worktree(
+                    .delete_worktree_with_branch(
                         std::path::Path::new(&p.repo_path),
                         std::path::Path::new(&p.worktree_path),
+                        p.delete_branch,
                     )
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -8331,9 +8448,28 @@ mod tests {
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_GIT_STATUS));
+        // A GUI machine's supervisor — and so the ticket it mints and the
+        // stream that spends it — lives on the chat's host device.
+        for method in [
+            methods::DESKTOP,
+            methods::DESKTOP_STATUS,
+            methods::DESKTOP_MACHINES,
+            methods::DESKTOP_STOP,
+            methods::DESKTOP_TICKET,
+            methods::DESKTOP_FRAMES,
+            methods::DESKTOP_TAKEOVER,
+            methods::DESKTOP_INPUT,
+            methods::DESKTOP_RUNTIME,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
+        assert!(forwardable(methods::WATCH_DESKTOP));
+        assert!(is_stream_method(methods::WATCH_DESKTOP));
         // A bot conversation's ledgers live on its host device.
         for method in [
             methods::LIST_TASKS,
+            methods::SET_TASK_ISSUE,
             methods::LIST_BOT_THREADS,
             methods::LIST_COLLABORATIONS,
             methods::GET_WORKFLOW_STATE,
