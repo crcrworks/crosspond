@@ -168,6 +168,20 @@ class PlanTests(unittest.TestCase):
                          {"linux": 1, "windows": 0, "macos": 0})
 
 
+class SelfHostedMacTrustTests(unittest.TestCase):
+    """Only trusted events/refs may reach the public repository's self-hosted Mac."""
+
+    def test_only_trusted_runs_are_admitted(self):
+        admitted = plan.self_hosted_runners_admitted
+        self.assertTrue(admitted("push", "refs/heads/main"))
+        self.assertFalse(admitted("push", "refs/heads/feature"))
+        self.assertTrue(admitted("schedule", "refs/heads/main"))
+        self.assertTrue(admitted("workflow_dispatch", "refs/heads/feature"))
+        self.assertTrue(admitted("pull_request", "refs/pull/1/merge", fork=False))
+        self.assertFalse(admitted("pull_request", "refs/pull/1/merge", fork=True))
+        self.assertFalse(admitted("merge_group", "refs/heads/gh-readonly-queue/main/1"))
+
+
 class WorkflowConsistencyTests(unittest.TestCase):
     """SUITE_JOBS must match the jobs the reusable workflows start."""
 
@@ -204,7 +218,8 @@ class WorkflowConsistencyTests(unittest.TestCase):
                 else:
                     labels = [(job, runs_on)]
                 for marker, label in labels:
-                    runner = "windows" if "windows" in label else "macos" if "macos" in label else "linux"
+                    label_text = " ".join(label).lower() if isinstance(label, list) else str(label).lower()
+                    runner = "windows" if "windows" in label_text else "macos" if "macos" in label_text else "linux"
                     runners.append((marker, runner))
                     recorded = marker if "matrix.os" not in runs_on else f"{job}-${{{{ matrix.os }}}}"
                     self.assertIn(f"key: ${{{{ inputs.pass-key }}}}-{recorded}", text, (suite, marker))

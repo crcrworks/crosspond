@@ -89,6 +89,19 @@ class ReservationTests(unittest.TestCase):
         jobs = [job(f"w{i}", "windows-2022", "in_progress", None) for i in range(3)]
         self.assertEqual(held({"linux": 0, "windows": 2, "macos": 0}, jobs)["windows"], 3)
 
+    def test_the_default_macos_budget_is_the_one_self_hosted_mac(self):
+        self.assertEqual(admit.DEFAULT_BUDGET["macos"], 1)
+        budget = dict(admit.DEFAULT_BUDGET)
+        # A run needing both macOS jobs fits only while the single runner is idle.
+        snap = Snapshot([waiter(1, 1, macos=2)], [])
+        self.assertTrue(decide(1, need(macos=2), snap, budget).admit)
+        snap = Snapshot([waiter(2, 2, macos=1)], [held_(macos=2)])
+        self.assertFalse(decide(2, need(macos=1), snap, budget).admit)
+        snap.holding = [held_(macos=1)]
+        self.assertFalse(decide(2, need(macos=1), snap, budget).admit)
+        snap.holding = []
+        self.assertTrue(decide(2, need(macos=1), snap, budget).admit)
+
 
 class DecideTests(unittest.TestCase):
     def test_alone_starts(self):
