@@ -146,3 +146,130 @@ pub async fn sync_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Resu
     }
     Ok(())
 }
+
+/// `zeron vm exec|status|stop|reset`: a bot's VM through the running engine.
+/// Requires a bot run token file (`ZERON_IPC_TOKEN_FILE`); a person's shell has
+/// none and is refused, so human terminal access is out of scope.
+pub async fn vm_cli(
+    command: zeron_cli::VmCommand,
+    default_port: u16,
+    data_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let has_run_token = std::env::var_os(zeron_rpc::ipc_auth::TOKEN_FILE_ENV)
+        .is_some_and(|value| !value.to_string_lossy().trim().is_empty());
+    if !has_run_token {
+        anyhow::bail!(
+            "`zeron vm` is for a bot's own run: no bot run token (`{}`) is set in this shell; human terminal access is not supported",
+            zeron_rpc::ipc_auth::TOKEN_FILE_ENV
+        );
+    }
+    let port = std::env::var("ZERON_IPC_PORT")
+        .ok()
+        .and_then(|port| port.trim().parse::<u16>().ok())
+        .unwrap_or(default_port);
+    let client = zeron_rpc::connect_ipc_as_agent(port, Some(data_dir))
+        .await
+        .map_err(|err| {
+            anyhow::anyhow!("no engine accepting this bot run token on 127.0.0.1:{port} ({err})")
+        })?;
+    let isolation = |isolated: bool| {
+        if isolated { "isolated" } else { "bot" }
+    };
+    match command {
+        zeron_cli::VmCommand::Exec {
+            isolated,
+            timeout,
+            cwd,
+            stdin,
+            command,
+        } => {
+            let line = command.join(" ");
+            let mut params = serde_json::json!({
+                "action": "exec",
+                "command": line,
+                "isolation": isolation(isolated),
+                "profile": "headless",
+            });
+            if let Some(timeout) = timeout {
+                params["timeoutSecs"] = serde_json::json!(timeout);
+            }
+            if let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) {
+                params["cwd"] = serde_json::json!(cwd);
+            }
+            if let Some(stdin) = stdin {
+                params["stdin"] = serde_json::json!(stdin);
+            }
+            let reply = client
+                .call(zeron_rpc::methods::DESKTOP, params)
+                .await
+                .map_err(|err| anyhow::anyhow!("`zeron vm exec` failed: {err}"))?;
+            print!(
+                "{}",
+                reply
+                    .get("stdout")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            );
+            eprint!(
+                "{}",
+                reply
+                    .get("stderr")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+            );
+            let code = reply
+                .get("exitCode")
+                .and_then(|value| value.as_i64())
+                .unwrap_or(1) as i32;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        zeron_cli::VmCommand::Status { isolated } => {
+            let reply = client
+                .call(
+                    zeron_rpc::methods::DESKTOP,
+                    serde_json::json!({ "action": "status", "isolation": isolation(isolated) }),
+                )
+                .await
+                .map_err(|err| anyhow::anyhow!("`zeron vm status` failed: {err}"))?;
+            println!("{}", serde_json::to_string_pretty(&reply)?);
+            Ok(())
+        }
+        zeron_cli::VmCommand::Stop { isolated } => {
+            let reply = client
+                .call(
+                    zeron_rpc::methods::DESKTOP,
+                    serde_json::json!({ "action": "stop", "isolation": isolation(isolated) }),
+                )
+                .await
+                .map_err(|err| anyhow::anyhow!("`zeron vm stop` failed: {err}"))?;
+            println!(
+                "{}",
+                reply
+                    .get("owner")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("stopped")
+            );
+            Ok(())
+        }
+        zeron_cli::VmCommand::Reset => {
+            let reply = client
+                .call(
+                    zeron_rpc::methods::DESKTOP,
+                    serde_json::json!({ "action": "reset", "isolation": "bot" }),
+                )
+                .await
+                .map_err(|err| anyhow::anyhow!("`zeron vm reset` failed: {err}"))?;
+            println!(
+                "{}",
+                reply
+                    .get("owner")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("reset")
+            );
+            Ok(())
+        }
+    }
+}

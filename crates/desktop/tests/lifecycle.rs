@@ -1896,3 +1896,339 @@ async fn a_closed_viewer_closes_its_display_connection_even_when_the_guest_is_qu
     }
     assert!(closed, "the display connection outlived the viewer");
 }
+
+#[tokio::test]
+async fn a_bot_persistent_vm_stops_without_deleting_and_restarts_same_disk() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let opts = || zeron_desktop::MachineOptions {
+        isolation: zeron_desktop::Isolation::Bot,
+        profile: zeron_desktop::Profile::Headless,
+        bot_id: Some("ada".into()),
+        ..Default::default()
+    };
+    let machine = supervisor
+        .ensure_machine("bot:ada", false, opts())
+        .await
+        .unwrap();
+    assert_eq!(machine.machine, "crosspond-bot-ada");
+    assert_eq!(machine.profile, zeron_desktop::Profile::Headless);
+    assert_eq!(machine.isolation, zeron_desktop::Isolation::Bot);
+    assert_eq!(
+        machine.vnc_port, 0,
+        "a headless VM allocates no display port"
+    );
+    let summary = machine.summary();
+    assert_eq!(summary["persistent"], true);
+    assert_eq!(summary["profile"], "headless");
+    assert!(summary["viewer"].is_null(), "{summary}");
+    let calls = fake.calls();
+    let create = calls
+        .lines()
+        .find(|line| line.starts_with("machine create --name crosspond-bot-ada"))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!create.contains("--gpu"), "headless omits --gpu: {create}");
+    assert!(create.contains("--net-backend virtio-net"), "{create}");
+    assert!(
+        create.contains("--label crosspond.persistent=1"),
+        "{create}"
+    );
+    assert!(create.contains("--label crosspond.bot=ada"), "{create}");
+    assert!(create.contains("--label crosspond.vm=bot"), "{create}");
+    assert!(
+        create.ends_with("/bin/sh /run/crosspond/headless.sh"),
+        "{create}"
+    );
+    assert!(
+        calls.contains("machine exec --name crosspond-bot-ada -- /bin/true"),
+        "headless readiness is an exec probe: {calls}"
+    );
+
+    supervisor
+        .stop("bot:ada", "the visit is done")
+        .await
+        .unwrap();
+    assert!(supervisor.get("bot:ada").await.is_none());
+    let row = supervisor.row("bot:ada").await.expect("stopped row kept");
+    assert_eq!(row.state, State::Stopped);
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine stop --name crosspond-bot-ada"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("machine delete --force --name crosspond-bot-ada"),
+        "stopping a persistent VM must keep its disk: {calls}"
+    );
+
+    let again = supervisor
+        .ensure_machine("bot:ada", false, opts())
+        .await
+        .unwrap();
+    assert_eq!(again.state, State::Ready);
+    let calls = fake.calls();
+    assert_eq!(
+        calls
+            .matches("machine create --name crosspond-bot-ada")
+            .count(),
+        1,
+        "restarting reuses the named machine, never recreates it: {calls}"
+    );
+    assert!(
+        calls.contains(
+            "machine update --name crosspond-bot-ada -- /bin/sh /run/crosspond/headless.sh"
+        ),
+        "{calls}"
+    );
+    assert_eq!(
+        calls
+            .matches("machine start --name crosspond-bot-ada")
+            .count(),
+        2,
+        "{calls}"
+    );
+
+    // Switch the same stopped machine to the desktop profile: update workload
+    // only, same disk, no create.
+    supervisor.stop("bot:ada", "switch").await.unwrap();
+    let desktop = supervisor
+        .ensure_machine(
+            "bot:ada",
+            false,
+            zeron_desktop::MachineOptions {
+                isolation: zeron_desktop::Isolation::Bot,
+                profile: zeron_desktop::Profile::Desktop,
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(desktop.profile, zeron_desktop::Profile::Desktop);
+    assert_ne!(desktop.vnc_port, 0, "desktop allocates a display port");
+    let calls = fake.calls();
+    assert!(
+        calls
+            .contains("machine update --name crosspond-bot-ada -- /bin/sh /run/crosspond/start.sh"),
+        "{calls}"
+    );
+    assert_eq!(
+        calls
+            .matches("machine create --name crosspond-bot-ada")
+            .count(),
+        1,
+        "{calls}"
+    );
+    let err = supervisor
+        .ensure_machine("bot:ada", false, opts())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("already running with profile `desktop`"),
+        "{err}"
+    );
+
+    // Reset is the explicit destructive action.
+    supervisor.reset("bot:ada").await.unwrap();
+    assert!(supervisor.row("bot:ada").await.is_none());
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine delete --force --name crosspond-bot-ada"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn a_persistent_bot_vm_needs_no_display_helper_and_refuses_display_actions() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("no-helper-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let supervisor = Supervisor::open(&data, "engine-1");
+    supervisor.without_display_probe();
+    let mut settings = supervisor.settings().await;
+    settings.smolvm = fake.program().display().to_string();
+    supervisor.set_settings(settings).await.unwrap();
+    let machine = supervisor
+        .ensure_machine(
+            "bot:ada",
+            false,
+            zeron_desktop::MachineOptions {
+                isolation: zeron_desktop::Isolation::Bot,
+                profile: zeron_desktop::Profile::Headless,
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(machine.state, State::Ready);
+    assert!(data.join("desktop/helper/headless.sh").is_file());
+    let said = supervisor.ticket("bot:ada").await.unwrap_err().to_string();
+    assert!(said.contains("headless"), "{said}");
+    let said = supervisor
+        .helper("bot:ada", &serde_json::json!({ "action": "tree" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("headless"), "{said}");
+    // Headless exec is structured and does not export display variables.
+    let output = supervisor
+        .exec("bot:ada", "echo hi", Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(output.exit_code, 0);
+    let calls = fake.calls();
+    assert!(!calls.contains("WAYLAND_DISPLAY="), "{calls}");
+    assert!(!calls.contains("DISPLAY=:0"), "{calls}");
+    assert!(
+        calls.contains("CROSSPOND_SCRATCH_DIR=/tmp/crosspond-scratch"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn a_persistent_bot_vm_is_reaped_by_stop_only_and_not_by_task_close() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let opts = || zeron_desktop::MachineOptions {
+        isolation: zeron_desktop::Isolation::Bot,
+        profile: zeron_desktop::Profile::Headless,
+        bot_id: Some("ada".into()),
+        ..Default::default()
+    };
+    supervisor
+        .ensure_machine("bot:ada", false, opts())
+        .await
+        .unwrap();
+    // Closing a task must not touch the bot's persistent VM.
+    assert_eq!(supervisor.reap(|_, _| false).await.unwrap(), 0);
+    assert!(supervisor.get("bot:ada").await.is_some());
+    // Idle stops it, keeping its disk and its stopped row.
+    supervisor.advance_clock(Duration::from_secs(31 * 60));
+    assert_eq!(supervisor.reap(|_, _| false).await.unwrap(), 1);
+    assert!(supervisor.get("bot:ada").await.is_none());
+    assert_eq!(
+        supervisor.row("bot:ada").await.unwrap().state,
+        State::Stopped
+    );
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine stop --name crosspond-bot-ada"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("machine delete --force --name crosspond-bot-ada"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn the_boot_reaper_stops_persistent_orphans_but_never_deletes_them() {
+    let fake = Fake::new();
+    fake.set_machines(
+        r#"[
+          {"name": "crosspond-bot-ada", "labels": {"crosspond.vm": "bot", "crosspond.persistent": "1", "crosspond.bot": "ada", "crosspond.engine": "engine-1"}},
+          {"name": "crosspond-task-old", "labels": {"crosspond.desktop": "1", "crosspond.engine": "engine-1"}}
+        ]"#,
+    );
+    let supervisor = supervisor(&fake).await;
+    assert_eq!(supervisor.reap_orphans().await.unwrap(), 2);
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine stop --name crosspond-bot-ada"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("machine delete --force --name crosspond-bot-ada"),
+        "a persistent VM is never deleted by the reaper: {calls}"
+    );
+    assert!(
+        calls.contains("machine delete --force --name crosspond-task-old"),
+        "an isolated orphan is still deleted: {calls}"
+    );
+}
+
+#[tokio::test]
+async fn isolated_mode_still_gets_the_disposable_machine_and_its_own_disk() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let machine = supervisor
+        .ensure_machine(
+            "task-cut",
+            true,
+            zeron_desktop::MachineOptions {
+                isolation: zeron_desktop::Isolation::Isolated,
+                profile: zeron_desktop::Profile::Desktop,
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(machine.machine, "crosspond-task-cut");
+    assert_eq!(machine.isolation, zeron_desktop::Isolation::Isolated);
+    let calls = fake.calls();
+    assert!(calls.contains("--name crosspond-task-cut"), "{calls}");
+    assert!(!calls.contains("crosspond-bot-ada"), "{calls}");
+    supervisor.stop("task-cut", "done").await.unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine delete --force --name crosspond-task-cut"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn a_persistent_bot_vm_is_rediscovered_after_an_engine_restart() {
+    let fake = Fake::new();
+    fake.set_machines(
+        r#"[
+          {"name": "crosspond-bot-ada", "labels": {
+            "crosspond.vm": "bot",
+            "crosspond.persistent": "1",
+            "crosspond.bot": "ada",
+            "crosspond.recipe": "bot-headless",
+            "crosspond.engine": "engine-1"
+          }}
+        ]"#,
+    );
+    let supervisor = supervisor(&fake).await;
+    let machine = supervisor
+        .ensure_machine(
+            "bot:ada",
+            false,
+            zeron_desktop::MachineOptions {
+                isolation: zeron_desktop::Isolation::Bot,
+                profile: zeron_desktop::Profile::Headless,
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(machine.machine, "crosspond-bot-ada");
+    assert_eq!(machine.recipe.as_deref(), Some("bot-headless"));
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("machine delete --force --name crosspond-bot-ada"),
+        "rediscovery never deletes the existing disk: {calls}"
+    );
+    assert!(
+        !calls
+            .lines()
+            .any(|line| line.starts_with("machine create --name crosspond-bot-ada")),
+        "rediscovery reuses the existing machine: {calls}"
+    );
+    assert!(
+        calls.contains(
+            "machine update --name crosspond-bot-ada -- /bin/sh /run/crosspond/headless.sh"
+        ),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("machine start --name crosspond-bot-ada"),
+        "{calls}"
+    );
+}

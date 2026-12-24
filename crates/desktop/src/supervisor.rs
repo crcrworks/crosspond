@@ -59,15 +59,15 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::environment::{
-    CACHE_ENV, CACHE_MOUNT, DEFAULT_IMAGE, DesktopSettings, HELPER_BINARY, HELPER_MOUNT,
-    LaunchSpec, MountMode, NamedMount, ResolvedRecipe, SCRATCH_ROOT, START_SCRIPT,
-    WORKSPACE_MOUNT, WORKTREE_MOUNT_NAME, resolve_recipe, validate_mounts,
+    BOT_RECIPE, CACHE_ENV, CACHE_MOUNT, DEFAULT_IMAGE, DesktopSettings, HEADLESS_ENV,
+    HEADLESS_SCRIPT, HELPER_BINARY, HELPER_MOUNT, Isolation, LaunchSpec, MountMode, NamedMount,
+    Profile, ResolvedRecipe, SCRATCH_ROOT, START_SCRIPT, WORKSPACE_MOUNT, WORKTREE_MOUNT_NAME,
+    resolve_recipe, resolve_recipe_with_default, validate_mounts,
 };
 use crate::rfb::{Framebuffer, RfbClient};
 use crate::runtime::RuntimeStatus;
 use crate::snapshot::{
-    LOGICAL_CACHE, LOGICAL_HELPER, SNAPSHOT_VERSION, SnapshotMetadata, SnapshotMount,
-    SnapshotStore,
+    LOGICAL_CACHE, LOGICAL_HELPER, SNAPSHOT_VERSION, SnapshotMetadata, SnapshotMount, SnapshotStore,
 };
 
 /// The state a machine can be in. The words match the Cloud provider contract
@@ -143,6 +143,15 @@ pub struct Desktop {
     /// it during this start (`false`).
     #[serde(default)]
     pub snapshot_hit: bool,
+    /// Persistent per-bot or the existing isolated task/chat disposable VM.
+    #[serde(default)]
+    pub isolation: Isolation,
+    /// Headless or desktop boot profile.
+    #[serde(default)]
+    pub profile: Profile,
+    /// The bot that owns a persistent VM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
 }
 
 impl Desktop {
@@ -153,7 +162,7 @@ impl Desktop {
             "machine": self.machine,
             "state": self.state.as_str(),
             "reason": self.reason,
-            "size": [self.width, self.height],
+            "size": (self.profile == Profile::Desktop).then(|| [self.width, self.height]),
             "helperVersion": self.helper_version,
             "startedAt": self.started_at,
             "worktree": self.worktree,
@@ -161,7 +170,12 @@ impl Desktop {
             "mounts": self.mounts,
             "snapshot": self.snapshot,
             "snapshotHit": self.snapshot_hit,
-            "viewer": format!("127.0.0.1:{}", self.vnc_port),
+            "isolation": self.isolation.as_str(),
+            "persistent": self.isolation == Isolation::Bot,
+            "profile": self.profile.as_str(),
+            "botId": self.bot_id,
+            "viewer": (self.profile == Profile::Desktop)
+                .then(|| format!("127.0.0.1:{}", self.vnc_port)),
         })
     }
 }
@@ -192,6 +206,37 @@ type Result<T> = std::result::Result<T, DesktopError>;
 pub struct StartOptions {
     pub recipe: Option<String>,
     pub mounts: Vec<NamedMount>,
+}
+
+/// A start with lifetime, profile and bot identity (issue #1098). `StartOptions`
+/// stays as the backward-compatible pre-bot shape.
+#[derive(Debug, Clone, Default)]
+pub struct MachineOptions {
+    pub recipe: Option<String>,
+    pub mounts: Vec<NamedMount>,
+    pub isolation: Isolation,
+    pub profile: Profile,
+    pub bot_id: Option<String>,
+}
+
+impl From<StartOptions> for MachineOptions {
+    fn from(options: StartOptions) -> Self {
+        Self {
+            recipe: options.recipe,
+            mounts: options.mounts,
+            ..Self::default()
+        }
+    }
+}
+
+/// Structured result of one command in a VM (`exec`): stdout, stderr and the
+/// process exit code; a non-zero exit is a result, not an error.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
 }
 
 /// How smolvm is reached and what a machine is made of.
@@ -482,13 +527,15 @@ impl Supervisor {
         std::fs::create_dir_all(&self.helper_dir).map_err(|err| {
             DesktopError::Io(format!("can't create {}: {err}", self.helper_dir.display()))
         })?;
-        let script = self.helper_dir.join("start.sh");
-        std::fs::write(&script, START_SCRIPT)
-            .map_err(|err| DesktopError::Io(format!("can't write the start script: {err}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        for (name, body) in [("start.sh", START_SCRIPT), ("headless.sh", HEADLESS_SCRIPT)] {
+            let script = self.helper_dir.join(name);
+            std::fs::write(&script, body)
+                .map_err(|err| DesktopError::Io(format!("can't write the {name}: {err}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+            }
         }
         std::fs::write(self.helper_dir.join("VERSION"), self.helper_version())
             .map_err(|err| DesktopError::Io(format!("can't write the helper version: {err}")))?;
@@ -512,25 +559,80 @@ impl Supervisor {
         is_task: bool,
         options: StartOptions,
     ) -> Result<Desktop> {
+        self.ensure_machine(owner, is_task, options.into()).await
+    }
+
+    /// The full start (issue #1098): persistent per-bot or isolated disposable,
+    /// headless or desktop. `owner` is the task/chat owner for isolated, or the
+    /// `bot:<id>` key for a persistent bot VM (with `bot_id` naming the bot).
+    pub async fn ensure_machine(
+        &self,
+        owner: &str,
+        is_task: bool,
+        options: MachineOptions,
+    ) -> Result<Desktop> {
         let settings = self.settings().await;
+        let isolation = options.isolation;
+        let profile = options.profile;
+        let bot_id = options.bot_id.clone().filter(|id| !id.trim().is_empty());
+        let owner_key = if isolation == Isolation::Bot {
+            let bot = bot_id.as_deref().ok_or_else(|| {
+                DesktopError::refused("a persistent bot VM needs a bot id (owner `bot:<id>`)")
+            })?;
+            format!("bot:{bot}")
+        } else {
+            owner.to_owned()
+        };
+        let machine_name = match isolation {
+            Isolation::Bot => format!(
+                "crosspond-bot-{}",
+                crate::environment::slug(bot_id.as_deref().unwrap_or(&owner_key))
+            ),
+            Isolation::Isolated => format!("crosspond-{}", crate::environment::slug(&owner_key)),
+        };
+        let existing_row = self.machines.lock().await.get(&owner_key).cloned();
+        let listed = if isolation == Isolation::Bot && existing_row.is_none() {
+            self.listed_machine(&machine_name).await
+        } else {
+            None
+        };
+        let found_recipe = listed.as_ref().and_then(|machine| {
+            machine["labels"]["crosspond.recipe"]
+                .as_str()
+                .map(str::to_owned)
+        });
         let requested = options
             .recipe
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty());
         let explicit_recipe = requested.is_some();
-        let resolved = resolve_recipe(&settings, requested).map_err(DesktopError::refused)?;
+        if isolation == Isolation::Bot
+            && explicit_recipe
+            && let Some(running) = found_recipe.as_deref()
+            && running != requested.unwrap_or_default()
+        {
+            return Err(DesktopError::refused(format!(
+                "the persistent bot VM for {owner_key} was created with recipe `{running}`; stop and `reset` it before starting it with `{}`",
+                requested.unwrap_or_default()
+            )));
+        }
+        let default_recipe = if isolation == Isolation::Bot {
+            found_recipe.as_deref().unwrap_or(BOT_RECIPE)
+        } else {
+            crate::environment::DEFAULT_RECIPE
+        };
+        let resolved = resolve_recipe_with_default(&settings, requested, default_recipe)
+            .map_err(DesktopError::refused)?;
         // A single start's mount list is validated as a whole before any of it
         // is applied: duplicate names or guest paths must not silently replace
         // one another in `pending_mounts`.
         validate_mounts(&options.mounts).map_err(DesktopError::refused)?;
         for mount in &options.mounts {
-            self.share_mount(owner, mount).await?;
+            self.share_mount(&owner_key, mount).await?;
         }
-        // Bound before the `if let`, so the map's lock is released: `touch`
-        // below takes it again, and a guard held by the scrutinee would
-        // deadlock against it.
-        let existing = self.machines.lock().await.get(owner).cloned();
+        let existing = self.machines.lock().await.get(&owner_key).cloned();
+        let mut resume_existing = listed.is_some();
         if let Some(machine) = existing {
             if machine.state == State::Ready {
                 if explicit_recipe
@@ -538,26 +640,54 @@ impl Supervisor {
                     && running != resolved.name
                 {
                     return Err(DesktopError::refused(format!(
-                        "the GUI machine for {owner} is already running recipe `{running}`; stop it before starting it with `{}`",
+                        "the GUI machine for {owner_key} is already running recipe `{running}`; stop it before starting it with `{}`",
                         resolved.name
                     )));
                 }
-                self.touch(owner).await;
+                if machine.profile != profile {
+                    return Err(DesktopError::refused(format!(
+                        "the machine for {owner_key} is already running with profile `{}`; stop it before starting it as `{}`",
+                        machine.profile.as_str(),
+                        profile.as_str()
+                    )));
+                }
+                self.touch(&owner_key).await;
                 return Ok(machine);
             }
             if machine.state == State::Provisioning {
                 return Err(DesktopError::refused(format!(
-                    "the GUI machine for {owner} is still starting"
+                    "the GUI machine for {owner_key} is still starting"
                 )));
             }
-            // A stopped or failed machine: a fresh one, never a resurrected one
-            // (its scratch disk is gone with it by design).
-            if machine.state != State::Stopping {
-                self.stop(owner, "restarting").await?;
+            if isolation == Isolation::Bot {
+                if explicit_recipe
+                    && machine
+                        .recipe
+                        .as_deref()
+                        .is_some_and(|running| running != resolved.name)
+                {
+                    return Err(DesktopError::refused(format!(
+                        "the persistent bot VM for {owner_key} was created with recipe `{}`; stop and `reset` it before starting it with `{}`",
+                        machine.recipe.as_deref().unwrap_or_default(),
+                        resolved.name
+                    )));
+                }
+                // A persistent VM's disk survives stop/error: reuse the same
+                // machine instead of creating a fresh one. An error row whose
+                // machine never got created starts fresh.
+                resume_existing = if machine.state == State::Stopped {
+                    true
+                } else if machine.state == State::Error {
+                    self.listed_machine(&machine.machine).await.is_some()
+                } else {
+                    true
+                };
+            } else if machine.state != State::Stopping {
+                self.stop(&owner_key, "restarting").await?;
             }
         }
         let _guard = self.starting.lock().await;
-        let existing = self.machines.lock().await.get(owner).cloned();
+        let existing = self.machines.lock().await.get(&owner_key).cloned();
         if let Some(machine) = existing
             && machine.state == State::Ready
         {
@@ -566,26 +696,47 @@ impl Supervisor {
                 && running != resolved.name
             {
                 return Err(DesktopError::refused(format!(
-                    "the GUI machine for {owner} is already running recipe `{running}`; stop it before starting it with `{}`",
+                    "the GUI machine for {owner_key} is already running recipe `{running}`; stop it before starting it with `{}`",
                     resolved.name
+                )));
+            }
+            if machine.profile != profile {
+                return Err(DesktopError::refused(format!(
+                    "the machine for {owner_key} is already running with profile `{}`; stop it before starting it as `{}`",
+                    machine.profile.as_str(),
+                    profile.as_str()
                 )));
             }
             return Ok(machine);
         }
         self.evict_past_limit().await?;
-        let started = self.start(owner, is_task, &resolved).await?;
-        Ok(started)
+        self.start(
+            &owner_key,
+            is_task,
+            &resolved,
+            profile,
+            isolation,
+            bot_id.as_deref(),
+            resume_existing,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn start(
         &self,
         owner: &str,
         is_task: bool,
         resolved: &ResolvedRecipe,
+        profile: Profile,
+        isolation: Isolation,
+        bot_id: Option<&str>,
+        resume_existing: bool,
     ) -> Result<Desktop> {
         let settings = self.settings().await;
         let helper = self.helper_path();
-        if !helper.is_file() {
+        let needs_helper = profile == Profile::Desktop;
+        if needs_helper && !helper.is_file() {
             return Err(DesktopError::refused(format!(
                 "the GUI operation helper is not installed at {}. Build it with scripts/desktop/build-helper.sh; the machine mounts it read-only at {HELPER_MOUNT} and never bakes it into the image.",
                 helper.display()
@@ -597,22 +748,25 @@ impl Supervisor {
         // a guest whose workload dies immediately.
         self.write_helper_support()?;
         let (width, height) = settings.dimensions();
-        let slot = self.next_port(&settings).await?;
+        let slot = if profile == Profile::Headless {
+            0
+        } else {
+            self.next_port(&settings).await?
+        };
+        let machine_name = match isolation {
+            Isolation::Bot => format!(
+                "crosspond-bot-{}",
+                crate::environment::slug(bot_id.unwrap_or(owner))
+            ),
+            Isolation::Isolated => format!("crosspond-{}", crate::environment::slug(owner)),
+        };
         // The row goes in **before** the runtime is resolved, so a clean
         // install's first fetch is visible as a machine being provisioned
         // instead of a status that says there is none (issue #474).
-        let placeholder = LaunchSpec::named(
-            &format!("crosspond-{}", crate::environment::slug(owner)),
-            owner,
-            &settings,
-            &self.helper_dir,
-            &self.engine_id,
-            "smolvm",
-        );
         let mut machine = Desktop {
             owner: owner.to_owned(),
             is_task,
-            machine: placeholder.name,
+            machine: machine_name.clone(),
             state: State::Provisioning,
             reason: None,
             vnc_port: slot,
@@ -626,6 +780,9 @@ impl Supervisor {
             mounts: Vec::new(),
             snapshot: None,
             snapshot_hit: false,
+            isolation,
+            profile,
+            bot_id: bot_id.map(str::to_owned),
         };
         self.machines
             .lock()
@@ -647,8 +804,8 @@ impl Supervisor {
         };
         // The inputs outlive the machine: public package downloads and compiler
         // caches live in a host directory mounted read-write at `/cache`.
-        let resolved_cache = crate::cache::resolve(&settings, &self.data_dir)
-            .map_err(DesktopError::refused)?;
+        let resolved_cache =
+            crate::cache::resolve(&settings, &self.data_dir).map_err(DesktopError::refused)?;
         if let Some(cache) = &resolved_cache {
             self.collect_cache(cache, settings.cache_max_bytes).await;
             for decl in &resolved.cache {
@@ -694,73 +851,77 @@ impl Supervisor {
                 mount.host = Some(canonical.display().to_string());
             }
         }
-        // Clean-environment snapshots (issue #572, second stage): a recipe that
-        // prepares something (install or verify) gets its own clean builder
-        // machine, and new machines restore from the promoted checkpoint.
+        // Clean-environment snapshots (issue #572, second stage): only
+        // disposable isolated machines restore from a clean builder. A
+        // persistent bot VM's disk is its own prepared base and is never
+        // checkpointed into or restored from the shared snapshot store.
         let mut snapshot_key_used: Option<String> = None;
         let mut snapshot_hit = false;
         let mut restored_from_snapshot = false;
         let mut captured_mounts: Vec<SnapshotMount> = Vec::new();
         let mut checkpoint: Option<PathBuf> = None;
-        if settings.snapshot_generations == 0 {
-            let _ = self.snapshots().prune_generations(0);
-        } else if !resolved.install.is_empty() || !resolved.verify.is_empty() {
-            // Keep the cap true even when this start is a cache hit.
-            let _ = self.snapshots().prune_generations(settings.snapshot_generations);
-            let image_digest = crate::snapshot::image_digest(&resolved.image).await;
-            let (key, recipe_digest) = crate::snapshot::snapshot_key(resolved, &image_digest);
-            let store = self.snapshots();
-            let found = store.find(&key).await;
-            let prepared = if let Some(metadata) = found {
-                snapshot_hit = true;
-                Some(metadata)
-            } else {
-                let _one_build = self.snapshot_build.lock().await;
-                // Another owner may have promoted the same key while this one
-                // waited for the build lock.
-                if let Some(metadata) = store.find(&key).await {
+        if isolation == Isolation::Isolated {
+            if settings.snapshot_generations == 0 {
+                let _ = self.snapshots().prune_generations(0);
+            } else if !resolved.install.is_empty() || !resolved.verify.is_empty() {
+                // Keep the cap true even when this start is a cache hit.
+                let _ = self
+                    .snapshots()
+                    .prune_generations(settings.snapshot_generations);
+                let image_digest = crate::snapshot::image_digest(&resolved.image).await;
+                let (key, recipe_digest) = crate::snapshot::snapshot_key(resolved, &image_digest);
+                let store = self.snapshots();
+                let found = store.find(&key).await;
+                let prepared = if let Some(metadata) = found {
                     snapshot_hit = true;
                     Some(metadata)
                 } else {
-                    match self
-                        .build_snapshot(
-                            &program,
-                            &settings,
-                            resolved,
-                            &key,
-                            &recipe_digest,
-                            &image_digest,
-                            resolved_cache.as_deref(),
-                        )
-                        .await
-                    {
-                        SnapshotBuild::Ready(metadata) => {
-                            store.prune_generations(settings.snapshot_generations);
-                            Some(metadata)
-                        }
-                        SnapshotBuild::Recipe(err) => {
-                            let mut machines = self.machines.lock().await;
-                            if let Some(machine) = machines.get_mut(owner) {
-                                machine.state = State::Error;
-                                machine.reason = Some(err.to_string());
+                    let _one_build = self.snapshot_build.lock().await;
+                    // Another owner may have promoted the same key while this one
+                    // waited for the build lock.
+                    if let Some(metadata) = store.find(&key).await {
+                        snapshot_hit = true;
+                        Some(metadata)
+                    } else {
+                        match self
+                            .build_snapshot(
+                                &program,
+                                &settings,
+                                resolved,
+                                &key,
+                                &recipe_digest,
+                                &image_digest,
+                                resolved_cache.as_deref(),
+                            )
+                            .await
+                        {
+                            SnapshotBuild::Ready(metadata) => {
+                                store.prune_generations(settings.snapshot_generations);
+                                Some(metadata)
                             }
-                            return Err(err);
-                        }
-                        SnapshotBuild::Unavailable(reason) => {
-                            tracing::info!(key = %key, error = %reason, "desktop: clean snapshot was not promoted; preparing the machine directly");
-                            None
+                            SnapshotBuild::Recipe(err) => {
+                                let mut machines = self.machines.lock().await;
+                                if let Some(machine) = machines.get_mut(owner) {
+                                    machine.state = State::Error;
+                                    machine.reason = Some(err.to_string());
+                                }
+                                return Err(err);
+                            }
+                            SnapshotBuild::Unavailable(reason) => {
+                                tracing::info!(key = %key, error = %reason, "desktop: clean snapshot was not promoted; preparing the machine directly");
+                                None
+                            }
                         }
                     }
+                };
+                if let Some(metadata) = prepared {
+                    snapshot_key_used = Some(key.clone());
+                    restored_from_snapshot = true;
+                    checkpoint = Some(store.checkpoint_path(&key));
+                    captured_mounts = metadata.mounts;
                 }
-            };
-            if let Some(metadata) = prepared {
-                snapshot_key_used = Some(key.clone());
-                restored_from_snapshot = true;
-                checkpoint = Some(store.checkpoint_path(&key));
-                captured_mounts = metadata.mounts;
             }
         }
-        let machine_name = format!("crosspond-{}", crate::environment::slug(owner));
         let spec = if let Some(checkpoint) = checkpoint.as_deref() {
             // A live checkpoint fixes its resources, devices and workload
             // command; restore relocates the mounts it captured by logical
@@ -810,12 +971,18 @@ impl Supervisor {
             );
             spec.vnc_port = slot;
             spec.set_image(&resolved.image);
-            if let Some(cache) = resolved_cache.as_deref() {
-                let host = cache.display().to_string();
-                spec.share(&host, CACHE_MOUNT);
+            if isolation == Isolation::Bot {
+                spec.mark_bot(bot_id.unwrap_or(owner), &resolved.name);
             }
-            for mount in &effective {
-                spec.mount(mount);
+            spec.set_profile(profile);
+            if !resume_existing {
+                if let Some(cache) = resolved_cache.as_deref() {
+                    let host = cache.display().to_string();
+                    spec.share(&host, CACHE_MOUNT);
+                }
+                for mount in &effective {
+                    spec.mount(mount);
+                }
             }
             spec
         };
@@ -831,9 +998,11 @@ impl Supervisor {
             .lock()
             .await
             .insert(owner.to_owned(), machine.clone());
-        let outcome = match self.launch(&spec, &settings).await {
+        let outcome = match self.launch(&spec, &settings, resume_existing).await {
             Ok(()) => {
-                if restored_from_snapshot {
+                if resume_existing {
+                    Ok(())
+                } else if restored_from_snapshot {
                     self.finish_restored(
                         &spec.name,
                         resolved,
@@ -843,13 +1012,14 @@ impl Supervisor {
                     )
                     .await
                 } else {
-                    self.apply_recipe(&spec.name, resolved, &effective).await
+                    self.apply_recipe(&spec.name, resolved, &effective, profile)
+                        .await
                 }
             }
             Err(err) => Err(err),
         };
         if outcome.is_err() {
-            self.discard_machine(&spec.name).await;
+            self.cleanup_failed(&spec.name, isolation).await;
         }
         let mut machines = self.machines.lock().await;
         match outcome {
@@ -869,6 +1039,16 @@ impl Supervisor {
                 Err(err)
             }
         }
+    }
+
+    /// Find a named machine in smolvm's registry (`machine ls --json`), for
+    /// rediscovering a persistent bot VM after an engine restart.
+    async fn listed_machine(&self, name: &str) -> Option<serde_json::Value> {
+        let output = self.run_smolvm(&["machine", "ls", "--json"]).await.ok()?;
+        let listed: Vec<serde_json::Value> = serde_json::from_str(output.trim()).ok()?;
+        listed
+            .into_iter()
+            .find(|machine| machine["name"].as_str() == Some(name))
     }
 
     fn snapshots(&self) -> SnapshotStore {
@@ -933,11 +1113,14 @@ impl Supervisor {
                 let host = cache.display().to_string();
                 spec.share(&host, CACHE_MOUNT);
             }
-            if let Err(err) = self.launch(&spec, settings).await {
+            if let Err(err) = self.launch(&spec, settings, false).await {
                 self.discard_machine(&builder_name).await;
                 return SnapshotBuild::Recipe(err);
             }
-            if let Err(err) = self.apply_recipe(&builder_name, recipe, &[]).await {
+            if let Err(err) = self
+                .apply_recipe(&builder_name, recipe, &[], Profile::Desktop)
+                .await
+            {
                 self.discard_machine(&builder_name).await;
                 return SnapshotBuild::Recipe(err);
             }
@@ -1078,19 +1261,27 @@ impl Supervisor {
         machine: &str,
         recipe: &ResolvedRecipe,
         mounts: &[NamedMount],
+        profile: Profile,
     ) -> Result<()> {
         let mkdir = scratch_mkdir(mounts);
-        self.run_on(machine, Some(&recipe.name), &mkdir, Duration::from_secs(30))
-            .await
-            .map_err(|err| {
-                DesktopError::refused(format!(
-                    "could not prepare the machine's scratch directories: {err}"
-                ))
-            })?;
+        self.run_on_profile(
+            machine,
+            Some(&recipe.name),
+            profile,
+            &mkdir,
+            Duration::from_secs(30),
+        )
+        .await
+        .map_err(|err| {
+            DesktopError::refused(format!(
+                "could not prepare the machine's scratch directories: {err}"
+            ))
+        })?;
         for command in &recipe.install {
-            self.run_on(
+            self.run_on_profile(
                 machine,
                 Some(&recipe.name),
+                profile,
                 command,
                 RECIPE_STEP_TIMEOUT,
             )
@@ -1103,9 +1294,10 @@ impl Supervisor {
             })?;
         }
         for command in &recipe.verify {
-            self.run_on(
+            self.run_on_profile(
                 machine,
                 Some(&recipe.name),
+                profile,
                 command,
                 RECIPE_STEP_TIMEOUT,
             )
@@ -1126,7 +1318,12 @@ impl Supervisor {
     /// labels (the reaper's way home) and `machine start` is the process whose
     /// environment says `SMOLVM_DISPLAY`/`SMOLVM_VNC` — the host then serves
     /// the framebuffer.
-    async fn launch(&self, spec: &LaunchSpec, settings: &DesktopSettings) -> Result<()> {
+    async fn launch(
+        &self,
+        spec: &LaunchSpec,
+        settings: &DesktopSettings,
+        resume_existing: bool,
+    ) -> Result<()> {
         let (width, height) = settings.dimensions();
         // Nothing of this process's own Crosspond environment — keys, tokens,
         // data dir — rides into a runtime that was asked for a clean machine.
@@ -1137,54 +1334,89 @@ impl Supervisor {
                 }
             }
         };
-        // A machine of this name that a crash left registered would refuse the
-        // create ("already exists"): its resources are already gone with the
-        // engine, so it is cleared first.
-        self.delete_machine(&spec.name).await;
-        tracing::info!(machine = %spec.name, stage = "create", "desktop: creating the GUI machine");
-        let mut create = zeron_harness::process::Command::new(&spec.program);
-        create.args(&spec.args);
-        create.kill_on_drop(true);
-        clean(&mut create);
-        create
-            .stdin(zeron_harness::process::Stdio::null())
-            .stdout(zeron_harness::process::Stdio::piped())
-            .stderr(zeron_harness::process::Stdio::piped());
-        let create_timeout = Duration::from_secs(self.create_timeout.load(Ordering::Relaxed));
-        let created = match tokio::time::timeout(create_timeout, create.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(err)) => {
-                return Err(DesktopError::Smolvm(format!(
-                    "couldn't run {}: {err}",
-                    spec.program
+        if resume_existing {
+            // A persistent VM's disk already exists; switch only its boot
+            // workload (profile) and start it. Never delete/recreate it.
+            let workload = spec.workload_args();
+            let mut update_args = vec![
+                "machine".to_owned(),
+                "update".to_owned(),
+                "--name".to_owned(),
+                spec.name.clone(),
+                "--".to_owned(),
+            ];
+            update_args.extend(workload);
+            let update_refs: Vec<&str> = update_args.iter().map(String::as_str).collect();
+            self.run_smolvm(&update_refs).await?;
+        } else {
+            // A machine of this name that a crash left registered would refuse
+            // the create ("already exists"): an isolated machine is cleared
+            // first. A persistent bot VM is never deleted here (a listed one
+            // takes the resume path above).
+            if !spec.persistent {
+                self.delete_machine(&spec.name).await;
+            }
+            tracing::info!(machine = %spec.name, stage = "create", "desktop: creating the GUI machine");
+            let mut create = zeron_harness::process::Command::new(&spec.program);
+            create.args(&spec.args);
+            create.kill_on_drop(true);
+            clean(&mut create);
+            create
+                .stdin(zeron_harness::process::Stdio::null())
+                .stdout(zeron_harness::process::Stdio::piped())
+                .stderr(zeron_harness::process::Stdio::piped());
+            let create_timeout = Duration::from_secs(self.create_timeout.load(Ordering::Relaxed));
+            let created = match tokio::time::timeout(create_timeout, create.output()).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(err)) => {
+                    return Err(DesktopError::Smolvm(format!(
+                        "couldn't run {}: {err}",
+                        spec.program
+                    )));
+                }
+                Err(_) => {
+                    self.cleanup_failed(
+                        &spec.name,
+                        if spec.persistent {
+                            Isolation::Bot
+                        } else {
+                            Isolation::Isolated
+                        },
+                    )
+                    .await;
+                    return Err(DesktopError::Smolvm(format!(
+                        "machine create did not finish within {} s: the runtime is stuck before the machine exists. Check its logs (`smolvm machine logs` or this engine's log) and try `desktop start` again.",
+                        create_timeout.as_secs()
+                    )));
+                }
+            };
+            if !created.status.success() {
+                return Err(DesktopError::Smolvm(said(
+                    &created.stderr,
+                    &created.status,
+                    "machine create",
                 )));
             }
-            Err(_) => {
-                self.discard_machine(&spec.name).await;
-                return Err(DesktopError::Smolvm(format!(
-                    "machine create did not finish within {} s: the runtime is stuck before the machine exists. Check its logs (`smolvm machine logs` or this engine's log) and try `desktop start` again.",
-                    create_timeout.as_secs()
-                )));
-            }
-        };
-        if !created.status.success() {
-            return Err(DesktopError::Smolvm(said(
-                &created.stderr,
-                &created.status,
-                "machine create",
-            )));
         }
-        tracing::info!(machine = %spec.name, stage = "start", display = format!("127.0.0.1:{}", spec.vnc_port), "desktop: starting the GUI machine");
+        let stage_display = if spec.headless {
+            "headless".to_owned()
+        } else {
+            format!("127.0.0.1:{}", spec.vnc_port)
+        };
+        tracing::info!(machine = %spec.name, stage = "start", display = %stage_display, "desktop: starting the GUI machine");
         let mut start = zeron_harness::process::Command::new(&spec.program);
         start.args(spec.start_args());
         start.kill_on_drop(true);
         clean(&mut start);
+        if !spec.headless {
+            start
+                .env(crate::environment::DISPLAY_ENV, format!("{width}x{height}"))
+                .env(
+                    crate::environment::VNC_ENV,
+                    format!("127.0.0.1:{}", spec.vnc_port),
+                );
+        }
         start
-            .env(crate::environment::DISPLAY_ENV, format!("{width}x{height}"))
-            .env(
-                crate::environment::VNC_ENV,
-                format!("127.0.0.1:{}", spec.vnc_port),
-            )
             .stdin(zeron_harness::process::Stdio::null())
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());
@@ -1192,7 +1424,15 @@ impl Supervisor {
         let started = match tokio::time::timeout(start_timeout, start.output()).await {
             Ok(Ok(output)) => output,
             Ok(Err(err)) => {
-                self.discard_machine(&spec.name).await;
+                self.cleanup_failed(
+                    &spec.name,
+                    if spec.persistent {
+                        Isolation::Bot
+                    } else {
+                        Isolation::Isolated
+                    },
+                )
+                .await;
                 return Err(DesktopError::Smolvm(format!(
                     "couldn't run {}: {err}",
                     spec.program
@@ -1200,7 +1440,15 @@ impl Supervisor {
             }
             Err(_) => {
                 let hint = self.workload_hint(&spec.name).await;
-                self.discard_machine(&spec.name).await;
+                self.cleanup_failed(
+                    &spec.name,
+                    if spec.persistent {
+                        Isolation::Bot
+                    } else {
+                        Isolation::Isolated
+                    },
+                )
+                .await;
                 return Err(DesktopError::Smolvm(format!(
                     "machine start did not finish within {} s (the VM may still be booting).{}",
                     start_timeout.as_secs(),
@@ -1209,12 +1457,70 @@ impl Supervisor {
             }
         };
         if !started.status.success() {
-            self.discard_machine(&spec.name).await;
+            self.cleanup_failed(
+                &spec.name,
+                if spec.persistent {
+                    Isolation::Bot
+                } else {
+                    Isolation::Isolated
+                },
+            )
+            .await;
             return Err(DesktopError::Smolvm(said(
                 &started.stderr,
                 &started.status,
                 "machine start",
             )));
+        }
+        if spec.headless {
+            // Readiness is a live exec, not a frame: bounded by the start
+            // timeout and reported with the workload log on failure.
+            let probe_args = [
+                "machine",
+                "exec",
+                "--name",
+                spec.name.as_str(),
+                "--",
+                "/bin/true",
+            ];
+            let probe = self.run_smolvm(&probe_args);
+            match tokio::time::timeout(start_timeout, probe).await {
+                Ok(Ok(_)) => {
+                    tracing::info!(machine = %spec.name, stage = "ready", "desktop: the headless VM answered exec");
+                    return Ok(());
+                }
+                Ok(Err(err)) => {
+                    self.cleanup_failed(
+                        &spec.name,
+                        if spec.persistent {
+                            Isolation::Bot
+                        } else {
+                            Isolation::Isolated
+                        },
+                    )
+                    .await;
+                    return Err(DesktopError::Smolvm(format!(
+                        "the headless machine started but its readiness exec failed: {err}"
+                    )));
+                }
+                Err(_) => {
+                    let hint = self.workload_hint(&spec.name).await;
+                    self.cleanup_failed(
+                        &spec.name,
+                        if spec.persistent {
+                            Isolation::Bot
+                        } else {
+                            Isolation::Isolated
+                        },
+                    )
+                    .await;
+                    return Err(DesktopError::Smolvm(format!(
+                        "the headless machine started but did not answer an exec within {} s.{}",
+                        start_timeout.as_secs(),
+                        hint
+                    )));
+                }
+            }
         }
         if !self.display_probe.load(Ordering::Relaxed) {
             return Ok(());
@@ -1252,7 +1558,15 @@ impl Supervisor {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         let hint = self.workload_hint(&spec.name).await;
-        self.discard_machine(&spec.name).await;
+        self.cleanup_failed(
+            &spec.name,
+            if spec.persistent {
+                Isolation::Bot
+            } else {
+                Isolation::Isolated
+            },
+        )
+        .await;
         Err(DesktopError::Smolvm(format!(
             "the machine started but no frame appeared on 127.0.0.1:{} within {} s.{}",
             port,
@@ -1383,21 +1697,31 @@ impl Supervisor {
     /// environment is not inherited by a fresh `machine exec`, so this is the
     /// only place the variables reach an agent's shell.
     async fn guest_env(&self, owner: &str) -> Vec<(String, String)> {
-        let recipe_name = self
-            .machines
-            .lock()
-            .await
-            .get(owner)
-            .and_then(|machine| machine.recipe.clone());
-        self.guest_env_for(recipe_name.as_deref()).await
+        let (recipe_name, profile) = {
+            let machines = self.machines.lock().await;
+            machines
+                .get(owner)
+                .map(|machine| (machine.recipe.clone(), machine.profile))
+                .unwrap_or((None, Profile::Desktop))
+        };
+        self.guest_env_for(recipe_name.as_deref(), profile).await
     }
 
-    /// The environment a guest command is given for a named recipe. A clean
-    /// builder machine is not in `machines`, so its commands pass the recipe
-    /// name directly.
-    async fn guest_env_for(&self, recipe_name: Option<&str>) -> Vec<(String, String)> {
+    /// The environment a guest command is given for a named recipe and boot
+    /// profile. A clean builder machine is not in `machines`, so its commands
+    /// pass the recipe name directly.
+    async fn guest_env_for(
+        &self,
+        recipe_name: Option<&str>,
+        profile: Profile,
+    ) -> Vec<(String, String)> {
         let settings = self.settings().await;
-        let mut env: Vec<(String, String)> = crate::environment::GUEST_ENV
+        let base = if profile == Profile::Headless {
+            HEADLESS_ENV
+        } else {
+            crate::environment::GUEST_ENV
+        };
+        let mut env: Vec<(String, String)> = base
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect();
@@ -1433,8 +1757,37 @@ impl Supervisor {
         let machines = self.machines.lock().await;
         machines
             .get(owner)
-            .filter(|m| !matches!(m.state, State::Stopped | State::Deleted))
+            .filter(|m| {
+                !matches!(m.state, State::Deleted)
+                    && (m.state != State::Stopped || m.isolation == Isolation::Bot)
+            })
             .cloned()
+    }
+
+    /// Whether `owner` has any row (live, stopped persistent or error).
+    pub async fn has_row(&self, owner: &str) -> bool {
+        self.row(owner).await.is_some()
+    }
+
+    /// The profile of the live machine for `owner`, if any.
+    pub async fn profile_of(&self, owner: &str) -> Option<Profile> {
+        self.get(owner).await.map(|machine| machine.profile)
+    }
+
+    /// Refuse display operations on a headless VM by name, keeping the old
+    /// "no GUI machine" wording when there is no machine at all.
+    pub async fn require_display(&self, owner: &str) -> Result<()> {
+        match self.get(owner).await {
+            Some(machine) if machine.profile == Profile::Headless => {
+                Err(DesktopError::refused(format!(
+                    "the VM for {owner} is headless (no display, VNC or accessibility tree); use `exec`/`run`, or stop it and start it with profile `desktop` to use the screen"
+                )))
+            }
+            Some(_) => Ok(()),
+            None => Err(DesktopError::refused(format!(
+                "there is no GUI machine for {owner}: start one first"
+            ))),
+        }
     }
 
     /// Every machine this engine holds.
@@ -1448,10 +1801,7 @@ impl Supervisor {
     /// Stop one machine and give its resources back. Idempotent: stopping a
     /// machine that is already gone is not an error.
     pub async fn stop(&self, owner: &str, why: &str) -> Result<()> {
-        let machine = {
-            let mut machines = self.machines.lock().await;
-            machines.remove(owner)
-        };
+        let machine = self.machines.lock().await.get(owner).cloned();
         self.tickets
             .lock()
             .await
@@ -1460,16 +1810,62 @@ impl Supervisor {
         let Some(mut machine) = machine else {
             return Ok(());
         };
-        machine.state = State::Stopping;
-        machine.reason = Some(why.to_owned());
-        let _ = self
-            .run_smolvm(&["machine", "stop", "--name", &machine.machine])
-            .await;
-        let _ = self
-            .run_smolvm(&["machine", "delete", "--force", "--name", &machine.machine])
-            .await;
-        machine.state = State::Deleted;
+        if machine.isolation == Isolation::Bot {
+            if machine.state == State::Stopped {
+                return Ok(());
+            }
+            let _ = self
+                .run_smolvm(&["machine", "stop", "--name", &machine.machine])
+                .await;
+            machine.state = State::Stopped;
+            machine.reason = Some(why.to_owned());
+            machine.last_used = None;
+            // Keep the disk and the row (state `stopped`): the next ensure
+            // starts the same machine again.
+            if let Some(row) = self.machines.lock().await.get_mut(owner) {
+                *row = machine;
+            }
+        } else {
+            let _removed = self.machines.lock().await.remove(owner);
+            machine.state = State::Stopping;
+            machine.reason = Some(why.to_owned());
+            let _ = self
+                .run_smolvm(&["machine", "stop", "--name", &machine.machine])
+                .await;
+            let _ = self
+                .run_smolvm(&["machine", "delete", "--force", "--name", &machine.machine])
+                .await;
+            machine.state = State::Deleted;
+        }
         // Once the last machine is gone the cache is safe to trim.
+        let settings = self.settings().await;
+        if let Some(cache) = crate::cache::resolve(&settings, &self.data_dir)
+            .ok()
+            .flatten()
+        {
+            self.collect_cache(&cache, settings.cache_max_bytes).await;
+        }
+        Ok(())
+    }
+
+    /// Delete a persistent bot VM's disk (or stop/delete an isolated one)
+    /// explicitly. Used by the `reset` action; never implied by `stop`.
+    pub async fn reset(&self, owner: &str) -> Result<()> {
+        let machine = self.machines.lock().await.get(owner).cloned();
+        self.tickets
+            .lock()
+            .await
+            .retain(|_, ticket| ticket.owner != owner);
+        self.takeovers.lock().await.remove(owner);
+        self.machines.lock().await.remove(owner);
+        if let Some(machine) = machine {
+            let _ = self
+                .run_smolvm(&["machine", "stop", "--name", &machine.machine])
+                .await;
+            let _ = self
+                .run_smolvm(&["machine", "delete", "--force", "--name", &machine.machine])
+                .await;
+        }
         let settings = self.settings().await;
         if let Some(cache) = crate::cache::resolve(&settings, &self.data_dir)
             .ok()
@@ -1510,12 +1906,15 @@ impl Supervisor {
                 .values()
                 .filter_map(|machine| {
                     if !machine.state.live() {
-                        return Some((
-                            machine.owner.clone(),
-                            "it was no longer running".to_owned(),
-                        ));
+                        return None;
                     }
-                    if !owner_open(&machine.owner, machine.is_task) && !settings.keep_after_task {
+                    // A persistent bot VM is not tied to a task: closing a
+                    // task never stops or deletes it; idle below still stops
+                    // it (keeping its disk).
+                    if machine.isolation != Isolation::Bot
+                        && !owner_open(&machine.owner, machine.is_task)
+                        && !settings.keep_after_task
+                    {
                         return Some((
                             machine.owner.clone(),
                             "its task is closed, so its GUI machine went with it".to_owned(),
@@ -1567,10 +1966,13 @@ impl Supervisor {
                 let label = machine["labels"]["crosspond.desktop"]
                     .as_str()
                     .unwrap_or_default();
+                let persistent = machine["labels"]["crosspond.persistent"].as_str() == Some("1")
+                    || machine["labels"]["crosspond.vm"].as_str() == Some("bot");
                 let ours = name.starts_with("crosspond-")
                     || label == "1"
                     || machine["labels"]["crosspond.engine"].as_str().is_some();
-                (ours && !held.iter().any(|held| held == name)).then(|| name.to_owned())
+                (ours && !persistent && !held.iter().any(|held| held == name))
+                    .then(|| name.to_owned())
             })
             .collect())
     }
@@ -1607,10 +2009,14 @@ impl Supervisor {
             {
                 continue;
             }
+            let persistent = labels["crosspond.persistent"].as_str() == Some("1")
+                || labels["crosspond.vm"].as_str() == Some("bot");
             let _ = self.run_smolvm(&["machine", "stop", "--name", name]).await;
-            let _ = self
-                .run_smolvm(&["machine", "delete", "--force", "--name", name])
-                .await;
+            if !persistent {
+                let _ = self
+                    .run_smolvm(&["machine", "delete", "--force", "--name", name])
+                    .await;
+            }
             reaped += 1;
         }
         Ok(reaped)
@@ -1624,6 +2030,7 @@ impl Supervisor {
     /// viewer therefore asks for one per connection (and again when a ticket
     /// expires), which is what its 2-minute lifetime is for.
     pub async fn ticket(&self, owner: &str) -> Result<(String, u16)> {
+        self.require_display(owner).await?;
         let machine = self
             .get(owner)
             .await
@@ -1963,6 +2370,11 @@ impl Supervisor {
             .get(owner)
             .await
             .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        if machine.profile == Profile::Headless {
+            return Err(DesktopError::refused(format!(
+                "the VM for {owner} is headless (no display); use `exec`/`run`"
+            )));
+        }
         let port = machine.vnc_port;
         let action = request["action"].as_str().unwrap_or_default().to_owned();
         let spec = request.clone();
@@ -1984,6 +2396,11 @@ impl Supervisor {
             .get(owner)
             .await
             .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        if machine.profile == Profile::Headless {
+            return Err(DesktopError::refused(format!(
+                "the VM for {owner} is headless (no display)"
+            )));
+        }
         let port = machine.vnc_port;
         let action = request["action"].as_str().unwrap_or_default().to_owned();
         let spec = request.clone();
@@ -2078,6 +2495,11 @@ impl Supervisor {
             .get(owner)
             .await
             .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        if machine.profile == Profile::Headless {
+            return Err(DesktopError::refused(format!(
+                "the VM for {owner} is headless (no accessibility tree); use `exec`/`run`, or restart it with profile `desktop`"
+            )));
+        }
         let argument = serde_json::to_string(request)
             .map_err(|err| DesktopError::Io(format!("the request is not JSON: {err}")))?;
         let mut args = vec![
@@ -2108,18 +2530,34 @@ impl Supervisor {
     /// browser, and the second step of the operating order (after the tree,
     /// before coordinates) for what no element exposes.
     pub async fn run(&self, owner: &str, command: &str, timeout: Duration) -> Result<String> {
+        let output = self.exec(owner, command, timeout).await?;
+        if output.exit_code != 0 {
+            return Err(DesktopError::Smolvm(if output.stderr.trim().is_empty() {
+                format!("command exited {}", output.exit_code)
+            } else {
+                output.stderr.trim().to_owned()
+            }));
+        }
+        Ok(output.stdout)
+    }
+
+    /// Structured exec (issue #1098): stdout, stderr and exit code; a non-zero
+    /// exit is a result, not an error. Works for both desktop and headless
+    /// machines.
+    pub async fn exec(&self, owner: &str, command: &str, timeout: Duration) -> Result<ExecOutput> {
         let machine = self
             .get(owner)
             .await
             .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
-        let recipe_name = self
-            .machines
-            .lock()
-            .await
-            .get(owner)
-            .and_then(|machine| machine.recipe.clone());
+        let recipe_name = machine.recipe.clone();
         let output = self
-            .run_on(&machine.machine, recipe_name.as_deref(), command, timeout)
+            .exec_on(
+                &machine.machine,
+                recipe_name.as_deref(),
+                machine.profile,
+                command,
+                timeout,
+            )
             .await?;
         self.touch(owner).await;
         Ok(output)
@@ -2134,6 +2572,39 @@ impl Supervisor {
         command: &str,
         timeout: Duration,
     ) -> Result<String> {
+        self.run_on_profile(machine, recipe_name, Profile::Desktop, command, timeout)
+            .await
+    }
+
+    async fn run_on_profile(
+        &self,
+        machine: &str,
+        recipe_name: Option<&str>,
+        profile: Profile,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<String> {
+        let output = self
+            .exec_on(machine, recipe_name, profile, command, timeout)
+            .await?;
+        if output.exit_code != 0 {
+            return Err(DesktopError::Smolvm(if output.stderr.trim().is_empty() {
+                format!("command exited {}", output.exit_code)
+            } else {
+                output.stderr.trim().to_owned()
+            }));
+        }
+        Ok(output.stdout)
+    }
+
+    async fn exec_on(
+        &self,
+        machine: &str,
+        recipe_name: Option<&str>,
+        profile: Profile,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<ExecOutput> {
         if command.trim().is_empty() {
             return Err(DesktopError::refused("the command is empty"));
         }
@@ -2149,13 +2620,40 @@ impl Supervisor {
             "--".to_owned(),
             "env".to_owned(),
         ];
-        let env = self.guest_env_for(recipe_name).await;
+        let env = self.guest_env_for(recipe_name, profile).await;
         args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         args.push("/bin/sh".to_owned());
         args.push("-c".to_owned());
         args.push(command.to_owned());
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run_smolvm(&args).await
+        let program = self.program().await?;
+        let mut cmd = zeron_harness::process::Command::new(&program);
+        cmd.args(&args);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("ZERON_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.kill_on_drop(true)
+            .stdin(zeron_harness::process::Stdio::null())
+            .stdout(zeron_harness::process::Stdio::piped())
+            .stderr(zeron_harness::process::Stdio::piped());
+        let output = tokio::time::timeout(timeout + Duration::from_secs(10), cmd.output())
+            .await
+            .map_err(|_| {
+                DesktopError::Smolvm(format!(
+                    "command in {machine} did not finish within {} s",
+                    timeout.as_secs()
+                ))
+            })?
+            .map_err(|err| DesktopError::Smolvm(format!("couldn't run {program}: {err}")))?;
+        let exit_code = output.status.code().unwrap_or(128);
+        // Existing tests' fake smolvm returns JSON for some execs and plain
+        // text for others; keep stdout verbatim.
+        Ok(ExecOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            exit_code,
+        })
     }
 
     /// The helper version a guest reports, when it can say.
@@ -2285,6 +2783,21 @@ impl Supervisor {
         // start does (a status call must not download 46 MB behind a pane's
         // back).
         None
+    }
+
+    /// Clean up after a failed start: an isolated machine is discarded as
+    /// today; a persistent bot VM is only stopped, never deleted (its disk is
+    /// the bot's data and VPN configuration).
+    async fn cleanup_failed(&self, name: &str, isolation: Isolation) {
+        if isolation == Isolation::Bot {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(30),
+                self.run_smolvm(&["machine", "stop", "--name", name]),
+            )
+            .await;
+        } else {
+            self.discard_machine(name).await;
+        }
     }
 
     /// Stop and delete one machine without letting a wedged runtime hold the
