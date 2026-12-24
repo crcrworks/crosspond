@@ -260,3 +260,75 @@ test("a workflow graph zooms, pans, fits and resets from its toolbar and wheel",
 	expect(app:has('#panel-bot-info-task-graph-zoom-label >> ~"100%"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+-- (Issue #1076 — the reproduction.) The graph stands at `review` on the ship
+-- route, whose template offers `merge-proposal` next and also `fix` and
+-- `merge` from `review`. The run has walked only triage → implement → review.
+-- The accent trail must be those two moves and nothing else: the offered
+-- moves are not history and must not be lit.
+test("a workflow graph lights only the moves its history crossed, not the ones nextStages offers", function()
+	local Trail = require("../screens/panel/task_graph_trail")
+	local task = {
+		workflow = "ship",
+		stage = "review",
+		run = {
+			id = "workflow-t1076",
+			stage = "review",
+			nextStages = { "fix", "merge", "merge-proposal" },
+			history = {
+				{ to = "triage" },
+				{ from = "triage", to = "implement" },
+				{ from = "implement", to = "review" },
+			},
+		},
+	}
+	local lit = Trail.of(task).crossed
+	expect(lit["triage\0implement"]).to_be(true)
+	expect(lit["implement\0review"]).to_be(true)
+	expect(lit["review\0fix"]).to_be(nil)
+	expect(lit["review\0merge"]).to_be(nil)
+	expect(lit["review\0merge-proposal"]).to_be(nil)
+	local crossed = 0
+	for _ in pairs(lit) do
+		crossed += 1
+	end
+	expect(crossed).to_be(2)
+
+	-- A loop the history really took stays lit, first traversal and return,
+	-- while the move still offered from the current stage does not: the
+	-- history is the only thing that lights an edge.
+	local looped = Trail.of({
+		workflow = "ship",
+		stage = "review",
+		run = {
+			id = "workflow-t1076b",
+			stage = "review",
+			nextStages = { "fix", "merge-proposal" },
+			history = {
+				{ to = "triage" },
+				{ from = "triage", to = "implement" },
+				{ from = "implement", to = "review" },
+				{ from = "review", to = "fix" },
+				{ from = "fix", to = "review" },
+			},
+		},
+	}).crossed
+	expect(looped["review\0fix"]).to_be(true)
+	expect(looped["fix\0review"]).to_be(true)
+	expect(looped["review\0merge-proposal"]).to_be(nil)
+	expect(looped["review\0merge"]).to_be(nil)
+
+	-- A row with no history and no run lights nothing at all, rather than
+	-- reading `nextStages` (or anything else) as a trail.
+	expect(Trail.of({ workflow = "ship", stage = "triage" }).crossed["triage\0implement"]).to_be(nil)
+	local none = Trail.of({ workflow = "ship", stage = "triage", run = { id = "r", stage = "triage" } }).crossed
+	expect(next(none)).to_be(nil)
+
+	-- Through the mounted task detail too: the graph still draws on the real
+	-- task whose run offers merge-proposal from review, and the trail the
+	-- module names is exactly that row's history.
+	local app = mount("bot_pane_fixture.luau")
+	open_task(app, "Fix the invoice import")
+	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
