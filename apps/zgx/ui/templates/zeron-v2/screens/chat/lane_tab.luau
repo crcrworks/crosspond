@@ -338,7 +338,7 @@ function M.title(tab: any): string
 end
 
 function M.icon(_tab: any): string
-	return "side-chat"
+	return "status-underway"
 end
 
 -- Each tab's find bar and model picker, by its slot, while it's made.
