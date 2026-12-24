@@ -2,7 +2,9 @@
 -- A task's workflow as a node graph (the task detail's Workflow graph):
 -- every stage the run's frozen template declares is a node, the template's
 -- transitions are edges, and the stage the run stands in is set apart from
--- the stages it has left and the stages ahead of it.
+-- the stages it has left and the stages ahead of it. The accent-coloured
+-- trail is only the edges the run's history crossed; the moves offered from
+-- the current stage (`run.nextStages`) are not a trail and stay unlit.
 --
 -- The graph is a pannable, zoomable canvas rather than a fixed two-column
 -- list. Its layout is layered left to right: stages follow the forward flow
@@ -24,6 +26,7 @@
 
 local locale = require("@ds/locale")
 local IconButton = require("@ds/icon_button").IconButton
+local Trail = require("@app/screens/panel/task_graph_trail")
 
 local M = {}
 
@@ -483,14 +486,10 @@ local function graph(now: any): Node
 	local current = if run and type(run.stage) == "string" and run.stage ~= "" then run.stage else (now.stage or "")
 	local history = if run and type(run.history) == "table" then run.history else {}
 	local visited: { [string]: boolean } = {}
-	local traversed: { [string]: boolean } = {}
 	for _, step in history do
 		if type(step) == "table" then
 			if type(step.from) == "string" and step.from ~= "" then
 				visited[step.from] = true
-				if type(step.to) == "string" and step.to ~= "" then
-					traversed[step.from .. "\0" .. step.to] = true
-				end
 			end
 			if type(step.to) == "string" and step.to ~= "" then
 				visited[step.to] = true
@@ -503,14 +502,7 @@ local function graph(now: any): Node
 	if entry ~= nil and entry ~= current then
 		visited[entry] = true
 	end
-	local next_set: { [string]: boolean } = {}
-	if run and type(run.nextStages) == "table" then
-		for _, stage in run.nextStages do
-			if type(stage) == "string" then
-				next_set[stage] = true
-			end
-		end
-	end
+	local traversed = Trail.active_edges(now)
 
 	local index_of: { [string]: number } = {}
 	for i, stage in ipairs(stages) do
@@ -621,7 +613,7 @@ local function graph(now: any): Node
 
 	local gesture: any = nil
 	local function edge_active(e: any): boolean
-		return traversed[e.from .. "\0" .. e.to] == true or (e.from == current and next_set[e.to] == true)
+		return traversed[e.from .. "\0" .. e.to] == true
 	end
 
 	local edges_canvas = ui.canvas {

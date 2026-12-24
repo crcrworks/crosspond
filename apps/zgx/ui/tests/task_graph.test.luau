@@ -4,6 +4,8 @@
 -- left to right, and nodes that move by drag in graph coordinates without
 -- losing their place while the detail is open.
 
+local Trail = require("../screens/panel/task_graph_trail")
+
 local function bounds(app: any, sel: string): (number, number, number, number)
 	local line = (app:tree(sel):match("[^\n]+")) or ""
 	local x, y, w, h = line:match(" (%-?[%d%.]+),(%-?[%d%.]+) ([%d%.]+)x([%d%.]+)")
@@ -220,6 +222,58 @@ test("a workflow graph draws every stage of the real development template in a l
 	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
 	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
 	expect(app:has(".task-graph-node--visited.task-graph-node--triage")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a workflow graph lights only the edges its history crossed, not the moves offered from the current stage", function()
+	local function task_at_review(history: any, next_stages: { string }): any
+		return {
+			workflow = "ship",
+			stage = "review",
+			run = {
+				id = "workflow-tk1",
+				stage = "review",
+				nextStages = next_stages,
+				history = history,
+			},
+		}
+	end
+
+	-- The screenshot's case: standing at review, the template offers fix, merge
+	-- and merge-proposal next, but the run has crossed only triage → implement →
+	-- review. None of the offered moves is part of the trail.
+	local active = Trail.active_edges(task_at_review({
+		{ to = "triage" },
+		{ from = "triage", to = "implement" },
+		{ from = "implement", to = "review" },
+	}, { "fix", "merge", "merge-proposal" }))
+	expect(active["triage\0implement"]).to_be(true)
+	expect(active["implement\0review"]).to_be(true)
+	expect(active["review\0fix"]).to_be(nil)
+	expect(active["review\0merge"]).to_be(nil)
+	expect(active["review\0merge-proposal"]).to_be(nil)
+	local crossed = 0
+	for _ in pairs(active) do
+		crossed += 1
+	end
+	expect(crossed).to_be(2)
+
+	-- A loop the history really took stays lit, while the move offered from the
+	-- current stage still does not.
+	local looped = Trail.active_edges(task_at_review({
+		{ from = "implement", to = "review" },
+		{ from = "review", to = "fix" },
+		{ from = "fix", to = "review" },
+	}, { "fix", "merge-proposal" }))
+	expect(looped["review\0fix"]).to_be(true)
+	expect(looped["fix\0review"]).to_be(true)
+	expect(looped["review\0merge-proposal"]).to_be(nil)
+
+	-- Through the mounted task detail too: the graph still draws on the real
+	-- task whose run offers merge-proposal from review.
+	local app = mount("bot_pane_fixture.luau")
+	open_task(app, "Fix the invoice import")
+	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
