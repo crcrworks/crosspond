@@ -169,6 +169,24 @@ end
 
 
 
+test("Crosspond's accent is the one worn until another is chosen, and Appearance lists it first", function()
+	local app = open("Appearance")
+	-- (Nothing chosen yet: Crosspond's own, the list's first swatch, on.)
+	expect(app:state("accent")).to_be("zeron")
+	expect(app:tree(`{PAGE} >> role:radio "Crosspond"`)).to_contain("checked")
+	expect(shows(app, PAGE, "Crosspond")).to_be(true)
+	local first = app:tree(`{PAGE} >> role:radiogroup "Accent"`)
+	local order = {}
+	for line in first:gmatch("[^\n]+") do
+		local name = line:match(' radio "([^"]+)"')
+		if name then
+			table.insert(order, name)
+		end
+	end
+	expect(order[1]).to_be("Crosspond")
+	expect(order[2]).to_be("Theme default")
+end)
+
 test("an accent chosen in Appearance is the one the window wears, kept as chosen", function()
 	local app = open("Appearance")
 	expect(app:has(`{PAGE} >> role:radio "Theme default"`)).to_be(true)
@@ -177,9 +195,13 @@ test("an accent chosen in Appearance is the one the window wears, kept as chosen
 	-- The setting the shell's `theme` reads (ds.look), and the swatch on.
 	expect(app:state("accent")).to_be("orange")
 	expect(app:tree(`{PAGE} >> role:radio "Orange"`)).to_contain("checked")
-	expect(app:tree(`{PAGE} >> role:radio "Theme default"`)).to_contain("unchecked")
+	expect(app:tree(`{PAGE} >> role:radio "Crosspond"`)).to_contain("unchecked")
 	expect(shows(app, PAGE, "Orange")).to_be(true)
-	-- Back to the theme's own.
+	-- Back to Crosspond's own, the default.
+	app:click(`{PAGE} >> role:radio "Crosspond"`)
+	app:frames(10)
+	expect(app:state("accent")).to_be("zeron")
+	-- And the theme's own is still offered.
 	app:click(`{PAGE} >> role:radio "Theme default"`)
 	app:frames(10)
 	expect(app:state("accent")).to_be("default")
