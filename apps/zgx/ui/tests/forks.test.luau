@@ -137,3 +137,42 @@ test("forked chat is an ordinary chat with its composer and tasks", function()
 	expect(app:state("calls")).to_contain("send:f1:follow up on the fork")
 	expect(app:error()).to_be(nil)
 end)
+
+test("a side chat under the root is not a fork lane or chip", function()
+	local app = open()
+	app:command("forks_setup")
+	app:frames(40)
+	-- An ordinary person-started side chat: a conversational child row of
+	-- the root with no fork seam and no fork marker (child_kind nil).
+	local now = table.clone(app:state("sessions") or {})
+	local children = table.clone(now.children or {})
+	local rows = {}
+	for _, c in children.s2 or {} do
+		table.insert(rows, table.clone(c))
+	end
+	table.insert(rows, { id = "side1", parent = "s2", title = "A side chat", device = "mac", created = 300, updated = 310 })
+	children.s2 = rows
+	now.children = children
+	app:set_state("sessions", now)
+	app:frames(30)
+	expect(app:has("#fork-chip-side1")).to_be(false)
+	expect(app:has("#fork-lane-side1")).to_be(false)
+	-- The forks stay the lanes there are.
+	expect(app:has("#fork-chip-f1")).to_be(true)
+	expect(app:has("#fork-chip-f2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the source chat peeks beside an open fork with its own words", function()
+	local app = open()
+	app:command("forks_setup")
+	app:frames(40)
+	app:click("#fork-chip-f1")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/session/f1")
+	-- The root lane beside the fork is the source conversation, watched and
+	-- showing its transcript, not an empty lane.
+	expect(app:has("#fork-lane-s2 >> #fork-transcript-s2")).to_be(true)
+	expect(app:has('#fork-lane-s2 >> ~"Hi! What shall we work on?"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
