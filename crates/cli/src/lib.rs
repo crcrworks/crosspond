@@ -392,7 +392,7 @@ pub enum Launch {
 /// The parser, as `binary`'s `--version` names it: `version` is the build's
 /// (the workspace's, or a beta interface's own, `0.2.136-beta.1`).
 pub fn command(version: &'static str) -> clap::Command {
-    Cli::command().version(version).display_name("Crosspond")
+    Cli::command().version(version)
 }
 
 /// Parse this process's arguments and run what needs neither the engine nor
@@ -794,6 +794,6 @@ mod tests {
     #[test]
     fn the_version_is_the_build_s() {
         let version = command("0.2.136-beta.1").render_version();
-        assert_eq!(version.trim(), "Crosspond 0.2.136-beta.1");
+        assert_eq!(version.trim(), "zeron 0.2.136-beta.1");
     }
 }
