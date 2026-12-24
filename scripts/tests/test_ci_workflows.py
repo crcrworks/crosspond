@@ -137,13 +137,121 @@ class ZgxSuiteTests(unittest.TestCase):
             self.assertIn(step, text)
         self.assertIn("plugin_services", (ROOT / "scripts/ci/test-core.sh").read_text())
 
-    def test_the_other_macos_suites_are_untouched(self):
+    def test_the_other_macos_suites_use_the_self_hosted_runner(self):
         macos = [job for job, body in jobs("macos.yml").items()
-                 if "macos" in body["runs-on"].lower()]
+                 if "macos" in str(body["runs-on"]).lower()]
         self.assertEqual(sorted(macos), ["ios-tests", "macos-native"])
         # ...and plan.py still turns both on.
         self.assertEqual(sorted(plan.SUITE_JOBS["macos"] + plan.SUITE_JOBS["ios"]),
                          [("ios-core", "linux"), ("ios-tests", "macos"), ("macos-native", "macos")])
+
+
+class MacosSelfHostedTests(unittest.TestCase):
+    """The macos.yml macOS jobs run on the dedicated self-hosted Mac.
+
+    The repository is public, so the label is a trust boundary: ci.yml also
+    triggers on pull_request, so both jobs admit only trusted events (fork
+    PRs and the merge queue skip them, and plan.py stops selecting them).
+    The host keeps tools, caches, workspace and temp state between jobs:
+    every one of those assumptions is guarded in the workflow.
+    """
+
+    def setUp(self):
+        self.workflow = spec("macos.yml")
+        self.jobs = self.workflow["jobs"]
+
+    def _step(self, job, name):
+        matches = [step for step in self.jobs[job]["steps"] if step.get("name") == name]
+        self.assertEqual(len(matches), 1, f"{job}: {name}")
+        return matches[0]
+
+    def test_macos_jobs_run_on_the_dedicated_self_hosted_runner(self):
+        for job in ("macos-native", "ios-tests"):
+            with self.subTest(job=job):
+                self.assertEqual(self.jobs[job]["runs-on"],
+                                 ["self-hosted", "macOS", "ARM64", "crosspond-ios"])
+        self.assertEqual(self.jobs["ios-core"]["runs-on"], "ubuntu-24.04")
+
+    def test_workflow_is_callable_only(self):
+        triggers = self.workflow.get("on", self.workflow.get(True))
+        self.assertEqual(set(triggers), {"workflow_call"})
+        self.assertNotIn("pull_request", triggers)
+
+    def test_job_if_admits_only_trusted_events(self):
+        for job in ("macos-native", "ios-tests"):
+            condition = " ".join(self.jobs[job]["if"].split())
+            with self.subTest(job=job):
+                self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", condition)
+                self.assertIn("github.event_name == 'schedule'", condition)
+                self.assertIn("github.event_name == 'workflow_dispatch'", condition)
+                self.assertIn("github.event_name == 'pull_request'", condition)
+                self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", condition)
+                self.assertNotIn("merge_group", condition)
+        self.assertIn("inputs.native", " ".join(self.jobs["macos-native"]["if"].split()))
+        self.assertIn("inputs.ios", " ".join(self.jobs["ios-tests"]["if"].split()))
+
+    def test_concurrency_queues_without_cancelling(self):
+        for job in ("macos-native", "ios-tests"):
+            concurrency = self.jobs[job]["concurrency"]
+            with self.subTest(job=job):
+                self.assertTrue(concurrency["group"])
+                self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_caches_and_workspace_are_isolated_from_the_host_home(self):
+        for job in ("macos-native", "ios-tests"):
+            body = self.jobs[job]
+            with self.subTest(job=job):
+                self.assertIn(".cache/cargo", body["env"]["CARGO_HOME"])
+                rust_cache = next(step for step in body["steps"]
+                                  if step.get("uses", "").startswith("Swatinem/rust-cache"))
+                self.assertIs(rust_cache["with"]["cache-bin"], False)
+                cache_steps = [step for step in body["steps"]
+                               if step.get("uses", "").startswith("actions/cache")]
+                self.assertTrue(cache_steps)
+                for step in cache_steps:
+                    self.assertNotIn("~", step["with"]["path"])
+                self.assertIn("git clean -ffdx",
+                              self._step(job, "clean self-hosted workspace residue")["run"])
+                cleanup = self._step(job, "clean up the self-hosted runner")
+                self.assertEqual(" ".join(cleanup["if"].split()), "always()")
+                self.assertIn('"${GITHUB_REF:-}" != "refs/heads/main"', cleanup["run"])
+                self.assertIn("$CARGO_HOME", cleanup["run"])
+                self.assertIn("target", cleanup["run"])
+
+    def test_existing_tools_are_verified_and_pinned(self):
+        toolchain_steps = {
+            "macos-native": "rust toolchain (rust-toolchain.toml)",
+            "ios-tests": "rust toolchain (rust-toolchain.toml) + iOS simulator target",
+        }
+        for job, step_name in toolchain_steps.items():
+            run = self._step(job, step_name)["run"]
+            with self.subTest(job=job):
+                self.assertIn("unset RUSTUP_TOOLCHAIN", run)
+                self.assertIn("RUSTUP_TOOLCHAIN", run)
+                self.assertIn("aarch64-apple-darwin", run)
+        self.assertIn("aarch64-apple-ios-sim",
+                      self._step("ios-tests", toolchain_steps["ios-tests"])["run"])
+        for job in ("macos-native", "ios-tests"):
+            preflight = self._step(job, "self-hosted Mac preflight")["run"]
+            with self.subTest(job=job):
+                self.assertIn("arm64", preflight)
+                self.assertIn("xcode-select -p", preflight)
+                for tool in ("cmake", "pkg-config", "python3"):
+                    self.assertIn(tool, preflight)
+
+    def test_existing_steps_and_pass_records_are_preserved(self):
+        native = {step.get("name") for step in self.jobs["macos-native"]["steps"]}
+        for name in ("Install cargo-nextest", "Build tests and the binaries",
+                     "Updater, preview, CoreText and command-line tests"):
+            self.assertIn(name, native)
+        ios = {step.get("name") for step in self.jobs["ios-tests"]["steps"]}
+        for name in ("Select an available iPhone simulator", "Build the Rust core for the simulator",
+                     "Run iOS unit tests", "Upload iOS test results"):
+            self.assertIn(name, ios)
+        self.assertIn("-only-testing:ZeronTests", self._step("ios-tests", "Run iOS unit tests")["run"])
+        for job, suffix in (("macos-native", "-macos-native"), ("ios-tests", "-ios-tests")):
+            step = self._step(job, "Record the pass (CI skips this job while its inputs stay the same)")
+            self.assertEqual(step["with"]["key"], "${{ inputs.pass-key }}" + suffix)
 
 
 class ZgxBuildMacSelfHostedTests(unittest.TestCase):
@@ -249,8 +357,10 @@ class TestFlightRunnerTests(unittest.TestCase):
     dispatch and a `v*` tag push (reached via release.yml's
     `workflow_call`), the credentials must stay in the `apple-release`
     environment, and no other workflow may pick up the label
-    (zgx-build.yml is the one other admitted user: `workflow_call` only,
-    guarded by ZgxBuildMacSelfHostedTests above).
+    (zgx-build.yml and macos.yml are the other admitted users: zgx-build is
+    `workflow_call` only, guarded by ZgxBuildMacSelfHostedTests; macos.yml's
+    jobs admit only trusted events and guard the persistent host, guarded by
+    MacosSelfHostedTests above).
     """
 
     def test_upload_runs_on_the_dedicated_self_hosted_label(self):
@@ -259,7 +369,7 @@ class TestFlightRunnerTests(unittest.TestCase):
 
     def test_no_other_workflow_uses_the_self_hosted_label(self):
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            if path.name in {"testflight.yml", "zgx-build.yml"}:
+            if path.name in {"testflight.yml", "zgx-build.yml", "macos.yml"}:
                 continue
             with self.subTest(workflow=path.name):
                 self.assertNotIn("crosspond-ios", path.read_text(), path.name)
