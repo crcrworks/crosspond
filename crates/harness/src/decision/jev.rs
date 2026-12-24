@@ -26,10 +26,12 @@
 //! Keys are created in the TypeSafe console (<https://console.typesafe.ai/keys>)
 //! and start with `apikey_`; the key travels as `Authorization: Bearer`. Models
 //! are `jev-latest` (the listed default), `jev-preview`, and versioned ids such
-//! as `jev-1.16.0`. Errors are FastAPI-style `{"detail": …}` — a string, or a
-//! list of `{loc,msg,type}` for a 422 — and 429/529 are documented as
-//! retryable (this build does not retry: a decision call that fails records its
-//! refusal and the person can re-open the review).
+//! as `jev-1.16.0`. The regional origin `https://api.us.typesafe.ai` (US-only
+//! processing, 1.1× price) is reachable through the same base-url overrides,
+//! not a provider row of its own. Errors are FastAPI-style `{"detail": …}` — a
+//! string, or a list of `{loc,msg,type}` for a 422 — and 429/529 are documented
+//! as retryable (this build does not retry: a decision call that fails records
+//! its refusal and the person can re-open the review).
 
 use zeron_proto::decision::{DecisionProvider, decision_provider};
 
@@ -40,9 +42,6 @@ use crate::decision::Provider;
 pub const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai";
 /// The endpoint path under the API origin.
 pub const SYSTEMONE_PATH: &str = "/v1/systemone";
-/// The regional origin (US-only processing): reachable through the base-url
-/// overrides, not a provider row of its own.
-pub const REGIONAL_BASE_URL: &str = "https://api.us.typesafe.ai";
 
 /// TypeSafe AI's Jev (System One).
 pub(crate) struct Jev;
@@ -302,6 +301,5 @@ mod tests {
             "http://127.0.0.1:9/v1/systemone"
         );
         assert_eq!(DEFAULT_BASE_URL, "https://api.typesafe.ai");
-        assert_eq!(REGIONAL_BASE_URL, "https://api.us.typesafe.ai");
     }
 }

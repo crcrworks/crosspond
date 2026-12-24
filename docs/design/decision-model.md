@@ -1,6 +1,6 @@
 # Decision Model — one harness, many decision providers
 
-- Status: proposed (design only; no production code in this change)
+- Status: implemented on branch `zeron/swift-otter-10` (design + production code; issue #1075)
 - Issue: [#1075](https://github.com/crcrworks/crosspond/issues/1075)
 - Supersedes the "Gemini Decision" harness/provider framing from #1031; keeps
   ADR 0091's decision-model contract as written.
