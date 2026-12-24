@@ -359,18 +359,44 @@ test("what's under way can't be skipped", function()
 	expect(app:has("#update-skip-here:codex")).to_be(false)
 end)
 
-test("a long line fades at its end, beside Skip and its action", function()
+local function metrics(app: any, target: string): { x: number, y: number, w: number, h: number }
+	local line = string.match(app:tree(target), "[^\n]+") or ""
+	local x, y, w, h = string.match(line, " (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+	return { x = tonumber(x) or 0, y = tonumber(y) or 0, w = tonumber(w) or 0, h = tonumber(h) or 0 }
+end
+
+-- A text node's box in `tree`, found by the words it starts with (the tree
+-- shortens the words on show, never the box).
+local function text_metrics(tree: string, words: string): { x: number, y: number, w: number, h: number }
+	for line in string.gmatch(tree, "[^\n]+") do
+		if string.find(line, `text "{words}`, 1, true) then
+			local x, y, w, h = string.match(line, " (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+			return { x = tonumber(x) or 0, y = tonumber(y) or 0, w = tonumber(w) or 0, h = tonumber(h) or 0 }
+		end
+	end
+	return { x = 0, y = 0, w = 0, h = 0 }
+end
+
+test("a long failed message wraps in full, clear of Skip and its action", function()
 	local long = row("here", "Muse Code", "muse", "retry")
 	long.phase = "failed"
-	long.message = "verification returned something much longer than this row has any room for"
+	long.message = 'staged binary reported "Crosspond 0.3.28" (exit exit status: 0), expected "zeron 0.3.28"'
 	local app = open({ long })
 	app:click("#updates-button")
 	app:frames(10)
 	expect(app:has("#update-skip-here:muse")).to_be(true)
 	expect(app:has("#update-action-here:muse")).to_be(true)
-	-- At its own width, past the row's room: faded, not cut to an ellipsis.
-	local width = string.match(app:tree("#update-row-here:muse"), 'text "verification.-" %-?%d+,%-?%d+ (%d+)x')
-	expect((tonumber(width) or 0) > 340).to_be(true)
+	local row_box = metrics(app, "#update-row-here:muse")
+	local skip_box = metrics(app, "#update-skip-here:muse")
+	local action_box = metrics(app, "#update-action-here:muse")
+	local text = text_metrics(app:tree("#update-row-here:muse"), "staged binary reported")
+	-- Wrapped inside the row's text column, in more than one line, and ending
+	-- before Skip: the message is neither clipped nor under the buttons.
+	expect(text.w <= row_box.w).to_be(true)
+	expect(text.h > 20).to_be(true)
+	expect(text.x + text.w <= skip_box.x).to_be(true)
+	expect(text.x + text.w <= action_box.x).to_be(true)
+	expect(row_box.h > 52).to_be(true)
 end)
 
 test("Skip sits before a row's action, and actions keep the row's end", function()

@@ -39,6 +39,22 @@ local function top(app: any, scope: string): number
 	return tonumber(line:match(" %-?%d+,(%-?%d+) ")) or 0
 end
 
+local function metrics(app: any, target: string): { x: number, y: number, w: number, h: number }
+	local line = string.match(app:tree(target), "[^\n]+") or ""
+	local x, y, w, h = string.match(line, " (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+	return { x = tonumber(x) or 0, y = tonumber(y) or 0, w = tonumber(w) or 0, h = tonumber(h) or 0 }
+end
+
+local function text_metrics(tree: string, words: string): { x: number, y: number, w: number, h: number }
+	for line in string.gmatch(tree, "[^\n]+") do
+		if string.find(line, `text "{words}`, 1, true) then
+			local x, y, w, h = string.match(line, " (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+			return { x = tonumber(x) or 0, y = tonumber(y) or 0, w = tonumber(w) or 0, h = tonumber(h) or 0 }
+		end
+	end
+	return { x = 0, y = 0, w = 0, h = 0 }
+end
+
 local function row(id: string, name: string, harness: string): any
 	return {
 		id = `here:{id}`,
@@ -244,4 +260,27 @@ test("the card's Update all review skips Crosspond alone, not the agents beside 
 	expect(app:has(`{SIDE} >> #updates-card`)).to_be(false)
 	-- The agent is still waiting in the top bar's list.
 	expect(app:has("#updates-button")).to_be(true)
+end)
+
+test("a long failed message wraps in full in the sidebar card, above its action", function()
+	local app = open()
+	about(app, {
+		app_version = "0.3.27",
+		self_updating = true,
+		engine_version = "0.3.27",
+		latest = "0.3.28",
+		available = true,
+		flow = "failed",
+		flow_version = "0.3.28",
+		flow_error = 'staged binary reported "Crosspond 0.3.28" (exit exit status: 0), expected "zeron 0.3.28"',
+	})
+	local card_box = metrics(app, `{SIDE} >> #updates-card`)
+	local action_box = metrics(app, `{SIDE} >> #updates-card-action-here:zeron`)
+	local text = text_metrics(app:tree(`{SIDE} >> #updates-card`), "staged binary reported")
+	-- Wrapped inside the card in more than one line, and the action sits below
+	-- it: nothing is clipped and nothing overlaps.
+	expect(text.w <= card_box.w).to_be(true)
+	expect(text.h > 20).to_be(true)
+	expect(text.y + text.h <= action_box.y).to_be(true)
+	expect(action_box.y + action_box.h <= card_box.y + card_box.h).to_be(true)
 end)
