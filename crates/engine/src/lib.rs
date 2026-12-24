@@ -391,6 +391,8 @@ pub struct EngineCore {
     pub project_actions: ProjectActionsStore,
     pub previews: zeron_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
+    /// The one GitHub client shared by the board, checkout badges, and forge.
+    github: GitHubCli,
     pub diff_sync: CheckoutDiffSync,
     pub spaces_sync: SpacesSync,
     pub uploads: Uploads,
@@ -796,7 +798,9 @@ impl EngineCore {
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());
-        let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
+        let github = GitHubCli::new().with_store(repos.data_dir());
+        let change_requests =
+            CheckoutChangeRequests::start_with_github(repos.clone(), &device_id, github.clone());
         let workspace_files = WorkspaceFiles::with_cloud_checkout(
             repos.clone(),
             workspace.clone(),
@@ -1167,6 +1171,7 @@ impl EngineCore {
             project_actions,
             previews,
             change_requests,
+            github,
             diff_sync,
             spaces_sync,
             uploads,
@@ -1475,7 +1480,8 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
-        .with_mcp_servers(self.mcp_servers.clone());
+        .with_mcp_servers(self.mcp_servers.clone())
+        .with_github(self.github.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }

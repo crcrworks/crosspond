@@ -24,8 +24,8 @@ use async_trait::async_trait;
 use zeron_proto::workflow::PublishStep;
 
 use super::{
-    ChangeRequestError, ChangeRequestResolver, GitCheckoutInspector,
-    GitHubCli, ProcessRequest, ProcessRunner, classify_github_failure, classify_run_error,
+    ChangeRequestError, ChangeRequestResolver, GitCheckoutInspector, GitHubCli, GitHubRunError,
+    ProcessRequest, ProcessRunner, classify_github_failure, classify_run_error_str,
     github_request, validated_pull_request_url,
 };
 use crate::workflow_publish::{ForgePublisher, PublishFailure, PublishReceipt, PublishRequest};
@@ -41,6 +41,14 @@ impl GitHubForge {
     pub fn new() -> Self {
         Self {
             resolver: ChangeRequestResolver::new(),
+        }
+    }
+
+    /// The same forge over a GitHub client shared with the board and badges:
+    /// one cache and one rate-limit latch for every path.
+    pub fn with_github(github: GitHubCli) -> Self {
+        Self {
+            resolver: ChangeRequestResolver::with_github(github),
         }
     }
 
@@ -183,8 +191,7 @@ impl GitHubForge {
         let output = self
             .resolver
             .github
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     "--method".into(),
@@ -197,7 +204,14 @@ impl GitHubForge {
                 ..github_request()
             })
             .await
-            .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
         if !output.success {
             return Err(refusal_failure(
                 format!("`{endpoint}` refused the pull request"),
@@ -311,13 +325,19 @@ impl GitHubForge {
             let output = self
                 .resolver
                 .github
-                .runner
-                .run(ProcessRequest {
+                .execute(ProcessRequest {
                     args: vec!["api".into(), endpoint.clone()],
                     ..github_request()
                 })
                 .await
-                .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+                .map_err(|error| match error {
+                    GitHubRunError::RateLimited => {
+                        format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                    }
+                    GitHubRunError::Run(error) => {
+                        format!("`gh` could not be run: {}", classify_run_error_str(error))
+                    }
+                })?;
             if !output.success {
                 return Err(refusal_failure(
                     format!(
@@ -360,8 +380,7 @@ impl GitHubForge {
         let output = self
             .resolver
             .github
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     "--method".into(),
@@ -374,7 +393,14 @@ impl GitHubForge {
                 ..github_request()
             })
             .await
-            .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
         if !output.success {
             return Err(refusal_failure(
                 format!("`{endpoint}` refused the issue"),
@@ -427,8 +453,7 @@ impl GitHubForge {
         let output = self
             .resolver
             .github
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     "--method".into(),
@@ -441,7 +466,14 @@ impl GitHubForge {
                 ..github_request()
             })
             .await
-            .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
         if !output.success {
             return Err(refusal_failure(
                 format!("`{endpoint}` refused the review"),
