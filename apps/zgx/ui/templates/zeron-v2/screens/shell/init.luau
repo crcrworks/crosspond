@@ -252,12 +252,13 @@ return function(): Node
 		if not id then
 			return
 		end
+		local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+		if not sidebar or not sidebar.busy_chat then
+			return
+		end
 		for _, c in sessions.now:peek().chats do
-			if c.id == id and c.status ~= "working" then
-				local sidebar: any = boundary.load("@app/screens/shell/sidebar")
-				if sidebar then
-					sidebar.archive(id)
-				end
+			if c.id == id and not sidebar.busy_chat(c) then
+				sidebar.archive(id)
 			end
 		end
 	end

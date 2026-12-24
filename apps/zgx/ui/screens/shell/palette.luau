@@ -462,21 +462,23 @@ local function root(): { Item }
 	if open.name == "session" and open.session then
 		local id = open.session :: string
 		for _, c in sessions.now:get().chats do
-			if c.id == id and c.status ~= "working" then
-				table.insert(out, {
-					id = "a-archive",
-					label = locale.s("shell.palette.archive_session"),
-					section = locale.s("shell.palette.actions"),
-					icon = "archive-minimalistic",
-					shortcut = "cmd+shift+a",
-					keywords = "thread",
-					run = function()
-						local sidebar: any = boundary.load("@app/screens/shell/sidebar")
-						if sidebar then
-							sidebar.archive(id)
-						end
-					end,
-				})
+			if c.id == id then
+				local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+				if sidebar and not sidebar.busy_chat(c) then
+					table.insert(out, {
+						id = "a-archive",
+						label = locale.s("shell.palette.archive_session"),
+						section = locale.s("shell.palette.actions"),
+						icon = "archive-minimalistic",
+						shortcut = "cmd+shift+a",
+						keywords = "thread",
+						run = function()
+							if sidebar then
+								sidebar.archive(id)
+							end
+						end,
+					})
+				end
 			end
 		end
 	end

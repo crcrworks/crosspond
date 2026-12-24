@@ -1124,3 +1124,49 @@ test("a settings search keeps the foot's you and settings at the foot", function
 	expect(y_of("MacBook Pro")).to_be(before)
 	expect(app:error()).to_be_nil()
 end)
+
+-- Issue #1043: a chat whose own status is idle but which still has a thread
+-- running must be guarded from archive just as a working chat is: in the
+-- sidebar's menu, the shortcut and the command palette.
+local function running_thread_parent(): any
+	local app = open()
+	app:command("fixture.bot_chats")
+	app:frames(30)
+	-- Sora's conversation is at rest while one of its threads still works.
+	app:command("fixture.sora_resting_threads")
+	app:frames(30)
+	return app
+end
+
+test("archive guard: the menu refuses a chat running a thread", function()
+	local app = running_thread_parent()
+	app:right_click("#bot-chat-bot-sora")
+	app:wait('role:menuitem "Archive"', { timeout_ms = 3000 })
+	app:frames(10)
+	expect(app:tree('role:menuitem "Archive"')).to_contain("disabled")
+	expect(app:error()).to_be_nil()
+end)
+
+test("archive guard: the shortcut leaves a chat running a thread where it is", function()
+	local app = running_thread_parent()
+	app:click("#bot-chat-bot-sora")
+	app:frames(20)
+	expect(app:state("shell_route_path")).to_be("/session/bot-sora")
+	app:command("shell.archive")
+	app:frames(30)
+	expect(app:state("calls")).never.to_contain("archive:bot-sora")
+	expect(app:state("shell_route_path")).to_be("/session/bot-sora")
+	expect(app:error()).to_be_nil()
+end)
+
+test("archive guard: the palette offers no archive for a chat running a thread", function()
+	local app = running_thread_parent()
+	app:click("#bot-chat-bot-sora")
+	app:frames(20)
+	app:command("shell.palette")
+	app:frames(20)
+	app:type('role:textbox "Search"', "archive")
+	app:frames(20)
+	expect(node(app, "#palette-list", "option", "Archive session")).to_be_nil()
+	expect(app:error()).to_be_nil()
+end)

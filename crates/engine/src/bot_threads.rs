@@ -346,6 +346,32 @@ fn prune(state: &mut State) {
     state.threads.retain(|_| keep.next().unwrap_or(true));
 }
 
+/// The chats' archive flags, by id: what the supervisor watches on the
+/// workspace row stream so an archive wakes it at once without ordinary
+/// message/status row changes doing the same.
+fn archived_flags(chats: &[zeron_proto::Chat]) -> HashMap<String, bool> {
+    chats
+        .iter()
+        .map(|chat| (chat.id.clone(), chat.archived))
+        .collect()
+}
+
+async fn next_archive_change(
+    chats: &mut tokio::sync::watch::Receiver<Vec<zeron_proto::Chat>>,
+    seen: &mut HashMap<String, bool>,
+) -> bool {
+    loop {
+        if chats.changed().await.is_err() {
+            return false;
+        }
+        let now = archived_flags(&chats.borrow_and_update());
+        if now != *seen {
+            *seen = now;
+            return true;
+        }
+    }
+}
+
 /// Drains the sends, and reports what came back. One task, for the life of the
 /// engine.
 #[derive(Clone)]
@@ -364,6 +390,8 @@ impl Supervisor {
 
     async fn run(self) {
         let mut changed = self.threads.inner.changed.subscribe();
+        let mut chat_rows = self.workspace.watch_chats();
+        let mut archived = archived_flags(&chat_rows.borrow_and_update());
         // Sends that found the child busy: tries so far, and when to look again.
         let mut backoff: HashMap<String, (u32, tokio::time::Instant)> = HashMap::new();
         // Settles held back until a remote child's transcript catches up, and
@@ -377,6 +405,9 @@ impl Supervisor {
             let tick = tokio::time::sleep(wait);
             tokio::select! {
                 changed = changed.changed() => if changed.is_err() { return },
+                archive_changed = next_archive_change(&mut chat_rows, &mut archived) => {
+                    if !archive_changed { return };
+                }
                 () = tick => {}
             }
         }
@@ -407,8 +438,8 @@ impl Supervisor {
                     continue;
                 }
             };
-            if chat.archived && thread.is_open() {
-                self.settle(&thread, BotThreadStatus::Cancelled);
+            if thread.is_open() && self.archived_lineage(&chat) {
+                self.stop_archived_thread(thread, &chat).await;
                 continue;
             }
             // A message that never ran must not read as running. A send whose
@@ -545,6 +576,46 @@ impl Supervisor {
         // no wait: keep the map to the threads this store still holds.
         settling.retain(|thread_id, _| rows.iter().any(|row| &row.thread_id == thread_id));
         next
+    }
+
+    /// Whether this chat or any chat above it in its parent chain is archived.
+    /// A bot thread hangs under its conversation, and a workflow reviewer can
+    /// hang under the thread that did the work, so archiving an ancestor takes
+    /// the thread off the screen too.
+    fn archived_lineage(&self, chat: &zeron_proto::Chat) -> bool {
+        if chat.archived {
+            return true;
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut parent = chat.parent_chat_id.clone();
+        while let Some(id) = parent {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            let Ok(Some(row)) = self.workspace.chat(&id) else {
+                break;
+            };
+            if row.archived {
+                return true;
+            }
+            parent = row.parent_chat_id.clone();
+        }
+        false
+    }
+
+    /// Stop an archived thread's live run, then settle its row as Cancelled.
+    /// The Interrupt goes through the command plane so it reaches a thread
+    /// hosted on another device and pauses any sends queued behind the turn,
+    /// rather than leaving the agent working invisibly behind the archive.
+    async fn stop_archived_thread(&self, thread: &BotThread, chat: &zeron_proto::Chat) {
+        if let Err(error) = self.doc_host.queue_command(
+            &chat.id,
+            zeron_doc::SessionCommandPayload::Interrupt {},
+        ) {
+            tracing::warn!(thread = %thread.thread_id, chat = %chat.id, %error,
+                "an archived thread's run couldn't be interrupted");
+        }
+        self.settle(thread, BotThreadStatus::Cancelled);
     }
 
     /// Whether the child's transcript holds the thread's first message.

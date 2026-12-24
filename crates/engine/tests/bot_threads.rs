@@ -3087,3 +3087,146 @@ async fn a_steer_into_a_settled_thread_starts_a_turn_and_comes_back() {
     );
     rig.core.shutdown().await;
 }
+
+/// Issue #1043: archiving a bot thread's child chat settles its row Cancelled,
+/// but the agent run behind it must end too — an archived chat has left the
+/// screen, so nothing of it may keep working in the background.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_running_thread_stops_its_agent_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat_id = rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "audit the parser\nWAIT hold").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    rig.wait_for("the thread's run to start", |rig| {
+        rig.core.sessions.has_run(&child)
+            && rig
+                .core
+                .doc_host
+                .bot_threads()
+                .unwrap()
+                .of_child(&child)
+                .is_some_and(|row| row.status == BotThreadStatus::Running)
+    })
+    .await;
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": child, "archived": true }),
+    )
+    .await
+    .expect("archive the thread chat");
+
+    let settled = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let row = rig
+                .core
+                .doc_host
+                .bot_threads()
+                .unwrap()
+                .of_child(&child);
+            if row.as_ref().is_some_and(|row| row.status.is_settled())
+                && !rig.core.sessions.has_run(&child)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if settled.is_err() {
+        let row = rig
+            .core
+            .doc_host
+            .bot_threads()
+            .unwrap()
+            .of_child(&child);
+        let session = rig
+            .core
+            .sessions
+            .session_status(&child)
+            .map(|s| s.status);
+        panic!(
+            "archiving the thread chat left its agent run alive: thread {row:?}, \
+             run={}, session {session:?}",
+            rig.core.sessions.has_run(&child)
+        );
+    }
+    let row = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(row.status, BotThreadStatus::Cancelled, "{row:?}");
+    rig.core.shutdown().await;
+}
+
+/// Issue #1043: archiving a parent chat must stop the bot threads it runs —
+/// not leave them running behind a row that has left the screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_chat_stops_running_threads_below_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig
+        .spawn("ada", "audit the parser\nWAIT hold")
+        .await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    rig.wait_for("the thread's run to start", |rig| {
+        rig.core.sessions.has_run(&child)
+            && rig
+                .core
+                .doc_host
+                .bot_threads()
+                .unwrap()
+                .of_child(&child)
+                .is_some_and(|row| row.status == BotThreadStatus::Running)
+    })
+    .await;
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }),
+    )
+    .await
+    .expect("archive the parent chat");
+
+    let settled = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let row = rig
+                .core
+                .doc_host
+                .bot_threads()
+                .unwrap()
+                .of_child(&child);
+            if row.as_ref().is_some_and(|row| !row.is_open())
+                && !rig.core.sessions.has_run(&child)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if settled.is_err() {
+        let row = rig
+            .core
+            .doc_host
+            .bot_threads()
+            .unwrap()
+            .of_child(&child);
+        let session = rig
+            .core
+            .sessions
+            .session_status(&child)
+            .map(|s| s.status);
+        panic!(
+            "archiving the parent chat left its running thread alive behind it: \
+             thread {row:?}, run={}, session {session:?}",
+            rig.core.sessions.has_run(&child)
+        );
+    }
+    rig.core.shutdown().await;
+}

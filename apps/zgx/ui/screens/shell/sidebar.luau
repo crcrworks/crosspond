@@ -1682,6 +1682,23 @@ local function ask_delete(ids: { string })
 	end
 end
 
+-- Whether a chat has work that archiving it would leave running behind the
+-- screen: its own turn working or waiting, or a running thread / subagent
+-- under it (the row's own counts, at any depth).
+local function busy_chat(c: any): boolean
+	if c == nil then
+		return false
+	end
+	if c.status == "working" or c.status == "waiting" then
+		return true
+	end
+	return ((c.running_subagents or 0) + (c.working_side_chats or 0)) > 0
+end
+
+function M.busy_chat(c: any): boolean
+	return busy_chat(c)
+end
+
 -- A session's menu, as the gallery's (Crosspond's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
@@ -1698,7 +1715,7 @@ local function menu_of(wanted: { string }): { any }?
 		if c then
 			table.insert(ids, id)
 			table.insert(chats, c)
-			busy += if c.status == "working" or c.status == "waiting" then 1 else 0
+			busy += if busy_chat(c) then 1 else 0
 		end
 	end
 	if #ids == 0 then
