@@ -547,7 +547,7 @@ fn provider(id: HarnessId) -> ProviderSpec {
             update_args: None,
             manual_command: "",
         },
-        HarnessId::Mock => ProviderSpec {
+        HarnessId::GeminiDecision | HarnessId::Mock => ProviderSpec {
             version_args: &["--version"],
             latest: LatestSource::Manual,
             update_args: None,
@@ -871,6 +871,7 @@ impl HarnessUpdateCoordinator {
             .into_iter()
             .filter(|descriptor| {
                 descriptor.id != HarnessId::Mock
+                    && descriptor.id != HarnessId::GeminiDecision
                     && descriptor.id.registry().is_none_or(crate::acp_registry::from_registry)
             })
             .map(|descriptor| descriptor.id)
@@ -1115,8 +1116,9 @@ impl HarnessUpdateCoordinator {
 
     pub async fn check_all(&self) -> Vec<HarnessUpdateStatus> {
         let enabled = self.inner.registry.enabled_set();
+        let tracked = self.order();
         // Disabled rows remain visible in Settings but never spawn a probe.
-        for id in &self.order() {
+        for id in &tracked {
             let policy = self.policy(*id);
             if (!enabled.contains(id) || policy == HarnessUpdatePolicy::Off)
                 && !self.is_mutating(*id)
@@ -1129,7 +1131,11 @@ impl HarnessUpdateCoordinator {
             }
         }
         futures::stream::iter(enabled)
-            .filter(|id| futures::future::ready(self.policy(*id) != HarnessUpdatePolicy::Off))
+            .filter(|id| {
+                futures::future::ready(
+                    tracked.contains(id) && self.policy(*id) != HarnessUpdatePolicy::Off,
+                )
+            })
             .map(|id| {
                 let coordinator = self.clone();
                 async move { coordinator.check_one(id).await }
@@ -1240,6 +1246,9 @@ impl HarnessUpdateCoordinator {
     }
 
     pub async fn check_one(&self, harness: HarnessId) -> Result<(), String> {
+        if !self.order().contains(&harness) {
+            return Ok(());
+        }
         self.refresh_compatibility().await;
         let checked = self.check_one_inner(harness).await;
         // Even a failed check keeps the installed release's verdict current.
@@ -2500,16 +2509,20 @@ impl HarnessUpdateCoordinator {
     }
 
     fn settle_if_unmonitored(&self, harness: HarnessId) -> bool {
-        let monitored = self.policy(harness) != HarnessUpdatePolicy::Off
+        let tracked = self.order().contains(&harness);
+        let monitored = tracked
+            && self.policy(harness) != HarnessUpdatePolicy::Off
             && self.inner.registry.enabled_set().contains(&harness);
         if monitored {
             return false;
         }
-        self.mutate(harness, |status| {
-            status.phase = HarnessUpdatePhase::Dormant;
-            status.progress = None;
-            status.error = None;
-        });
+        if tracked {
+            self.mutate(harness, |status| {
+                status.phase = HarnessUpdatePhase::Dormant;
+                status.progress = None;
+                status.error = None;
+            });
+        }
         true
     }
 
@@ -4698,6 +4711,43 @@ esac
         assert_eq!(status.latest_version, None);
         assert!(status.error.is_none());
         coordinator.shutdown().await;
+    }
+
+    /// Gemini Decision has no agent CLI to check or update, so it must not
+    /// appear as an update row or be probed by check_all/check_one even when
+    /// the person explicitly enabled it as a provider.
+    #[tokio::test]
+    async fn gemini_decision_is_not_an_update_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.load_prefs(temp.path());
+        registry.register(Arc::new(zeron_harness::GeminiDecisionHarness::new()));
+        registry
+            .set_enabled(HarnessId::GeminiDecision, true)
+            .unwrap();
+        assert!(registry.enabled_set().contains(&HarnessId::GeminiDecision));
+        let coordinator = super::HarnessUpdateCoordinator::new(temp.path(), registry);
+
+        let snapshot = coordinator.check_all().await;
+        assert!(
+            !snapshot
+                .iter()
+                .any(|status| status.harness == HarnessId::GeminiDecision),
+            "Gemini Decision must not be monitored as an agent CLI update"
+        );
+        let status = coordinator.status(HarnessId::GeminiDecision);
+        assert_ne!(status.phase, HarnessUpdatePhase::Failed);
+        assert!(
+            status.error.is_none(),
+            "check_all probed Gemini Decision: {:?}",
+            status.error
+        );
+
+        let one = coordinator.check_one(HarnessId::GeminiDecision).await;
+        assert!(one.is_ok(), "check_one probed Gemini Decision: {one:?}");
+        let status = coordinator.status(HarnessId::GeminiDecision);
+        assert_ne!(status.phase, HarnessUpdatePhase::Failed);
+        assert!(status.error.is_none(), "{:?}", status.error);
     }
 
     #[test]

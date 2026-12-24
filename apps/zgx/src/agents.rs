@@ -165,6 +165,9 @@ struct Agents {
     harnesses: RefCell<Vec<Json>>,
     /// Accounts by harness.
     accounts: RefCell<BTreeMap<String, Vec<Json>>>,
+    /// API-key providers the shown device's engine discovered from an agent's
+    /// own definitions (`apiKeyProviders`), by harness.
+    api_key_providers: RefCell<BTreeMap<String, Vec<Json>>>,
     /// Installed versions by harness (`WatchHarnessUpdates`).
     versions: RefCell<HashMap<String, String>>,
     /// Each agent's updates, as the same watch says: a newer version ready
@@ -556,6 +559,7 @@ pub(crate) fn mark(id: &str) -> Option<&'static str> {
         "hermes" => "hermes",
         "antigravity" => "antigravity",
         "muse" => "muse",
+        "gemini-decision" => "provider-gemini",
         _ => return None,
     })
 }
@@ -601,14 +605,16 @@ struct Group {
 /// one to add (its sign-in or key). An account naming no provider (an
 /// older engine's) is in the first group.
 fn provider_groups(harness: zeron_proto::HarnessId, accounts: &[Json]) -> Vec<Group> {
-    provider_groups_on(harness, accounts, false)
+    provider_groups_on(harness, accounts, false, &[])
 }
 
 /// [`provider_groups`] for the device shown: on Cloud (`cloud`) the groups
 /// are the credentials the agent runs on there (every agent's, not only
 /// those that sign in per provider), in its order, each with the sign-in
-/// and the API key Cloud takes for it — added from the card itself.
-fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud: bool) -> Vec<Group> {
+/// and the API key Cloud takes for it — added from the card itself. `extra`
+/// are API-key providers the engine discovered from the agent's own
+/// definitions (`{provider, label}`), after the fixed ones.
+fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud: bool, extra: &[Json]) -> Vec<Group> {
     use zeron_proto::providers::{
         account_group_label, api_key_option, api_key_options, cloud_credentials, cloud_login_options, login_option,
         login_options,
@@ -630,6 +636,13 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
                 order.push(option.provider.to_owned());
             }
         }
+        for option in extra {
+            if let Some(provider) = option["provider"].as_str().filter(|p| !p.is_empty()) {
+                if !order.iter().any(|p| p == provider) {
+                    order.push(provider.to_owned());
+                }
+            }
+        }
     }
     let first = order.first().cloned().unwrap_or_default();
     let providers: Vec<String> =
@@ -643,6 +656,14 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
         .into_iter()
         .map(|provider| {
             let rows: Vec<usize> = (0..accounts.len()).filter(|&i| providers[i] == provider).collect();
+            let extra_label = if cloud {
+                None
+            } else {
+                extra.iter()
+                    .find(|e| e["provider"].as_str() == Some(provider.as_str()))
+                    .and_then(|e| e["label"].as_str())
+                    .map(str::to_owned)
+            };
             let (login, key) = if cloud {
                 let held: Vec<_> = cloud_credentials(harness).iter().filter(|c| c.group == provider).collect();
                 let keys: Vec<_> = held.iter().filter(|c| c.vault.is_api_key()).collect();
@@ -657,10 +678,13 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
             } else {
                 (
                     login_option(harness, &provider).map(|o| o.label.to_owned()),
-                    api_key_option(harness, &provider).map(|o| o.label.to_owned()),
+                    api_key_option(harness, &provider)
+                        .map(|o| o.label.to_owned())
+                        .or_else(|| extra_label.clone()),
                 )
             };
-            Group { name: account_group_label(harness, &provider), login, key, rows, provider }
+            let name = extra_label.unwrap_or_else(|| account_group_label(harness, &provider));
+            Group { name, login, key, rows, provider }
         })
         .filter(|g| !g.rows.is_empty() || g.login.is_some() || g.key.is_some())
         .collect()
@@ -725,6 +749,7 @@ impl Agents {
             look: Cell::new(Look::Looking),
             harnesses: RefCell::default(),
             accounts: RefCell::default(),
+            api_key_providers: RefCell::default(),
             versions: RefCell::default(),
             update_status: RefCell::default(),
             target: RefCell::default(),
@@ -752,6 +777,7 @@ impl Agents {
         let updates = self.update_status.borrow();
         let installing = self.installing.borrow();
         let accounts = self.accounts.borrow();
+        let key_providers = self.api_key_providers.borrow();
         let logins = self.logins.borrow();
         let sign_ins = self.sign_ins.borrow();
         let resets = self.resets.borrow();
@@ -788,7 +814,8 @@ impl Agents {
                     // (Cloud's accounts are the vault's, every agent's switched
                     // and removed here; on a computer, Hermes' are its own.)
                     let read_only = !cloud && !zeron_proto::providers::switches_accounts(harness);
-                    let groups: Vec<Value> = provider_groups_on(harness, list, cloud)
+                    let extra = key_providers.get(id).map(Vec::as_slice).unwrap_or_default();
+                    let groups: Vec<Value> = provider_groups_on(harness, list, cloud, extra)
                         .into_iter()
                         .map(|g| {
                             let rows: Vec<Value> = g.rows.iter().map(|&i| account_value(&list[i])).collect();
@@ -972,6 +999,7 @@ impl Agents {
         }
         self.harnesses.borrow_mut().clear();
         self.accounts.borrow_mut().clear();
+        self.api_key_providers.borrow_mut().clear();
         self.versions.borrow_mut().clear();
         self.update_status.borrow_mut().clear();
         self.installing.borrow_mut().clear();
@@ -1130,7 +1158,7 @@ impl Agents {
         }
     }
 
-    /// An `AgentAccountsSnapshot`: `{accounts, warnings}`.
+    /// An `AgentAccountsSnapshot`: `{accounts, warnings, apiKeyProviders?}`.
     fn take_accounts(&self, snapshot: &Json) {
         let mut by: BTreeMap<String, Vec<Json>> = BTreeMap::new();
         for account in snapshot["accounts"].as_array().into_iter().flatten() {
@@ -1139,6 +1167,13 @@ impl Agents {
             }
         }
         *self.accounts.borrow_mut() = by;
+        let mut providers: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+        for provider in snapshot["apiKeyProviders"].as_array().into_iter().flatten() {
+            if let Some(harness) = provider["harness"].as_str() {
+                providers.entry(harness.into()).or_default().push(provider.clone());
+            }
+        }
+        *self.api_key_providers.borrow_mut() = providers;
         self.publish();
         // (The composers read the same accounts: a switch in Settings shows
         // there too.)
@@ -2083,6 +2118,7 @@ mod tests {
             zeron_proto::HarnessId::Pi,
             &[json!({ "id": "codex:a", "harness": "pi", "provider": "openai-codex" })],
             true,
+            &[],
         );
         assert_eq!(
             named(&pi)[..4],
@@ -2094,15 +2130,15 @@ mod tests {
             ]
         );
         assert_eq!(pi[0].rows, [0]);
-        let hermes = provider_groups_on(zeron_proto::HarnessId::Hermes, &[], true);
+        let hermes = provider_groups_on(zeron_proto::HarnessId::Hermes, &[], true, &[]);
         let logins: Vec<_> = hermes.iter().filter_map(|g| g.login.clone()).collect();
         assert_eq!(logins, ["ChatGPT", "Nous Portal", "xAI"]);
         // An agent with one sign-in: its group holds it beside its key.
-        let claude = provider_groups_on(zeron_proto::HarnessId::ClaudeCode, &[], true);
+        let claude = provider_groups_on(zeron_proto::HarnessId::ClaudeCode, &[], true, &[]);
         assert_eq!(named(&claude), [row("anthropic", Some("Claude Code"), Some("Anthropic"))]);
-        let muse = provider_groups_on(zeron_proto::HarnessId::Muse, &[], true);
+        let muse = provider_groups_on(zeron_proto::HarnessId::Muse, &[], true, &[]);
         assert_eq!(named(&muse), [row("meta", Some("Muse Code"), Some("Meta"))]);
-        let cursor = provider_groups_on(zeron_proto::HarnessId::Cursor, &[], true);
+        let cursor = provider_groups_on(zeron_proto::HarnessId::Cursor, &[], true, &[]);
         assert_eq!(named(&cursor), [row("cursor", Some("Cursor"), Some("Cursor"))]);
     }
 
@@ -2239,6 +2275,31 @@ mod tests {
         // An older engine's row, naming no provider: the first group's.
         let old = provider_groups(pi, &[json!({ "id": "x", "harness": "pi" })]);
         assert_eq!(old[0].rows, [0]);
+    }
+
+    #[test]
+    fn a_per_provider_agents_extra_api_key_providers_become_key_groups() {
+        let pi = harness_id("pi").unwrap();
+        let extra = [
+            json!({ "harness": "pi", "provider": "opencode", "label": "OpenCode" }),
+            json!({ "harness": "pi", "provider": "commandcode", "label": "Command Code" }),
+        ];
+        let groups = provider_groups_on(pi, &[], false, &extra);
+        let shape: Vec<(&str, &str, Option<&str>, Vec<usize>)> = groups
+            .iter()
+            .map(|g| (g.provider.as_str(), g.name.as_str(), g.key.as_deref(), g.rows.clone()))
+            .collect();
+        // The fixed six keep their order and labels, then the discovered ones.
+        let keys: Vec<&str> = shape.iter().filter_map(|g| g.2).collect();
+        assert_eq!(
+            keys,
+            [
+                "Anthropic", "OpenAI", "OpenRouter", "Google Gemini", "xAI", "DeepSeek",
+                "OpenCode", "Command Code"
+            ]
+        );
+        assert!(shape.contains(&("opencode", "OpenCode", Some("OpenCode"), vec![])));
+        assert!(shape.contains(&("commandcode", "Command Code", Some("Command Code"), vec![])));
     }
 
     #[test]

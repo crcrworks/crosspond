@@ -30,6 +30,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeron_proto::bot_mention::{Mention, Unresolved};
+use zeron_proto::task::TaskIssue;
 
 use crate::client::Backend;
 use crate::error::Result;
@@ -135,6 +136,9 @@ pub struct TaskSummary {
     /// The stage its run is in, when a workflow is attached.
     #[serde(default)]
     pub stage: Option<String>,
+    /// The GitHub issue linked to the task (issue #861), when one is.
+    #[serde(default)]
+    pub issue: Option<TaskIssue>,
     #[serde(default)]
     pub threads: Vec<TaskThreadRow>,
     pub created_at: DateTime<Utc>,
@@ -334,11 +338,39 @@ fn decode_list<T: DeserializeOwned>(method: &str, key: &str, value: Value) -> Re
     decode(method, list.clone())
 }
 
+/// The host-ledger methods the demo host answers with fixture rows.
+fn demo_bot_ledger_method(method: &str) -> bool {
+    use zeron_rpc::methods as m;
+    matches!(
+        method,
+        m::OPEN_BOT_CONVERSATION
+            | m::NEW_BOT_CHAT
+            | m::LIST_BOT_THREADS
+            | m::LIST_TASKS
+            | m::LIST_AUTOMATIONS
+            | m::SET_AUTOMATION_PAUSED
+            | m::LIST_WORKFLOW_RUNS
+            | m::LIST_REPLY_EXPECTATIONS
+    )
+}
+
 impl Client {
-    /// One unary host call; `None` in Demo mode, which has no engine and so no
-    /// device-local ledger.
-    async fn host_call(&self, device_id: &str, method: &str, params: Value) -> Result<Option<Value>> {
+    /// One unary host call. The demo host answers the bot-ledger methods with
+    /// its fixture rows (and `NewBotChat` / `OpenBotConversation`), so the same
+    /// typed calls work offline; other host methods keep the demo's `None`
+    /// (empty ledger / unsupported), and a live host goes through its relay.
+    async fn host_call(
+        &self,
+        device_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>> {
         match self.inner.backend() {
+            Backend::Demo(_) if demo_bot_ledger_method(method) => self
+                .inner
+                .host_rpc(device_id, method, params)
+                .await
+                .map(Some),
             Backend::Demo(_) => Ok(None),
             Backend::Live(live) => live.relay.call(device_id, method, params).await.map(Some),
         }
@@ -397,8 +429,20 @@ impl Client {
         #[serde(rename_all = "camelCase")]
         struct Answer {
             chat_id: String,
+            /// The row the host just wrote. Older hosts answer only `chatId`;
+            /// then the row arrives with registry sync as before.
+            #[serde(default)]
+            chat: Option<zeron_proto::Chat>,
         }
         let answer: Answer = decode(methods::NEW_BOT_CHAT, value)?;
+        // Hold the reply's copy now so `+` opens the chat at once instead of
+        // waiting for the next registry frame (issue #963). The same row
+        // converges when sync lands.
+        if let Some(chat) = answer.chat.as_ref() {
+            if self.inner.workspace.chat(&chat.id).is_none() {
+                self.inner.registry_write(|doc| doc.upsert_chat(chat))?;
+            }
+        }
         Ok(BotConversation {
             chat_id: answer.chat_id,
             created: true,
@@ -757,6 +801,7 @@ mod tests {
                 "taskId": "task-1", "botId": "ada", "parentChatId": "chat-ada",
                 "title": "Fix the parser", "status": "inProgress",
                 "open": true, "stage": "implement",
+                "issue": { "url": "https://github.com/acme/crosspond/issues/861", "number": 861 },
                 "criteria": ["the suite is green"],
                 "threads": [{
                     "threadId": "thread-1", "chatId": "chat-work",
@@ -772,6 +817,7 @@ mod tests {
         assert!(row.open);
         assert_eq!(row.status, "inProgress");
         assert_eq!(row.stage.as_deref(), Some("implement"));
+        assert_eq!(row.issue.as_ref().map(|issue| issue.number), Some(861));
         assert_eq!(row.threads[0].chat_id, "chat-work");
     }
 
@@ -876,5 +922,28 @@ mod tests {
         let deleted: Deleted =
             decode(methods::DELETE_AUTOMATION, json!({ "deleted": "auto-1" })).unwrap();
         assert_eq!(deleted.deleted, "auto-1");
+    }
+
+    #[test]
+    fn demo_host_answers_only_the_bot_ledger_methods() {
+        for method in [
+            methods::OPEN_BOT_CONVERSATION,
+            methods::NEW_BOT_CHAT,
+            methods::LIST_BOT_THREADS,
+            methods::LIST_TASKS,
+            methods::LIST_AUTOMATIONS,
+            methods::SET_AUTOMATION_PAUSED,
+            methods::LIST_WORKFLOW_RUNS,
+            methods::LIST_REPLY_EXPECTATIONS,
+        ] {
+            assert!(demo_bot_ledger_method(method), "{method} should reach the demo host");
+        }
+        for method in [
+            methods::MENTION_BOTS,
+            methods::LIST_AUTOMATION_RUNS,
+            methods::DELETE_AUTOMATION,
+        ] {
+            assert!(!demo_bot_ledger_method(method), "{method} should keep the demo's None/empty");
+        }
     }
 }

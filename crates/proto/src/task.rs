@@ -64,6 +64,10 @@ pub enum TaskStatus {
     InProgress,
     /// Blocked on the person (a question, a decision, an approval).
     WaitingUser,
+    /// Parked on a durable workflow wait the engine watches and will wake the
+    /// run for (issue #845): nobody human is being asked, and it is not plain
+    /// work in flight either.
+    WaitingWorkflow,
     /// The work is done, and the bot said so.
     Done,
     /// Abandoned (superseded, no longer wanted, the work went elsewhere).
@@ -76,6 +80,7 @@ impl TaskStatus {
             Self::Open => "open",
             Self::InProgress => "inProgress",
             Self::WaitingUser => "waitingUser",
+            Self::WaitingWorkflow => "waitingWorkflow",
             Self::Done => "done",
             Self::Cancelled => "cancelled",
         }
@@ -94,6 +99,7 @@ impl TaskStatus {
             "open" => Some(Self::Open),
             "inprogress" | "running" | "working" => Some(Self::InProgress),
             "waitinguser" | "waiting" | "blocked" => Some(Self::WaitingUser),
+            "waitingworkflow" | "waitingcondition" => Some(Self::WaitingWorkflow),
             "done" | "completed" | "complete" => Some(Self::Done),
             "cancelled" | "canceled" => Some(Self::Cancelled),
             _ => None,
@@ -105,6 +111,87 @@ impl TaskStatus {
     pub fn is_closed(self) -> bool {
         matches!(self, Self::Done | Self::Cancelled)
     }
+}
+
+/// One GitHub issue linked to a task (issue #861): the task's address in the
+/// person's forge. Status (open/closed) is resolved from GitHub when shown, not
+/// stored here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskIssue {
+    /// The issue's canonical GitHub address.
+    pub url: String,
+    /// Its number in that repository.
+    pub number: u64,
+}
+
+impl TaskIssue {
+    /// Read an issue reference a caller gave: a GitHub issue URL
+    /// (`https://github.com/owner/repo/issues/N`) or `owner/repo#N`. A bare
+    /// `#N` is refused because the task does not know which repository it is
+    /// in; a workflow's filed issue already carries its URL.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("name the GitHub issue: its URL, or owner/repo#N".into());
+        }
+        let (owner, repo, number) = if let Some(rest) = text
+            .strip_prefix("https://github.com/")
+            .or_else(|| text.strip_prefix("http://github.com/"))
+        {
+            let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+            let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
+            if parts.len() != 4 || parts[2] != "issues" {
+                return Err(format!(
+                    "`{text}` is not a GitHub issue URL: use https://github.com/owner/repo/issues/N or owner/repo#N"
+                ));
+            }
+            let number = parse_issue_number(parts[3])?;
+            (parts[0], parts[1], number)
+        } else if let Some((repo_part, number_part)) = text.split_once('#') {
+            let parts: Vec<&str> = repo_part.split('/').collect();
+            if parts.len() != 2 {
+                return Err(format!(
+                    "`{text}` is not a GitHub issue reference: use https://github.com/owner/repo/issues/N or owner/repo#N"
+                ));
+            }
+            let number = parse_issue_number(number_part)?;
+            (parts[0], parts[1], number)
+        } else {
+            return Err(format!(
+                "`{text}` is not a GitHub issue reference: use https://github.com/owner/repo/issues/N or owner/repo#N"
+            ));
+        };
+        let valid = |part: &str| {
+            !part.is_empty()
+                && part.len() <= 100
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && part != "."
+                && part != ".."
+        };
+        if !valid(owner) || !valid(repo) {
+            return Err(format!(
+                "`{text}` does not name a GitHub repository (owner/repo)"
+            ));
+        }
+        Ok(Self {
+            url: format!("https://github.com/{owner}/{repo}/issues/{number}"),
+            number,
+        })
+    }
+}
+
+fn parse_issue_number(text: &str) -> Result<u64, String> {
+    let number = text
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("`{text}` is not an issue number"))?;
+    if number == 0 {
+        return Err("an issue number is 1 or more".into());
+    }
+    Ok(number)
 }
 
 /// One task: a bot's unit of work, with the threads doing it and where it
@@ -151,6 +238,11 @@ pub struct Task {
     /// when the run moves on. A status a caller set is left alone.
     #[serde(default)]
     pub run_waiting: bool,
+    /// The GitHub issue this task is working on (issue #861), when linked.
+    /// Explicit links are kept; a workflow's filed issue fills it only when it
+    /// is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<TaskIssue>,
     /// The threads doing this task's work, oldest first. Closing the task keeps
     /// them.
     #[serde(default)]
@@ -210,6 +302,10 @@ mod tests {
             criteria: vec!["the importer accepts the sample file".into()],
             criteria_frozen_at: Some(now),
             run_waiting: false,
+            issue: Some(TaskIssue {
+                url: "https://github.com/acme/crosspond/issues/861".into(),
+                number: 861,
+            }),
             threads: vec![TaskThread {
                 thread_id: "t-1".into(),
                 chat_id: "child".into(),
@@ -233,6 +329,19 @@ mod tests {
         assert_eq!(back.current_chat(), Some("child"));
         assert!(back.holds_chat("child"));
         assert!(!back.holds_chat("another"));
+        assert_eq!(back.issue.as_ref().map(|issue| issue.number), Some(861));
+    }
+
+    #[test]
+    fn a_task_issue_parses_from_a_url_or_owner_repo_shorthand() {
+        let url = TaskIssue::parse("https://github.com/acme/crosspond/issues/861").unwrap();
+        let short = TaskIssue::parse("acme/crosspond#861").unwrap();
+        assert_eq!(url, short);
+        assert_eq!(url.url, "https://github.com/acme/crosspond/issues/861");
+        assert_eq!(url.number, 861);
+        assert!(TaskIssue::parse("#861").is_err());
+        assert!(TaskIssue::parse("https://github.com/acme/crosspond/pull/861").is_err());
+        assert!(TaskIssue::parse("acme/crosspond#0").is_err());
     }
 
     #[test]

@@ -58,6 +58,13 @@ export type Props = {
 	-- The device's agents and models (ds.ModelPicker's `harnesses`, `models`).
 	harnesses: () -> { ModelPicker.Harness },
 	models: () -> { ModelPicker.Model },
+	-- Which model kinds this setting accepts (ModelPicker's `allowStandard` /
+	-- `allowDecision`): standard-only by default; the Decision Model picker
+	-- sets `allowDecision = true` and keeps standard models working alongside.
+	allowStandard: boolean?,
+	allowDecision: boolean?,
+	allow_standard: boolean?,
+	allow_decision: boolean?,
 	-- The catalog is still on its way (a device's first look).
 	loading: (() -> boolean)?,
 	label: Label?,
@@ -157,6 +164,10 @@ return ui.component(function(props: Props): Node
 		effort = level,
 		harnesses = props.harnesses,
 		models = props.models,
+		allowStandard = props.allowStandard,
+		allowDecision = props.allowDecision,
+		allow_standard = props.allow_standard,
+		allow_decision = props.allow_decision,
 		loading = props.loading,
 		model_label = named,
 		label = props.label,

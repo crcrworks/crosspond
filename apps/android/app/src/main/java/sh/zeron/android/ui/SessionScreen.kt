@@ -91,6 +91,7 @@ import uniffi.zeron_core.ComposerState
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.SendState
 import uniffi.zeron_core.SessionHandle
+import uniffi.zeron_core.TaskSummary
 import uniffi.zeron_core.TranscriptLoad
 
 private data class TextSheet(val title: String, val text: String, val mono: Boolean)
@@ -101,8 +102,6 @@ fun SessionScreen(
     model: AppModel,
     chatId: String,
     onBack: () -> Unit,
-    onOpenVoice: () -> Unit = {},
-    onVoiceSettings: () -> Unit = {},
     onOpenSideChat: (String) -> Unit = {},
     /** An agent message's sender caption: the chat that sent it. */
     onOpenChat: (String) -> Unit = {},
@@ -117,6 +116,8 @@ fun SessionScreen(
     onOpenBilling: () -> Unit = {},
     /** Companions open beside the session (the large-screen inspector) instead of over it. */
     onShowCompanions: ((CompanionSection?) -> Unit)? = null,
+    /** A bot chat's Info sheet (`botId`, `chatId`). */
+    onOpenBotInfo: ((String, String) -> Unit)? = null,
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
@@ -226,32 +227,30 @@ fun SessionScreen(
     var nudges by remember { mutableIntStateOf(0) }
     LaunchedEffect(isCloud) { if (isCloud && model.cloud.info == null) model.cloud.refresh() }
     val companions = rememberCompanions(model, chatId, includeSideChats = parentId == null)
+    val bot = remember(workspace, chatId) { model.botForChat(chatId) }
+    val botActivity = rememberBotActivity(model, bot, chatId)
+    val botStrip = botStripState(botActivity)
+    val botOnline = bot?.let { b ->
+        val device = workspace?.devices?.firstOrNull { it.id == b.deviceId }
+        (device?.online ?: true) && connectivity?.state != ConnectivityState.OFFLINE
+    } ?: true
+    var botTray by remember { mutableStateOf<BotTrayTab?>(null) }
+    var trayTask by remember { mutableStateOf<TaskSummary?>(null) }
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val view = androidx.compose.ui.platform.LocalView.current
     fun newSideChat() {
         val id = model.createSideChat(parentId ?: chatId) ?: return model.toast("Couldn't start a side chat")
         onOpenSideChat(id)
     }
-    fun fork() {
-        model.toast("Forking…")
-        scope.launch {
-            try {
-                val id = model.forkSideChat(chatId)
-                view.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
-                onOpenSideChat(id)
-            } catch (e: Exception) {
-                model.toast(forkError(e))
-            }
-        }
-    }
-    fun openTerminal() = onOpenTerminal(chatId, model.terminals.tabs(chatId).firstOrNull { it.isLive }?.ref?.id)
     LaunchedEffect(chatId) {
         val which = openCompanion ?: return@LaunchedEffect
         delay(800)
         when {
             which == "companions" -> onShowCompanions?.invoke(null) ?: run { showCompanions = true }
+            which == "tasks-tray" -> if (bot != null) botTray = BotTrayTab.Tasks
+            which == "threads-tray" -> if (bot != null) botTray = BotTrayTab.Threads
+            which == "bot-info" -> bot?.let { b -> onOpenBotInfo?.invoke(b.botId, chatId) }
             which == "terminal" -> onOpenTerminal(chatId, null)
             which.startsWith("side-chat:") -> onOpenSideChat(which.removePrefix("side-chat:"))
             which.startsWith("subagent:") -> {
@@ -295,34 +294,17 @@ fun SessionScreen(
                     Text(headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMediumEmphasized)
                     Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                // The session has its own composer; the call stays a tap away up here.
-                if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
-                    sh.zeron.android.voice.VoiceHeaderButton(model.voice, onOpenStage = onOpenVoice, onOpenSettings = onVoiceSettings)
-                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
-                }
-                // Agents, side chats and terminals; a badge while agents work, toned while one needs you.
-                androidx.compose.material3.BadgedBox(
-                    badge = {
-                        if (companions.askingAgents > 0) {
-                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.askingAgents}") }
-                        } else if (companions.runningAgents > 0) {
-                            androidx.compose.material3.Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("${companions.runningAgents}") }
-                        }
-                    },
-                ) {
-                    TonalCircleButton(ZIcons.Companions, "Agents, side chats and terminals", onClick = { onShowCompanions?.invoke(null) ?: run { showCompanions = true } }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
-                }
-                androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
                 Box {
                     TonalCircleButton(ZIcons.More, "More", onClick = { overflow = true }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
                     GroupedActionMenu(
                         overflow,
                         { overflow = false },
                         listOf(
-                            listOf(
+                            listOfNotNull(
+                                bot?.let { b ->
+                                    onOpenBotInfo?.let { open -> MenuAction("Bot Info", ZIcons.Info) { open(b.botId, chatId) } }
+                                },
                                 MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
-                                MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
-                                MenuAction("Terminal", ZIcons.Terminal) { openTerminal() },
                             ),
                             listOfNotNull(
                                 row?.let { r -> MenuAction(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },
@@ -393,7 +375,14 @@ fun SessionScreen(
                 }
                 Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { Banner(composer, connectivity?.state, onRetry = { runCatching { handle.retryDelivery() } }, cloud = if (isCloud) model.cloud else null, chatId = chatId, deviceId = row?.deviceId) }
-                    CompanionStrip(companions, onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } }, modifier = if (companions.isEmpty) Modifier else Modifier.padding(vertical = 6.dp))
+                    CompanionStrip(
+                        companions,
+                        onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } },
+                        bot = botStrip,
+                        onTasks = { botTray = BotTrayTab.Tasks },
+                        onThreads = { botTray = BotTrayTab.Threads },
+                        modifier = if (companions.isEmpty && (botStrip == null || botStrip.isEmpty)) Modifier else Modifier.padding(vertical = 6.dp),
+                    )
                 }
                 val input = composer.openInput
                 // The panel replaces the composer while the agent asks.
@@ -425,6 +414,39 @@ fun SessionScreen(
             onOpenSubagent = { a -> a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.zeron_core.SubagentState.RUNNING) } },
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = { tab -> onOpenTerminal(chatId, tab?.ref?.id) },
+        )
+    }
+
+    botTray?.let { tab ->
+        botActivity?.let { state ->
+            BotActivityTraySheet(
+                state = state,
+                online = botOnline,
+                initialTab = tab,
+                onDismiss = { botTray = null },
+                onOpenTask = { task ->
+                    botTray = null
+                    trayTask = task
+                },
+                onOpenThread = { thread ->
+                    botTray = null
+                    onOpenChat(thread.childChatId)
+                },
+            )
+        }
+    }
+
+    trayTask?.let { task ->
+        TaskDetailSheet(
+            model = model,
+            task = task,
+            threads = botActivity?.threads.orEmpty(),
+            deviceId = bot?.deviceId,
+            onDismiss = { trayTask = null },
+            onOpenChat = { chat ->
+                trayTask = null
+                onOpenChat(chat)
+            },
         )
     }
 

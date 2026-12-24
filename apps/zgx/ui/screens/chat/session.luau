@@ -15,6 +15,7 @@ local route = require("@app/screens/shell/route")
 -- Its side chats and subagents, in a card at the top right (the title
 -- bar's "Show session details").
 local lanes = require("@app/screens/chat/lanes")
+local Forks = require("@app/screens/chat/forks")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
@@ -297,7 +298,8 @@ local function Session(id: Id?): Node
 					fill = true,
 				}
 			end
-			return ui.column {
+			local function content(): Node
+				return ui.column {
 				hook = "chat.transcript",
 				w_full = true,
 				h_full = true,
@@ -425,6 +427,17 @@ local function Session(id: Id?): Node
 								sessions.mark_unread(s.id, message)
 							end
 						end,
+						-- Fork this chat from the message (its entry id): the new
+						-- branch appears as a horizontal lane beside this one.
+						on_fork = function(message: string)
+							local s = which()
+							if s then
+								lanes.fork(s, message)
+							end
+						end,
+						on_row_pos = function(message: string, y: number, h: number)
+							Forks.note_row(which(), message, y, h)
+						end,
 						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)
 							local s = which()
@@ -512,6 +525,14 @@ local function Session(id: Id?): Node
 					},
 					Find.Bar(),
 				},
+			}
+			end
+			return Forks.Layout {
+				session = which,
+				center = content,
+				on_open = function(id: string)
+					route.open_session(id)
+				end,
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 		lanes.Overlay(),

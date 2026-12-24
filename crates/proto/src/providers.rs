@@ -32,6 +32,9 @@ pub fn provider_name(harness: HarnessId) -> &'static str {
     if harness == HarnessId::Fx {
         return "fx";
     }
+    if harness == HarnessId::GeminiDecision {
+        return "Gemini Decision";
+    }
     PROVIDERS
         .iter()
         .find(|(provider, _, _)| *provider == harness)
@@ -151,6 +154,7 @@ pub fn api_key_options(harness: HarnessId) -> Vec<ApiKeyOption> {
             key("xai", "xAI"),
             key("deepseek", "DeepSeek"),
         ],
+        HarnessId::GeminiDecision => vec![key("gemini", "Google Gemini")],
         _ => Vec::new(),
     }
 }
@@ -179,7 +183,7 @@ pub fn add_key_label(option: ApiKeyOption, in_group: bool) -> String {
 pub fn groups_by_provider(harness: HarnessId) -> bool {
     matches!(
         harness,
-        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes
+        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes | HarnessId::GeminiDecision
     )
 }
 

@@ -656,6 +656,8 @@ return {
 	["ds.transcript.mark_unread"] = "Mark unread",
 	["ds.transcript.message_actions"] = "Message actions",
 	["ds.transcript.unread_separator"] = "Unread",
+	["ds.transcript.fork"] = "Fork",
+	["ds.transcript.forked"] = "Forked from {from}",
 	["ds.user_message.open_named"] = "Open {name}",
 	["ds.user_message.appshot_label"] = "{app} Appshot: {title}",
 	["ds.user_message.appshot"] = "{app} · Appshot",

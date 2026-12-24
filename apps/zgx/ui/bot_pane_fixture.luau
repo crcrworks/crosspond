@@ -129,6 +129,73 @@ local function answer(value: any): any
 		end,
 	}
 end
+-- A bot's dedicated decision model (ADR 0091): noted as what it said —
+-- `decision_model:<bot>:harness=…:model=…` or `decision_model:<bot>:clear=true`
+-- — and landed on the bot row as `WatchBots` would bring it back.
+ui.actions {
+	["sessions.set_bot_decision_model"] = function(arg: any): any
+		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
+		local clear = type(arg) == "table" and arg.clear == "true"
+		local said = {}
+		if clear then
+			table.insert(said, "clear=true")
+		else
+			for _, field in { "harness", "model", "reasoning" } do
+				local value = if type(arg) == "table" then arg[field] else nil
+				if value ~= nil then
+					table.insert(said, `{field}={value}`)
+				end
+			end
+		end
+		note(`decision_model:{bot}:{table.concat(said, ":")}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if row.id == bot then
+				row.decisionModel = if clear
+					then nil
+					else { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+		return answer(bot)
+	end,
+}
+
+-- A bot's pinned title model: noted and landed on the bot row as `WatchBots`
+-- would bring it back (clear leaves it nil, inheriting device/Auto).
+ui.actions {
+	["sessions.set_bot_title_model"] = function(arg: any): any
+		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
+		local clear = type(arg) == "table" and arg.clear == "true"
+		local said = {}
+		if clear then
+			table.insert(said, "clear=true")
+		else
+			for _, field in { "harness", "model", "reasoning" } do
+				local value = if type(arg) == "table" then arg[field] else nil
+				if value ~= nil then
+					table.insert(said, `{field}={value}`)
+				end
+			end
+		end
+		note(`title_model:{bot}:{table.concat(said, ":")}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if row.id == bot then
+				row.titleModel = if clear
+					then nil
+					else { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+		return answer(bot)
+	end,
+}
+
 local HOME = "/Users/ada"
 -- The rows `subbots.list { bot = … }` answers with (issue #371): Ada's own
 -- `worker` first, then — nothing else, since the account's list is where the
@@ -163,6 +230,32 @@ projects_stub.release_home = function(device: string)
 	note(`release_home:{device}`)
 end
 local made = 0
+projects_stub.add_url = function(device: string, url: string): any
+	note(`add_url:{device}:{url}`)
+	local owner, name = string.match(url, "github%.com/([^/]+)/([^/]+)")
+	if not owner then
+		owner, name = string.match(url, "^([^/]+)/([^/]+)$")
+	end
+	if not owner or not name then
+		return answer({ refused = { message = "not a GitHub repository URL" } })
+	end
+	name = string.gsub(name, "%.git$", "")
+	local repo = `{owner}/{name}`
+	for _, p in sessions.now:get().projects do
+		if p.github and string.lower(p.github) == string.lower(repo) then
+			return answer({ id = p.id, name = p.name, path = p.path, alreadyRegistered = true, cloned = false })
+		end
+	end
+	made += 1
+	local id = `made{made}`
+	local path = `{HOME}/repos/{name}`
+	ui.after(0, function()
+		local rows = table.clone(sessions.now:get().projects)
+		table.insert(rows, { id = id, name = name, device = device, path = path, git = true, github = repo })
+		sessions.now:set_key({ "projects" }, rows)
+	end)
+	return answer({ id = id, name = name, path = path, alreadyRegistered = false, cloned = true })
+end
 projects_stub.create = function(device: string, path: string, git: boolean, repo: string?): any
 	-- (The project arriving a beat after the answer, as the engine tells the
 	-- sessions: the same way round as the app's own list.)
@@ -187,6 +280,21 @@ sessions.set_bot_send_mode = function(bot: string, mode: string?): any
 		local row = table.clone(b)
 		if b.id == bot then
 			row.sendMode = mode
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
+-- Whether a bot offers the engine's `development` workflow (issue #999):
+-- noted and written onto its row, as `WatchBots` brings it back.
+sessions.set_bot_development_workflow = function(bot: string, enabled: boolean): any
+	note(`development_workflow:{bot}:{if enabled then "true" else "false"}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if b.id == bot then
+			row.developmentWorkflow = enabled
 		end
 		table.insert(rows, row)
 	end
@@ -612,6 +720,54 @@ ui.command {
 	end,
 }
 
+-- Ada with no workflow roles (issue #987): the engine answers an empty list
+-- for a bot whose own workflows declare none, and the Model card must show no
+-- role rows (only the empty state).
+ui.command {
+	id = "test.bot_pane_no_roles",
+	title = "Ada without workflow roles",
+	run = function()
+		for i = #ROLES, 1, -1 do
+			ROLES[i] = nil
+		end
+		subbots.bot_role_list:set_key({ "Ada" }, {})
+	end,
+}
+
+-- Ada with a dedicated decision model (ADR 0091): the shared detail card's
+-- Decision Model group reads it as set, and clearing it shows the reviewer
+-- fallback again.
+ui.command {
+	id = "test.bot_pane_no_development",
+	title = "Ada with the development workflow off",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.developmentWorkflow = false
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+ui.command {
+	id = "test.bot_pane_decision_model",
+	title = "Ada with a dedicated decision model",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.decisionModel = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
 -- Ada with thread limits of her own (issue #438): `maxPerTask` 20 overridden
 -- over this device's default, `openPerBot` left to the device. The row is the
 -- engine's flat `threadLimits` (`{openPerBot?, maxPerTask?}`), so the pane has
@@ -842,6 +998,9 @@ tasks.seed("z1", {
 		open = true,
 		workflow = "ship",
 		stage = "review",
+		-- (The GitHub issue linked to this task — issue #861; the GitHub plugin
+		-- draws it beside the PRs of the task's threads in the task detail.)
+		issue = { url = "https://github.com/zeronsh/zgx/issues/861", number = 861 },
 		-- (A `confirm` run whose proposal its reviewer certified (issue #341,
 		-- ADR 0058): the detail asks the person for their word, because the
 		-- engine will not take the last step without it.)
@@ -857,6 +1016,33 @@ tasks.seed("z1", {
 			decision = nil,
 			attention = nil,
 			proposal = nil,
+			-- (The frozen route the task detail's workflow graph draws: the
+			-- stages it may walk, its transitions, and where it has been.)
+			path = "feature",
+			history = {
+				{ to = "triage", at = at - 3600 },
+				{ from = "triage", to = "implement", at = at - 3500 },
+				{ from = "implement", to = "review", at = at - 600 },
+			},
+			template = {
+				id = "ship",
+				title = "Ship",
+				entry = "triage",
+				terminal = "done",
+				stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" },
+				paths = {
+					{ name = "feature", entry = "triage", stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } },
+				},
+				transitions = {
+					{ from = "triage", on = "outcome", outcome = "feature", to = "implement", edge = "triage-implement" },
+					{ from = "implement", on = "deliverables", to = "review", edge = "implement-review" },
+					{ from = "review", on = "outcome", outcome = "standard", to = "merge-proposal", edge = "review-merge" },
+					{ from = "review", on = "loopBack", to = "fix", edge = "review-fix" },
+					{ from = "fix", on = "deliverables", to = "review", edge = "fix-review" },
+					{ from = "merge-proposal", on = "advance", to = "merge", edge = "merge-proposal-merge" },
+					{ from = "merge", on = "deliverables", to = "done", edge = "merge-done" },
+				},
+			},
 		},
 		criteria = { "Imports the sample file", "Keeps the totals the same" },
 		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 }, { id = "btr1", chat = "k9r", added = at - 300 } },
@@ -1012,6 +1198,126 @@ tasks.seed("z1", {
 -- Ada's automations: none until a test asks for one (the card's state with
 -- rows — the one a bot's pane mostly shows — is the section under the title's
 -- hairline, and that hairline is the only one the card draws).
+-- A task on the real `development` template (28 stages, 10 paths and all
+-- their transitions), for the workflow graph test: a path-frozen run still
+-- draws the whole connected template, in columns, with the current stage
+-- marked.
+ui.command {
+	id = "test.bot_pane_development_task",
+	title = "A task on the development workflow",
+	run = function()
+		local stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done", "reproduce", "root-cause", "baseline", "change", "measure", "observe", "interrogate", "cause", "decide", "characterize", "restructure", "attempt", "synthesize", "prototype", "prototype-review", "spec", "spec-review", "eval", "eval-review", "parity", "visual-review" }
+		local transitions = {
+			{ from = "triage", to = "implement", on = "outcome", outcome = "feature" },
+			{ from = "triage", to = "reproduce", on = "outcome", outcome = "bug-fix" },
+			{ from = "triage", to = "baseline", on = "outcome", outcome = "perf" },
+			{ from = "triage", to = "observe", on = "outcome", outcome = "why" },
+			{ from = "triage", to = "characterize", on = "outcome", outcome = "refactoring" },
+			{ from = "triage", to = "attempt", on = "outcome", outcome = "swarm-race" },
+			{ from = "triage", to = "prototype", on = "outcome", outcome = "prototype" },
+			{ from = "triage", to = "spec", on = "outcome", outcome = "spec" },
+			{ from = "triage", to = "eval", on = "outcome", outcome = "eval" },
+			{ from = "triage", to = "implement", on = "outcome", outcome = "visual-parity" },
+			{ from = "implement", to = "review", on = "deliverables" },
+			{ from = "review", to = "merge", on = "outcome", outcome = "trivial" },
+			{ from = "review", to = "merge-proposal", on = "outcome", outcome = "standard" },
+			{ from = "review", to = "merge-proposal", on = "advance" },
+			{ from = "review", to = "fix", on = "loopBack" },
+			{ from = "fix", to = "review", on = "deliverables" },
+			{ from = "merge-proposal", to = "merge", on = "advance" },
+			{ from = "merge-proposal", to = "fix", on = "loopBack" },
+			{ from = "merge", to = "done", on = "deliverables" },
+			{ from = "reproduce", to = "root-cause", on = "deliverables" },
+			{ from = "root-cause", to = "fix", on = "outcome", outcome = "defect" },
+			{ from = "root-cause", to = "done", on = "outcome", outcome = "no-change" },
+			{ from = "root-cause", to = "reproduce", on = "loopBack" },
+			{ from = "baseline", to = "change", on = "deliverables" },
+			{ from = "change", to = "measure", on = "deliverables" },
+			{ from = "measure", to = "merge-proposal", on = "outcome", outcome = "improved" },
+			{ from = "measure", to = "done", on = "outcome", outcome = "budget-met" },
+			{ from = "measure", to = "change", on = "outcome", outcome = "needs-more-work" },
+			{ from = "measure", to = "change", on = "loopBack" },
+			{ from = "observe", to = "interrogate", on = "deliverables" },
+			{ from = "interrogate", to = "cause", on = "deliverables" },
+			{ from = "cause", to = "decide", on = "outcome", outcome = "confirmed" },
+			{ from = "cause", to = "done", on = "outcome", outcome = "no-change" },
+			{ from = "cause", to = "interrogate", on = "loopBack" },
+			{ from = "decide", to = "done", on = "outcome", outcome = "conclusion" },
+			{ from = "decide", to = "cause", on = "outcome", outcome = "needs-more-evidence" },
+			{ from = "decide", to = "cause", on = "loopBack" },
+			{ from = "characterize", to = "restructure", on = "deliverables" },
+			{ from = "restructure", to = "review", on = "deliverables" },
+			{ from = "attempt", to = "synthesize", on = "deliverables" },
+			{ from = "synthesize", to = "review", on = "deliverables" },
+			{ from = "prototype", to = "prototype-review", on = "deliverables" },
+			{ from = "prototype-review", to = "done", on = "advance" },
+			{ from = "prototype-review", to = "prototype", on = "loopBack" },
+			{ from = "spec", to = "spec-review", on = "deliverables" },
+			{ from = "spec-review", to = "implement", on = "advance" },
+			{ from = "spec-review", to = "spec", on = "loopBack" },
+			{ from = "eval", to = "eval-review", on = "deliverables" },
+			{ from = "eval-review", to = "implement", on = "outcome", outcome = "implement" },
+			{ from = "eval-review", to = "done", on = "outcome", outcome = "conclude" },
+			{ from = "eval-review", to = "eval", on = "outcome", outcome = "needs-more-evidence" },
+			{ from = "implement", to = "parity", on = "deliverables", path = "visual-parity" },
+			{ from = "parity", to = "visual-review", on = "deliverables" },
+			{ from = "visual-review", to = "review", on = "advance" },
+			{ from = "visual-review", to = "fix", on = "loopBack" },
+			{ from = "fix", to = "parity", on = "deliverables", path = "visual-parity" },
+		}
+		local rows = {}
+		for _, t in tasks.of("z1") do
+			table.insert(rows, table.clone(t))
+		end
+		table.insert(rows, {
+			id = "tkdev",
+			bot = "Ada",
+			chat = "z1",
+			title = "Fix the development workflow graph",
+			status = "inProgress",
+			open = true,
+			workflow = "development",
+			stage = "reproduce",
+			criteria = { "Every stage is drawn" },
+			threads = {},
+			created = at + 10,
+			updated = at + 10,
+			closed = 0,
+			run = {
+				id = "workflow-dev",
+				stage = "reproduce",
+				summary = "reproduce (development)",
+				finished = false,
+				path = "bug-fix",
+				mergeMode = "auto",
+				terminal = "done",
+				nextStages = { "root-cause" },
+				decisions = { advance = false, loopBack = false, escalate = false },
+				history = {
+					{ to = "triage" },
+					{ from = "triage", to = "implement" },
+					{ from = "implement", to = "review" },
+					{ from = "review", to = "fix" },
+					{ from = "fix", to = "review" },
+					{ from = "review", to = "merge-proposal" },
+					{ from = "merge-proposal", to = "fix" },
+					{ from = "root-cause", to = "reproduce" },
+				},
+				template = {
+					id = "development",
+					title = "Development",
+					entry = "triage",
+					terminal = "done",
+					stages = stages,
+					paths = { { name = "bug-fix", entry = "triage", stages = stages } },
+					transitions = transitions,
+				},
+			},
+		})
+		tasks.seed("z1", rows)
+	end,
+}
+
 ui.command {
 	id = "test.bot_pane_automation",
 	title = "An automation to list",

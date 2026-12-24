@@ -1,6 +1,7 @@
 import type { VaultRpc } from "../vault/src/api";
 import type { CloudAccount, LifecycleParams, ProvisionParams } from "./cloud/cloud-account";
 import type { CloudIndex } from "./cloud/cloud-index";
+import { parseFcmConfig } from "./fcm";
 
 export interface Env {
   SESSION_ROOMS: DurableObjectNamespace;
@@ -60,6 +61,9 @@ export interface Env {
   /** Apple team id and the app's bundle id (defaults: the Zeron iOS app). */
   APNS_TEAM_ID?: string;
   APNS_TOPIC?: string;
+  /** Firebase service-account JSON key (wrangler secret) for Android FCM.
+   * Unset ⇒ Android targets are decided and logged, not sent. */
+  FCM_SERVICE_ACCOUNT_JSON?: string;
 
   // ── Cloud device (docs/design/cloud-device.md). Every binding is optional:
   //    deployments without them (the dev/test wrangler configs) answer
@@ -159,6 +163,9 @@ export const apnsConfig = (env: Env) =>
         topic: env.APNS_TOPIC ?? "com.crcrworks.crosspond"
       }
     : undefined;
+
+/** FCM settings, when Android push is set up for this deployment. */
+export const fcmConfig = (env: Env) => parseFcmConfig(env.FCM_SERVICE_ACCOUNT_JSON);
 
 /** Header the Worker stamps on requests it forwards into DOs after verifying
  * the caller's JWT. DOs trust it blindly — they are only reachable through

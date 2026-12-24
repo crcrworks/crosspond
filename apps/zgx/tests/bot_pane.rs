@@ -58,11 +58,13 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
         });
         for name in [
             "sessions.set_bot_binding",
+            "sessions.set_bot_decision_model",
             "sessions.rename_bot",
             "sessions.set_bot_thread_limits",
             "sessions.set_bot_send_mode",
             "sessions.set_bot_mcp_servers",
             "sessions.set_bot_tool_profile",
+            "sessions.set_bot_development_workflow",
         ] {
             let seen = seen.clone();
             let refuses = refuse && name == "sessions.set_bot_binding";
@@ -767,6 +769,41 @@ fn the_model_section_holds_the_bot_s_model_and_its_worker_together() {
             "the pane still says {words:?} on a line of its own: {tree}"
         );
     }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Decision Model and Title Model moved to Settings → Bot's common card; the
+/// bot pane's shared detail card no longer draws either group, even when a
+/// legacy per-bot row carries a value the engine still reads through.
+#[test]
+fn the_bot_pane_shows_neither_decision_nor_title_model() {
+    let (mut app, _calls) = pane_with_calls();
+    assert!(
+        app.host.run_command("test.bot_pane_decision_model"),
+        "no command test.bot_pane_decision_model"
+    );
+    app.frames(20);
+    app.ui.scene.borrow_mut().resize(460., 1600.);
+    app.frames(30);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    for handle in [
+        "#panel-bot-info-group-decision-model",
+        "#panel-bot-info-group-title-model",
+        "#panel-bot-info-decision-model",
+        "#panel-bot-info-title-model",
+    ] {
+        assert!(
+            app.find(handle).is_none(),
+            "the bot pane still shows {handle}: {}",
+            app.tree()
+        );
+    }
+    assert!(
+        app.find("#panel-bot-info-group-profile").is_some(),
+        "the shared detail card lost its other groups: {}",
+        app.tree()
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
