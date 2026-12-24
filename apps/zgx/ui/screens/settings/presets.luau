@@ -124,6 +124,30 @@ local function catalog_models(): { ds.Model }
 	return chat_store.catalog:get().models or {}
 end
 
+local function decision_models(): { ds.Model }
+	local out: { ds.Model } = {}
+	for _, m in catalog_models() do
+		if m.kind == "decision" then
+			table.insert(out, m)
+		end
+	end
+	return out
+end
+
+local function decision_harnesses(): { ds.Harness }
+	local wanted: { [string]: boolean } = {}
+	for _, m in decision_models() do
+		wanted[m.harness] = true
+	end
+	local out: { ds.Harness } = {}
+	for _, h in harnesses() do
+		if wanted[h.id] then
+			table.insert(out, h)
+		end
+	end
+	return out
+end
+
 local function catalog_loading(): boolean
 	return chat_store.catalog:get().state ~= "ready"
 end
@@ -198,6 +222,7 @@ local function shared_picker(opts: {
 	load: () -> (),
 	write: (models.Binding?) -> any,
 	allowDecision: boolean?,
+	decisionOnly: boolean?,
 }): Node
 	local function refused(revert: (() -> ())?)
 		return function(err: any)
@@ -238,12 +263,13 @@ local function shared_picker(opts: {
 		end,
 		none = opts.none,
 		label = opts.label,
-		harnesses = harnesses,
-		models = catalog_models,
+		harnesses = if opts.decisionOnly then decision_harnesses else harnesses,
+		models = if opts.decisionOnly then decision_models else catalog_models,
 		loading = catalog_loading,
 		-- (Both kinds in the Decision Model's picker: standard conversational
-		-- models keep working there alongside typed Decision models.)
-		allowStandard = true,
+		-- models keep working there alongside typed Decision models. The
+		-- browser fast loop offers Decision models only.)
+		allowStandard = not opts.decisionOnly,
 		allowDecision = opts.allowDecision,
 		on_write = pick,
 		on_clear = function(revert: (() -> ())?)
@@ -262,6 +288,7 @@ local SharedModels = ui.component(function(): Node
 		end
 		pcall(models.load_default)
 		pcall(models.load_decision_model)
+		pcall(models.load_browser_decision_model)
 		pcall(models.load_title_model)
 	end)
 	return ds.Settings.Group {
@@ -295,6 +322,24 @@ local SharedModels = ui.component(function(): Node
 				load = models.load_decision_model,
 				write = models.set_decision_model,
 				allowDecision = true,
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.models.shared.browser_decision_model"),
+			description = ui.t("settings.models.shared.browser_decision_model_description"),
+			control = shared_picker {
+				id = "settings-models-browser-decision-model",
+				label = ui.t("settings.models.shared.browser_decision_model"),
+				none = ui.t("settings.models.shared.browser_decision_model_none"),
+				failed = ui.t("settings.models.shared.browser_decision_model_failed"),
+				binding = function(): models.Binding?
+					return models.browser_decision_model:get()
+				end,
+				load = models.load_browser_decision_model,
+				write = models.set_browser_decision_model,
+				allowDecision = true,
+				decisionOnly = true,
 			},
 		},
 		ds.Settings.Rule(),

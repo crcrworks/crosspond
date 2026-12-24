@@ -304,6 +304,12 @@ impl Registry {
                 });
             }
             "open" => return self.open(owner, &call, &action).await,
+            "goal" => {
+                return Err(BrowserError::Refused {
+                    why: "`goal` is the engine's Decision Model fast loop; the host only runs the manual verbs"
+                        .into(),
+                });
+            }
             _ if !ACTIONS.contains(&action.as_str()) => {
                 return Err(BrowserError::Refused {
                     why: format!(

@@ -63,6 +63,7 @@ pub mod bot_thread_spawn;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
+mod browser_loop;
 pub mod bundled_skills;
 mod change_request_store;
 pub mod change_requests;

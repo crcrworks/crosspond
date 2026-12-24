@@ -88,6 +88,12 @@ pub mod methods {
     /// decision role or reviewer resolution, in charge.
     pub const GET_DECISION_MODEL: &str = "GetDecisionModel";
     pub const SET_DECISION_MODEL: &str = "SetDecisionModel";
+    /// The opt-in Decision Model for the built-in browser's `goal` fast loop
+    /// (Settings → Models): `GetBrowserDecisionModel {}` → `{model?}`, set or
+    /// cleared with `SetBrowserDecisionModel {model?, clearModel?}`. Off
+    /// (`null`) leaves every manual browser verb unchanged.
+    pub const GET_BROWSER_DECISION_MODEL: &str = "GetBrowserDecisionModel";
+    pub const SET_BROWSER_DECISION_MODEL: &str = "SetBrowserDecisionModel";
     /// The device-wide Title Model every bot's automatic chat titles use
     /// (Settings → Bot): `GetTitleModel {}` → `{model?}`, set or cleared with
     /// `SetTitleModel {model?, clearModel?}`. A checked binding, like a bot's

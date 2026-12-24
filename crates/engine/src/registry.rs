@@ -131,6 +131,11 @@ struct HarnessPrefsFile {
     /// then Auto, in charge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title_model: Option<BotBinding>,
+    /// The opt-in Decision Model for the built-in browser's fast click/scroll/
+    /// wait loop (Settings → Models). Absent/None leaves the browser on its
+    /// manual verbs only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser_decision_model: Option<BotBinding>,
     /// Harnesses the user turned native subagents off for: their runs
     /// delegate through side chats only.
     native_subagents_off: Vec<HarnessId>,
@@ -847,6 +852,21 @@ impl HarnessRegistry {
     pub fn set_title_model(&self, model: Option<BotBinding>) -> Option<BotBinding> {
         let model = model.map(clean_binding);
         self.prefs().title_model = model.clone();
+        self.persist_prefs();
+        model
+    }
+
+    /// The Decision Model the browser's opt-in fast loop runs with (Settings →
+    /// Models), or `None` (Off: the manual browser verbs only).
+    pub fn browser_decision_model(&self) -> Option<BotBinding> {
+        self.prefs().browser_decision_model.clone()
+    }
+
+    /// Set (or clear, with `None`) the browser's Decision Model. Validation is
+    /// the RPC's; this store cleans and persists the checked binding.
+    pub fn set_browser_decision_model(&self, model: Option<BotBinding>) -> Option<BotBinding> {
+        let model = model.map(clean_binding);
+        self.prefs().browser_decision_model = model.clone();
         self.persist_prefs();
         model
     }

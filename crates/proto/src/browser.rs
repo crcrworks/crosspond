@@ -42,6 +42,11 @@ pub const MAX_PAGE_TEXT: usize = 8_000;
 /// The default a `wait` waits, in milliseconds, and its longest.
 pub const DEFAULT_WAIT_MS: u64 = 1_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
+/// The default and longest a Decision Model `goal` fast loop may run, in
+/// action steps (click/scroll/wait). The loop escalates to the main model when
+/// it reaches the cap without finishing.
+pub const DEFAULT_GOAL_STEPS: u32 = 6;
+pub const MAX_GOAL_STEPS: u32 = 12;
 
 /// One request, as a caller states it. Every field but the verb is optional so
 /// one shape carries them all (the tool's `action` says which are read).
@@ -96,6 +101,12 @@ pub struct BrowserCall {
     /// reply (default: false). The snapshot after an act is what a caller
     /// would otherwise ask for as a second call.
     pub include_snapshot: Option<bool>,
+    /// `goal`: what the Decision Model fast loop should accomplish on the
+    /// page (default: none; `goal` needs it).
+    pub goal: Option<String>,
+    /// `goal`: the most click/scroll/wait steps before escalating (default
+    /// [`DEFAULT_GOAL_STEPS`], at most [`MAX_GOAL_STEPS`]).
+    pub max_steps: Option<u32>,
 }
 
 impl BrowserCall {
@@ -112,6 +123,19 @@ impl BrowserCall {
     /// The wait, bounded.
     pub fn wait_ms(&self) -> u64 {
         self.timeout_ms.unwrap_or(DEFAULT_WAIT_MS).min(MAX_WAIT_MS)
+    }
+
+    /// The goal text, trimmed (`None` for none or empty).
+    pub fn goal_text(&self) -> Option<&str> {
+        self.goal.as_deref().map(str::trim).filter(|goal| !goal.is_empty())
+    }
+
+    /// The fast loop's step cap, bounded (zero uses the default).
+    pub fn step_cap(&self) -> u32 {
+        self.max_steps
+            .filter(|steps| *steps > 0)
+            .unwrap_or(DEFAULT_GOAL_STEPS)
+            .min(MAX_GOAL_STEPS)
     }
 }
 
@@ -153,6 +177,7 @@ pub struct Node {
     /// valid while the element it names is in the page. Another snapshot
     /// keeps it; a replaced document gives it a new generation, and the old
     /// one names no node even when the page hands out the same number again.
+    #[serde(rename = "ref", alias = "reference")]
     pub reference: String,
     /// The ARIA role (`button`, `textbox`, `link`), else the element's name.
     pub role: String,
@@ -351,7 +376,7 @@ impl StaleCause {
 /// The verb names, in the order a caller reads them.
 pub const ACTIONS: &[&str] = &[
     "list", "open", "close", "navigate", "snapshot", "click", "fill", "press", "scroll",
-    "wait", "back", "forward", "reload", "screenshot", "status",
+    "wait", "back", "forward", "reload", "screenshot", "status", "goal",
 ];
 
 /// Whether `action` names a verb [`ACTIONS`] holds.

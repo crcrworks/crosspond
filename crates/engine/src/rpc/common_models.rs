@@ -71,6 +71,63 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "model": saved }))
     }
 
+    /// `GetBrowserDecisionModel {}` → `{model}`: the opt-in Decision Model
+    /// the built-in browser's `goal` fast loop uses, or null (Off).
+    pub(super) fn get_browser_decision_model(
+        &self,
+        _params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        RpcReply::value(&serde_json::json!({
+            "model": self.registry.browser_decision_model(),
+        }))
+    }
+
+    /// `SetBrowserDecisionModel {model?, clearModel?}` → `{model}`: set or
+    /// clear the browser's Decision Model. Only a Decision Model binding is
+    /// accepted; a standard conversational model is refused by name.
+    pub(super) async fn set_browser_decision_model(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let p = parse_set(params)?;
+        if let Some(model) = p.model.as_ref() {
+            let harness = self
+                .registry
+                .resolve(model.harness)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            if harness.decision_providers().is_empty() {
+                return Err(RpcError::Failed(format!(
+                    "{} is not a Decision Model: the browser fast loop needs one (for example gemini-decision-2 or jev-latest)",
+                    model.harness.as_str()
+                )));
+            }
+            self.check_decision_binding(model).await?;
+            let chosen = model
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .unwrap_or(zeron_proto::decision::decision_default_model());
+            if zeron_proto::decision::decision_provider_for(chosen).is_none() {
+                let offered = zeron_proto::decision::DECISION_PROVIDERS
+                    .iter()
+                    .map(|provider| provider.model)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(RpcError::Failed(format!(
+                    "`{chosen}` is not a configured Decision Model provider: this device offers {offered}"
+                )));
+            }
+        }
+        let model = match (&p.model, p.clear_model) {
+            (Some(model), _) => Some(model.clone()),
+            (None, true) => None,
+            (None, false) => self.registry.browser_decision_model(),
+        };
+        let saved = self.registry.set_browser_decision_model(model);
+        RpcReply::value(&serde_json::json!({ "model": saved }))
+    }
+
     /// `GetTitleModel {}` → `{model}`: the device-wide Title Model every bot's
     /// automatic chat titles use, or null when unset.
     pub(super) fn get_title_model(&self, _params: serde_json::Value) -> Result<RpcReply, RpcError> {

@@ -401,6 +401,8 @@ pub fn call_from(arg: &Value) -> BrowserCall {
         role: text("role"),
         name_contains: text("nameContains"),
         include_snapshot: arg.field("includeSnapshot").map(Value::truthy),
+        goal: text("goal"),
+        max_steps: number("maxSteps").map(|n| n.max(0.) as u32),
     }
 }
 

@@ -34,6 +34,25 @@ the contract; this is the loop it assumes and the habits that keep it short.
 5. **Wait in the browser, not the shell.** `wait` takes text (`textAs`), a ref,
    or the page settling. A shell `sleep` spends the turn and watches nothing.
 
+## The Decision Model fast loop
+
+When Settings → Models has a **Browser Decision Model** chosen (for example
+`gemini-decision-2` or `jev-latest`, using the key already saved under
+Settings → Providers → Decision Model), `browser { action: "goal", goal: "…",
+maxSteps: 6 }` runs a short inner loop of `click`, `scroll` and `wait` through
+the same snapshot/ref path. Off (the default), the row is absent from the
+usable flow: work the page with the manual verbs above.
+
+The loop is deliberately bounded and only acts on safe interactive refs. It
+returns `status: "complete"` when the Decision Model is confident the goal is
+met; otherwise it returns `escalated: true` with a `reason`, the latest
+`snapshot`/`tree`/`text`, and a `trace` of the steps it took. Escalation is
+immediate when the next step needs `fill`/text input, confidence is low, the
+page is sensitive/login/CAPTCHA/blocked, nothing changed after an act, a
+Decision Model or browser call errored or timed out, the loop hits `maxSteps`,
+or the Decision Model asks to escalate. Read the snapshot and trace and
+continue manually from there — do not retry the same `goal` blindly.
+
 ## Refs, and what "stale" means
 
 - A ref belongs to its element, not to a snapshot. Taking another snapshot
