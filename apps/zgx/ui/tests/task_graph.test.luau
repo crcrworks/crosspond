@@ -1,7 +1,8 @@
--- The workflow graph in one task's detail: the route's stages as nodes, the
--- current stage set apart from the ones crossed and the ones ahead, the
--- template's transitions as arrows, and nodes that move by drag without
--- leaving the graph or losing their place while the detail is open.
+-- The workflow graph in one task's detail: the route's stages as nodes on a
+-- pannable, zoomable canvas, the current stage set apart from the ones
+-- crossed and the ones ahead, the template's transitions as arrows laid out
+-- left to right, and nodes that move by drag in graph coordinates without
+-- losing their place while the detail is open.
 
 local function bounds(app: any, sel: string): (number, number, number, number)
 	local line = (app:tree(sel):match("[^\n]+")) or ""
@@ -17,12 +18,22 @@ local function open_task(app: any, title: string)
 	app:frames(30)
 end
 
+local function views_table(app: any): any
+	return (app:state("panel_bot_info_task_graph_views") :: any) or {}
+end
+
+local function positions_table(app: any): any
+	return (app:state("panel_bot_info_task_graph_positions") :: any) or {}
+end
+
 test("a workflow graph draws the route's nodes and marks current, visited and future stages", function()
 	local app = mount("bot_pane_fixture.luau")
 	open_task(app, "Fix the invoice import")
 	expect(app:has("#panel-bot-info-task-graph-section")).to_be(true)
 	expect(app:has("#panel-bot-info-task-graph")).to_be(true)
+	expect(app:has("#panel-bot-info-task-graph-viewport")).to_be(true)
 	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
+	expect(app:has("#panel-bot-info-task-graph-controls")).to_be(true)
 	-- Every stage of the frozen route is a node.
 	for _, stage in { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } do
 		expect(app:has(`#panel-bot-info-task-graph-node-{stage}`)).to_be(true)
@@ -46,7 +57,7 @@ test("a workflow graph draws the route's nodes and marks current, visited and fu
 	expect(app:error()).to_be(nil)
 end)
 
-test("a workflow graph stays inside the narrow pane, nodes and all", function()
+test("a workflow graph stays inside the narrow pane with its toolbar and current node in view", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(300, 900)
 	app:frames(30)
@@ -54,42 +65,52 @@ test("a workflow graph stays inside the narrow pane, nodes and all", function()
 	app:frames(30)
 	local gx, _, gw = bounds(app, "#panel-bot-info-task-graph")
 	expect(gx >= 0 and gx + gw <= 300).to_be(true)
-	local nx, _, nw = bounds(app, "#panel-bot-info-task-graph-node-review")
-	expect(nx >= gx and nx + nw <= gx + gw).to_be(true)
+	local vx, vy, vw, vh = bounds(app, "#panel-bot-info-task-graph-viewport")
+	local cx, cy, cw, ch = bounds(app, "#panel-bot-info-task-graph-controls")
+	expect(cx >= gx and cx + cw <= gx + gw + 0.5).to_be(true)
+	expect(cy >= 0).to_be(true)
+	-- The current stage is centred in the viewport, not off to one side.
+	local nx, ny, nw, nh = bounds(app, "#panel-bot-info-task-graph-node-review")
+	expect(nx >= vx - 0.5 and nx + nw <= vx + vw + 0.5).to_be(true)
+	expect(ny >= vy - 0.5 and ny + nh <= vy + vh + 0.5).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
-test("a workflow graph's node moves by drag, stays in the graph, and keeps its place on reopen", function()
+test("a workflow graph's node moves by drag in graph coordinates and keeps its place on reopen", function()
 	local app = mount("bot_pane_fixture.luau")
 	open_task(app, "Fix the invoice import")
-	local gx, gy, gw, gh = bounds(app, "#panel-bot-info-task-graph")
 	local bx, by, bw, bh = bounds(app, "#panel-bot-info-task-graph-node-fix")
-	app:drag("#panel-bot-info-task-graph-node-fix", "#panel-bot-info-task-graph")
+	app:drag("#panel-bot-info-task-graph-node-fix", "#panel-bot-info-task-graph-zoom-out")
 	app:frames(30)
-	local ax, ay, aw, ah = bounds(app, "#panel-bot-info-task-graph-node-fix")
+	local ax, ay = bounds(app, "#panel-bot-info-task-graph-node-fix")
 	expect(math.abs(ax - bx) > 8 or math.abs(ay - by) > 8).to_be(true)
-	-- The moved node is still wholly inside the graph, and the graph is still
-	-- drawn (nodes and edges alike).
-	expect(ax >= gx - 1 and ax + aw <= gx + gw + 1).to_be(true)
-	expect(ay >= gy - 1 and ay + ah <= gy + gh + 1).to_be(true)
+	-- The moved node is kept in graph coordinates, not the view's pan, and the
+	-- graph is still drawn (nodes and edges alike).
+	local stored = positions_table(app)["workflow-tk1:ship"]
+	expect(stored).never.to_be_nil()
+	expect(stored.fix ~= nil).to_be(true)
+	expect(stored.fix.x >= 0 and stored.fix.y >= 0).to_be(true)
+	expect(views_table(app)["workflow-tk1:ship"]).to_be_nil()
 	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
 	expect(app:has(".task-graph-node--current.task-graph-node--review")).to_be(true)
 	-- Dragging the current node does not take its current mark away either.
 	local rx, ry = bounds(app, "#panel-bot-info-task-graph-node-review")
-	app:drag("#panel-bot-info-task-graph-node-review", "#panel-bot-info-task-graph-node-done")
+	app:drag("#panel-bot-info-task-graph-node-review", "#panel-bot-info-task-graph-zoom-out")
 	app:frames(30)
 	local arx, ary = bounds(app, "#panel-bot-info-task-graph-node-review")
 	expect(math.abs(arx - rx) > 8 or math.abs(ary - ry) > 8).to_be(true)
 	expect(app:has(".task-graph-node--current.task-graph-node--review")).to_be(true)
+	expect(positions_table(app)["workflow-tk1:ship"].review ~= nil).to_be(true)
 	-- Leave the detail and come back: the positions are kept for the session.
 	app:click('role:button "Back to the bot"')
 	app:frames(30)
 	app:click('role:button "Open task Fix the invoice import"')
 	app:frames(30)
-	local px, py = bounds(app, "#panel-bot-info-task-graph-node-fix")
-	expect(math.abs(px - ax) <= 1 and math.abs(py - ay) <= 1).to_be(true)
-	local prx, pry = bounds(app, "#panel-bot-info-task-graph-node-review")
-	expect(math.abs(prx - arx) <= 1 and math.abs(pry - ary) <= 1).to_be(true)
+	local kept = positions_table(app)["workflow-tk1:ship"]
+	expect(kept ~= nil and kept.fix ~= nil and kept.review ~= nil).to_be(true)
+	expect(math.abs(kept.fix.x - stored.fix.x) <= 1 and math.abs(kept.fix.y - stored.fix.y) <= 1).to_be(true)
+	expect(app:has("#panel-bot-info-task-graph-node-fix")).to_be(true)
+	expect(app:has(".task-graph-node--current.task-graph-node--review")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -105,7 +126,7 @@ test("a workflow graph still draws its current node when no template was frozen"
 	expect(app:error()).to_be(nil)
 end)
 
-test("a workflow graph leaves room for every node and keeps the current stage's Now label inside its node", function()
+test("a workflow graph lays stages out left to right in layers and keeps the current stage's Now label inside its node", function()
 	local app = mount("bot_pane_fixture.luau")
 	open_task(app, "Fix the invoice import")
 	local gx, gy, gw, gh = bounds(app, "#panel-bot-info-task-graph")
@@ -115,17 +136,35 @@ test("a workflow graph leaves room for every node and keeps the current stage's 
 	local nx, ny, nw, nh = bounds(app, "#panel-bot-info-task-graph-now-review")
 	expect(nx >= rx and nx + nw <= rx + rw + 0.5).to_be(true)
 	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
-	-- Every node stands wholly inside the graph with clear space around it.
-	for _, stage in { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } do
-		local x, y, w, h = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
-		expect(x >= gx and x + w <= gx + gw + 0.5).to_be(true)
-		expect(y >= gy and y + h <= gy + gh + 0.5).to_be(true)
-		expect(x > gx and y > gy and x + w < gx + gw and y + h < gy + gh).to_be(true)
+	-- The forward stages read left to right.
+	local names = { "triage", "implement", "review", "merge-proposal", "merge", "done" }
+	local prev_x: number? = nil
+	for _, stage in names do
+		local x, _, w = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
+		if prev_x ~= nil then
+			expect(x >= prev_x + w).to_be(true)
+		end
+		prev_x = x
+	end
+	-- The loop-back stage (fix) shares review's next column, in its own lane.
+	local fx, fy, fw, fh = bounds(app, "#panel-bot-info-task-graph-node-fix")
+	local mx, my, mw, mh = bounds(app, "#panel-bot-info-task-graph-node-merge-proposal")
+	expect(math.abs(fx - mx) <= 1).to_be(true)
+	expect(math.abs(fy - my) >= fh - 1).to_be(true)
+	-- No two nodes overlap.
+	local all = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" }
+	for i = 1, #all do
+		local ax, ay, aw, ah = bounds(app, `#panel-bot-info-task-graph-node-{all[i]}`)
+		for j = i + 1, #all do
+			local bx, by, bw, bh = bounds(app, `#panel-bot-info-task-graph-node-{all[j]}`)
+			local overlap = ax < bx + bw - 0.5 and bx < ax + aw - 0.5 and ay < by + bh - 0.5 and by < ay + ah - 0.5
+			expect(overlap).to_be(false)
+		end
 	end
 	expect(app:error()).to_be(nil)
 end)
 
-test("a workflow graph draws every stage of the real development template, not only the run's path stages", function()
+test("a workflow graph draws every stage of the real development template in a layered layout", function()
 	local app = mount("bot_pane_fixture.luau")
 	local stages = {
 		"triage", "implement", "review", "fix", "merge-proposal", "merge", "done",
@@ -142,15 +181,37 @@ test("a workflow graph draws every stage of the real development template, not o
 	app:frames(30)
 	local gx, gy, gw, gh = bounds(app, "#panel-bot-info-task-graph")
 	local _, _, _, node_h = bounds(app, "#panel-bot-info-task-graph-node-triage")
+	local min_x, max_x = nil :: number?, nil :: number?
 	for _, stage in stages do
 		expect(app:has(`#panel-bot-info-task-graph-node-{stage}`)).to_be(true)
 		local x, y, w, h = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
-		expect(x >= gx and x + w <= gx + gw + 0.5).to_be(true)
-		expect(y >= gy and y + h <= gy + gh + 0.5).to_be(true)
 		expect(h >= node_h).to_be(true)
+		min_x = if min_x == nil or x < min_x then x else min_x
+		max_x = if max_x == nil or x + w > max_x then x + w else max_x
 	end
-	-- 28 stages in two columns give 14 rows, not one extremely tall strip.
-	expect(gh >= node_h * 14 and gh < node_h * 24).to_be(true)
+	-- The graph is wider than the pane (pan/zoom rather than cramming every
+	-- stage into one screen), and a sensible height rather than one huge strip.
+	expect((max_x or 0) - (min_x or 0) > gw * 2).to_be(true)
+	expect(gh >= node_h * 8 and gh <= 520).to_be(true)
+	-- No two of the 28 stages overlap.
+	for i = 1, #stages do
+		local ax, ay, aw, ah = bounds(app, `#panel-bot-info-task-graph-node-{stages[i]}`)
+		for j = i + 1, #stages do
+			local bx, by, bw, bh = bounds(app, `#panel-bot-info-task-graph-node-{stages[j]}`)
+			local overlap = ax < bx + bw - 0.5 and bx < ax + aw - 0.5 and ay < by + bh - 0.5 and by < ay + ah - 0.5
+			expect(overlap).to_be(false)
+		end
+	end
+	-- The main forward route reads left to right.
+	local path = { "triage", "implement", "review", "merge-proposal", "merge", "done" }
+	local prev_x: number? = nil
+	for _, stage in path do
+		local x, _, w = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
+		if prev_x ~= nil then
+			expect(x >= prev_x + w).to_be(true)
+		end
+		prev_x = x
+	end
 	expect(app:has(".task-graph-node--current.task-graph-node--reproduce")).to_be(true)
 	expect(app:has('#panel-bot-info-task-graph-now-reproduce >> ~"Now"')).to_be(true)
 	local rx, ry, rw, rh = bounds(app, "#panel-bot-info-task-graph-node-reproduce")
@@ -159,5 +220,43 @@ test("a workflow graph draws every stage of the real development template, not o
 	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
 	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
 	expect(app:has(".task-graph-node--visited.task-graph-node--triage")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a workflow graph zooms, pans, fits and resets from its toolbar and wheel", function()
+	local app = mount("bot_pane_fixture.luau")
+	open_task(app, "Fix the invoice import")
+	local graph = "workflow-tk1:ship"
+	expect(views_table(app)[graph]).to_be_nil()
+	-- Zoom buttons walk the canvas about its middle and update the label.
+	app:click("#panel-bot-info-task-graph-zoom-in")
+	app:frames(20)
+	local after_in = views_table(app)[graph]
+	expect(after_in ~= nil).to_be(true)
+	expect(math.abs((after_in.scale or 0) - 1.25) < 0.01).to_be(true)
+	expect(app:has('#panel-bot-info-task-graph-zoom-label >> ~"125%"')).to_be(true)
+	app:click("#panel-bot-info-task-graph-zoom-out")
+	app:frames(20)
+	local after_out = views_table(app)[graph]
+	expect(math.abs((after_out.scale or 0) - 1) < 0.01).to_be(true)
+	expect(app:has('#panel-bot-info-task-graph-zoom-label >> ~"100%"')).to_be(true)
+	-- The wheel without a modifier pans the canvas.
+	app:wheel("#panel-bot-info-task-graph-viewport", { dx = 24, dy = 30 })
+	app:frames(20)
+	local after_pan = views_table(app)[graph]
+	expect(math.abs((after_pan.x or 0) - (after_out.x or 0) + 24) < 1.5).to_be(true)
+	expect(math.abs((after_pan.y or 0) - (after_out.y or 0) + 30) < 1.5).to_be(true)
+	-- Fit brings the whole over-wide graph into the pane.
+	app:click("#panel-bot-info-task-graph-fit")
+	app:frames(20)
+	local fitted = views_table(app)[graph]
+	expect(fitted.scale < 0.5 and fitted.scale >= 0.12).to_be(true)
+	expect(app:has('#panel-bot-info-task-graph-zoom-label >> ~"%"')).to_be(true)
+	-- Reset returns to the automatic layout at 1:1.
+	app:click("#panel-bot-info-task-graph-reset")
+	app:frames(20)
+	expect(views_table(app)[graph]).to_be_nil()
+	expect(positions_table(app)[graph]).to_be_nil()
+	expect(app:has('#panel-bot-info-task-graph-zoom-label >> ~"100%"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

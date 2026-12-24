@@ -4285,7 +4285,11 @@
           "another": "再来一轮",
           "undecided": "暂不决定",
           "failed": "决定未能记录"
-        }
+        },
+        "graph_zoom_in": "Zoom in",
+        "graph_zoom_out": "Zoom out",
+        "graph_fit": "Fit graph",
+        "graph_reset": "Reset layout"
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
