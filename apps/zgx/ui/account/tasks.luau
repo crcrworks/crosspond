@@ -144,6 +144,25 @@ function M.active(chat: string?): { Task }
 	return out
 end
 
+-- The chats a closed task (done or cancelled) holds, as a set keyed by chat
+-- id: the sidebar reads it so a closed task's thread does not raise its pending
+-- request on the conversation above it (issue #1041).
+function M.closed_threads(): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	for _, list in tasks:get() do
+		for _, t in list do
+			if not M.is_open(t) then
+				for _, row in t.threads or {} do
+					if type(row.chat) == "string" then
+						out[row.chat] = true
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+
 function M.get(chat: string?, id: string?): Task?
 	if chat == nil or id == nil then
 		return nil

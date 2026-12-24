@@ -2051,6 +2051,52 @@ ui.command {
 		deep_ask("question")
 	end,
 }
+-- The same ask under a task the conversation holds, open or closed (issue
+-- #1041): a closed task's threads no longer raise their ask on the row above.
+local function deep_task(status: string)
+	deep_ask("approval")
+	local at = NOW
+	local tasks = require("@account/tasks")
+	tasks.seed("bot-sora", {
+		{
+			id = "task-dfs",
+			bot = "sora",
+			chat = "bot-sora",
+			title = "Fix the invoice import",
+			status = status,
+			open = status ~= "done" and status ~= "cancelled",
+			criteria = {},
+			threads = {
+				{ id = "dfs", chat = "dfs", added = at - 900 },
+				{ id = "dfsr", chat = "dfsr", added = at - 600 },
+			},
+			created = at - 900,
+			updated = at - 30,
+			closed = if status == "done" or status == "cancelled" then at - 30 else 0,
+		},
+	})
+end
+ui.command {
+	id = "deep_task_open",
+	title = "A reviewer under an open task asks for approval",
+	run = function()
+		deep_task("inProgress")
+	end,
+}
+ui.command {
+	id = "deep_cancelled_task",
+	title = "A reviewer under a cancelled task asks for approval",
+	run = function()
+		deep_task("cancelled")
+	end,
+}
+ui.command {
+	id = "deep_done_task",
+	title = "A reviewer under a done task asks for approval",
+	run = function()
+		deep_task("done")
+	end,
+}
 ui.command {
 	id = "deep_answered",
 	title = "The reviewer's ask is answered",
