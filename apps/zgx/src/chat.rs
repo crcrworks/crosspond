@@ -3046,7 +3046,7 @@ fn model_value(harness: &str, m: &Json) -> Value {
         ("label", Value::from(m["label"].as_str().unwrap_or(id))),
         ("harness", Value::from(harness)),
         // What the picker may offer it for: standard conversation models vs
-        // a typed Decision model (Gemini Decision 2).
+        // a typed Decision model (Gemini Decision 2, Jev).
         ("kind", Value::from(m["kind"].as_str().unwrap_or("standard"))),
         ("fast", Value::Bool(fast.is_some())),
     ];

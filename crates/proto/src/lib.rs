@@ -19,6 +19,7 @@ pub mod chat_mentions;
 pub mod cloud;
 pub mod collaboration;
 pub mod commitment;
+pub mod decision;
 pub mod delegation;
 pub mod device_paths;
 pub mod entities;

@@ -92,10 +92,15 @@ pub enum HarnessId {
     /// Meta's Muse Code agent, driven natively over the Muse Session Protocol
     /// (MSP: `muse` speaking JSON-RPC on stdio).
     Muse,
-    /// Google's Gemini Decision models over the Gemini Decisions API
-    /// (`POST /v1beta/decisions`). It answers typed questions only and cannot
-    /// hold a conversation, so its models are marked [`ModelKind::Decision`].
-    GeminiDecision,
+    /// The typed decision model's harness (`crates/proto`'s
+    /// [`crate::decision::DECISION_PROVIDERS`]): it answers `choice` / `noul` /
+    /// `score` questions over a provider's decision API — Google Gemini's
+    /// Decisions API (`POST /v1beta/decisions`), TypeSafe AI's System One
+    /// (`POST /v1/systemone`), later others — and cannot hold a conversation, so
+    /// its catalog rows are marked [`ModelKind::Decision`]. Its wire slug stays
+    /// `gemini-decision` from when Gemini was the only provider; see
+    /// [`HarnessId::as_str`].
+    DecisionModel,
     /// Test harness; never shown in production pickers.
     Mock,
     /// An agent added from the ACP registry (`acp.<registry id>`), driven by
@@ -152,7 +157,7 @@ impl HarnessId {
         HarnessId::Opencode,
         HarnessId::Antigravity,
         HarnessId::Muse,
-        HarnessId::GeminiDecision,
+        HarnessId::DecisionModel,
         HarnessId::Mock,
     ];
 
@@ -170,7 +175,16 @@ impl HarnessId {
             HarnessId::Opencode => "opencode",
             HarnessId::Antigravity => "antigravity",
             HarnessId::Muse => "muse",
-            HarnessId::GeminiDecision => "gemini-decision",
+            // FROZEN. That slug is stored in five places (the
+            // `agent-accounts/gemini-decision/` slot directory,
+            // `harness-prefs.json`, `BotBinding.harness` in bot rows and the
+            // device-wide prefs, `config.harness` on review-thread chat rows,
+            // and `"gemini-decision/<model>"` model values), and an older
+            // build's `from_slug` knows no `decision-model` variant — so
+            // renaming it would orphan every one of them and break a
+            // downgrade. Only the display name moved (the Decision Model
+            // harness reads "Decision Model", issue #1075).
+            HarnessId::DecisionModel => "gemini-decision",
             HarnessId::Mock => "mock",
             HarnessId::Registry(agent) => agent.slug(),
         }
@@ -184,10 +198,13 @@ impl HarnessId {
         if let Some(id) = Self::ALL.into_iter().find(|id| id.as_str() == slug) {
             return Some(id);
         }
-        // Accepted aliases for the Gemini Decision harness, so a binding
-        // written with the model id or plural spelling reads as the harness.
+        // Accepted aliases for the decision model's harness, so a binding
+        // written with the new name, the model id or the plural spelling reads
+        // as the harness.
         match slug {
-            "gemini-decisions" | "gemini-decision-2" => Some(HarnessId::GeminiDecision),
+            "decision-model" | "gemini-decisions" | "gemini-decision-2" => {
+                Some(HarnessId::DecisionModel)
+            }
             _ => None,
         }
     }
@@ -570,8 +587,8 @@ pub enum SteeringMode {
 }
 
 /// What a model can do: a standard conversational model runs a chat, turn or
-/// title; a decision model answers structured preference questions (Gemini
-/// Decision 2 over `POST /v1beta/decisions`) and is only offered in the
+/// title; a decision model answers structured preference questions (a decision
+/// provider's typed-question API, `crates::decision`) and is only offered in the
 /// Decision Model picker. Pickers keep unsupported kinds visible but disabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -579,7 +596,7 @@ pub enum ModelKind {
     /// A normal conversation/turn model.
     #[default]
     Standard,
-    /// A typed decision model (Gemini Decision 2 and its kind).
+    /// A typed decision model (Gemini Decision 2, Jev, and their kind).
     Decision,
 }
 

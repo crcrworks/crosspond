@@ -1633,15 +1633,21 @@ impl EngineRpc {
                     .await;
             }
             // A decision-model thread never receives a chat brief: each stage
-            // visit calls the Decisions API with structured questions and
-            // records the mapped verdict through the same ledger path.
+            // visit calls its provider's decision API with structured questions
+            // and records the mapped verdict through the same ledger path. The
+            // thread is a decision thread because its harness answers decisions
+            // — asked of the harness, never of its id.
             let decision_binding = self
                 .workspace
                 .chat(&existing.chat_id)
                 .ok()
                 .flatten()
                 .and_then(|chat| chat.config)
-                .filter(|config| config.harness == zeron_proto::HarnessId::GeminiDecision)
+                .filter(|config| {
+                    self.registry
+                        .resolve(config.harness)
+                        .is_ok_and(|harness| !harness.decision_providers().is_empty())
+                })
                 .map(|config| zeron_proto::BotBinding {
                     harness: config.harness,
                     model: config.model.clone(),
@@ -1665,7 +1671,7 @@ impl EngineRpc {
                     .unwrap_or(existing);
                 tracing::info!(run = %judged.id, review = %existing_chat,
                     role = %decision_role, stage = %run.stage,
-                    "the decision model judged the stage over the Gemini Decisions API");
+                    "the decision model judged the stage over its provider's API");
                 return Ok(ReviewOpen::Opened {
                     run: judged,
                     thread,
@@ -1827,17 +1833,32 @@ impl EngineRpc {
             ))
         })?;
         // A decision model that needs an API key is refused before a review
-        // chat is made, so a missing key leaves no stray thread behind.
-        if resolved_harness.decision_needs_api_key()
-            && self.agent_accounts.gemini_decision_api_key().is_none()
-        {
-            return Err(RpcError::Failed(format!(
-                "the `{resolved_role}` role decides stage `{}` with {} / {}, which needs an API \
-                 key on this device: add one in Settings → Providers under Gemini Decision",
-                run.stage,
-                binding.harness.as_str(),
-                binding.model.as_deref().unwrap_or("(harness default)"),
-            )));
+        // chat is made, so a missing key leaves no stray thread behind. The key
+        // asked for is the one the binding's own provider issues: a Jev binding
+        // with no Jev key is refused naming Jev, never offered Gemini's.
+        if resolved_harness.decision_needs_api_key() {
+            // No model named means the catalog's default (Gemini's), the same
+            // provider `decide_for` resolves it to.
+            let model = binding
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .unwrap_or(zeron_proto::decision::decision_default_model());
+            // A model no provider answers is refused by `decide_for`, by name;
+            // only a known provider with no key is refused here.
+            if let Some(provider) = zeron_proto::decision::decision_provider_for(model)
+                && self.agent_accounts.decision_api_key(provider.id).is_none()
+            {
+                return Err(RpcError::Failed(format!(
+                    "the `{resolved_role}` role decides stage `{}` with {} / {}, which needs an API \
+                     key on this device: add one in Settings → Providers under Decision Model → {}",
+                    run.stage,
+                    binding.harness.as_str(),
+                    binding.model.as_deref().unwrap_or("(harness default)"),
+                    provider.label,
+                )));
+            }
         }
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
@@ -1915,7 +1936,7 @@ impl EngineRpc {
             .thread(&decision_role)
             .cloned()
             .ok_or_else(|| RpcError::Failed("the decision thread was not recorded".into()))?;
-        if binding.harness == zeron_proto::HarnessId::GeminiDecision {
+        if !resolved_harness.decision_providers().is_empty() {
             let judged = self
                 .decide_decision_review(
                     store,
@@ -1935,7 +1956,7 @@ impl EngineRpc {
                 harness = binding.harness.as_str(),
                 model = binding.model.as_deref().unwrap_or("-"),
                 stage = %judged.stage,
-                "the decision model judged the stage over the Gemini Decisions API");
+                "the decision model judged the stage over its provider's API");
             return Ok(ReviewOpen::Opened {
                 run: judged,
                 thread,
@@ -2975,7 +2996,7 @@ impl EngineRpc {
     }
 
     /// The shared input and typed questions for one judged stage over the
-    /// Gemini Decisions API. The three question types map onto the existing
+    /// decision API. The three question types map onto the existing
     /// verdict contract: `choice` picks the stage's outcome (or the bare
     /// advance/loopBack/escalate verdict), `noul` says whether each frozen
     /// acceptance criterion holds, and `score` rates how fully it holds on a
@@ -3191,7 +3212,6 @@ impl EngineRpc {
         subbot_id: Option<String>,
         binding: &zeron_proto::BotBinding,
     ) -> Result<WorkflowRun, RpcError> {
-        let key = self.agent_accounts.gemini_decision_api_key();
         let harness = self.registry.resolve(binding.harness).map_err(|error| {
             RpcError::Failed(format!(
                 "the `{role}` role decides stage `{}` with {} / {}, which this device cannot run: {error}",
@@ -3200,22 +3220,35 @@ impl EngineRpc {
                 binding.model.as_deref().unwrap_or("(harness default)"),
             ))
         })?;
+        // The provider the binding names (no model named means the catalog's
+        // default provider, Gemini's), and the judge as a refusal names it:
+        // "TypeSafe AI Jev (jev-latest)" — a refusal must not blame Gemini.
+        let model = binding.model.as_deref().unwrap_or_default().trim();
+        let resolved_model = if model.is_empty() {
+            zeron_proto::decision::decision_default_model()
+        } else {
+            model
+        };
+        let provider = zeron_proto::decision::decision_provider_for(resolved_model);
+        let provider_label = provider
+            .map(|provider| provider.label)
+            .unwrap_or("the decision model");
+        let key = provider.and_then(|provider| self.agent_accounts.decision_api_key(provider.id));
         let input = self.decision_input(run);
         let questions = self.decision_questions(run);
         let answers = harness
-            .decide(key.as_deref(), &input, questions)
+            .decide_for(key.as_deref(), binding.model.as_deref(), &input, questions)
             .await
             .map_err(|error| {
                 RpcError::Failed(format!(
-                    "Gemini Decision 2 could not judge stage `{}` of run {}: {error}",
+                    "{provider_label} could not judge stage `{}` of run {}: {error}",
                     run.stage, run.id
                 ))
             })?;
         let Some(answers_obj) = answers.as_object() else {
-            return Err(RpcError::Failed(
-                "Gemini Decision 2 returned malformed answers: expected a map by question id"
-                    .into(),
-            ));
+            return Err(RpcError::Failed(format!(
+                "{provider_label} returned malformed answers: expected a map by question id"
+            )));
         };
         let verdict_answer = answers_obj
             .get("verdict")
@@ -3225,21 +3258,21 @@ impl EngineRpc {
                     .find(|answer| answer.get("type").and_then(serde_json::Value::as_str) == Some("choice"))
             })
             .ok_or_else(|| {
-                RpcError::Failed(
-                    "Gemini Decision 2 returned no answer for the stage verdict question".into(),
-                )
+                RpcError::Failed(format!(
+                    "{provider_label} returned no answer for the stage verdict question"
+                ))
             })?;
         let chosen = Self::decision_answer_choice(verdict_answer).ok_or_else(|| {
-            RpcError::Failed(
-                "Gemini Decision 2's verdict answer names no choice".into(),
-            )
+            RpcError::Failed(format!(
+                "{provider_label}'s verdict answer names no choice"
+            ))
         })?;
         let template = workflows::template_of(run);
         let declared = template.outcomes(&run.stage);
         let (verdict, outcome) = if declared.is_empty() {
             let verdict = Verdict::parse(&chosen).ok_or_else(|| {
                 RpcError::Failed(format!(
-                    "Gemini Decision 2 chose `{chosen}`, which is not a verdict: use advance, loopBack or escalate"
+                    "{provider_label} chose `{chosen}`, which is not a verdict: use advance, loopBack or escalate"
                 ))
             })?;
             (verdict, None)
@@ -3257,7 +3290,7 @@ impl EngineRpc {
             (verdict, None)
         } else {
             return Err(RpcError::Failed(format!(
-                "Gemini Decision 2 chose `{chosen}`, which is not an outcome or verdict of stage `{}`: it declares {} — a word the stage does not declare routes nowhere, and nothing was moved or counted",
+                "{provider_label} chose `{chosen}`, which is not an outcome or verdict of stage `{}`: it declares {} — a word the stage does not declare routes nowhere, and nothing was moved or counted",
                 run.stage,
                 declared.join(", ")
             )));
@@ -3273,7 +3306,7 @@ impl EngineRpc {
                     Some(probability) => Some(probability >= 0.5),
                     None => {
                         return Err(RpcError::Failed(format!(
-                            "Gemini Decision 2's answer for criterion `{criterion}` has no pass probability or `noul`"
+                            "{provider_label}'s answer for criterion `{criterion}` has no pass probability or `noul`"
                         )));
                     }
                 },
@@ -3283,8 +3316,14 @@ impl EngineRpc {
                 Some(answer) => match Self::decision_answer_score(answer) {
                     Some(value) => {
                         // The five-level rubric is indexed 0..=4; map it into
-                        // the ledger's 0-100 score. A value already on the
-                        // 0-100 scale is accepted when a peer returns it so.
+                        // the ledger's 0-100 score. Both decision APIs report
+                        // `score` as a position on the level indices, so this
+                        // `0..=4 → 0..100` mapping is right for both only
+                        // because this rubric has exactly five levels: a
+                        // rubric with another level count must normalize by
+                        // `levels - 1` here, where the rubric is built (the
+                        // harness cannot know the rubric). A value already on
+                        // the 0-100 scale is accepted when a peer returns it so.
                         let mapped = if (0.0..=4.0).contains(&value) {
                             value / 4.0 * 100.0
                         } else {
@@ -3294,7 +3333,7 @@ impl EngineRpc {
                     }
                     None => {
                         return Err(RpcError::Failed(format!(
-                            "Gemini Decision 2's answer for criterion `{criterion}` has no numeric `score`"
+                            "{provider_label}'s answer for criterion `{criterion}` has no numeric `score`"
                         )));
                     }
                 },
@@ -3323,14 +3362,30 @@ impl EngineRpc {
                 scores.push(row);
             }
         }
+        // The judge is named by its provider and the model that answered
+        // (`decide_for` refuses a model no provider here offers, so the
+        // binding's own is the one that did, whether pinned or the default).
+        let judge = match provider {
+            Some(provider) => {
+                // A binding naming the provider alone sends the provider's
+                // listed model, so the reason names that model, not the group.
+                let answered = if model.is_empty() || model.eq_ignore_ascii_case(provider.id) {
+                    provider.model
+                } else {
+                    model
+                };
+                format!("{} ({answered})", provider.label)
+            }
+            None => format!("the decision model ({model})"),
+        };
         let reason = if score_notes.is_empty() {
             format!(
-                "Gemini Decision 2 (gemini-decision-2) judged stage `{}`: chose `{}`.",
+                "{judge} judged stage `{}`: chose `{}`.",
                 run.stage, chosen
             )
         } else {
             format!(
-                "Gemini Decision 2 (gemini-decision-2) judged stage `{}`: chose `{}`. {}",
+                "{judge} judged stage `{}`: chose `{}`. {}",
                 run.stage,
                 chosen,
                 score_notes.join("; ")
