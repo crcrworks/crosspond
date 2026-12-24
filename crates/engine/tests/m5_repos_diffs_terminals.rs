@@ -213,7 +213,8 @@ async fn repos_round_trip_add_branches_worktrees() {
         .expect("wt identity");
     assert_ne!(main_identity.id, wt_identity.id);
 
-    // Delete: dir removed, zeron branch removed, refs pruned.
+    // Delete: dir removed, refs pruned, and the zeron branch is kept by
+    // default (issue #1038: the branch is the record of the work).
     repos
         .delete_worktree(&repo_dir, Path::new(&worktree.path))
         .await
@@ -224,8 +225,8 @@ async fn repos_round_trip_add_branches_worktrees() {
         .await
         .expect("branches after delete");
     assert!(
-        !branches.contains(&worktree.branch),
-        "zeron branch deleted: {branches:?}"
+        branches.contains(&worktree.branch),
+        "zeron branch preserved: {branches:?}"
     );
 
     // CreateRepo: sanitized name, initialized on main.

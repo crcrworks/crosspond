@@ -324,6 +324,10 @@ struct DeleteWorktreeParams {
     repo_path: String,
     #[serde(alias = "path")]
     worktree_path: String,
+    /// Explicit opt-in to delete the retained `zeron/…` branch too; the
+    /// default preserves the branch (issue #1038).
+    #[serde(default, alias = "delete_branch")]
+    delete_branch: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5731,7 +5735,36 @@ impl RpcService for EngineRpc {
                     }));
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
+                let archived_chat = match &p {
+                    MutateParams::SetChatArchived {
+                        chat_id,
+                        archived: true,
+                    } => Some(chat_id.clone()),
+                    _ => None,
+                };
                 self.mutate(p)?;
+                if let Some(chat_id) = archived_chat {
+                    let threads = self.doc_host.bot_threads();
+                    let workflows = self.doc_host.workflows();
+                    let report = crate::worktree_cleanup::cleanup_after_archive(
+                        &self.workspace,
+                        threads.as_ref(),
+                        workflows.as_ref(),
+                        &self.repos,
+                        &chat_id,
+                        chrono::Utc::now(),
+                        crate::worktree_cleanup::DEFAULT_IDLE,
+                    )
+                    .await;
+                    if report.changed() {
+                        tracing::info!(
+                            chat = %chat_id,
+                            removed = report.removed.len(),
+                            cleaned_ignored = report.cleaned_ignored.len(),
+                            "archived chat's worktree cleanup finished"
+                        );
+                    }
+                }
                 if sidebar_pins {
                     return RpcReply::value(&serde_json::json!({
                         "ok": true, "sidebarPreferences": self.workspace.sidebar_preferences_snapshot(),
@@ -6804,9 +6837,10 @@ impl RpcService for EngineRpc {
             methods::DELETE_WORKTREE => {
                 let p: DeleteWorktreeParams = parse_params(params)?;
                 self.repos
-                    .delete_worktree(
+                    .delete_worktree_with_branch(
                         std::path::Path::new(&p.repo_path),
                         std::path::Path::new(&p.worktree_path),
+                        p.delete_branch,
                     )
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;

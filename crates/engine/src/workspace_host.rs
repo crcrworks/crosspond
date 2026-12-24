@@ -264,6 +264,9 @@ struct WorkspaceHostInner {
     /// wired to `LinkCache::reset_cooldown` so a peer that comes back is dialed
     /// immediately instead of waiting out the failure backoff.
     peer_alive: Mutex<Option<PeerAliveHook>>,
+    /// Called with the chat id after a chat row flips to archived: engine
+    /// assembly points this at the automatic worktree cleanup (issue #1038).
+    archive_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     /// Deaf-socket tripwire state — see `check_presence_deafness`.
     presence_watch: Mutex<PresenceWatch>,
     /// Epoch ms of the registry room's most recent (re)join — the dial gate's
@@ -699,6 +702,7 @@ impl WorkspaceHost {
                 claimed: Mutex::default(),
                 bot_model_default: Mutex::new(None),
                 peer_alive: Mutex::new(None),
+                archive_hook: Mutex::new(None),
                 presence_watch: Mutex::new(PresenceWatch::default()),
                 room_joined_at: std::sync::atomic::AtomicI64::new(0),
                 local_unsaved: AtomicBool::new(false),
@@ -2429,7 +2433,19 @@ impl WorkspaceHost {
     }
 
     pub fn set_chat_archived(&self, chat_id: &str, archived: bool) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))??)
+        let changed = self.mutate(|doc| doc.set_chat_archived(chat_id, archived))??;
+        if changed && archived {
+            let hook = lock(&self.inner.archive_hook).clone();
+            if let Some(hook) = hook {
+                hook(chat_id);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Wire the engine's post-archive worktree cleanup (issue #1038).
+    pub fn set_chat_archive_hook(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+        *lock(&self.inner.archive_hook) = Some(hook);
     }
 
     /// LWW full-config replace on the chat row (zeron `SetChatConfig` — the
