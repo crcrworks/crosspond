@@ -59,6 +59,8 @@ SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "installer": [("desktop-entry", "linux")],  # linux-installer.yml
     "voice": [("offline-linux", "linux"), ("windows-runtime", "windows")],  # voice-tests.yml
     "windows": [("tests", "windows"), ("app", "windows")],  # windows.yml
+    # The two macOS jobs run on the dedicated self-hosted Mac, but their labels
+    # include macOS, so admit.py counts them under the macos reservation.
     "macos": [("macos-native", "macos")],  # macos.yml
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],  # macos.yml (+ android publish below)
     "android": [("apk", "linux"), ("instrumented", "linux")],  # android.yml (+ publish on main, added below)

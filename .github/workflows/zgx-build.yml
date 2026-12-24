@@ -44,8 +44,8 @@ jobs:
   macos:
     if: contains(inputs.platforms, 'macos')
     # Dedicated self-hosted Apple silicon Mac (`crosspond-mac-testflight`,
-    # labels below), shared with the iOS TestFlight job. This repository is
-    # public, so that label is a trust boundary: zgx-build must stay
+    # labels below), shared with the iOS TestFlight job and macos.yml. This
+    # repository is public, so that label is a trust boundary: zgx-build must stay
     # workflow_call-only (release.yml, zgx-beta.yml and zgx-cache-seed.yml,
     # none of which runs on pull_request), and only trusted tags, maintainer
     # dispatches and main-scheduled runs may reach it.

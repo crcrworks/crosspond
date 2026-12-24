@@ -70,6 +70,10 @@ class ReservationTests(unittest.TestCase):
         self.assertEqual(held(declared, jobs, since_admitted=admit.UNSEEN_GRACE + 1),
                          {"linux": 0, "windows": 0, "macos": 1})
 
+    def test_self_hosted_mac_labels_are_classified_as_macos(self):
+        self.assertEqual(admit.runner_of(
+            {"labels": ["self-hosted", "macOS", "ARM64", "crosspond-ios"]}), "macos")
+
     def test_stalled_for(self):
         import time
         stamp = lambda ago: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))  # noqa: E731

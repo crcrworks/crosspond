@@ -34,10 +34,10 @@ jobs:
     # On the dedicated self-hosted Mac (see the `crosspond-ios` label), not a
     # hosted image: it carries Xcode 27.1+ (the iOS 27.1 SDK), which
     # macos-latest tops out below. This repository is public, so the label
-    # is a safety boundary, not just a selector: only this workflow may
-    # reference it (test_ci_workflows.py enforces that), this workflow has
-    # no `pull_request` trigger at all, the job `if` above admits only a
-    # `main` dispatch and a `v*` tag push, and the `apple-release`
+    # is a safety boundary, not just a selector: only this workflow, zgx-build
+    # and macos.yml may reference it (test_ci_workflows.py enforces that), this
+    # workflow has no `pull_request` trigger at all, the job `if` above admits
+    # only a `main` dispatch and a `v*` tag push, and the `apple-release`
     # environment below holds the credentials.
     runs-on: [self-hosted, macOS, ARM64, crosspond-ios]
     # App Store Connect credentials live in this environment (main and v* tags).
