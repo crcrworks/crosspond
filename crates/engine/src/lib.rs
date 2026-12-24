@@ -72,6 +72,7 @@ mod chat_persistence;
 mod cloud_accounts;
 pub mod cloud_client;
 pub mod cloud_disk;
+pub mod worktree_cleanup;
 pub mod collaborations;
 pub mod commands;
 pub mod commit_credit;
@@ -112,6 +113,7 @@ pub mod project_actions;
 pub mod registry;
 mod remote_transport;
 pub mod remote_terminals;
+mod reply_images;
 pub mod reply_expectations;
 pub mod repos;
 pub mod rpc;
@@ -122,6 +124,7 @@ mod send_mode;
 pub mod sessions;
 mod unread;
 pub mod settings_bot;
+pub mod seeded;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
@@ -141,6 +144,7 @@ pub mod voice;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod workflow_publish;
+pub mod workflow_waits;
 pub mod workflows;
 pub mod workspace_files;
 pub mod workspace_host;
@@ -175,7 +179,8 @@ pub use spaces::SpacesSync;
 pub use terminals::Terminals;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
-pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
+pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest, PublishRetryPolicy};
+pub use workflow_waits::WorkflowWaits;
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
@@ -386,6 +391,8 @@ pub struct EngineCore {
     pub project_actions: ProjectActionsStore,
     pub previews: zeron_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
+    /// The one GitHub client shared by the board, checkout badges, and forge.
+    github: GitHubCli,
     pub diff_sync: CheckoutDiffSync,
     pub spaces_sync: SpacesSync,
     pub uploads: Uploads,
@@ -420,8 +427,15 @@ pub struct EngineCore {
     /// a killed engine leaves running is ended by the next one.
     /// The forge workflow publish steps write to (issue #292). Unset until a
     /// caller substitutes one (a test's scripted forge); the RPC service then
-    /// keeps the engine's own `gh`.
-    forge: std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>,
+    /// keeps the engine's own `gh`. Shared with the publish-retry RPC factory
+    /// so a test's forge also answers an automatic retry (issue #911).
+    forge: Arc<std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>>,
+    /// How a rate-limited `publish-pr` waits and retries (issue #911), shared
+    /// across every RPC service built for this engine.
+    publish_retry_policy:
+        Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
+    /// The engine-side watcher for durable workflow waits (issue #845).
+    workflow_waits: WorkflowWaits,
     /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
     /// off until the runtime's listener starts and records the host it
     /// advertises.
@@ -579,6 +593,20 @@ impl EngineCore {
             bot_model_default.mark_existing_bots_snapshotted();
         }
         doc_host.set_workspace(workspace.clone());
+        let backfilled = doc_host.reconcile_missing_chat_activity(&workspace);
+        if backfilled > 0 {
+            if workspace.writes_are_local_only() {
+                tracing::info!(
+                    backfilled,
+                    "chat rows backfilled with lastMessageAt from their documents (local-only, authoritative)"
+                );
+            } else {
+                tracing::info!(
+                    queued = backfilled,
+                    "chat rows with missing lastMessageAt queued for backfill from their documents (not yet authoritative)"
+                );
+            }
+        }
         async_delegation.set_workspace(workspace.clone());
         // Remote spawns (ADR 0084 §3): the parent's durable intents, and the
         // target's accept state. Both exist before boot recovery, because a
@@ -770,7 +798,9 @@ impl EngineCore {
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());
-        let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
+        let github = GitHubCli::new().with_store(repos.data_dir());
+        let change_requests =
+            CheckoutChangeRequests::start_with_github(repos.clone(), &device_id, github.clone());
         let workspace_files = WorkspaceFiles::with_cloud_checkout(
             repos.clone(),
             workspace.clone(),
@@ -823,6 +853,45 @@ impl EngineCore {
         // through the same durable queue as every other wake).
         let bot_threads = bot_threads::BotThreads::open(profile.store_root());
         doc_host.set_bot_threads(bot_threads.clone());
+        // Archiving a chat runs the same guarded worktree cleanup as the
+        // post-startup sweep (issue #1038): the workspace row flips first, so
+        // every referencing chat (including live siblings) is consulted.
+        {
+            let repos = repos.clone();
+            let threads = bot_threads.clone();
+            let workflows = doc_host.workflows();
+            let hook_workspace = workspace.clone();
+            workspace.set_chat_archive_hook(Arc::new(move |chat_id| {
+                let workspace = hook_workspace.clone();
+                let repos = repos.clone();
+                let threads = threads.clone();
+                let workflows = workflows.clone();
+                let chat_id = chat_id.to_owned();
+                let Ok(handle) = tokio::runtime::Handle::try_current() else {
+                    return;
+                };
+                handle.spawn(async move {
+                    let report = crate::worktree_cleanup::cleanup_after_archive(
+                        &workspace,
+                        Some(&threads),
+                        workflows.as_ref(),
+                        &repos,
+                        &chat_id,
+                        chrono::Utc::now(),
+                        crate::worktree_cleanup::DEFAULT_IDLE,
+                    )
+                    .await;
+                    if report.changed() {
+                        tracing::info!(
+                            chat = %chat_id,
+                            removed = report.removed.len(),
+                            cleaned_ignored = report.cleaned_ignored.len(),
+                            "archived chat's worktree cleanup finished"
+                        );
+                    }
+                });
+            }));
+        }
         // The device's shared bot default store: a creation-time initial value
         // since issue #641, wired for SetBotModelDefault/GetBotModelDefault and
         // new-bot seeding; turns never resolve through it.
@@ -915,6 +984,11 @@ impl EngineCore {
                 Err(err) => tracing::error!(error = %err, "task reconciliation failed on boot"),
             }
         }
+        let workflow_waits = workflow_waits::WorkflowWaits::new(
+            doc_host.clone(),
+            sessions.clone(),
+            change_requests.clone(),
+        );
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
@@ -1011,7 +1085,8 @@ impl EngineCore {
         harness_updates.start();
         sessions.set_titles(
             TitleGenerator::new(workspace.clone(), registry.clone(), repos.clone())
-                .with_doc_host(doc_host.clone()),
+                .with_doc_host(doc_host.clone())
+                .with_agent_accounts(agent_accounts.clone()),
         );
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
@@ -1021,6 +1096,67 @@ impl EngineCore {
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         plugins.start();
+        let workspace_scope = profile.scope();
+        let forge: Arc<std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let publish_retry_policy = Arc::new(std::sync::Mutex::new(
+            crate::workflow_publish::PublishRetryPolicy::default(),
+        ));
+        {
+            let (sessions, doc_host, workspace, registry, repos) = (
+                sessions.clone(),
+                doc_host.clone(),
+                workspace.clone(),
+                registry.clone(),
+                repos.clone(),
+            );
+            let (
+                workspace_files,
+                terminals,
+                project_actions,
+                change_requests,
+                diff_sync,
+                uploads,
+                agent_accounts,
+            ) = (
+                workspace_files.clone(),
+                terminals.clone(),
+                project_actions.clone(),
+                change_requests.clone(),
+                diff_sync.clone(),
+                uploads.clone(),
+                agent_accounts.clone(),
+            );
+            let forge_for_rpc = forge.clone();
+            let policy_for_rpc = publish_retry_policy.clone();
+            workflow_waits.set_publish_retry_rpc(Arc::new(move || {
+                let forge: Arc<dyn ForgePublisher> = forge_for_rpc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(crate::source_control::GitHubForge::new()));
+                Arc::new(
+                    EngineRpc::new(
+                        sessions.clone(),
+                        doc_host.clone(),
+                        workspace.clone(),
+                        registry.clone(),
+                        repos.clone(),
+                        workspace_files.clone(),
+                        terminals.clone(),
+                        project_actions.clone(),
+                        change_requests.clone(),
+                        diff_sync.clone(),
+                        uploads.clone(),
+                        agent_accounts.clone(),
+                        workspace_scope,
+                    )
+                    .with_forge(forge)
+                    .with_publish_retry_policy(policy_for_rpc.clone()),
+                )
+            }));
+        }
+        workflow_waits.start();
         Ok(Self {
             sessions,
             doc_host,
@@ -1035,6 +1171,7 @@ impl EngineCore {
             project_actions,
             previews,
             change_requests,
+            github,
             diff_sync,
             spaces_sync,
             uploads,
@@ -1044,7 +1181,7 @@ impl EngineCore {
             local_import,
             plugins,
             mcp_servers,
-            workspace_scope: profile.scope(),
+            workspace_scope,
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
             peer_links: std::sync::Mutex::new(None),
@@ -1052,7 +1189,9 @@ impl EngineCore {
             updater_wake: std::sync::Mutex::new(None),
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
-            forge: std::sync::Mutex::new(None),
+            forge,
+            publish_retry_policy,
+            workflow_waits,
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
             viewer: std::sync::Mutex::new(false),
@@ -1134,6 +1273,22 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(forge);
     }
 
+    /// Substitute the rate-limited `publish-pr` retry policy (issue #911):
+    /// tests set short waits so the durable retry path runs in milliseconds.
+    pub fn set_publish_retry_policy(&self, policy: crate::workflow_publish::PublishRetryPolicy) {
+        *self
+            .publish_retry_policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = policy;
+    }
+
+    /// Substitute the checkout change-request watch service (its scripted
+    /// lookup in the workflow-wait tests) and point the wait watcher at it.
+    pub fn set_change_requests(&mut self, change_requests: CheckoutChangeRequests) {
+        self.change_requests = change_requests.clone();
+        self.workflow_waits.set_change_requests(change_requests);
+    }
+
     fn forge(&self) -> Option<Arc<dyn ForgePublisher>> {
         self.forge
             .lock()
@@ -1199,6 +1354,7 @@ impl EngineCore {
     /// [`Self::set_links`].
     pub fn set_peer_links(&self, links: Arc<peer_links::PeerLinks>) {
         self.doc_host.set_peer_links(links.clone());
+        self.plugins.set_peer_links(links.clone());
         *self
             .peer_links
             .lock()
@@ -1324,7 +1480,8 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
-        .with_mcp_servers(self.mcp_servers.clone());
+        .with_mcp_servers(self.mcp_servers.clone())
+        .with_github(self.github.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -1343,6 +1500,8 @@ impl EngineCore {
         if let Some(forge) = self.forge() {
             rpc = rpc.with_forge(forge);
         }
+        rpc = rpc.with_publish_retry_policy(self.publish_retry_policy.clone());
+        rpc = rpc.with_workflow_waits(self.workflow_waits.clone());
         // Direct sync's read-only view (Settings → Devices, issue #394): the
         // live listener, or off. The core holds both, so no new state moves.
         rpc = rpc.with_direct_sync(self.direct_sync());
@@ -1412,6 +1571,68 @@ impl EngineCore {
             .map(|cloud| cloud.broker().clone())
     }
 
+    /// Apply the worktree cleanup rule now, with production's default idle
+    /// window (7 days). Returns what was examined, removed, cleaned or kept.
+    pub async fn sweep_worktrees(&self) -> crate::worktree_cleanup::CleanupReport {
+        self.sweep_worktrees_at(chrono::Utc::now(), crate::worktree_cleanup::DEFAULT_IDLE)
+            .await
+    }
+
+    /// [`Self::sweep_worktrees`] with an explicit clock and idle window
+    /// (tests backdate activity instead of waiting a week).
+    pub async fn sweep_worktrees_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        idle: std::time::Duration,
+    ) -> crate::worktree_cleanup::CleanupReport {
+        let threads = self.doc_host.bot_threads();
+        let workflows = self.doc_host.workflows();
+        crate::worktree_cleanup::sweep(
+            &self.workspace,
+            threads.as_ref(),
+            workflows.as_ref(),
+            &self.repos,
+            now,
+            idle,
+        )
+        .await
+    }
+
+    /// Run the worktree sweep in the background at engine startup and then
+    /// periodically, reclaiming stale checkouts accumulated by older builds.
+    pub fn start_worktree_sweep(self: &Arc<Self>) {
+        let workspace = self.workspace.clone();
+        let repos = self.repos.clone();
+        let threads = self.doc_host.bot_threads();
+        let workflows = self.doc_host.workflows();
+        self.doc_host.spawn_worker(async move {
+            const START_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+            const EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+            tokio::time::sleep(START_DELAY).await;
+            loop {
+                let report = crate::worktree_cleanup::sweep(
+                    &workspace,
+                    threads.as_ref(),
+                    workflows.as_ref(),
+                    &repos,
+                    chrono::Utc::now(),
+                    crate::worktree_cleanup::DEFAULT_IDLE,
+                )
+                .await;
+                if report.changed() || !report.kept.is_empty() {
+                    tracing::info!(
+                        examined = report.examined,
+                        removed = report.removed.len(),
+                        cleaned_ignored = report.cleaned_ignored.len(),
+                        kept = report.kept.len(),
+                        "worktree sweep finished"
+                    );
+                }
+                tokio::time::sleep(EVERY).await;
+            }
+        });
+    }
+
     /// Install the operation helper, reap orphans from a previous engine, and
     /// keep the reaper going (issue #412). Called once, at boot.
     pub fn start_desktops(self: &Arc<Self>, _data_dir: PathBuf) {
@@ -1463,6 +1684,7 @@ impl EngineCore {
                                     zeron_proto::task::TaskStatus::Open
                                         | zeron_proto::task::TaskStatus::InProgress
                                         | zeron_proto::task::TaskStatus::WaitingUser
+                                        | zeron_proto::task::TaskStatus::WaitingWorkflow
                                 )
                             });
                     }
@@ -2651,6 +2873,10 @@ impl Engine {
         let _refresh_loop = auth.spawn_refresh_loop();
 
         let runtime = Self::assemble_runtime(&config, auth, profile).await?;
+        // Reclaim stale managed worktrees in the background after startup
+        // (issue #1038); the desktop engine spawns the same sweep in
+        // DeferredEngine::spawn_boot, and in-process test assemblies do not.
+        runtime.core_arc().start_worktree_sweep();
         // The desktop app or `zeron update` may install a newer binary under
         // a running service; restart into it once no run or terminal is live.
         if let Some(updater) = runtime.core().updater() {

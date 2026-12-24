@@ -14,11 +14,11 @@
 //!
 //! - **The parent bot is the ceiling.** A subbot's skills and MCP servers are
 //!   clamped to the acting bot's at run time
-//!   ([`zeron_proto::Subbot::skills_for`]), and `readOnly` narrows further still:
-//!   the run is clamped to `ReadOnly` at every dispatch
-//!   (`DocHost::harness_for_turn`), not left to the chat row it was born with. A
-//!   shared subbot therefore reaches nothing a bot it serves could not reach
-//!   itself, and a reviewer cannot write.
+//!   ([`zeron_proto::Subbot::skills_for`]), and a bot whose threads are
+//!   configured read-only has every run clamped to `ReadOnly` at every dispatch
+//!   (`DocHost::harness_for_turn`), not left to the chat row it was born with.
+//!   A shared subbot therefore reaches nothing a bot it serves could not reach
+//!   itself.
 //! - **Refusals are by name.** An id a bot or subbot already uses, the reserved
 //!   `worker`, an `own` subbot with no owner, a device that holds no engine, a
 //!   skill or server this device does not offer, a model configuration that
@@ -256,7 +256,7 @@ impl EngineRpc {
     }
 
     /// `CreateSubbot {subbotId, name, scope, ownerBotId?, deviceId?, model?,
-    /// memory?, skills?, mcpServers?, readOnly?}` → the subbot row.
+    /// memory?, skills?, mcpServers?}` → the subbot row.
     pub(super) async fn create_subbot(
         &self,
         params: serde_json::Value,
@@ -277,16 +277,14 @@ impl EngineRpc {
             device_id: Option<String>,
             #[serde(default)]
             model: Option<SubbotModel>,
-            /// What it remembers between tasks. Omitted is `inherit`: the
-            /// parent bot's memory, which is what a thread always read.
+            /// What it remembers between tasks. Omitted is `off`: a subbot
+            /// nobody configured keeps no memory.
             #[serde(default)]
             memory: SubbotMemory,
             #[serde(default)]
             skills: Vec<String>,
             #[serde(default)]
             mcp_servers: Vec<String>,
-            #[serde(default)]
-            read_only: bool,
         }
         let p: Params = super::parse_params(params)?;
         let id = p.subbot_id.trim();
@@ -371,7 +369,6 @@ impl EngineRpc {
             memory: p.memory,
             skills,
             mcp_servers: servers,
-            read_only: p.read_only,
             done_at: None,
             created_at: chrono::Utc::now(),
             updated_at: None,
@@ -461,8 +458,8 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "subbots": subbots }))
     }
 
-    /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?, mcpServers?,
-    /// readOnly?}` → the subbot row, each field applied only when named.
+    /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?, mcpServers?}`
+    /// → the subbot row, each field applied only when named.
     pub(super) async fn configure_subbot(
         &self,
         params: serde_json::Value,
@@ -487,8 +484,6 @@ impl EngineRpc {
             skills: Option<Vec<String>>,
             #[serde(default)]
             mcp_servers: Option<Vec<String>>,
-            #[serde(default)]
-            read_only: Option<bool>,
         }
         let p: Params = super::parse_params(params)?;
         let surface = self.subbot_surface()?;
@@ -559,11 +554,6 @@ impl EngineRpc {
                     .ensure_memory(std::path::Path::new(home))
                     .map_err(failed)?;
             }
-        }
-        if let Some(read_only) = p.read_only {
-            self.workspace
-                .set_subbot_read_only(&subbot.id, read_only)
-                .map_err(failed)?;
         }
         if let Some(skills) = skills.as_ref() {
             self.workspace
@@ -757,10 +747,14 @@ impl EngineRpc {
     /// reads, using **only** that bot's own binding (issue #641). Without `bot`
     /// the listing is the account's seeds, with `resolved` absent.
     ///
-    /// The templates are read from the bots on this device's home folders, so a
-    /// workflow a bot wrote is as much an answer as the bundled one. A role no
-    /// template names any more still lists, saying so, which is the only way a
-    /// leftover binding can be found and cleared.
+    /// A bot's view is scoped to the workflows that bot actually owns: the
+    /// loadable files in its own `workflows/` folder, not the device-wide union
+    /// of every bot's templates and not the engine's bundled `development`
+    /// fallback (a bot whose file is missing or deleted still *offers*
+    /// `development`, but it does not own its roles). A role no template names
+    /// any more still lists in the account view, saying so, which is the only
+    /// way a leftover binding can be found and cleared; a bot with no own
+    /// workflow at all has no role rows.
     pub(super) fn list_role_bindings(
         &self,
         params: serde_json::Value,
@@ -793,51 +787,91 @@ impl EngineRpc {
 
     /// Every role the templates name, with the account's seed, this bot's own
     /// binding and the resolved model — and the leftover bindings after them.
+    ///
+    /// With `bot_id` the role set is that bot's own workflow files only
+    /// (`bundled == false` entries in its home library); without it the
+    /// account view folds every bot's templates as before.
     fn role_binding_views(&self, bot_id: Option<&str>) -> Vec<serde_json::Value> {
         use std::collections::BTreeMap;
         let bindings = self.workspace.read_role_bindings().unwrap_or_default();
-        // The role name as a template spelled it, and the templates that ask
-        // for it (one per id, in the order the bots are read).
-        let mut named: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        // The role name as a template spelled it, the templates that ask for
+        // it (one per id, in the order the bots are read), and whether it is a
+        // judged stage's decision role.
+        let mut named: BTreeMap<String, (String, Vec<String>, bool)> = BTreeMap::new();
         let bots = self.workspace.read_bots().unwrap_or_default();
         let store = self.bot_store();
-        for bot in &bots {
-            let library = crate::workflows::TemplateLibrary::for_bot_home(&store.home(&bot.id));
+        let mut collect = |library: &crate::workflows::TemplateLibrary, owned_only: bool| {
             for entry in library.entries() {
+                // The engine's bundled fallback is not a workflow this bot has:
+                // a bot with no `workflows/` file still runs `development`, but
+                // its settings must not show that template's roles (issue #987).
+                if owned_only && entry.bundled {
+                    continue;
+                }
                 for contract in &entry.template.contracts {
-                    let Some(role) = contract.role.as_deref().map(str::trim) else {
-                        continue;
-                    };
-                    if role.is_empty() {
-                        continue;
-                    }
-                    let key = role.to_lowercase();
-                    let (_, templates) = named
-                        .entry(key)
-                        .or_insert_with(|| (role.to_string(), Vec::new()));
-                    if !templates
-                        .iter()
-                        .any(|seen| seen.eq_ignore_ascii_case(&entry.template.id))
-                    {
-                        templates.push(entry.template.id.clone());
+                    for (role, decision) in [
+                        (contract.role.as_deref(), false),
+                        (contract.decision_role.as_deref(), true),
+                    ] {
+                        let Some(role) = role.map(str::trim).filter(|role| !role.is_empty()) else {
+                            continue;
+                        };
+                        let key = role.to_lowercase();
+                        let (_, templates, is_decision) = named
+                            .entry(key)
+                            .or_insert_with(|| (role.to_string(), Vec::new(), false));
+                        *is_decision |= decision;
+                        if !templates
+                            .iter()
+                            .any(|seen| seen.eq_ignore_ascii_case(&entry.template.id))
+                        {
+                            templates.push(entry.template.id.clone());
+                        }
                     }
                 }
             }
+        };
+        match bot_id {
+            Some(id) => {
+                if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
+                    let library =
+                        crate::workflows::TemplateLibrary::for_bot(bot, &store.home(&bot.id));
+                    collect(&library, true);
+                }
+            }
+            None => {
+                for bot in &bots {
+                    let library =
+                        crate::workflows::TemplateLibrary::for_bot(bot, &store.home(&bot.id));
+                    collect(&library, false);
+                }
+            }
         }
+        drop(collect);
         // The role names to answer: every one the templates ask for, then any
         // this bot or the account has a row for that no template names now.
         let scope_bot = bot_id.and_then(|id| bots.iter().find(|bot| bot.id == id));
         let mut seen: Vec<String> = Vec::new();
         let mut out: Vec<serde_json::Value> = Vec::new();
-        for (key, (role, templates)) in &named {
+        for (key, (role, templates, decision)) in &named {
             seen.push(key.clone());
-            out.push(self.role_binding_view(role, templates, bot_id, scope_bot, &bindings));
+            out.push(self.role_binding_view(
+                role, templates, *decision, bot_id, scope_bot, &bindings,
+            ));
+        }
+        // A bot that owns no workflow has no role rows at all: leftover or
+        // account bindings must not put roles back into a workflow-less bot's
+        // settings (issue #987).
+        if bot_id.is_some() && named.is_empty() {
+            return out;
         }
         for binding in &bindings {
             let in_scope = match (bot_id, binding.bot_id.as_deref()) {
+                // A bot's view never adds account-level leftovers for roles its
+                // own workflows do not declare; they stay in the account view.
                 (Some(id), Some(owner)) => owner.eq_ignore_ascii_case(id),
-                (Some(_), None) | (None, None) => true,
-                (None, Some(_)) => false,
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
             };
             if !in_scope
                 || seen
@@ -847,7 +881,9 @@ impl EngineRpc {
                 continue;
             }
             seen.push(binding.role.to_lowercase());
-            out.push(self.role_binding_view(&binding.role, &[], bot_id, scope_bot, &bindings));
+            out.push(self.role_binding_view(
+                &binding.role, &[], false, bot_id, scope_bot, &bindings,
+            ));
         }
         out
     }
@@ -858,6 +894,7 @@ impl EngineRpc {
         &self,
         role: &str,
         templates: &[String],
+        is_decision_role: bool,
         bot_id: Option<&str>,
         scope_bot: Option<&zeron_proto::Bot>,
         bindings: &[zeron_proto::RoleBinding],
@@ -888,16 +925,23 @@ impl EngineRpc {
         }
         if let Some(bot) = scope_bot {
             let rows = self.workspace.read_subbots().unwrap_or_default();
-            match subs::resolve_role(&rows, bindings, bot, role, None) {
-                Ok(resolved) => {
+            let resolved = if is_decision_role {
+                subs::resolve_decision_role(&rows, bindings, bot, role)
+            } else {
+                subs::resolve_role(&rows, bindings, bot, role, None)
+                    .map(|resolved| (role.to_string(), resolved))
+            };
+            match resolved {
+                Ok((answered, resolved)) => {
                     out["resolved"] = serde_json::json!({
+                        "role": answered,
                         "layer": resolved.layer,
                         "subbotId": resolved.subbot.as_ref().map(|subbot| subbot.id.clone()),
                         "actorId": resolved.actor_id(bot),
                         "harness": resolved.binding.harness,
                         "model": resolved.binding.model,
                         "reasoning": resolved.binding.reasoning,
-                        "explanation": resolved.explanation(role),
+                        "explanation": resolved.explanation(&answered),
                     });
                 }
                 Err(error) => {

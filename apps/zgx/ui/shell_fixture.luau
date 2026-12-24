@@ -134,6 +134,13 @@ end
 -- (Before Settings' stand-ins, which put theirs over these: the
 -- registry's sign-in terminal, every other one as here.)
 require("./settings_stub")
+-- The update card's host actions (screens/shell/updates), answered by the
+-- settings stub's host as its own calls are, so they show in
+-- `settings_stub_calls` (tests/updates_card).
+local updates_module = require("@app/screens/shell/updates") :: any
+updates_module.call = function(name: string, arg: any?): any
+	return require("@app/screens/settings/host").call(name, arg)
+end
 
 -- No window chrome to restyle headless, and no chat to open (the chat
 -- page's own fixture drives that).
@@ -214,8 +221,9 @@ files_api.search = function(): any
 end
 local chat_store = store :: any
 for name, f in chat_store do
-	-- (A sent prompt's id is the store's own: its row is keyed by it.)
-	if type(f) == "function" and name ~= "new_id" then
+	-- (A sent prompt's id is the store's own: its row is keyed by it; the
+	-- catalog lookups read the fixture's catalog, not a host's.)
+	if type(f) == "function" and name ~= "new_id" and name ~= "catalog_key" and name ~= "catalog_for" and name ~= "catalog_device" then
 		chat_store[name] = function() end
 	end
 end
@@ -281,7 +289,7 @@ local model = {
 		{ id = "borealis", name = "Borealis", device = "box", path = "/srv/borealis", git = true },
 	},
 	chats = {
-		{ id = "a1", title = "Fix the build", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
+		{ id = "a1", title = "Fix the build", summary = "Repairs the failing build and explains the fix.", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
 		{ id = "a2", title = "Write the docs", project = "atlas", device = "mac", branch = "docs", updated = NOW - HOUR, created = NOW - 3 * HOUR, agent = "openai", harness = "codex", harness_session = "th 7/a" },
 		{ id = "a3", title = "Tidy the tests", project = "atlas", device = "mac", updated = NOW - 2 * HOUR, created = NOW - 5 * HOUR, agent = "claude" },
 		{ id = "b1", title = "Ship the release", project = "borealis", device = "box", status = "input", updated = NOW - 3 * HOUR, created = NOW - 6 * HOUR, agent = "claude" },
@@ -873,6 +881,99 @@ ui.command {
 		})
 	end,
 }
+-- A Task holding the thread above, with its GitHub issue linked (issue #861):
+-- the Tasks tray's row aggregates the issue and the thread's PR.
+ui.command {
+	id = "fixture.task_pr",
+	title = "Fixture: a task holding the PR thread, with a linked issue",
+	run = function()
+		local tasks = require("@account/tasks")
+		tasks.seed("a2", {
+			{
+				id = "tk-pr",
+				bot = "sora",
+				chat = "a2",
+				title = "Ship the thread PR",
+				status = "inProgress",
+				open = true,
+				issue = { url = "https://github.com/zeronsh/zgx/issues/861", number = 861 },
+				criteria = {},
+				threads = { { id = "bt-pr", chat = "t-pr", added = NOW - HOUR } },
+				created = NOW - 120,
+				updated = NOW - 10,
+				closed = 0,
+			},
+		})
+	end,
+}
+-- A task whose triage reviewer thread still stands in the project's shared
+-- checkout (its own branch has an unrelated PR), beside the implementer
+-- thread on the task's branch (issue #950).
+ui.command {
+	id = "fixture.task_reviewer_pr",
+	title = "Fixture: a task with an implementer PR and a reviewer thread in the shared checkout",
+	run = function()
+		local at = NOW
+		local kids = (model :: any).children or {}
+		kids.a2 = {
+			{
+				id = "t-work", parent = "a2", title = "Ship the task PR", device = "mac",
+				project = "atlas", branch = "zeron/task-pr", source_branch = "zeron/task-pr",
+				cwd = "/work/atlas/.worktrees/task-pr", status = "working",
+				updated = at - 10, created = at - HOUR, agent = "claude",
+				child_kind = "subagent", bot = "sora", subbot = "s1", since = at - 10,
+			},
+			{
+				id = "t-review", parent = "t-work", title = "Review · triage · Ship the task PR", device = "mac",
+				project = "atlas", branch = "zeron/shared-checkout", source_branch = "zeron/shared-checkout",
+				cwd = "/work/atlas", status = "working",
+				updated = at - 5, created = at - 5, agent = "claude",
+				child_kind = "subagent", bot = "sora", subbot = "s2", since = at - 5,
+			},
+		}
+		;(model :: any).children = kids
+		publish()
+		local tasks = require("@account/tasks")
+		tasks.seed("a2", {
+			{
+				id = "tk-pr",
+				bot = "sora",
+				chat = "a2",
+				title = "Ship the thread PR",
+				status = "inProgress",
+				open = true,
+				workflow = "development",
+				stage = "triage",
+				run = {
+					id = "workflow-tk-pr",
+					chatId = "t-work",
+					stage = "triage",
+					summary = "triage (development)",
+					mergeMode = "auto",
+					terminal = "done",
+					nextStages = { "implement" },
+					decisions = { advance = false, loopBack = false, escalate = false },
+					certification = nil,
+					decision = nil,
+					attention = nil,
+					proposal = nil,
+					threads = {
+						{ role = "implementer", chatId = "t-work" },
+						{ role = "triage", chatId = "t-review" },
+					},
+				},
+				criteria = {},
+				threads = {
+					{ id = "bt-work", chat = "t-work", added = at - 900 },
+					{ id = "bt-review", chat = "t-review", added = at - 300 },
+				},
+				created = at - 120,
+				updated = at - 10,
+				closed = 0,
+			},
+		})
+	end,
+}
 -- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
 -- page can be in, and the page's own tree for the ready one. A fixture has no
 -- host behind it, so the calls a page makes are answered here, as
@@ -1102,6 +1203,38 @@ ui.command {
 		publish()
 	end,
 }
+-- A chat of Umi's past the first five has unread messages and another runs a
+-- thread (issue #989): both stay shown while the rest still fold.
+ui.command {
+	id = "fixture.bot_many_chats_flagged",
+	title = "Fixture: chats past five with unread messages and a running thread",
+	run = function()
+		local unread = find("bot-umi-7")
+		if unread then
+			unread.unread = 2
+		end
+		local running = find("bot-umi-9")
+		if running then
+			running.running_subagents = 1
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.bot_many_chats_unflagged",
+	title = "Fixture: those chats read and their thread done",
+	run = function()
+		local unread = find("bot-umi-7")
+		if unread then
+			unread.unread = 0
+		end
+		local running = find("bot-umi-9")
+		if running then
+			running.running_subagents = 0
+		end
+		publish()
+	end,
+}
 ui.command {
 	id = "fixture.bot_chat_order_moved",
 	title = "Fixture: the oldest of a bot's chats moved now",
@@ -1156,6 +1289,32 @@ ui.command {
 			bot_kind = "chat",
 			empty = true,
 		})
+		publish()
+	end,
+}
+-- An empty chat a bot opened (`new_bot_conversation`: `createdByChatId`
+-- stamped, nothing said in it yet) under Umi (issue #894): unlike a
+-- person's empty `+` chat, it takes a row in the sidebar and the
+-- Dashboard's Conversations, so the person can find what the bot opened.
+ui.command {
+	id = "fixture.bot_opened_empty_chat",
+	title = "Fixture: a bot with an empty chat it opened",
+	run = function()
+		if not find("bot-umi-opened") then
+			table.insert(model.chats, {
+				id = "bot-umi-opened",
+				title = "Umi opened",
+				project = "atlas",
+				device = "mac",
+				updated = NOW,
+				created = NOW,
+				agent = "claude",
+				bot = "umi",
+				bot_kind = "chat",
+				empty = true,
+				created_by_chat = "bot-umi",
+			})
+		end
 		publish()
 	end,
 }
@@ -1223,9 +1382,9 @@ ui.command {
 		publish()
 	end,
 }
--- This device's own empty, archived chat under Umi (issue #605): the pinned
--- behavior is that `+` still reopens it — it is this device's chat, and
--- archiving an empty one does not retire it from reuse.
+-- This device's own empty, archived chat under Umi (issue #605): an archived
+-- empty chat is not reused by `+` (issue #863) — archiving one retires it, so
+-- a `+` makes a new chat rather than pulling the archived one back up.
 ui.command {
 	id = "fixture.bot_own_archived_empty_chat",
 	title = "Fixture: a bot with its own device's empty archived chat",
@@ -1740,6 +1899,31 @@ projects_stub.clone = function(device: string, url: string, parent: string): any
 	return answer({ path = `{parent}/{name}`, name = name })
 end
 local made = 0
+projects_stub.add_url = function(device: string, url: string): any
+	note(`add_url:{device}:{url}`)
+	local owner, name = string.match(url, "github%.com/([^/]+)/([^/]+)")
+	if not owner then
+		owner, name = string.match(url, "^([^/]+)/([^/]+)$")
+	end
+	if not owner or not name then
+		return answer({ refused = { message = "not a GitHub repository URL" } })
+	end
+	name = string.gsub(name, "%.git$", "")
+	local repo = `{owner}/{name}`
+	for _, p in model.projects do
+		if p.github and string.lower(p.github) == string.lower(repo) then
+			return answer({ id = p.id, name = p.name, path = p.path, alreadyRegistered = true, cloned = false })
+		end
+	end
+	made += 1
+	local id = `new{made}`
+	local path = `{HOMES[device] or "/Users/me"}/repos/{name}`
+	ui.after(0, function()
+		table.insert(model.projects, { id = id, name = name, device = device, path = path, git = true, github = repo })
+		publish()
+	end)
+	return answer({ id = id, name = name, path = path, alreadyRegistered = false, cloned = true })
+end
 projects_stub.create = function(device: string, path: string, git: boolean, repo: string?): any
 	-- (A Cloud project's repository after it.)
 	note(`create:{device}:{path}:{tostring(git)}{if repo then `:{repo}` else ""}`)
@@ -2049,6 +2233,52 @@ ui.command {
 	title = "A reviewer under Sora's implement thread asks a question",
 	run = function()
 		deep_ask("question")
+	end,
+}
+-- The same ask under a task the conversation holds, open or closed (issue
+-- #1041): a closed task's threads no longer raise their ask on the row above.
+local function deep_task(status: string)
+	deep_ask("approval")
+	local at = NOW
+	local tasks = require("@account/tasks")
+	tasks.seed("bot-sora", {
+		{
+			id = "task-dfs",
+			bot = "sora",
+			chat = "bot-sora",
+			title = "Fix the invoice import",
+			status = status,
+			open = status ~= "done" and status ~= "cancelled",
+			criteria = {},
+			threads = {
+				{ id = "dfs", chat = "dfs", added = at - 900 },
+				{ id = "dfsr", chat = "dfsr", added = at - 600 },
+			},
+			created = at - 900,
+			updated = at - 30,
+			closed = if status == "done" or status == "cancelled" then at - 30 else 0,
+		},
+	})
+end
+ui.command {
+	id = "deep_task_open",
+	title = "A reviewer under an open task asks for approval",
+	run = function()
+		deep_task("inProgress")
+	end,
+}
+ui.command {
+	id = "deep_cancelled_task",
+	title = "A reviewer under a cancelled task asks for approval",
+	run = function()
+		deep_task("cancelled")
+	end,
+}
+ui.command {
+	id = "deep_done_task",
+	title = "A reviewer under a done task asks for approval",
+	run = function()
+		deep_task("done")
 	end,
 }
 ui.command {

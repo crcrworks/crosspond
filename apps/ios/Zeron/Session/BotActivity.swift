@@ -108,6 +108,19 @@ enum BotThreadFilter {
     static func threads(_ threads: [BotThreadSummary], for chatId: String) -> [BotThreadSummary] {
         threads.filter { $0.parentChatId == chatId || $0.chipChatId == chatId }
     }
+
+    /// Child chats still-owed tasks hold: their threads stand under their task,
+    /// never as loose rows of the Threads tray or Running list (desktop
+    /// `lanes.luau` and `bot_info.luau`).
+    static func heldChatIds(tasks: [TaskSummary]) -> Set<String> {
+        Set(tasks.filter { $0.open }.flatMap { $0.threads.map(\.chatId) })
+    }
+
+    static func loose(_ threads: [BotThreadSummary], tasks: [TaskSummary]) -> [BotThreadSummary] {
+        let held = heldChatIds(tasks: tasks)
+        guard !held.isEmpty else { return threads }
+        return threads.filter { !held.contains($0.childChatId) }
+    }
 }
 
 /// A bot conversation's device-local context: the tasks it holds, the child
@@ -150,13 +163,14 @@ final class BotActivityStore {
     /// stays until the host has handed its result back to the bot
     /// (`result_turn_id` set), the same "still owes" reading as `BotThread`.
     var openThreads: [BotThreadSummary] {
-        snapshot.threads.filter { thread in
+        let open = snapshot.threads.filter { thread in
             switch BotActivityStatus(thread: thread.status) {
             case .done, .cancelled: false
             case .failed: thread.resultTurnId == nil
             case .owed, .working, .waiting: true
             }
         }
+        return BotThreadFilter.loose(open, tasks: snapshot.tasks)
     }
 
     /// The tasks the conversation owes, newest first, as the host read them.

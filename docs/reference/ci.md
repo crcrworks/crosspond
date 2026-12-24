@@ -30,6 +30,16 @@ Pull requests, `main` and the merge queue all go through one workflow,
 | Android APK | the Android app or `crates/mobile` changed | when its files change |
 | Voice (audio stack, Windows media runtime) | nightly or `ci:full` only | nightly or manual run only |
 
+`macos.yml`'s two macOS jobs (`macos-native`, `ios-tests`) run on the
+dedicated self-hosted Apple silicon Mac (`crosspond-mac-testflight`;
+`self-hosted`, `macOS`, `ARM64`, `crosspond-ios`), shared with TestFlight and
+the zgx macOS build. Because the repository is public that label is a trust
+boundary: those jobs run only on a `main` push, the nightly schedule, a
+maintainer dispatch and same-repository pull requests; fork pull requests and
+the merge queue skip them (the simulator job is added to the plan's `skip`
+list) and `ios-core` still runs on Linux. Admission budgets one macOS runner
+for the host.
+
 The `iOS core` paths come from the Cargo graph: every crate `zeron-mobile`
 depends on. The `zgx` suite runs `scripts/ci/test-zgx.sh rust` (Rust host unit
 tests), `scripts/ci/test-zgx.sh tests` (integration tests in `apps/zgx/tests/`)
@@ -237,7 +247,7 @@ Repository variables:
 | Variable | Default | |
 |---|---|---|
 | `CI_BUDGET_TOTAL` | 20 | Hosted runners all CI runs may hold at once: the organization's concurrency limit |
-| `CI_BUDGET_MACOS` | 5 | macOS runners: the organization's macOS limit |
+| `CI_BUDGET_MACOS` | 1 | macOS runners: the dedicated self-hosted Mac runs one job at a time |
 | `CI_BUDGET_WINDOWS` | 10 | Windows runners: half the pool, so Linux keeps the other half |
 | `CI_DEBOUNCE_SECONDS` | 60 | How long a pull request run waits before queueing. A push within that time cancels it. |
 | `CI_ADMISSION` | on | `off` starts every run at once |

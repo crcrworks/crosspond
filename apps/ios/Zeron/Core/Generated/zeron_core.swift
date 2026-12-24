@@ -1215,8 +1215,9 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * Make one more conversation of the bot (`NewBotChat`, issue #180) and
      * return it. The chat runs the bot's identity on the device that hosts
      * it, with its own transcript and turn order; the bot's main conversation
-     * is untouched. Its row reaches this device with the next registry frame,
-     * so `bot_conversations` may lag the answer by one sync.
+     * is untouched. The client holds the row the host answered with, so the
+     * chat opens at once; `bot_conversations` may still lag until the next
+     * registry frame converges it.
      */
     func newBotConversation(deviceId: String, botId: String, title: String?) async throws  -> BotConversation
     
@@ -2185,8 +2186,9 @@ open func networkPathChanged()  {try! rustCall() {
      * Make one more conversation of the bot (`NewBotChat`, issue #180) and
      * return it. The chat runs the bot's identity on the device that hosts
      * it, with its own transcript and turn order; the bot's main conversation
-     * is untouched. Its row reaches this device with the next registry frame,
-     * so `bot_conversations` may lag the answer by one sync.
+     * is untouched. The client holds the row the host answered with, so the
+     * chat opens at once; `bot_conversations` may still lag until the next
+     * registry frame converges it.
      */
 open func newBotConversation(deviceId: String, botId: String, title: String?)async throws  -> BotConversation  {
     return
@@ -25569,7 +25571,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_network_path_changed() != 38164) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_new_bot_conversation() != 29490) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_new_bot_conversation() != 41502) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_on_background() != 34188) {
