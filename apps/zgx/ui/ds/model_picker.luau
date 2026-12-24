@@ -51,7 +51,8 @@ export type Model = {
 	label: string,
 	harness: string,
 	-- "standard" (a conversation/turn model) or "decision" (a typed decision
-	-- model such as Gemini Decision 2). Omitted reads as standard.
+	-- model: Gemini Decision 2, or Jev (jev-latest)). Omitted reads as
+	-- standard.
 	kind: string?,
 	provider: Provider?,
 	efforts: { EffortSlider.Level }?,

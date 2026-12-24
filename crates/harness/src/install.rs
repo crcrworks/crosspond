@@ -59,7 +59,7 @@ fn methods(id: HarnessId, platform: Platform) -> Vec<Method> {
     match id {
         // A registry agent installs from its registry entry
         // (`crate::acp_registry`), never through a vendor script.
-        Mock | Registry(_) | GeminiDecision => vec![],
+        Mock | Registry(_) | DecisionModel => vec![],
         Fx if windows => vec![],
         Fx => vec![Shell("curl -fsSL https://fx.sh/setup.sh | bash", "bash")],
         Antigravity => vec![Archive],
@@ -171,7 +171,7 @@ pub fn manual_command(id: HarnessId) -> Option<&'static str> {
         Devin => "curl -fsSL https://cli.devin.ai/install.sh | bash",
         Muse => "curl -fsSL https://dev.meta.ai/install.sh | bash",
         Fx => "curl -fsSL https://fx.sh/setup.sh | bash",
-        Antigravity | GeminiDecision | Mock | Registry(_) => return None,
+        Antigravity | DecisionModel | Mock | Registry(_) => return None,
     })
 }
 
@@ -188,7 +188,7 @@ fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
         Devin => ("devin", "~/.local/bin"),
         Antigravity => ("agy_acp_server", "~/.zeron/adapters"),
         Muse => ("muse", "~/.local/bin"),
-        GeminiDecision => ("", ""),
+        DecisionModel => ("", ""),
         Mock => ("mock", "PATH"),
         Fx => ("fx", "~/.local/bin"),
         Registry(agent) => (agent.registry_id(), "~/.zeron/agents"),
@@ -208,7 +208,7 @@ pub fn installed(id: HarnessId) -> bool {
         Devin => crate::AcpHarness::devin().installed(),
         Antigravity => crate::AcpHarness::antigravity().installed(),
         Muse => crate::MuseHarness::new().installed(),
-        GeminiDecision => true,
+        DecisionModel => true,
         Mock => false,
         Fx => crate::AcpHarness::fx().installed(),
         Registry(agent) => crate::acp_registry::installed(agent),

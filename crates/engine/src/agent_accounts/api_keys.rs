@@ -98,6 +98,14 @@ fn key_check(provider: &str) -> Option<KeyCheck> {
             "/v1beta/models",
             KeyAuth::Google,
         ),
+        // TypeSafe AI's documented account-scoped call: `GET /v1/models` with
+        // the key as a bearer token answers 401 for a bad one.
+        "typesafe" | "typesafe-ai" | "jev" => check(
+            "TypeSafe",
+            "https://api.typesafe.ai",
+            "/v1/models",
+            KeyAuth::Bearer,
+        ),
         "xai" => check("xAI", "https://api.x.ai", "/v1/api-key", KeyAuth::Bearer),
         "groq" => check(
             "Groq",
@@ -647,7 +655,7 @@ fn looks_like_a_key(text: &str) -> bool {
 /// `api_key`, OpenCode `api`).
 pub(super) fn key_entry_secret(harness: HarnessId, entry: &serde_json::Value) -> Option<String> {
     let kind = match harness {
-        HarnessId::Pi | HarnessId::GeminiDecision => "api_key",
+        HarnessId::Pi | HarnessId::DecisionModel => "api_key",
         HarnessId::Opencode => "api",
         _ => return None,
     };
@@ -767,14 +775,16 @@ impl AgentAccounts {
         name: Option<&str>,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         let key = key.trim();
-        // Gemini Decision's key is Google's key. Accept the harness/model's
-        // own obvious spellings as aliases for the provider group's id.
-        let provider = if harness == HarnessId::GeminiDecision
-            && matches!(
-                provider,
-                "gemini-decision" | "gemini-decision-2" | "google"
-            ) {
-            "gemini"
+        // A decision key is its provider's key. Accept the harness/model's and
+        // the vendor's own obvious spellings as aliases for the group's id, so
+        // a caller naming the model (`jev-latest`) lands on the provider
+        // (`jev`) every layer keys the account by.
+        let provider = if harness == HarnessId::DecisionModel {
+            match provider.trim().to_ascii_lowercase().as_str() {
+                "gemini-decision" | "gemini-decision-2" | "google" => "gemini",
+                "typesafe" | "typesafe-ai" | "jev-latest" | "systemone" | "system-one" => "jev",
+                _ => provider,
+            }
         } else {
             provider
         };
@@ -820,10 +830,11 @@ impl AgentAccounts {
             self.check_api_key(&check, key).await?;
         }
         match harness {
-            HarnessId::GeminiDecision => {
-                // The Gemini Decisions API key is kept in this device's own
+            HarnessId::DecisionModel => {
+                // A decision provider's API key is kept in this device's own
                 // owner-only slot, with the group and row words every other
-                // API key uses.
+                // API key uses. The group is the provider the key was added
+                // for (`gemini`, `jev`), and the selection is that provider's.
                 let digest = crate::repos::hex(&Sha256::digest(key.as_bytes()))[..16].to_string();
                 let mut profile = SlotProfile {
                     email: String::new(),
@@ -849,7 +860,7 @@ impl AgentAccounts {
                     name_key_profile(&mut slot.profile, &label, Some(key), Some(&name));
                     self.write_slot(&slot)?;
                 }
-                self.set_gemini_decision_active(Some(&detected.account_key))?;
+                self.set_decision_active(provider, Some(&detected.account_key))?;
                 let _ops = self.inner.ops.lock().await;
                 self.list_locked(false).await
             }
@@ -884,15 +895,21 @@ impl AgentAccounts {
     /// Ask the provider whether it takes `key` — the one request the key is
     /// ever sent in by zeron, over https to the provider's own host.
     async fn check_api_key(&self, check: &KeyCheck, key: &str) -> Result<(), EngineError> {
-        let google_base = matches!(check.auth, KeyAuth::Google)
-            .then(|| zeron_harness::gemini_decision::api_base())
-            .filter(|base| !base.is_empty());
+        // A decision provider's key check follows that provider's own base-url
+        // override ladder (tests and proxies), the same host its decisions go
+        // to: Gemini's by its auth, TypeSafe AI's by its vendor.
+        let decision_base = match (check.auth, check.vendor.as_str()) {
+            (KeyAuth::Google, _) => Some(zeron_harness::decision::api_base("gemini")),
+            (_, "TypeSafe") => Some(zeron_harness::decision::api_base("jev")),
+            _ => None,
+        }
+        .filter(|base| !base.is_empty());
         let base = self
             .inner
             .endpoints
             .api_key_check
             .as_deref()
-            .or(google_base.as_deref())
+            .or(decision_base.as_deref())
             .unwrap_or(&check.base)
             .trim_end_matches('/');
         let vendor = check.vendor.as_str();

@@ -1236,7 +1236,7 @@ impl AgentAccounts {
             HarnessId::Pi,
             HarnessId::Antigravity,
             HarnessId::Muse,
-            HarnessId::GeminiDecision,
+            HarnessId::DecisionModel,
         ]
         .into_iter()
         .map(|harness| (harness, self.read_slots(harness)))
@@ -1251,20 +1251,26 @@ impl AgentAccounts {
         let (hermes, hermes_active) = self.hermes_slots();
         active_keys.insert(HarnessId::Hermes, hermes_active);
         providers.push((HarnessId::Hermes, hermes));
-        // Gemini Decision's selected API key (the newest when none marked).
+        // The Decision Model's selected API key, per provider (the newest of
+        // that provider when none is marked).
         if let Some((_, slots)) = providers
             .iter()
-            .find(|(harness, _)| *harness == HarnessId::GeminiDecision)
+            .find(|(harness, _)| *harness == HarnessId::DecisionModel)
         {
-            let active = self.gemini_decision_active().or_else(|| {
-                slots.last().map(|slot| slot.account_key.clone())
-            });
-            if let Some(active) = active {
-                active_keys
-                    .entry(HarnessId::GeminiDecision)
-                    .or_default()
-                    .insert(active);
-            }
+            let selected: Vec<String> = zeron_proto::decision::DECISION_PROVIDERS
+                .iter()
+                .filter_map(|provider| {
+                    let of_provider =
+                        || slots.iter().filter(|slot| slot.store_key.as_deref() == Some(provider.id));
+                    self.decision_active(provider.id)
+                        .filter(|key| of_provider().any(|slot| slot.account_key == *key))
+                        .or_else(|| of_provider().next_back().map(|slot| slot.account_key.clone()))
+                })
+                .collect();
+            active_keys
+                .entry(HarnessId::DecisionModel)
+                .or_default()
+                .extend(selected);
         }
         if force_usage {
             let targets: Vec<(HarnessId, &Slot, bool)> = providers
@@ -1438,8 +1444,13 @@ impl AgentAccounts {
             HarnessId::Antigravity => self.write_antigravity_token(&slot.credentials)?,
             // Nothing is swapped: runs are pointed at this account's root.
             HarnessId::Muse => self.set_muse_active(Some(&slot.id))?,
-            HarnessId::GeminiDecision => {
-                self.set_gemini_decision_active(Some(&slot.account_key))?
+            HarnessId::DecisionModel => {
+                // The selection is per provider: a slot belongs to the one its
+                // store key names (`gemini`, `jev`).
+                let provider = slot.store_key.as_deref().ok_or_else(|| {
+                    EngineError::Other("That saved decision key names no provider.".into())
+                })?;
+                self.set_decision_active(provider, Some(&slot.account_key))?
             }
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = slot.store_key.as_deref().ok_or_else(|| {
@@ -1630,7 +1641,7 @@ impl AgentAccounts {
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
             HarnessId::Devin => self.detect_devin().map(|d| d.account_key),
             HarnessId::Antigravity => self.detect_antigravity_file().await.map(|d| d.account_key),
-            HarnessId::GeminiDecision => self.gemini_decision_active(),
+            HarnessId::DecisionModel => store_key.and_then(|p| self.decision_active(p)),
             HarnessId::Opencode | HarnessId::Pi => self
                 .detect_keyed_entry(harness, store_key?)
                 .await
@@ -1756,8 +1767,11 @@ impl AgentAccounts {
                 remove_if_exists(&zeron_harness::acp::antigravity_oauth_token_file(home))?;
                 remove_if_exists(&zeron_harness::acp::antigravity_token_file(home))?;
             }
-            HarnessId::GeminiDecision => {
-                self.set_gemini_decision_active(None)?;
+            HarnessId::DecisionModel => {
+                let provider = store_key.ok_or_else(|| {
+                    EngineError::Other("That decision key names no provider.".into())
+                })?;
+                self.set_decision_active(provider, None)?;
             }
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = store_key
@@ -4036,16 +4050,18 @@ impl AgentAccounts {
         write_file_atomic(file, json.as_bytes(), true)
     }
 
-    /// The Gemini Decision API key selected for decision calls: the active
-    /// saved key, else the newest saved key (added under Settings →
-    /// Providers → Gemini Decision).
-    pub fn gemini_decision_api_key(&self) -> Option<String> {
-        let slots = self.read_slots(HarnessId::GeminiDecision);
-        let active = self.gemini_decision_active();
+    /// The Decision Model's API key for `provider` (a row of
+    /// `zeron_proto::decision`): the active saved key, else the newest saved key
+    /// of that provider (added under Settings → Providers → Decision Model).
+    pub fn decision_api_key(&self, provider: &str) -> Option<String> {
+        let slots = self.read_slots(HarnessId::DecisionModel);
+        let active = self.decision_active(provider);
+        let of_provider = |slot: &&Slot| slot.store_key.as_deref() == Some(provider);
         let chosen = active
             .as_deref()
             .and_then(|key| slots.iter().find(|slot| slot.account_key == key))
-            .or_else(|| slots.last());
+            .filter(of_provider)
+            .or_else(|| slots.iter().filter(of_provider).next_back());
         chosen
             .and_then(|slot| slot.credentials.get("key"))
             .and_then(serde_json::Value::as_str)
@@ -4054,27 +4070,97 @@ impl AgentAccounts {
             .map(str::to_string)
     }
 
-    fn gemini_decision_active(&self) -> Option<String> {
-        std::fs::read_to_string(self.inner.config.root_dir().join("gemini-decision-active"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+    /// The Decision Model's API key for the provider `model` names (a listed
+    /// model id, a provider id or a pinned release): a binding that names
+    /// `jev-latest` reads the Jev key, never Gemini's. `None` for a model no
+    /// provider of this build answers, or one whose provider has no key.
+    pub fn decision_api_key_for(&self, model: &str) -> Option<String> {
+        let provider = zeron_proto::decision::decision_provider_for(model)?;
+        self.decision_api_key(provider.id)
     }
 
-    fn set_gemini_decision_active(&self, account_key: Option<&str>) -> Result<(), EngineError> {
+    /// The Decision Model's active key for `provider`, folded from the legacy
+    /// single-file selection for Gemini when the JSON holds no entry yet (§7.2
+    /// of the Decision Model spec): an existing install keeps deciding with the
+    /// key it selected, with no write and no user action.
+    fn decision_active(&self, provider: &str) -> Option<String> {
+        if let Some(stored) = read_json(&self.inner.config.root_dir().join(DECISION_ACTIVE_FILE))
+            .as_ref()
+            .and_then(|json| json.get(provider))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        {
+            return Some(stored.to_string());
+        }
+        // The legacy file only ever held Gemini's selection.
+        (provider == LEGACY_DECISION_ACTIVE_PROVIDER)
+            .then(|| {
+                std::fs::read_to_string(self.inner.config.root_dir().join(LEGACY_DECISION_ACTIVE_FILE))
+                    .ok()
+            })
+            .flatten()
+            .map(|text| text.trim().to_string())
+            .filter(|key| !key.is_empty())
+    }
+
+    /// Select (or clear, with `None`) the Decision Model's active key for
+    /// `provider`, in `agent-accounts/decision-model-active.json`. On the first
+    /// write that carries a legacy value into the JSON, the legacy file goes:
+    /// it is never written again, and an older build's own rule when it is
+    /// missing ("the newest slot") is the same key in the ordinary case.
+    fn set_decision_active(
+        &self,
+        provider: &str,
+        account_key: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let provider = provider.trim();
+        if provider.is_empty() {
+            return Err(EngineError::Other(
+                "a decision key names no provider".into(),
+            ));
+        }
         let root = self.inner.config.private_root()?;
-        let path = root.join("gemini-decision-active");
-        match account_key.map(str::trim).filter(|key| !key.is_empty()) {
-            Some(key) => write_file_atomic(&path, key.as_bytes(), true),
-            None => {
-                if let Err(error) = std::fs::remove_file(&path)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    return Err(error.into());
-                }
-                Ok(())
+        let path = root.join(DECISION_ACTIVE_FILE);
+        let legacy = root.join(LEGACY_DECISION_ACTIVE_FILE);
+        let key = account_key.map(str::trim).filter(|key| !key.is_empty());
+        let mut json = read_json(&path).unwrap_or_else(|| serde_json::json!({}));
+        // Fold the legacy selection in before it is dropped, so a Gemini key
+        // selected before this build stays selected after it.
+        if let Ok(text) = std::fs::read_to_string(&legacy) {
+            let old = text.trim();
+            if !old.is_empty() {
+                let object = json.as_object_mut().ok_or_else(|| {
+                    EngineError::Other("the decision key file is not an object".into())
+                })?;
+                object
+                    .entry(LEGACY_DECISION_ACTIVE_PROVIDER.to_string())
+                    .or_insert_with(|| serde_json::Value::String(old.to_string()));
             }
         }
+        let object = json
+            .as_object_mut()
+            .ok_or_else(|| EngineError::Other("the decision key file is not an object".into()))?;
+        match key {
+            Some(key) => {
+                object.insert(provider.to_string(), serde_json::Value::String(key.to_string()));
+            }
+            None => {
+                object.remove(provider);
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&json)
+            .map_err(|error| EngineError::Other(format!("serialize decision keys: {error}")))?;
+        write_file_atomic(&path, &bytes, true)?;
+        // The JSON is authoritative from here: the single-file selection is
+        // never written again, and an older build's rule when it is missing
+        // ("the newest slot") is the same key in the ordinary case.
+        if let Err(error) = std::fs::remove_file(&legacy)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     /// Persist a detected login into its slot (refreshing stored tokens).
@@ -5210,6 +5296,16 @@ async fn antigravity_keychain_item(_account: &str) -> bool {
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
+/// Where the Decision Model keeps which key is selected for which provider
+/// (an object `{ "gemini": "<account_key>", … }`), under the private root.
+const DECISION_ACTIVE_FILE: &str = "decision-model-active.json";
+/// The single-provider selection this file replaced: one account key, Gemini's,
+/// under the private root. Read while the JSON holds no Gemini entry, and
+/// removed on the first write that folds it in (Decision Model spec, §7.2).
+const LEGACY_DECISION_ACTIVE_FILE: &str = "gemini-decision-active";
+/// The provider the legacy file's key belongs to: Gemini was the only one.
+const LEGACY_DECISION_ACTIVE_PROVIDER: &str = "gemini";
+
 /// The upstream group a row belongs to (`AgentAccount::provider`): only
 /// agents that keep one login PER model provider have one. (Grok slots also
 /// carry a store key — the issuer entry they swap — but one Grok login is
@@ -5217,7 +5313,7 @@ async fn antigravity_keychain_item(_account: &str) -> bool {
 fn provider_group(harness: HarnessId, store_key: Option<&str>) -> Option<String> {
     matches!(
         harness,
-        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes | HarnessId::GeminiDecision
+        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes | HarnessId::DecisionModel
     )
     .then(|| store_key.map(str::to_string))
     .flatten()
@@ -5236,7 +5332,8 @@ fn harness_slug(harness: HarnessId) -> &'static str {
         HarnessId::Opencode => "opencode",
         HarnessId::Antigravity => "antigravity",
         HarnessId::Muse => "muse",
-        HarnessId::GeminiDecision => "gemini-decision",
+        // FROZEN (`HarnessId::DecisionModel::as_str`): stored directory names.
+        HarnessId::DecisionModel => "gemini-decision",
         HarnessId::Mock => "mock",
         HarnessId::Registry(agent) => agent.slug(),
     }

@@ -32,8 +32,8 @@ pub fn provider_name(harness: HarnessId) -> &'static str {
     if harness == HarnessId::Fx {
         return "fx";
     }
-    if harness == HarnessId::GeminiDecision {
-        return "Gemini Decision";
+    if harness == HarnessId::DecisionModel {
+        return "Decision Model";
     }
     PROVIDERS
         .iter()
@@ -154,7 +154,12 @@ pub fn api_key_options(harness: HarnessId) -> Vec<ApiKeyOption> {
             key("xai", "xAI"),
             key("deepseek", "DeepSeek"),
         ],
-        HarnessId::GeminiDecision => vec![key("gemini", "Google Gemini")],
+        // The decision providers (`crates/proto`'s `decision` table): each one's
+        // key is added under its own group, checked with the vendor first.
+        HarnessId::DecisionModel => crate::decision::DECISION_PROVIDERS
+            .iter()
+            .map(|provider| key(provider.id, provider.label))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -183,7 +188,7 @@ pub fn add_key_label(option: ApiKeyOption, in_group: bool) -> String {
 pub fn groups_by_provider(harness: HarnessId) -> bool {
     matches!(
         harness,
-        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes | HarnessId::GeminiDecision
+        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes | HarnessId::DecisionModel
     )
 }
 
@@ -210,6 +215,7 @@ pub fn account_group_label(harness: HarnessId, provider: &str) -> String {
         "xai" | "xai-oauth" => "xAI",
         "openrouter" => "OpenRouter",
         "google" | "gemini" => "Google Gemini",
+        "typesafe" | "typesafe-ai" | "jev" => "TypeSafe AI Jev",
         "google-gemini-cli" => "Gemini",
         "groq" => "Groq",
         "deepseek" => "DeepSeek",
@@ -632,6 +638,36 @@ mod tests {
             account_group_label(HarnessId::Hermes, "my-local_llm"),
             "My Local Llm"
         );
+    }
+
+    /// The Decision Model harness offers one API key per decision provider, and
+    /// each group is named for the vendor that issues its key.
+    #[test]
+    fn the_decision_model_offers_a_key_per_decision_provider() {
+        assert_eq!(provider_name(HarnessId::DecisionModel), "Decision Model");
+        assert!(groups_by_provider(HarnessId::DecisionModel));
+        let options = api_key_options(HarnessId::DecisionModel);
+        let ids: Vec<&str> = options.iter().map(|option| option.provider).collect();
+        assert_eq!(ids, ["gemini", "jev"], "{options:?}");
+        assert_eq!(
+            options.iter().map(|option| option.label).collect::<Vec<_>>(),
+            ["Google Gemini", "TypeSafe AI Jev"]
+        );
+        assert_eq!(
+            account_group_label(HarnessId::DecisionModel, "gemini"),
+            "Google Gemini"
+        );
+        assert_eq!(
+            account_group_label(HarnessId::DecisionModel, "jev"),
+            "TypeSafe AI Jev"
+        );
+        assert_eq!(
+            add_key_label(api_key_option(HarnessId::DecisionModel, "jev").unwrap(), false),
+            "Add TypeSafe AI Jev API key"
+        );
+        // A provider Crosspond does not add keys for says so rather than
+        // inventing an option.
+        assert!(api_key_option(HarnessId::DecisionModel, "openai").is_none());
     }
 
     #[test]

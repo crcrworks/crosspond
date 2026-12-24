@@ -83,7 +83,7 @@ impl EngineRpc {
 
     /// The Decision Model check (Settings → Bot / ADR 0091): it accepts both
     /// standard conversational models (kept working alongside Decision models)
-    /// and typed decision models such as Gemini Decision 2.
+    /// and typed decision models such as Gemini Decision 2 or Jev.
     pub(super) async fn check_decision_binding(
         &self,
         binding: &BotBinding,
@@ -107,10 +107,11 @@ impl EngineRpc {
             )));
         }
         let levels: Vec<ReasoningLevel> = harness.reasoning_levels().to_vec();
+        let decides = !harness.decision_providers().is_empty();
         let Some(model_id) = binding.model.as_deref().filter(|m| !m.trim().is_empty()) else {
             // No model pinned: the backend's own default decides, and an
             // effort level is only meaningful next to a pinned model's ladder.
-            if !allow_decision && binding.harness == zeron_proto::HarnessId::GeminiDecision {
+            if !allow_decision && decides {
                 return Err(RpcError::Failed(format!(
                     "{} is a decision model: it answers workflow judgments and cannot run a \
                      conversation; pick it only in the Decision Model setting",

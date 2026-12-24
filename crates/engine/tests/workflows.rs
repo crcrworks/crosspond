@@ -12664,23 +12664,35 @@ fn assert_eq_or_true(updated: &Value, key: &str) {
 }
 
 
-/// Gemini Decision 2 over the Decisions API (ADR 0091's Decision Model
+/// A decision model over its provider's API (ADR 0091's Decision Model
 /// setting): a judged entry gate sends structured `choice`/`noul`/`score`
 /// questions, maps the answers through the existing verdict/outcome and score
 /// validation, and advances the run with no chat reviewer turn. A standard
 /// binding refuses the decision-only model in the other direction.
+///
+/// It answers as the Decision Model harness does: the model it was asked for
+/// chooses the provider, and the questions arrive in the canonical shape.
 struct DecisionRecorder {
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
     choice: Option<String>,
+    /// Whether the harness asks the engine for a stored key before judging,
+    /// as the real Decision Model harness does (`decision_needs_api_key`).
+    needs_key: bool,
 }
 
 #[async_trait]
 impl Harness for DecisionRecorder {
     fn id(&self) -> HarnessId {
-        HarnessId::GeminiDecision
+        HarnessId::DecisionModel
     }
     fn display_name(&self) -> &str {
-        "Gemini Decision"
+        "Decision Model"
+    }
+    fn decision_providers(&self) -> &'static [zeron_proto::decision::DecisionProvider] {
+        &zeron_proto::decision::DECISION_PROVIDERS
+    }
+    fn decision_needs_api_key(&self) -> bool {
+        self.needs_key
     }
     fn supports_steering(&self) -> bool {
         false
@@ -12692,25 +12704,30 @@ impl Harness for DecisionRecorder {
         &[]
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-        Ok(vec![Model {
-            kind: zeron_proto::ModelKind::Decision,
-            default: true,
-            id: "gemini-decision-2".into(),
-            label: "Gemini Decision 2".into(),
-            provider: None,
-            description: None,
-            reasoning_levels: vec![],
-            options: vec![],
-        }])
+        Ok(zeron_proto::decision::DECISION_PROVIDERS
+            .iter()
+            .map(|provider| Model {
+                kind: zeron_proto::ModelKind::Decision,
+                default: provider.model == zeron_proto::decision::decision_default_model(),
+                id: provider.model.into(),
+                label: provider.model_label.into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![],
+                options: vec![],
+            })
+            .collect())
     }
-    async fn decide(
+    async fn decide_for(
         &self,
         key: Option<&str>,
+        model: Option<&str>,
         input: &str,
         questions: serde_json::Value,
     ) -> Result<serde_json::Value, HarnessError> {
         self.requests.lock().unwrap().push(json!({
             "key": key,
+            "model": model,
             "input": input,
             "questions": questions,
         }));
@@ -12757,6 +12774,7 @@ async fn a_decision_model_judges_triage_through_typed_questions() {
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: None,
+        needs_key: false,
     }));
     let chat = rig.chat("ada").await;
     let refused = rig
@@ -12801,7 +12819,11 @@ async fn a_decision_model_judges_triage_through_typed_questions() {
     assert_eq!(verdict.scores.len(), 2);
     assert_eq!(verdict.scores[0].pass, Some(true));
     assert_eq!(verdict.scores[0].score, Some(75));
-    assert!(verdict.reason.contains("Gemini Decision 2"), "{}", verdict.reason);
+    assert!(
+        verdict.reason.contains("Google Gemini (gemini-decision-2)"),
+        "the verdict names the provider and the model that judged: {}",
+        verdict.reason
+    );
     let requests = requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let question_kinds: Vec<&str> = requests[0]["questions"]
@@ -12847,6 +12869,7 @@ transitions:
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: Some("loopBack".into()),
+        needs_key: false,
     }));
     let chat = rig.chat("ada").await;
     rig.write_template("ada", "gate", GATE_YAML, "# Gate\n");
@@ -12882,4 +12905,188 @@ transitions:
     assert!(keys.iter().any(|key| key == "go"), "{keys:?}");
     assert!(keys.iter().any(|key| key == "escalate"), "{keys:?}");
     assert!(keys.iter().any(|key| key == "loopBack"), "{keys:?}");
+}
+
+
+/// One decision key of `provider` saved on this device, as Settings → Providers
+/// saves it: the device's own `agent-accounts/gemini-decision/<slot>.json`, at
+/// 0600, selected for its provider.
+fn write_decision_key(rig: &Rig, account_key: &str, provider: &str, key: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    // The slot id is a digest of the account key; any 16 lowercase hex works.
+    let slot = account_key
+        .rsplit(':')
+        .next()
+        .unwrap_or(account_key)
+        .to_string();
+    let dir = rig
+        .root
+        .join("agent-accounts")
+        .join("gemini-decision");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{slot}.json"));
+    let json = json!({
+        "id": slot,
+        "harness": "gemini-decision",
+        "accountKey": account_key,
+        "profile": { "email": "", "authKind": "api-key" },
+        "credentials": { "type": "api_key", "key": key },
+        "savedAt": 1_000,
+        "createdAt": 1_000,
+        "storeKey": provider,
+    });
+    std::fs::write(&file, json.to_string()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // Selected for its provider, the way a key added in Settings is.
+    let active = rig.root.join("agent-accounts").join("decision-model-active.json");
+    let mut map: BTreeMap<String, String> = std::fs::read_to_string(&active)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    map.insert(provider.to_string(), account_key.to_string());
+    std::fs::write(&active, serde_json::to_vec(&map).unwrap()).unwrap();
+    slot
+}
+
+/// A `jev-latest` binding decides with the Jev key and never Gemini's, and its
+/// verdict names Jev — while a Gemini binding beside it keeps reading its own
+/// (Decision Model spec, §7.2/§7.4). The key file is the device's own
+/// `agent-accounts/` root, which the rig owns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_model_binding_reads_the_key_of_the_provider_it_names() {
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+        choice: None,
+        needs_key: true,
+    }));
+    // Two decision keys on this device: one per provider.
+    write_decision_key(&rig, "gemini:key:aaaaaaaaaaaaaaaa", "gemini", "AIza-gemini-0001");
+    write_decision_key(&rig, "jev:key:bbbbbbbbbbbbbbbb", "jev", "apikey_jev_0002");
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_DECISION_MODEL,
+        json!({
+            "model": { "harness": "gemini-decision", "model": "jev-latest" },
+        }),
+    )
+    .await
+    .expect("the Decision Model setting offers Jev");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the work is judged"] }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "implement", "judged and advanced: {started}");
+    let stored = rig.store().get(run["id"].as_str().unwrap()).unwrap();
+    let verdict = stored.verdicts.last().expect("the recorded verdict");
+    assert!(
+        verdict.reason.contains("TypeSafe AI Jev (jev-latest)"),
+        "the verdict names Jev, never Gemini: {}",
+        verdict.reason
+    );
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    // The binding's model travelled with the call, and so did the Jev key.
+    assert_eq!(requests[0]["model"], "jev-latest");
+    assert_eq!(requests[0]["key"], "apikey_jev_0002");
+}
+
+/// A Jev binding with no Jev key is refused before a review chat exists,
+/// naming Jev and where to add the key — Gemini's key beside it is no
+/// substitute, and no stray thread is left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jev_binding_with_no_jev_key_is_refused_before_a_review_chat() {
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+        choice: None,
+        needs_key: true,
+    }));
+    // Gemini's key alone: it decides for Gemini's models, not Jev's.
+    write_decision_key(&rig, "gemini:key:aaaaaaaaaaaaaaaa", "gemini", "AIza-gemini-0001");
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_DECISION_MODEL,
+        json!({
+            "model": { "harness": "gemini-decision", "model": "jev-latest" },
+        }),
+    )
+    .await
+    .expect("Jev is a model this device offers");
+    let tools = rig.tools(&chat);
+    let refused = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the work is judged"] }),
+    )
+    .await;
+    let text = refused.to_string();
+    assert!(
+        text.contains("TypeSafe AI Jev"),
+        "the refusal names the provider whose key is missing: {text}"
+    );
+    assert!(
+        text.contains("Settings → Providers"),
+        "the refusal says where to add it: {text}"
+    );
+    assert!(requests.lock().unwrap().is_empty(), "no API call was made");
+    // No review thread was made for the refused judgment.
+    let chats = rig.core.workspace.read_chats().expect("chats");
+    let review: Vec<_> = chats
+        .iter()
+        .filter(|chat| chat.title.as_deref().is_some_and(|title| title.starts_with("Review ·")))
+        .collect();
+    assert!(review.is_empty(), "a missing key leaves no stray thread: {review:?}");
+}
+
+
+/// A saved binding that names no model keeps deciding with the catalog's
+/// default — Gemini's model and Gemini's key — with no rewrite (Decision Model
+/// spec, §7.3). The verdict names the provider and model that answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_binding_naming_no_model_decides_with_the_frozen_default() {
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+        choice: None,
+        needs_key: true,
+    }));
+    write_decision_key(&rig, "gemini:key:aaaaaaaaaaaaaaaa", "gemini", "AIza-gemini-0001");
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_DECISION_MODEL,
+        json!({
+            "model": { "harness": "gemini-decision" },
+        }),
+    )
+    .await
+    .expect("the Decision Model setting accepts a nameless model");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the work is judged"] }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "implement", "judged and advanced: {started}");
+    let stored = rig.store().get(run["id"].as_str().unwrap()).unwrap();
+    let verdict = stored.verdicts.last().expect("the recorded verdict");
+    assert!(
+        verdict.reason.contains("Google Gemini (gemini-decision-2)"),
+        "the verdict names the default provider and model: {}",
+        verdict.reason
+    );
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    // No model was pinned, and the default provider's key was the one used.
+    assert!(requests[0]["model"].is_null(), "{:?}", requests[0]);
+    assert_eq!(requests[0]["key"], "AIza-gemini-0001");
 }

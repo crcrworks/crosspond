@@ -77,10 +77,10 @@ fn auto_enabled(id: HarnessId) -> bool {
 }
 
 /// Harnesses that stay off until the person turns them on in Settings →
-/// Providers. Gemini Decision is an API-backed decision model rather than a
+/// Providers. The Decision Model is an API-backed decision model rather than a
 /// conversational CLI agent, so detection alone must not enable it.
 fn opt_in(id: HarnessId) -> bool {
-    id == HarnessId::GeminiDecision
+    id == HarnessId::DecisionModel
 }
 
 /// A descriptor's effective enabled flag. `None` — a catalog from an engine
@@ -1450,15 +1450,16 @@ fn full_registry() -> HarnessRegistry {
         Box::new(|| zeron_harness::MuseHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zeron_harness::MuseHarness::new()) as Arc<dyn Harness>)),
     );
-    // Gemini Decision 2 over the Gemini Decisions API (`POST /v1beta/decisions`):
-    // a typed decision model, not a conversational agent. Its catalog row is
-    // marked `ModelKind::Decision`, so chat pickers show it disabled and only
-    // the Decision Model picker offers it.
+    // The Decision Model over its providers' APIs (Google Gemini's Decisions
+    // API, `POST /v1beta/decisions`; TypeSafe AI's System One,
+    // `POST /v1/systemone`): a typed decision model, not a conversational
+    // agent. Its catalog rows are marked `ModelKind::Decision`, so chat pickers
+    // show them disabled and only the Decision Model picker offers them.
     registry.register_lazy(
         HarnessDescriptor {
             icon: None,
-            id: HarnessId::GeminiDecision,
-            name: "Gemini Decision".into(),
+            id: HarnessId::DecisionModel,
+            name: "Decision Model".into(),
             supports_steering: false,
             steering_mode: SteeringMode::TurnBoundary,
             reasoning_levels: Vec::new(),
@@ -1468,9 +1469,9 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::GeminiDecisionHarness::new().installed()),
+        Box::new(|| zeron_harness::DecisionHarness::new().installed()),
         Box::new(|| {
-            Ok(Arc::new(zeron_harness::GeminiDecisionHarness::new()) as Arc<dyn Harness>)
+            Ok(Arc::new(zeron_harness::DecisionHarness::new()) as Arc<dyn Harness>)
         }),
     );
     registry
@@ -1591,7 +1592,7 @@ mod tests {
                 HarnessId::Opencode,
                 HarnessId::Antigravity,
                 HarnessId::Muse,
-                HarnessId::GeminiDecision
+                HarnessId::DecisionModel
             ]
         );
         assert!(registry.resolve(HarnessId::Mock).is_ok());
@@ -1919,21 +1920,21 @@ mod tests {
         assert_eq!(mock.enabled, Some(false));
     }
 
-    /// Gemini Decision is an API-backed decision model, not a CLI agent. It is
+    /// The Decision Model is an API-backed decision model, not a CLI agent. It is
     /// off by default and only turns on when the person explicitly opts in.
     #[test]
-    fn gemini_decision_is_opt_in_and_remembers_explicit_enablement() {
+    fn the_decision_model_is_opt_in_and_remembers_explicit_enablement() {
         let dir = tempfile::tempdir().unwrap();
         let registry = default_registry();
         registry.load_prefs(dir.path());
         let descriptor = registry
             .descriptors()
             .into_iter()
-            .find(|d| d.id == HarnessId::GeminiDecision)
-            .expect("gemini decision slot");
+            .find(|d| d.id == HarnessId::DecisionModel)
+            .expect("the decision model descriptor");
         assert!(descriptor.installed);
         assert_eq!(descriptor.enabled, Some(false));
-        assert!(!registry.enabled_set().contains(&HarnessId::GeminiDecision));
+        assert!(!registry.enabled_set().contains(&HarnessId::DecisionModel));
         let legacy_catalog = HarnessDescriptor {
             enabled: None,
             ..descriptor.clone()
@@ -1941,24 +1942,24 @@ mod tests {
         assert!(!descriptor_enabled(&legacy_catalog));
 
         registry
-            .set_enabled(HarnessId::GeminiDecision, true)
+            .set_enabled(HarnessId::DecisionModel, true)
             .unwrap();
-        assert!(registry.enabled_set().contains(&HarnessId::GeminiDecision));
+        assert!(registry.enabled_set().contains(&HarnessId::DecisionModel));
 
         let reloaded = default_registry();
         reloaded.load_prefs(dir.path());
-        assert!(reloaded.enabled_set().contains(&HarnessId::GeminiDecision));
+        assert!(reloaded.enabled_set().contains(&HarnessId::DecisionModel));
         let enabled = reloaded
             .descriptors()
             .into_iter()
-            .find(|d| d.id == HarnessId::GeminiDecision)
-            .expect("gemini decision slot");
+            .find(|d| d.id == HarnessId::DecisionModel)
+            .expect("the decision model descriptor");
         assert_eq!(enabled.enabled, Some(true));
 
         reloaded
-            .set_enabled(HarnessId::GeminiDecision, false)
+            .set_enabled(HarnessId::DecisionModel, false)
             .unwrap();
-        assert!(!reloaded.enabled_set().contains(&HarnessId::GeminiDecision));
+        assert!(!reloaded.enabled_set().contains(&HarnessId::DecisionModel));
     }
 
     /// A prefs file from the fixed-default era is an allow-list: everything
