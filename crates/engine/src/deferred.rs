@@ -175,6 +175,11 @@ impl DeferredEngine {
         tokio::spawn(async move {
             match Engine::assemble_runtime_with_lock(&config, auth, profile, lock).await {
                 Ok(runtime) => {
+                    // The desktop engine's startup path (managed background and
+                    // the app's in-process fallback): reclaim stale managed
+                    // worktrees after assembly, as Engine::run does for
+                    // headless (issue #1038).
+                    runtime.core_arc().start_worktree_sweep();
                     let service: Arc<dyn RpcService> = runtime.rpc_service_with_direct();
                     if let Some(port) = served_ipc_port {
                         // (Its bearer first: a run revived on boot waits

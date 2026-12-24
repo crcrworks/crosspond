@@ -13,7 +13,7 @@ use futures::stream::BoxStream;
 
 use zeron_doc::{MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry};
 use zeron_engine::workflows::NewRun;
-use zeron_engine::{EngineCore, HarnessRegistry};
+use zeron_engine::{EngineConfig, EngineCore, HarnessRegistry, InstanceLock};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::bot_thread::{BotThread, BotThreadStatus};
 use zeron_proto::{
@@ -601,4 +601,98 @@ async fn delete_worktree_rpc_keeps_the_branch_by_default_and_deletes_only_when_a
         "an explicit opt-in deletes the zeron branch"
     );
     rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn desktop_deferred_startup_wires_the_background_worktree_sweep() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_path = tmp.path().canonicalize().unwrap();
+    let data = tmp_path.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let root = tmp_path.join("worktrees");
+    let repo = tmp_path.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    // A managed orphan worktree at the custom root the engine's preferences
+    // name; no chat references it.
+    let orphan = root.join("repo").join("orphan");
+    std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "zeron/orphan",
+            &orphan.to_string_lossy(),
+            "main",
+        ],
+    );
+    std::fs::write(
+        data.join("worktree-settings.json"),
+        serde_json::json!({
+            "useCustomDirectory": true,
+            "customDirectory": root.to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let config = EngineConfig {
+        data_dir: data.clone(),
+        edge_url: "http://127.0.0.1:1".into(),
+        edge_token: None,
+        ipc_port: 0,
+        default_harness: HarnessId::Mock,
+        org_id: None,
+        direct: None,
+        direct_host: None,
+        direct_hosts_file: None,
+    };
+    let lock = InstanceLock::acquire(&data).expect("instance lock");
+    let mut engine = zeron_engine::deferred::DeferredEngine::prepare(&config)
+        .await
+        .expect("deferred engine prepares");
+    let run_tokens = zeron_rpc::ipc_auth::RunTokens::new();
+    let boot = engine.spawn_boot(config, lock, None, run_tokens, |_| {});
+    let mut state = engine.state();
+    zeron_engine::deferred::wait(&mut state)
+        .await
+        .expect("deferred engine assembles");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    while orphan.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "desktop deferred startup never ran the background worktree sweep"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        git_branch_exists(&repo, "zeron/orphan"),
+        "sweep removes the tree but keeps its branch"
+    );
+    boot.abort();
+    engine.refresh_task.abort();
+    if let Some(runtime) = engine.runtime.lock().await.take() {
+        runtime.shutdown().await;
+    }
+}
+
+fn git_branch_exists(repo: &Path, branch: &str) -> bool {
+    Command::new("git")
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(repo)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }

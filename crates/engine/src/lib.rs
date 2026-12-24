@@ -2754,8 +2754,8 @@ impl Engine {
 
         let runtime = Self::assemble_runtime(&config, auth, profile).await?;
         // Reclaim stale managed worktrees in the background after startup
-        // (issue #1038); spawned only in the real engine run path, not in
-        // in-process test assemblies.
+        // (issue #1038); the desktop engine spawns the same sweep in
+        // DeferredEngine::spawn_boot, and in-process test assemblies do not.
         runtime.core_arc().start_worktree_sweep();
         // The desktop app or `zeron update` may install a newer binary under
         // a running service; restart into it once no run or terminal is live.
