@@ -18,12 +18,15 @@
 -- The data is the run the task already carries (`ListTasks` →
 -- `task_view` → `workflow_view`): `run.template` is the frozen template
 -- (stages, paths, transitions), `run.path` the route, `run.stage` where it is
--- and `run.history` the stages it crossed. A run with no frozen template (a
--- fixture, or a row from before templates were data) still draws the one stage
--- it knows.
+-- and `run.history` the stages it crossed. The accent trail is only what that
+-- history records; the moves the template offers from where the run stands
+-- (`run.nextStages`) are not a trail and stay quiet (issue #1076). A run with
+-- no frozen template (a fixture, or a row from before templates were data)
+-- still draws the one stage it knows.
 
 local locale = require("@ds/locale")
 local IconButton = require("@ds/icon_button").IconButton
+local Trail = require("@app/screens/panel/task_graph_trail")
 
 local M = {}
 
@@ -481,36 +484,15 @@ local function graph(now: any): Node
 	local run = now.run
 	local template = if run then run.template else nil
 	local current = if run and type(run.stage) == "string" and run.stage ~= "" then run.stage else (now.stage or "")
-	local history = if run and type(run.history) == "table" then run.history else {}
-	local visited: { [string]: boolean } = {}
-	local traversed: { [string]: boolean } = {}
-	for _, step in history do
-		if type(step) == "table" then
-			if type(step.from) == "string" and step.from ~= "" then
-				visited[step.from] = true
-				if type(step.to) == "string" and step.to ~= "" then
-					traversed[step.from .. "\0" .. step.to] = true
-				end
-			end
-			if type(step.to) == "string" and step.to ~= "" then
-				visited[step.to] = true
-			end
-		end
-	end
+	local trail = Trail.of(now)
+	local visited = trail.visited
 	-- A run that left the entry stage has been there even when its history
 	-- was not carried (an older row).
 	local entry = if type(template) == "table" and type(template.entry) == "string" and template.entry ~= "" then template.entry else nil
 	if entry ~= nil and entry ~= current then
 		visited[entry] = true
 	end
-	local next_set: { [string]: boolean } = {}
-	if run and type(run.nextStages) == "table" then
-		for _, stage in run.nextStages do
-			if type(stage) == "string" then
-				next_set[stage] = true
-			end
-		end
-	end
+	local traversed = trail.crossed
 
 	local index_of: { [string]: number } = {}
 	for i, stage in ipairs(stages) do
@@ -621,7 +603,7 @@ local function graph(now: any): Node
 
 	local gesture: any = nil
 	local function edge_active(e: any): boolean
-		return traversed[e.from .. "\0" .. e.to] == true or (e.from == current and next_set[e.to] == true)
+		return traversed[e.from .. "\0" .. e.to] == true
 	end
 
 	local edges_canvas = ui.canvas {
