@@ -191,7 +191,9 @@ class ZgxBuildMacSelfHostedTests(unittest.TestCase):
     def test_caches_are_isolated_from_the_host_home(self):
         env = self.macos["env"]
         self.assertIn(".cache/zgx-ghostty", env["ZGX_GHOSTTY_CACHE"])
-        self.assertIn(".cache/zig", env["ZIG_GLOBAL_CACHE_DIR"])
+        self.assertIn(".cache/cargo", env["CARGO_HOME"])
+        self.assertEqual(env["ZIG_GLOBAL_CACHE_DIR"],
+                         env["ZGX_GHOSTTY_CACHE"] + "/zig-global")
         cache_steps = [step for step in self.macos["steps"]
                        if step.get("uses", "").startswith("actions/cache")]
         self.assertTrue(cache_steps)
@@ -199,7 +201,16 @@ class ZgxBuildMacSelfHostedTests(unittest.TestCase):
             path = step["with"]["path"]
             self.assertNotIn("~/Library/Caches", path)
             self.assertIn(".cache/", path)
+            self.assertNotEqual(path, "${{ github.workspace }}/.cache/zig")
         self.assertIn("git clean -ffdx", self._step("clean self-hosted workspace residue")["run"])
+
+    def test_rust_cache_is_confined_to_the_workspace_cargo_home(self):
+        rust_cache = next(step for step in self.macos["steps"]
+                          if step.get("uses", "").startswith("Swatinem/rust-cache"))
+        self.assertIs(rust_cache["with"]["cache-bin"], False)
+        cleanup = self._step("clean up signing material and temporary caches")["run"]
+        self.assertIn("$CARGO_HOME", cleanup)
+        self.assertIn('"${GITHUB_REF:-}" != "refs/heads/main"', cleanup)
 
     def test_existing_tools_are_verified_and_pinned(self):
         self.assertIn("RUSTUP_TOOLCHAIN",

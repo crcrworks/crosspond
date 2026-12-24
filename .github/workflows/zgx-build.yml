@@ -65,13 +65,16 @@ jobs:
       AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
       AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
       ZGX_VERSION: ${{ inputs.version }}
-      # The self-hosted Mac keeps its home directory between jobs. Keep the
-      # Ghostty and Zig build caches inside this job's workspace (restored and
-      # saved through actions/cache below) and remove them at the end, rather
-      # than reading or writing the machine's ~/Library/Caches/zgx-ghostty or
-      # other jobs' leftovers there.
+      # The self-hosted Mac keeps its home directory between jobs. Keep every
+      # build cache inside this job's workspace and remove it at the end or on
+      # the next job's start, rather than reading or writing the machine's
+      # ~/.cargo, ~/Library/Caches/zgx-ghostty or ~/Library/Caches/zig:
+      # zgx-ghostty-sys puts Zig's global/local caches inside ZGX_GHOSTTY_CACHE
+      # (zig-global/zig-local), and Swatinem/rust-cache derives all of its
+      # restore, clean and save paths from CARGO_HOME.
       ZGX_GHOSTTY_CACHE: ${{ github.workspace }}/.cache/zgx-ghostty
-      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.cache/zig
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.cache/zgx-ghostty/zig-global
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: clean self-hosted workspace residue
@@ -80,10 +83,11 @@ jobs:
           # start from a clean tree and remove any packaging output, old
           # cache, keychain or secret a previous/killed job left behind.
           git clean -ffdx
-          rm -rf "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR" \
+          rm -rf "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR" "$CARGO_HOME" \
+            "$GITHUB_WORKSPACE/.cache/bin" \
             "$RUNNER_TEMP"/zgx-keychain.* \
             "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/ac_api_key.p8"
-          mkdir -p "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR"
+          mkdir -p "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR" "$CARGO_HOME"
       - name: rust toolchain (rust-toolchain.toml)
         run: |
           set -euo pipefail
@@ -120,17 +124,9 @@ jobs:
           host="$(rustc -vV | sed -n 's/^host: //p')"
           test "$host" = aarch64-apple-darwin || {
             echo "expected an aarch64-apple-darwin Rust toolchain, got $host" >&2; exit 1; }
-      # Zig's global cache, saved explicitly below: setup-zig's own cache
-      # target is the workspace's `.zig-cache`, which this build never uses
-      # (zgx-ghostty-sys builds Ghostty inside the cache dir below, so its
-      # local cache already rides along with that one).
-      - id: zig-global-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ github.workspace }}/.cache/zig
-          key: zgx-zig-global-macos-arm64-0.16.0-selfhosted-${{ hashFiles('apps/zgx/Cargo.lock') }}
-          restore-keys: zgx-zig-global-macos-arm64-0.16.0-selfhosted-
       # zgx's terminals are Ghostty's, built with Zig 0.16 (zgx-ghostty-sys).
+      # Its Zig global/local caches live under ZGX_GHOSTTY_CACHE (zig-global,
+      # zig-local), so the Ghostty cache restore/save covers them too.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
@@ -179,6 +175,10 @@ jobs:
           workspaces: |
             . -> target
             apps/zgx -> target
+          # Never cache or clean CARGO_HOME/bin (the runner's Rust binaries
+          # live in the host's ~/.cargo/bin); only the workspace CARGO_HOME's
+          # registry/git and the target dirs are restored and saved.
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: the engine, from this commit
@@ -273,12 +273,6 @@ jobs:
       # Main only, like the rust caches above — a tag-scoped entry restores
       # nowhere. The `cache-hit` guard keeps save from failing on a
       # (restored-from-another-job) key that already exists.
-      - name: save the Zig global cache
-        if: ${{ always() && github.ref == 'refs/heads/main' && steps.zig-global-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ github.workspace }}/.cache/zig
-          key: zgx-zig-global-macos-arm64-0.16.0-selfhosted-${{ hashFiles('apps/zgx/Cargo.lock') }}
       - name: save the Ghostty cache
         if: ${{ always() && github.ref == 'refs/heads/main' && steps.zgx-ghostty-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -344,17 +338,26 @@ jobs:
               security list-keychains -d user -s "${restore[@]}"
             fi
           fi
-          # Keep only the rust target dirs until Swatinem/rust-cache's post
-          # step saves them; everything else (packaging output, helper build,
-          # explicit caches, credentials) is removed now, and the next job also
-          # cleans workspace targets at startup.
+          # Keep the rust target dirs and workspace CARGO_HOME until
+          # Swatinem/rust-cache's post step saves them on main; remove the
+          # explicit caches, bin wrappers, packaging/helper output and
+          # credentials now. The next job also cleans workspace targets and
+          # CARGO_HOME at startup.
           rm -rf "$RUNNER_TEMP"/zgx-keychain.* \
             "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/ac_api_key.p8" \
             "$GITHUB_WORKSPACE/target/package-zgx" \
             "$GITHUB_WORKSPACE/crates/desktop/helper/dist" \
             "$GITHUB_WORKSPACE/crates/desktop/helper/target" \
             "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR" \
-            "$GITHUB_WORKSPACE/.cache"
+            "$GITHUB_WORKSPACE/.cache/bin" \
+            "$GITHUB_WORKSPACE/.cache/python-user" \
+            "$GITHUB_WORKSPACE/.cache/pip"
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            # Tag runs do not save rust-cache in its post step: leave no
+            # target or cargo registry residue on the self-hosted runner.
+            rm -rf "$CARGO_HOME" "$GITHUB_WORKSPACE/target" \
+              "$GITHUB_WORKSPACE/apps/zgx/target"
+          fi
 
   linux:
     if: contains(inputs.platforms, 'linux')
