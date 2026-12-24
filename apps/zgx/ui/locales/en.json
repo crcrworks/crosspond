@@ -1824,28 +1824,6 @@
       "title": "Bot",
       "description": "Who each bot is and the final settings it runs with. Open a row to edit that bot here — the same detail card its pane shows.",
       "terms": "bot bots agents models threads settings",
-      "defaults": {
-        "title": "Defaults",
-        "terms": "default fallback bot model when nothing is pinned",
-        "description": "One value for the whole device: copied into a new bot at creation. Changing it later leaves existing bots as they are.",
-        "bot": "New bot default model",
-        "bot_description": "What a new bot with no model of its own starts with. Each bot owns its final setting; apply a preset or edit a bot to change it later.",
-        "bot_none": "Agent default",
-        "bot_failed": "The bot default wasn't changed"
-      },
-      "common": {
-        "title": "For every bot",
-        "terms": "common shared all bots decision title model workflow titles",
-        "description": "One value for every bot on this device. A bot's old own setting still applies only while this is unset; choosing one here replaces it for every bot.",
-        "decision_model": "Decision Model",
-        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
-        "decision_model_none": "Reviewer fallback",
-        "decision_model_failed": "The decision model wasn't changed",
-        "title_model": "Title Model",
-        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
-        "title_model_none": "Device setting",
-        "title_model_failed": "The title model wasn't changed"
-      },
       "table": {
         "title": "All bots",
         "description": "Each bot owns its own conversation model, threads model and workflow role bindings. Expand a row for the full detail card shared with the bot pane.",
@@ -3014,12 +2992,12 @@
     },
     "presets": {
       "title": "Preset",
-      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link.",
-      "terms": "preset presets recipe recipes apply duplicate development",
+      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link. The Default recipe is what every new bot starts with.",
+      "terms": "preset presets recipe recipes apply duplicate default",
       "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
       "list": {
         "title": "Presets",
-        "description": "Saved recipes. The bundled Development preset is read-only; duplicate it to make your own.",
+        "description": "Saved recipes. The Default preset is what a new bot starts from and is edited right here; Duplicate saves a copy for another kind of bot.",
         "terms": "list preset duplicate apply",
         "empty": "No presets yet."
       },
@@ -3053,7 +3031,7 @@
         "role_model": "Role model",
         "role_model_none": "Not declared",
         "save": "Save changes",
-        "save_description": "Saves this preset. Bundled presets stay read-only; duplicate one to edit it.",
+        "save_description": "Saves this preset. Changing the Default preset changes what new bots start with; existing bots keep their own settings.",
         "saved": "Saved {name}",
         "save_failed": "The preset wasn't saved"
       },
@@ -3078,6 +3056,37 @@
       "not_declared": "Not declared",
       "select_bot": "Choose a bot to preview the changes before applying.",
       "preview_loading": "Reading the changes…"
+    },
+    "models": {
+      "title": "Models",
+      "description": "The models every bot on this device shares, and the preset recipes a new bot is born from.",
+      "terms": "models default preset presets title decision model bot default",
+      "shared": {
+        "title": "For every bot",
+        "terms": "common shared all bots decision title model bot default workflow titles",
+        "description": "One value for the whole app. A new bot starts from these, and every bot's judged stages and automatic titles use them.",
+        "bot_default": "New bot default model",
+        "bot_default_description": "What a new bot with no model of its own starts with. The Default preset below carries this and any other declared item into every new bot.",
+        "bot_default_none": "Agent default",
+        "bot_default_failed": "The bot default wasn't changed",
+        "decision_model": "Decision Model",
+        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
+        "decision_model_none": "Reviewer fallback",
+        "decision_model_failed": "The decision model wasn't changed",
+        "title_model": "Title Model",
+        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "title_model_none": "Device setting",
+        "title_model_failed": "The title model wasn't changed"
+      },
+      "presets": {
+        "title": "Presets",
+        "terms": "presets recipes list default duplicate apply",
+        "description": "Saved recipes for how a bot is configured. A new bot is born from the Default preset; any other preset is applied to a bot.",
+        "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
+        "default_badge": "Default",
+        "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
+        "empty": "No presets yet."
+      }
     }
   },
   "common": {
@@ -3526,6 +3535,14 @@
       "check_again": "Check again",
       "signed_out": "Found {n, plural, one {# agent} other {# agents}} on this computer, but none is signed in yet.",
       "off": "All {n, plural, one {agent is} other {agents are}} switched off."
+    },
+    "preset": {
+      "title": "Default preset",
+      "body": "What every new bot starts with. Choose the model a new bot runs here; change it any time in Settings → Models.",
+      "model": "New bot model",
+      "model_description": "The conversation model the Default preset sets on each new bot. Leave it unset and a new bot follows its agent's own default.",
+      "model_none": "Agent default",
+      "save_failed": "The Default preset wasn't changed"
     }
   },
   "intro": {

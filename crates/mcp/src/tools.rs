@@ -610,7 +610,7 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: CONFIGURE_PRESET,
-            description: "Edit an editable preset: named fields change, omitted fields stay, clear flags (`clearDescription`, `clearBackend`, `clearThreads`, `clearToolProfile`) undeclare an item, and `roles` replaces the whole declared role list (empty clears it). A bundled preset cannot be edited — duplicate it first.",
+            description: "Edit a preset: named fields change, omitted fields stay, clear flags (`clearDescription`, `clearBackend`, `clearThreads`, `clearToolProfile`) undeclare an item, and `roles` replaces the whole declared role list (empty clears it). Every preset is edited in place, including the Default one every new bot is born from (issue #1081).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -631,7 +631,7 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: DUPLICATE_PRESET,
-            description: "Copy a preset into a new editable one, keeping its declared items. This is how the bundled Development preset is edited: duplicate it, then edit the copy.",
+            description: "Copy a preset into a new editable one, keeping its declared items. Use it for a second recipe from Default or another preset; every preset is edited in place (issue #1081).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -643,7 +643,7 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: DELETE_PRESET,
-            description: "Delete an editable preset row. A bundled preset cannot be deleted. Bots already configured by it keep their settings.",
+            description: "Delete a preset row. The Default preset cannot be deleted — it is what every new bot starts from, so edit it instead. Bots already configured by it keep their settings.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1311,8 +1311,8 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "name": { "type": "string", "description": "What the person will call it: one or two words, as they said it." },
                     "purpose": { "type": "string", "description": "What the bot is for, in the person's words. This becomes the new bot's instructions (`BOTS.md`), so write it as an instruction to that bot. Omit it only when the person gave none." },
-                    "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex. Omit only when `preset` declares a backend." },
-                    "preset": { "type": "string", "description": "A preset (list_presets) to apply at birth: all its declared items — backend, threads setting and workflow role bindings — are applied to the new bot." },
+                    "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex. Omit it to take the Default preset's backend (or the shared bot default)." },
+                    "preset": { "type": "string", "description": "A preset (list_presets) to apply instead of Default at birth: all its declared items apply to the new bot." },
                     "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: a new bot copies the device's shared bot default (see read_bot_model_default) into its own binding at creation, and afterwards the harness's own default applies." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort is copied in at creation, or the harness's own applies afterwards." },
                     "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), a folder's absolute path, or a GitHub repository URL (https://github.com/owner/repo or owner/repo), which is registered/cloned and linked in the same breath (see add_project). Omit for a bot that works in its home." }
@@ -1590,15 +1590,15 @@ const CANCEL_REPLY: &str = "cancel_reply";
 
 const CREATE_BOT_DESCRIPTION: &str = "\
 Create a Crosspond bot: its name, what it is for (its instructions), the agent it runs on, an \
-optional model and effort, and the projects its threads may work in. A `preset` (list_presets) \
-may replace the harness: every item it declares — backend, threads and workflow role bindings — \
-is applied to the new bot (which also copies account-level role seeds for undeclared roles). It appears in the sidebar at once, with a conversation of its own; the \
-engine writes its home folder and opens it with one greeting turn it answers itself. Leave `model` \
-and `reasoning` out unless the person named them or the work clearly requires them: a bot that pins \
-no model copies the device's shared bot default (read_bot_model_default) into its own binding at \
-birth, and afterwards its harness's own default applies if no model is pinned. Confirm the name \
-and purpose with the person in their words before you call this, and \
-never create a second bot to correct the first.";
+optional model and effort, and the projects its threads may work in. A new bot is born from the \
+device's **Default** preset unless you name another `preset` (list_presets): the recipe's declared \
+items — backend, threads and workflow roles — apply, plus the account's role seeds for the rest. \
+It appears in the sidebar at once with a conversation of its own; the engine writes its home \
+folder and opens it with one greeting turn it answers itself. Leave `model` and `reasoning` out \
+unless the person named them: a bot that pins no model copies the device's shared bot default \
+(read_bot_model_default) at birth, and afterwards its harness's own default applies. Confirm the \
+name and purpose with the person in their words first, and never create a second bot to correct \
+the first.";
 
 const READ_BOT_MODEL_DEFAULT_DESCRIPTION: &str = "\
 The device's shared bot default: the harness, model and effort a newly created bot whose binding pins \

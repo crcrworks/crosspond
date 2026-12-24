@@ -392,119 +392,35 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issue #85: the **Defaults** card stands at the top of the page, above every
-/// bot, holding the device-wide bot default an unpinned bot runs, showing
-/// "nothing set" as the state it is. (The thread default that stood beside it
-/// is gone with the purpose labels — issue #243.)
+/// Issue #1081: the app-wide model settings (the shared bot default, the
+/// Decision Model, the Title Model) moved to the top of Settings → Models.
+/// Settings → Bot no longer duplicates them: a bot's page is each bot's own
+/// settings, with the overrides inside its detail card.
 #[test]
-fn the_defaults_card_holds_the_bot_default() {
-    let (mut app, calls) = page();
+fn the_bot_page_holds_none_of_the_app_wide_model_settings() {
+    let (mut app, _calls) = page();
     let tree = app.tree();
-    assert!(tree.contains("Defaults"), "{tree}");
-    // The card is above the bots: it is what "not pinned" means, so it is read
-    // before any bot's row.
-    let card = tree.find("Defaults").expect("the card");
-    let table = tree.find("All bots").expect("the bots table");
-    assert!(
-        card < table,
-        "the defaults card is not above the bots: {tree}"
-    );
-
-    // The picker, in the device's empty state.
-    assert!(
-        app.find("#settings-bots-default-bot >> \"Agent default\"")
-            .is_some(),
-        "the bot default's empty state is not what the agent decides: {tree}"
-    );
-    assert!(
-        app.find("#settings-bots-default-thread").is_none(),
-        "the removed thread default's row is still here: {tree}"
-    );
-
-    // The bot picker writes the shared bot default — its model and agent, and
-    // no reasoning unless one was picked.
-    open(&mut app, "#settings-bots-default-bot");
-    pick(
-        &mut app,
+    for section in ["Defaults", "For every bot"] {
+        assert!(
+            !tree.contains(section),
+            "Settings → Bot still duplicates the app-wide {section} section: {tree}"
+        );
+    }
+    for handle in [
         "#settings-bots-default-bot",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set_bot_default", 1),
-        "the bot default was not written: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_bot_default");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(wrote[0].get("reasoning").is_none(), "{:?}", wrote[0]);
-
-    // A set default is what the card says, so a person can see what unpinned
-    // bots run.
-    assert!(app.host.run_command("test.bots_settings_bot_default"));
-    app.frames(20);
-    assert!(
-        app.find("#settings-bots-default-bot >> \"Sonnet 5\"")
-            .is_some(),
-        "the card does not show the bot default: {}",
-        app.tree()
-    );
-
-    // Agent default clears it: no binding, and the agent's own default decides.
-    open(&mut app, "#settings-bots-default-bot");
-    // (The clear action the picker holds with no model of its own: "Agent
-    // default" is the state, not a model in the list.)
-    app.click("#settings-bots-default-bot-clear");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set_bot_default", 2),
-        "clearing the bot default wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_bot_default");
-    assert!(
-        wrote[1].get("harness").is_none() && wrote[1].get("model").is_none(),
-        "clearing sends no binding at all: {:?}",
-        wrote[1]
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #85: a pick the engine refuses is said out loud — naming what it
-/// refused — and the card's picker goes back to what is stored, so it never
-/// shows a default nothing kept.
-#[test]
-fn a_refused_bot_default_is_said_and_the_picker_reverts() {
-    let (mut app, calls) = page_with(true);
-    open(&mut app, "#settings-bots-default-bot");
-    pick(
-        &mut app,
-        "#settings-bots-default-bot",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set_bot_default", 1),
-        "the pick was not sent: {:?}",
-        calls.borrow()
-    );
-    let tree = app.tree();
-    assert!(
-        tree.contains("The bot default wasn't changed"),
-        "the refusal is not on screen: {tree}"
-    );
-    assert!(
-        tree.contains("the catalog offers no such model"),
-        "the refusal does not say what the engine said: {tree}"
-    );
-    assert!(
-        app.find("#settings-bots-default-bot >> \"Agent default\"")
-            .is_some(),
-        "the picker kept a default nothing stored: {tree}"
-    );
+        "#settings-bots-decision-model",
+        "#settings-bots-title-model",
+    ] {
+        assert!(
+            app.find(handle).is_none(),
+            "Settings → Bot still holds the app-wide {handle}: {}",
+            app.tree()
+        );
+    }
+    // The per-bot rows and their models stay, with the thread limits below.
+    assert!(app.find("#settings-bots-model-Ada >> role:button").is_some());
+    assert!(tree.contains("All bots"), "{tree}");
+    assert!(tree.contains("Thread limits"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -842,104 +758,6 @@ fn a_bot_with_no_workflow_shows_no_role_rows() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// The common Decision Model and Title Model live in Settings → Bot's shared
-/// card, not inside any bot's own detail: a pick writes the device-wide setting
-/// (no bot id) and no per-bot model action is touched.
-#[test]
-fn the_common_decision_and_title_models_stand_on_the_page_and_pick_globally() {
-    let (mut app, calls) = page();
-    assert!(
-        app.find("#settings-bots-decision-model >> role:button")
-            .is_some(),
-        "no common Decision Model picker on the page: {}",
-        app.tree()
-    );
-    assert!(
-        app.find("#settings-bots-title-model >> role:button")
-            .is_some(),
-        "no common Title Model picker on the page: {}",
-        app.tree()
-    );
-    // The unset common Decision Model says the reviewer fallback.
-    assert!(
-        app.find("#settings-bots-decision-model >> \"Reviewer fallback\"")
-            .is_some(),
-        "the unset common decision model does not say the reviewer fallback: {}",
-        app.tree()
-    );
-    app.click("#settings-bots-decision-model >> role:button");
-    app.frames(20);
-    if app
-        .find("#settings-bots-decision-model >> .folded")
-        .is_some()
-    {
-        app.click("#settings-bots-decision-model >> .folded");
-        app.frames(20);
-    }
-    pick(
-        &mut app,
-        "#settings-bots-decision-model",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    assert!(
-        waited(&mut app, &calls, "models.set_decision_model", 1),
-        "the decision pick wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_decision_model");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(
-        wrote[0].get("bot").is_none(),
-        "a common decision pick named a bot: {:?}",
-        wrote[0]
-    );
-    assert!(
-        app.find("#settings-bots-decision-model >> \"Sonnet 5\"")
-            .is_some(),
-        "the common decision picker did not show the stored model: {}",
-        app.tree()
-    );
-
-    app.click("#settings-bots-title-model >> role:button");
-    app.frames(20);
-    if app
-        .find("#settings-bots-title-model >> .folded")
-        .is_some()
-    {
-        app.click("#settings-bots-title-model >> .folded");
-        app.frames(20);
-    }
-    pick(
-        &mut app,
-        "#settings-bots-title-model",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    assert!(
-        waited(&mut app, &calls, "models.set_title_model", 1),
-        "the title pick wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_title_model");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(
-        wrote[0].get("bot").is_none(),
-        "a common title pick named a bot: {:?}",
-        wrote[0]
-    );
-    assert!(
-        called(&calls, "sessions.set_bot_decision_model").is_empty()
-            && called(&calls, "sessions.set_bot_title_model").is_empty()
-            && called(&calls, "sessions.set_bot_binding").is_empty(),
-        "a common pick touched a per-bot model row: {:?}",
-        calls.borrow()
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
 /// No bot's own settings card shows Decision Model or Title Model any more,
 /// even when a legacy per-bot row still carries one: those values are read
 /// through by the engine, never edited per bot.
@@ -974,158 +792,15 @@ fn a_bot_s_detail_shows_neither_decision_nor_title_model() {
             app.tree()
         );
     }
-    // The shared card is still where the two settings are edited.
-    assert!(app.find("#settings-bots-decision-model >> role:button").is_some());
-    assert!(app.find("#settings-bots-title-model >> role:button").is_some());
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// A configured common Decision Model shows its model, keeps the stored effort
-/// on a pick, and clearing returns the stage to the reviewer fallback.
-#[test]
-fn a_configured_common_decision_model_shows_and_clears_to_the_reviewer_fallback() {
-    let (mut app, calls) = page();
-    assert!(
-        app.host.run_command("test.bots_settings_common_decision_model"),
-        "no command test.bots_settings_common_decision_model"
-    );
-    app.frames(20);
-    assert!(
-        app.find("#settings-bots-decision-model >> \"Sonnet 5\"")
-            .is_some(),
-        "the configured common decision model is not shown: {}",
-        app.tree()
-    );
-    assert!(
-        app.find("#settings-bots-decision-model >> \"Reviewer fallback\"")
-            .is_none(),
-        "a configured common decision model still says reviewer fallback: {}",
-        app.tree()
-    );
-    app.click("#settings-bots-decision-model >> role:button");
-    app.frames(20);
-    if app
-        .find("#settings-bots-decision-model >> .folded")
-        .is_some()
-    {
-        app.click("#settings-bots-decision-model >> .folded");
-        app.frames(20);
+    // The app-wide Decision Model and Title Model are edited in Settings →
+    // Models instead (issue #1081), never duplicated on this page.
+    for handle in ["#settings-bots-decision-model", "#settings-bots-title-model"] {
+        assert!(
+            app.find(handle).is_none(),
+            "Settings → Bot still holds the app-wide {handle}: {}",
+            app.tree()
+        );
     }
-    pick(
-        &mut app,
-        "#settings-bots-decision-model",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    assert!(
-        waited(&mut app, &calls, "models.set_decision_model", 1),
-        "the pick wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let picked = called(&calls, "models.set_decision_model");
-    assert_eq!(picked[0]["harness"], "claude-code");
-    assert_eq!(picked[0]["model"], "sonnet-5");
-    assert_eq!(
-        picked[0]["reasoning"], "high",
-        "the effort the stored binding ran is kept when the picked model declares it: {:?}",
-        picked[0]
-    );
-    app.click("#settings-bots-decision-model >> role:button");
-    app.frames(20);
-    if app
-        .find("#settings-bots-decision-model >> .folded")
-        .is_some()
-    {
-        app.click("#settings-bots-decision-model >> .folded");
-        app.frames(20);
-    }
-    app.click("#settings-bots-decision-model-clear");
-    assert!(
-        waited(&mut app, &calls, "models.set_decision_model", 2),
-        "the clear wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_decision_model");
-    assert_eq!(wrote[1]["clear"], "true");
-    assert!(
-        wrote[1].get("harness").is_none()
-            && wrote[1].get("model").is_none()
-            && wrote[1].get("reasoning").is_none(),
-        "a clear sent a model: {:?}",
-        wrote[1]
-    );
-    assert!(
-        app.find("#settings-bots-decision-model >> \"Reviewer fallback\"")
-            .is_some(),
-        "clearing the common decision model did not return to the fallback: {}",
-        app.tree()
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// The common Title Model picks and clears through the device-wide setting.
-#[test]
-fn the_common_title_model_picks_and_clears_through_its_shared_setting() {
-    let (mut app, calls) = page();
-    assert!(
-        app.host.run_command("test.bots_settings_common_title_model"),
-        "no command test.bots_settings_common_title_model"
-    );
-    app.frames(20);
-    assert!(
-        app.find("#settings-bots-title-model >> \"Sonnet 5\"")
-            .is_some(),
-        "the configured common title model is not shown: {}",
-        app.tree()
-    );
-    app.click("#settings-bots-title-model >> role:button");
-    app.frames(20);
-    if app
-        .find("#settings-bots-title-model >> .folded")
-        .is_some()
-    {
-        app.click("#settings-bots-title-model >> .folded");
-        app.frames(20);
-    }
-    pick(
-        &mut app,
-        "#settings-bots-title-model",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    assert!(
-        waited(&mut app, &calls, "models.set_title_model", 1),
-        "the pick wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let picked = called(&calls, "models.set_title_model");
-    assert_eq!(picked[0]["harness"], "claude-code");
-    assert_eq!(picked[0]["model"], "sonnet-5");
-    assert_eq!(picked[0]["reasoning"], "high");
-    app.click("#settings-bots-title-model >> role:button");
-    app.frames(20);
-    if app
-        .find("#settings-bots-title-model >> .folded")
-        .is_some()
-    {
-        app.click("#settings-bots-title-model >> .folded");
-        app.frames(20);
-    }
-    app.click("#settings-bots-title-model-clear");
-    assert!(
-        waited(&mut app, &calls, "models.set_title_model", 2),
-        "the clear wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_title_model");
-    assert_eq!(wrote[1]["clear"], "true");
-    assert!(
-        wrote[1].get("harness").is_none()
-            && wrote[1].get("model").is_none()
-            && wrote[1].get("reasoning").is_none(),
-        "a clear sent a model: {:?}",
-        wrote[1]
-    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

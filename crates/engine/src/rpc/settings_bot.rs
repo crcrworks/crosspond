@@ -129,11 +129,13 @@ impl EngineRpc {
         if name.is_empty() {
             return Err(RpcError::BadParams("a bot needs a name".into()));
         }
-        // A preset selected when the bot is born applies every item it declares
-        // (issue #640). Its backend, when declared, is the bot's backend;
-        // otherwise the caller's harness/model. An unpinned new binding takes
-        // the device's shared default at birth and writes it into the row
-        // (issue #641), rather than leaving it as a live layer.
+        // The preset selected when the bot is born applies every item it
+        // declares (issue #640). A call that names no preset is born from the
+        // **Default** preset (issue #1081); one that names another uses that
+        // one. Its backend, when declared, is the bot's backend; otherwise the
+        // caller's harness/model. An unpinned new binding takes the device's
+        // shared default at birth and writes it into the row (issue #641),
+        // rather than leaving it as a live layer.
         let selected = self.preset_for_create(p.preset.as_deref())?;
         let clean = |mut binding: BotBinding| {
             binding.model = binding
@@ -143,8 +145,8 @@ impl EngineRpc {
             binding
         };
         let declared = selected
+            .backend
             .as_ref()
-            .and_then(|preset| preset.backend.as_ref())
             .cloned()
             .or_else(|| {
                 p.harness.map(|harness| BotBinding {
@@ -179,20 +181,15 @@ impl EngineRpc {
             ));
         }
         let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
-        if let Some(preset) = selected.as_ref() {
-            if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
-                bot.threads = threads;
-            }
-            if let Some(tool_profile) = preset.tool_profile.as_ref() {
-                bot.tool_profile = tool_profile.clone();
-            }
+        if let Some(threads) = self.initial_bot_threads(selected.threads.clone()) {
+            bot.threads = threads;
+        }
+        if let Some(tool_profile) = selected.tool_profile.as_ref() {
+            bot.tool_profile = tool_profile.clone();
         }
         // Validate and resolve the preset before creating the home or row, so
         // a refused preset leaves nothing half-made.
-        let prepared = match selected.as_ref() {
-            Some(preset) => Some(self.prepare_preset_for_new_bot(preset, &bot).await?),
-            None => None,
-        };
+        let prepared = self.prepare_preset_for_new_bot(&selected, &bot).await?;
         let store = self.bot_store();
         let home = store.ensure_home(&id).map_err(failed)?;
         // What the new bot is for, in the person's words. No purpose, no
@@ -228,9 +225,7 @@ impl EngineRpc {
         self.workspace
             .copy_account_role_bindings_to_bot(&bot.id)
             .map_err(failed)?;
-        if let Some(prepared) = prepared.as_ref() {
-            self.apply_preset_roles(&bot.id, &prepared.roles)?;
-        }
+        self.apply_preset_roles(&bot.id, &prepared.roles)?;
         // Its conversation, made as `OpenBotConversation` makes one, so the bot
         // has somewhere to be greeted and the sidebar something to open.
         let chat_id = self.open_bot_chat(&bot)?;

@@ -226,9 +226,9 @@ mod tests {
         assert_eq!(id_from_name("My Dev Recipe"), "my-dev-recipe");
         assert_eq!(id_from_name("???"), "preset");
         let presets = zeron_proto::bundled_presets(chrono::Utc::now());
-        assert_eq!(resolve(&presets, "development").unwrap().id, "development");
-        assert_eq!(resolve(&presets, "dev").unwrap().id, "development");
-        assert_eq!(resolve(&presets, "Development").unwrap().id, "development");
+        assert_eq!(resolve(&presets, "default").unwrap().id, "default");
+        assert_eq!(resolve(&presets, "def").unwrap().id, "default");
+        assert_eq!(resolve(&presets, "Default").unwrap().id, "default");
         assert!(resolve(&presets, "nope").is_err());
     }
 }

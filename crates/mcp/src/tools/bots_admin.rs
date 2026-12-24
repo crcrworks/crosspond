@@ -64,8 +64,9 @@ pub(super) struct CreateBotArgs {
     /// What the bot is for, in the person's words: the engine writes it as the
     /// new bot's `BOTS.md`, so it decides how that bot behaves.
     purpose: Option<String>,
-    /// The agent it runs on. Optional when `preset` declares a backend (or a
-    /// shared bot default exists on the device).
+    /// The agent it runs on. Optional: with no harness (and no shared bot
+    /// default on this device) the Default preset's backend applies, and a
+    /// device that pins none either lets the agent choose its own model.
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
@@ -74,6 +75,7 @@ pub(super) struct CreateBotArgs {
     projects: Vec<String>,
     /// A preset id, unique id prefix or exact name to apply at birth: every
     /// item the preset declares (backend, threads, workflow roles) is applied.
+    /// Omitted: the **Default** preset applies (issue #1081).
     preset: Option<String>,
 }
 
@@ -346,10 +348,10 @@ impl Tools {
             .as_deref()
             .map(str::trim)
             .filter(|preset| !preset.is_empty());
-        anyhow::ensure!(
-            args.harness.is_some() || preset.is_some(),
-            "name a harness (and optional model/reasoning), or a preset that declares a backend"
-        );
+        // No harness and no preset is no longer a refusal (issue #1081): the
+        // engine applies the Default preset, whose backend (or this device's
+        // shared bot default) decides what the bot runs. Only a device with
+        // neither has nothing to run.
         let mut params = json!({
             "name": name,
             "purpose": args.purpose,
@@ -1517,7 +1519,7 @@ impl Tools {
             })?;
         Ok(json!({
             "presets": listed["presets"],
-            "note": "Read-only. A bundled preset (such as Development) ships with Crosspond and is edited by duplicating it first; applying a preset overwrites only the items it declares.",
+            "note": "Read-only. The Default preset is the recipe every new bot is born from and is edited in place; any other preset is applied to a bot, and creating a bot with no preset named uses Default. Applying a preset overwrites only the items it declares.",
         }))
     }
 

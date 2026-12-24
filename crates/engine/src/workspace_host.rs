@@ -646,9 +646,18 @@ impl WorkspaceHost {
                 "reclassified retired bot background chats as ordinary chats"
             );
         }
-        // The Development preset ships with the engine as an initial recipe
-        // (issue #640). Seed it once; a workspace that already has its row (or
-        // a tombstone for it) keeps what it has.
+        // The Default preset ships with the engine as the recipe every new bot
+        // is born from (issues #640 and #1081). A workspace seeded before
+        // #1081 has the read-only `Development` row instead: move it onto
+        // `default`, keeping everything it declared (its role bindings among
+        // them), then seed whatever is missing.
+        match doc.migrate_development_preset_to_default() {
+            Ok(true) => tracing::info!(
+                "moved the bundled Development preset onto the editable Default preset"
+            ),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "the Development preset could not be moved"),
+        }
         match doc.seed_bundled_presets() {
             Ok(seeded) if seeded > 0 => {
                 tracing::info!(seeded, "seeded the engine's bundled presets");
@@ -1471,6 +1480,13 @@ impl WorkspaceHost {
     /// workspace assembled without the boot path).
     pub fn seed_bundled_presets(&self) -> Result<usize, EngineError> {
         Ok(self.mutate(|doc| doc.seed_bundled_presets())??)
+    }
+
+    /// Move a workspace's bundled `Development` preset onto the editable
+    /// **Default** preset (issue #1081), once: the row keeps everything it
+    /// declared, including its workflow role bindings.
+    pub fn migrate_development_preset_to_default(&self) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.migrate_development_preset_to_default())??)
     }
 
     /// Every subbot row this profile knows (ADR 0046), including paired peers'

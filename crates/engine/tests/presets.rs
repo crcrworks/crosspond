@@ -1,8 +1,9 @@
 //! Presets, end to end (issue #640, phase 2 of #634): a synced recipe entity
 //! that declares a bot's backend, threads setting and workflow role bindings;
 //! applying it overwrites only what it declares; a preview shows the difference
-//! before anything is written; the Development preset ships bundled and is
-//! duplicated to edit; a new bot can be born from a preset.
+//! before anything is written; the Default preset ships with the engine, is
+//! edited in place, and is what a new bot is born from unless another preset is
+//! named.
 
 use std::sync::Arc;
 use async_trait::async_trait;
@@ -143,55 +144,84 @@ impl Rig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn development_is_seeded_bundled_and_duplicated_before_editing() {
+async fn the_default_preset_is_seeded_editable_and_what_a_new_bot_is_born_from() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
 
     let listed = rig.rpc(methods::LIST_PRESETS, json!({})).await.expect("listPresets");
     let presets = listed["presets"].as_array().expect("presets");
-    let development = presets
+    let default = presets
         .iter()
-        .find(|preset| preset["id"] == "development")
-        .expect("bundled Development preset");
-    assert_eq!(development["name"], "Development", "{development}");
-    assert_eq!(development["bundled"], true, "{development}");
-    assert_eq!(
-        development["roles"],
-        json!([
-            { "role": "implementer", "subbotId": "implementer" },
-            { "role": "reviewer", "subbotId": "reviewer" },
-        ]),
-        "{development}"
+        .find(|preset| preset["id"] == "default")
+        .expect("the Default preset");
+    assert_eq!(default["name"], "Default", "{default}");
+    assert_eq!(default["bundled"], true, "{default}");
+    // A fresh install's Default declares nothing: a new bot starts exactly as
+    // it did before there was a preset (issue #1081).
+    assert!(
+        default.get("roles").is_none(),
+        "the shipped Default declares roles: {default}"
+    );
+    assert!(default.get("backend").is_none(), "{default}");
+    // The retired read-only recipe is not listed beside it.
+    assert!(
+        !presets.iter().any(|preset| preset["id"] == "development"),
+        "{listed}"
     );
 
-    // The bundled recipe is immutable.
-    let refused = rig
+    // Issue #1081: the Default preset is editable in place — it is the recipe a
+    // new bot follows, so changing it is the point.
+    let edited = rig
         .rpc(
             methods::UPDATE_PRESET,
-            json!({ "presetId": "development", "name": "Mine" }),
+            json!({
+                "presetId": "default",
+                "description": "Ours: review with the critic.",
+                "roles": [
+                    { "role": "implementer", "subbotId": "implementer" },
+                    { "role": "reviewer", "subbotId": "critic" }
+                ],
+            }),
         )
         .await
-        .expect_err("bundled presets cannot be edited");
-    assert!(refused.contains("duplicate"), "{refused}");
+        .expect("the Default preset is editable");
+    assert_eq!(edited["name"], "Default", "a name nobody gave stays");
+    assert_eq!(edited["roles"][1]["subbotId"], "critic", "{edited}");
+    let listed = rig.rpc(methods::LIST_PRESETS, json!({})).await.expect("listPresets");
+    let default = listed["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|preset| preset["id"] == "default")
+        .expect("the Default preset")
+        .clone();
+    assert_eq!(default["roles"][1]["subbotId"], "critic", "{listed}");
+
+    // It cannot be deleted: every new bot starts from it.
     let refused = rig
-        .rpc(methods::DELETE_PRESET, json!({ "presetId": "development" }))
+        .rpc(methods::DELETE_PRESET, json!({ "presetId": "default" }))
         .await
-        .expect_err("bundled presets cannot be deleted");
+        .expect_err("the Default preset cannot be deleted");
     assert!(refused.contains("cannot be deleted"), "{refused}");
 
-    // Duplicate it, then edit the copy's declared items.
+    // A second recipe is still an editable copy of it.
     let copy = rig
         .rpc(
             methods::DUPLICATE_PRESET,
-            json!({ "presetId": "development", "name": "Our Development" }),
+            json!({ "presetId": "default", "name": "Our Default" }),
         )
         .await
         .expect("duplicatePreset");
     assert_eq!(copy["bundled"], false, "{copy}");
-    assert_eq!(copy["name"], "Our Development", "{copy}");
-    assert_ne!(copy["id"], "development");
+    assert_eq!(copy["name"], "Our Default", "{copy}");
+    assert_ne!(copy["id"], "default");
     let copy_id = copy["id"].as_str().expect("id").to_string();
+    assert_eq!(
+        copy["roles"][1]["subbotId"], "critic",
+        "the copy carries the recipe as edited: {copy}"
+    );
 
+    // The copy is an ordinary recipe: editable, deletable.
     let updated = rig
         .rpc(
             methods::UPDATE_PRESET,
@@ -234,6 +264,124 @@ async fn development_is_seeded_bundled_and_duplicated_before_editing() {
             .iter()
             .all(|preset| preset["id"] != copy_id),
         "{listed}"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #1081: a bot created without naming a preset is born from the Default
+/// preset — its role bindings come with it, and a later edit to Default shows in
+/// the next bot, not in the one already made. A create naming another preset
+/// uses that one and leaves Default out of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_bot_is_born_from_the_default_preset_unless_another_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.create_subbot("impl-1", "implementer").await;
+    rig.create_subbot("rev-1", "reviewer").await;
+    rig.create_subbot("audit-1", "auditor").await;
+
+    // No preset named: Default applies. The shipped Default declares nothing,
+    // so the bot is born exactly as it would have been — its own binding, and
+    // no per-bot role rows an undeclared recipe would have written.
+    let born = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({ "botId": "ada", "name": "Ada", "backend": { "harness": "mock", "model": "mock-1" } }),
+        )
+        .await
+        .expect("createBot");
+    assert_eq!(born["backend"]["model"], "mock-1", "Default declares no model");
+    assert!(rig.roles("ada").is_empty(), "a fresh Default declares no roles");
+
+    // The Default preset is the same recipe a person edits: give it a model and
+    // its roles, and the next bot is born from the edited recipe.
+    rig.rpc(
+        methods::UPDATE_PRESET,
+        json!({
+            "presetId": "default",
+            "backend": { "harness": "mock", "model": "mock-narrow" },
+            "roles": [
+                { "role": "implementer", "subbotId": "implementer" },
+                { "role": "reviewer", "subbotId": "auditor" }
+            ],
+        }),
+    )
+    .await
+    .expect("edit the Default preset");
+    let bo = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({ "botId": "bo", "name": "Bo" }),
+        )
+        .await
+        .expect("createBot");
+    assert_eq!(
+        bo["backend"]["model"], "mock-narrow",
+        "the Default preset's declared model is the bot's: {bo}"
+    );
+    let bo_roles = rig.roles("bo");
+    assert_eq!(
+        bo_roles
+            .iter()
+            .find(|binding| binding.answers("implementer"))
+            .map(|binding| binding.subbot_id.as_str()),
+        Some("impl-1"),
+        "the edited recipe's implementer: {bo_roles:?}"
+    );
+    assert_eq!(
+        bo_roles
+            .iter()
+            .find(|binding| binding.answers("reviewer"))
+            .map(|binding| binding.subbot_id.as_str()),
+        Some("audit-1"),
+        "the edited recipe reaches the next bot: {bo_roles:?}"
+    );
+    // Ada keeps what she was born with: a preset is not a live link.
+    let ada = rig.roles("ada");
+    assert!(
+        ada.is_empty(),
+        "an existing bot is never re-pointed by a preset edit: {ada:?}"
+    );
+    assert_eq!(
+        rig.bot_row("ada").backend.model.as_deref(),
+        Some("mock-1"),
+        "an existing bot keeps its own binding"
+    );
+
+    // A create naming another preset uses that one, not Default's roles.
+    let other = rig
+        .rpc(
+            methods::CREATE_PRESET,
+            json!({
+                "name": "Solo",
+                "roles": [{ "role": "reviewer", "subbotId": "rev-1" }],
+            }),
+        )
+        .await
+        .expect("createPreset");
+    let other_id = other["id"].as_str().unwrap().to_string();
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({
+            "botId": "cy",
+            "name": "Cy",
+            "backend": { "harness": "mock", "model": "mock-1" },
+            "preset": other_id,
+        }),
+    )
+    .await
+    .expect("createBot with a named preset");
+    let cy = rig.roles("cy");
+    assert!(
+        !cy.iter().any(|binding| binding.answers("implementer")),
+        "Default's implementer role did not come along: {cy:?}"
+    );
+    assert_eq!(
+        cy.iter()
+            .find(|binding| binding.answers("reviewer"))
+            .map(|binding| binding.subbot_id.as_str()),
+        Some("rev-1"),
+        "the named preset's own role: {cy:?}"
     );
     rig.core.shutdown().await;
 }
@@ -472,8 +620,8 @@ async fn a_new_bot_can_be_born_from_a_preset() {
         "{roles:?}"
     );
 
-    // The bundled Development preset can also be selected at birth; its role
-    // names need not exist yet (the recipe can be wired before the subbots).
+    // The Default preset can also be selected by name at birth; its role names
+    // need not exist yet (the recipe can be wired before the subbots).
     let dev = rig
         .rpc(
             methods::CREATE_BOT,
@@ -481,11 +629,11 @@ async fn a_new_bot_can_be_born_from_a_preset() {
                 "botId": "cy",
                 "name": "Cy",
                 "backend": { "harness": "mock", "model": "mock-1" },
-                "preset": "development",
+                "preset": "default",
             }),
         )
         .await
-        .expect("createBot with Development preset");
+        .expect("createBot with the Default preset");
     assert_eq!(dev["backend"]["model"], "mock-1", "preset declares no backend");
     rig.core.shutdown().await;
 }

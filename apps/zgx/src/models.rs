@@ -1,13 +1,13 @@
-//! The device's shared **bot default**, for Settings → Bots (issue #85, ADR
-//! 0026): the binding a bot whose own binding pins no model runs in its own
-//! conversation.
+//! The app-wide models, for Settings → Models (issues #85, #1001 and #1081):
+//! the binding a new bot copies at birth, and the Decision Model and Title
+//! Model every bot on this device shares.
 //!
 //!   models.bot_default                 `{backend?}`, the device's shared bot default
 //!   models.set_bot_default { harness?, model?, reasoning? }
 //!                                      the default now (none clears it)
 //!   models.decision_model / models.title_model
 //!                                      `{model?}`, the device-wide common
-//!                                      Decision Model / Title Model (Settings → Bot)
+//!                                      Decision Model / Title Model (Settings → Models)
 //!   models.set_decision_model / models.set_title_model { harness?, model?, reasoning? }
 //!                                      that common value now (none clears it)
 //!
@@ -52,7 +52,7 @@ pub fn install(host: &ScriptHost) {
         let saved = engine::get().call("SetBotModelDefault", params).await?;
         Ok(value(saved.get("backend").unwrap_or(&Json::Null)))
     });
-    // The device-wide common Decision Model and Title Model (Settings → Bot):
+    // The device-wide common Decision Model and Title Model (Settings → Models):
     // one checked binding each for every bot on this device. They share the
     // shape of the bot default's doors: nil when unset, and a pick with an
     // empty harness clears it.
