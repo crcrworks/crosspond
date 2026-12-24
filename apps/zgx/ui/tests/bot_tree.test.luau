@@ -74,9 +74,12 @@ local function rows(app: any): { Row }
 	for line in app:tree(SIDE):gmatch("[^\n]+") do
 		local label = line:match(' button "([^"]+)"')
 		if label then
+			-- (A bot's tree line is a fold control beside its rows, not one
+			-- of the rows this list reads, issue #1086.)
+			local band = string.match(label, "^Collapse .* conversations$") ~= nil
 			cur = nil
 			local y = tonumber(line:match(" %-?%d+,(%-?%d+) ") :: string)
-			if y then
+			if y and not band then
 				cur = { label = label, y = y, lead = -1 }
 				table.insert(out, cur :: Row)
 			end
@@ -208,6 +211,141 @@ test("a bot's chats fold after five, with Show N more, Show less and the keyboar
 	app:frames(30)
 	expect(app:has("#bot-chat-bot-umi-40")).to_be(false)
 	expect(app:has('#bot-more-umi >> "Show 36 more"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a bot's chat row wash starts past the tree line, so selecting or hovering never covers it", function()
+	local app = open()
+	local GUTTER = 21
+	local branch = box(app, "#bot-branch-umi")
+	local row = box(app, "#bot-chat-bot-umi-2")
+	local line = box(app, "#bot-chat-bot-umi-2-line")
+	-- (The row's wash begins after the 21-point gutter the trunk stands in;
+	-- the line runs through that gutter, 6 points left of the wash, and is
+	-- never under it, issue #1086.)
+	expect(row.x).to_be(branch.x + GUTTER)
+	expect(row.x > branch.x + 15).to_be(true)
+	expect(line.x).to_be(branch.x)
+	expect(line.y).to_be(row.y)
+	expect(line.h).to_be(row.h)
+	-- (Selected, the wash still starts at the same place, leaving the line
+	-- clear; the opened chat is the one marked.)
+	app:click("#bot-chat-bot-umi-2")
+	app:frames(30)
+	expect(app:state("shell_selected")).to_be("bot-umi-2")
+	expect(box(app, "#bot-chat-bot-umi-2").x).to_be(branch.x + GUTTER)
+	expect(box(app, "#bot-chat-bot-umi-2-line").x).to_be(branch.x)
+	-- (Hovered, the row's own wash still stops at the gutter: its archive
+	-- corner shows while the line's band keeps the pointer out of the row.)
+	app:hover("#bot-chat-bot-umi-2")
+	app:frames(10)
+	expect(app:has('#bot-chat-bot-umi-2 >> role:button "Archive"')).to_be(true)
+	expect(box(app, "#bot-chat-bot-umi-2").x).to_be(branch.x + GUTTER)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a bot's tree line is a wide fold band; hovering highlights it and clicking folds every chat; an arrow at the row's left reopens", function()
+	local app = open()
+	local branch = box(app, "#bot-branch-umi")
+	local first = box(app, "#bot-chat-bot-umi")
+	local last = box(app, "#bot-chat-bot-umi-2")
+	local band = box(app, "#bot-tree-umi")
+	-- (The hit band is the whole 21-point gutter around the one-point trunk,
+	-- from the first chat to the last chat, not the line alone: a wide target
+	-- that is easy to land on (issue #1086).)
+	expect(band.x).to_be(branch.x)
+	expect(band.w).to_be(21)
+	expect(band.y).to_be(first.y)
+	expect(band.h).to_be(last.y + last.h - first.y)
+	-- (Resting on the band lights the line's band, not the chat rows: no
+	-- chat's archive corner comes up under it.)
+	app:hover("#bot-tree-umi")
+	app:frames(10)
+	expect(app:has('#bot-chat-bot-umi >> role:button "Archive"')).to_be(false)
+	expect(app:has('#bot-chat-bot-umi-2 >> role:button "Archive"')).to_be(false)
+	-- (A click folds all of Umi's chats away — and only Umi's — without
+	-- opening the bot's Dashboard or a chat.)
+	app:click("#bot-tree-umi")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/")
+	expect(app:has("#bot-chat-bot-umi")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi-2")).to_be(false)
+	expect(app:has("#bot-tree-umi")).to_be(false)
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
+	expect(box(app, "#bot-branch-umi").h).to_be(30)
+	local chats = table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")
+	expect(chats:find("bot-umi-2", 1, true)).to_be(nil)
+	-- (Folded, the arrow sits at the Bot row's very left — where the row
+	-- starts — and clicking it opens the chats again without opening the
+	-- Dashboard.)
+	local arrow = box(app, "#bot-expand-umi")
+	expect(arrow.x).to_be(branch.x)
+	expect(arrow.x + arrow.w < box(app, "#bot-new-chat-umi").x).to_be(true)
+	expect(app:has('#bot-expand-umi >> role:img')).to_be(true)
+	app:click("#bot-expand-umi")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/")
+	expect(app:has("#bot-expand-umi")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-2")).to_be(true)
+	expect(app:has("#bot-tree-umi")).to_be(true)
+	local reopened = table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")
+	expect(reopened:find("bot-umi-2", 1, true) ~= nil).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("folding a bot is separate from Show N more, and reopening restores the same displayed count", function()
+	local app = collapsed_many_bot_chats()
+	app:resize(1200, 1000)
+	app:frames(30)
+	local function expanded_state(): any
+		return (app:state("shell_sidebar_expanded") :: any) or {}
+	end
+	-- (Five chats and the pager, its Show N more state unset.)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-4")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-5")).to_be(false)
+	expect(app:has('#bot-more-umi >> "Show 36 more"')).to_be(true)
+	expect(expanded_state()["bot:umi"]).to_be(nil)
+	-- (Folded: every chat and the pager are gone, and the pager's state was
+	-- not touched.)
+	app:click("#bot-tree-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi-4")).to_be(false)
+	expect(app:has("#bot-more-umi")).to_be(false)
+	expect(expanded_state()["bot:umi"]).to_be(nil)
+	-- (Reopened: the same five chats and the same Show N more pager return —
+	-- the fold did not turn it into showing everything.)
+	app:click("#bot-expand-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-4")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-5")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(false)
+	expect(app:has('#bot-more-umi >> "Show 36 more"')).to_be(true)
+	expect(expanded_state()["bot:umi"]).to_be(nil)
+	-- (Opened whole, then folded: the pager's state stays open through the
+	-- fold, and reopening brings all the chats back, Show less and all.)
+	app:scroll("#sidebar-bots-scroll", 10000)
+	app:frames(10)
+	app:click("#bot-more-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(true)
+	expect(app:has('#bot-more-umi >> "Show less"')).to_be(true)
+	expect(expanded_state()["bot:umi"]).to_be(true)
+	app:scroll("#sidebar-bots-scroll", -10000)
+	app:frames(10)
+	app:click("#bot-tree-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(false)
+	expect(app:has("#bot-more-umi")).to_be(false)
+	expect(expanded_state()["bot:umi"]).to_be(true)
+	app:click("#bot-expand-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(true)
+	expect(app:has('#bot-more-umi >> "Show less"')).to_be(true)
+	expect(expanded_state()["bot:umi"]).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -439,15 +577,20 @@ test("a bot's chats stand on the tree's one indent grid, where a project's sessi
 	local change_row = box(app, "#bot-chat-bot-umi-3")
 	expect(box(app, '#bot-chat-bot-umi-2 >> ~"Wiki articles"').x - wiki_row.x).to_be(box(app, '#bot-chat-bot-umi-3 >> ~"Changelog draft"').x - change_row.x)
 	-- (And the step is the row's own: a read chat's glyph 29 points in from
-	-- the row's left edge — the 21-point gutter off the bot's trunk and the
-	-- 8 to the glyph — however many chats hang there.)
-	expect(glyph_x(app, "#bot-chat-bot-umi-3") - box(app, "#bot-chat-bot-umi-3").x).to_be(29)
+	-- the branch's edge — the 21-point gutter off the bot's trunk and the
+	-- 8 to the glyph — however many chats hang there. The row itself starts
+	-- past that gutter so its wash never covers the tree line (issue #1086),
+	-- leaving the glyph 8 points in from the row's own edge.)
+	local branch_x = box(app, "#bot-branch-umi").x
+	expect(glyph_x(app, "#bot-chat-bot-umi-3") - branch_x).to_be(29)
+	expect(box(app, "#bot-chat-bot-umi-3").x - branch_x).to_be(21)
+	expect(glyph_x(app, "#bot-chat-bot-umi-3") - box(app, "#bot-chat-bot-umi-3").x).to_be(8)
 	-- (An unread chat's badge stands in that same leading slot, centred on
-	-- the slot (the 21-point gutter and its 30 points), in place of the
-	-- glyph (issue #728).)
+	-- the slot (the row's first 30 points), in place of the glyph (issue
+	-- #728).)
 	local unread_row = box(app, "#bot-chat-bot-umi-2")
 	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
-	expect(badge.x + badge.w / 2).to_be(unread_row.x + 21 + 15)
+	expect(badge.x + badge.w / 2).to_be(unread_row.x + 15)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -483,12 +626,12 @@ end)
 test("an unread bot chat wears its unread badge in its leading slot, in place of its chat icon", function()
 	local app = open()
 	-- (Issue #728: the badge stands where the chat icon stood — centred in
-	-- the leading slot (21 points of gutter, then the row's 30), on the
-	-- row's middle — and the trailing edge keeps only the thread count
-	-- and the corner, so the title keeps their old width.)
+	-- the leading slot (the row's first 30 points, past the tree's gutter),
+	-- on the row's middle — and the trailing edge keeps only the thread
+	-- count and the corner, so the title keeps their old width.)
 	local row_box = box(app, "#bot-chat-bot-umi-2")
 	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
-	expect(badge.x + badge.w / 2).to_be(row_box.x + 21 + 15)
+	expect(badge.x + badge.w / 2).to_be(row_box.x + 15)
 	expect(badge.y + badge.h / 2).to_be(row_box.y + row_box.h / 2)
 	expect(image_y(app, "#bot-chat-bot-umi-2", 14)).to_be(nil)
 	-- (All read: the badge goes and the chat icon takes the slot back, the

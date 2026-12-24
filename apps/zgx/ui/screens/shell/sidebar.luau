@@ -97,6 +97,9 @@ local shared = {
 	-- The groups showing all their sessions ("Show N more"), and the bots
 	-- showing all their chats: until the app quits (a reload keeps them).
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
+	-- The bots whose chats are folded away whole, by bot id (issue #1086):
+	-- separate from `expanded`'s "Show N more" count, until the app quits.
+	collapsed = ui.state("shell_sidebar_bot_collapsed", {} :: { [string]: boolean }),
 	-- The project the list is narrowed to (nil: all of them), while the
 	-- filter shows.
 	project = ui.persist("shell_sidebar_project", nil :: string?),
@@ -1393,14 +1396,17 @@ ui.effect(function()
 	local bots = bots:get()
 	local list = M.order:get()
 	local open = shared.expanded:get()
+	local closed = shared.collapsed:get()
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
 	for _, b in bots do
-		local whole = open[ds_bot_row.more_key(b.id)] == true
-		for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
-			if not seen[c.id] then
-				seen[c.id] = true
-				table.insert(out, c.id)
+		if closed[b.id] ~= true then
+			local whole = open[ds_bot_row.more_key(b.id)] == true
+			for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
+				if not seen[c.id] then
+					seen[c.id] = true
+					table.insert(out, c.id)
+				end
 			end
 		end
 	end
@@ -2365,6 +2371,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,
 		expanded = if props.island then nil else shared.expanded,
+		bot_collapsed = if props.island then nil else shared.collapsed,
 		order =if props.island then nil else M.order,
 		jump_hints = if props.island
 			then nil

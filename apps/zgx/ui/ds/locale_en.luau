@@ -996,6 +996,8 @@ return {
 	["ds.bot_row.context"] = "Context used",
 	["ds.bot_row.new_chat"] = "New chat with this bot",
 	["ds.bot_row.actions"] = "Bot actions",
+	["ds.bot_row.collapse_chats"] = "Collapse {name}'s conversations",
+	["ds.bot_row.expand_chats"] = "Expand {name}'s conversations",
 	["ds.speaker_card.label"] = "{name}'s message",
 	["ds.speaker_card.a_bot"] = "A bot",
 	["ds.backstage.waiting"] = "Waiting for {to}'s reply",

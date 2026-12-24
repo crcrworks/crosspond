@@ -276,6 +276,10 @@ export type Props = {
 	-- ("Show N more"). Kept by the caller for as long as it likes (the app:
 	-- until it quits).
 	expanded: State<{ [string]: boolean }>?,
+	-- The bots whose chats are folded away whole, by bot id (issue #1086):
+	-- kept apart from `expanded`, so folding and "Show N more" never rewrite
+	-- each other's state. Kept by the caller like `expanded`.
+	bot_collapsed: State<{ [string]: boolean }>?,
 	-- Written: the sessions its list shows, in its order (those folded away
 	-- left out), what ⌘1–9 go by.
 	order: State<{ string }>?,
@@ -468,6 +472,7 @@ local function BotsSection(
 	choose_bots: () -> (),
 	hidden: () -> boolean,
 	expanded: State<{ [string]: boolean }>,
+	bot_collapsed: State<{ [string]: boolean }>,
 	wiring: { [string]: any }
 ): Node
 	-- (A bot row being dragged among the bots, issue #697: the chat trees
@@ -618,6 +623,9 @@ local function BotsSection(
 			-- (Its chats fold after the first few; the expanded map is the
 			-- sidebar's own, shared with the keyboard step, issue #797.)
 			expanded = expanded,
+			-- (Its chats folded away whole, kept apart from the pager, issue
+			-- #1086.)
+			collapsed = bot_collapsed,
 			row_ref = row_ref,
 			dragging = function(): boolean
 				return bots_drag.id:get() == b.id
@@ -1347,6 +1355,8 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	local folded = props.folded or ui.use_state({} :: { [string]: boolean })
 	-- The groups showing all their sessions, by key.
 	local expanded = props.expanded or ui.use_state({} :: { [string]: boolean })
+	-- The bots whose chats are folded away whole, by bot id (issue #1086).
+	local bot_collapsed = props.bot_collapsed or ui.use_state({} :: { [string]: boolean })
 	-- Whether a folded place still lists its sessions in a state.
 	local keep_active: State<boolean> = details.keep_active or ui.use_state(true)
 	-- The first nine sessions the list shows, by id: their jump (⌘1–⌘9).
@@ -4510,10 +4520,13 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				local all_bots = control.value(props.bots)
 				if type(all_bots) == "table" then
 					local open = expanded:get()
+					local closed = bot_collapsed:get()
 					for _, b in all_bots do
-						local whole = open[BotRow.more_key(b.id)] == true
-						for _, c in BotRow.shown_chats(BotRow.chats_in_order(b.chats or {}), whole) do
-							table.insert(picks, c.id)
+						if closed[b.id] ~= true then
+							local whole = open[BotRow.more_key(b.id)] == true
+							for _, c in BotRow.shown_chats(BotRow.chats_in_order(b.chats or {}), whole) do
+								table.insert(picks, c.id)
+							end
 						end
 					end
 				end
@@ -5916,7 +5929,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	if props.bots and not is_island then
 		table.insert(body, BotsSection(props, tabs.bot_list, selected, compact, tabs.choose_bots, function(): boolean
 			return not tabs.bots_shown()
-		end, expanded, {
+		end, expanded, bot_collapsed, {
 			marked = marked,
 			mark_through = mark_through,
 			unmark_all = unmark_all,
