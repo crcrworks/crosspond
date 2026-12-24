@@ -58,6 +58,11 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
                 "models.set_title_model",
                 std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
             ),
+            (
+                "models.browser_decision_model",
+                "models.set_browser_decision_model",
+                std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
+            ),
         ] {
             let held = store.clone();
             host.async_action(read, move |_| {
@@ -468,6 +473,88 @@ fn the_common_title_model_picks_and_clears_through_its_shared_setting() {
             && wrote[1].get("reasoning").is_none(),
         "a clear sent a model: {:?}",
         wrote[1]
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The Browser Decision Model is opt-in (Off by default), lives under Settings
+/// → Models beside the other app-wide models, offers only Decision Model rows,
+/// writes the device-wide setting with the provider model it picked, and
+/// clears back to Off.
+#[test]
+fn the_browser_decision_model_picker_is_off_by_default_and_picks_a_decision_model() {
+    let (mut app, calls) = page();
+    assert!(
+        app.find("#settings-models-browser-decision-model >> role:button")
+            .is_some(),
+        "no Browser Decision Model picker on the page: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-models-browser-decision-model >> \"Off\"")
+            .is_some(),
+        "the browser decision model does not default to Off: {}",
+        app.tree()
+    );
+    open(&mut app, "#settings-models-browser-decision-model");
+    // Only Decision Model rows are offered: the standard Claude/pi models are
+    // not in this picker.
+    assert!(
+        app.find("#settings-models-browser-decision-model >> role:tab \"Claude Code\"")
+            .is_none(),
+        "the browser picker offered a standard conversation agent: {}",
+        app.tree()
+    );
+    pick(
+        &mut app,
+        "#settings-models-browser-decision-model",
+        "Decision Model",
+        "Gemini Decision 2",
+    );
+    assert!(
+        waited(&mut app, &calls, "models.set_browser_decision_model", 1),
+        "the browser decision pick wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_browser_decision_model");
+    assert_eq!(wrote[0]["harness"], "gemini-decision");
+    assert_eq!(wrote[0]["model"], "gemini-decision-2");
+    assert!(
+        wrote[0].get("bot").is_none(),
+        "a browser decision pick named a bot: {:?}",
+        wrote[0]
+    );
+    assert!(
+        app.find("#settings-models-browser-decision-model >> \"Gemini Decision 2\"")
+            .is_some(),
+        "the picker did not show the stored browser model: {}",
+        app.tree()
+    );
+    assert!(
+        app.host.run_command("test.models_settings_browser_decision_model"),
+        "no command test.models_settings_browser_decision_model"
+    );
+    app.frames(20);
+    assert!(
+        app.find("#settings-models-browser-decision-model >> \"Jev (jev-latest)\"")
+            .is_some(),
+        "the configured browser decision model is not shown: {}",
+        app.tree()
+    );
+    open(&mut app, "#settings-models-browser-decision-model");
+    app.click("#settings-models-browser-decision-model-clear");
+    assert!(
+        waited(&mut app, &calls, "models.set_browser_decision_model", 2),
+        "clearing the browser decision model wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_browser_decision_model");
+    assert_eq!(wrote[1]["clear"], "true");
+    assert!(
+        app.find("#settings-models-browser-decision-model >> \"Off\"")
+            .is_some(),
+        "clearing the browser decision model did not return to Off: {}",
+        app.tree()
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

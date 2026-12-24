@@ -81,9 +81,11 @@ test("Models puts the app-wide model settings above the presets", function()
 	-- the shared bot default, the Decision Model and the Title Model.
 	expect(app:has("#settings-models-bot-default")).to_be(true)
 	expect(app:has("#settings-models-decision-model")).to_be(true)
+	expect(app:has("#settings-models-browser-decision-model")).to_be(true)
 	expect(app:has("#settings-models-title-model")).to_be(true)
 	expect(app:tree("#settings-models-bot-default")).to_contain("New bot default model")
 	expect(app:tree("#settings-models-decision-model")).to_contain("Decision Model")
+	expect(app:tree("#settings-models-browser-decision-model")).to_contain("Browser Decision Model")
 	expect(app:tree("#settings-models-title-model")).to_contain("Title Model")
 	-- They stand above the Default preset card.
 	local shared = (tree:find("For every bot", 1, true)) or 0

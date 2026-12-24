@@ -44,11 +44,14 @@ chat_store.catalog:set(({
 	harnesses = {
 		{ id = "claude-code", label = "Claude Code" },
 		{ id = "pi", label = "Pi" },
+		{ id = "gemini-decision", label = "Decision Model" },
 	},
 	models = {
 		{ value = "claude-code/opus-4.5", label = "Opus 4.5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
 		{ value = "claude-code/sonnet-5", label = "Sonnet 5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
 		{ value = "pi/plan", label = "Plan", harness = "pi", efforts = {} },
+		{ value = "gemini-decision/gemini-decision-2", label = "Gemini Decision 2", harness = "gemini-decision", kind = "decision", efforts = {} },
+		{ value = "gemini-decision/jev-latest", label = "Jev (jev-latest)", harness = "gemini-decision", kind = "decision", efforts = {} },
 	},
 }) :: any)
 
@@ -57,6 +60,7 @@ chat_store.catalog:set(({
 models.bot_default:set(nil)
 models.decision_model:set(nil)
 models.title_model:set(nil)
+models.browser_decision_model:set(nil)
 
 -- Settings → Models → Presets: the engine-seeded Default recipe (editable in
 -- place, never deleted) and one saved recipe.
@@ -115,6 +119,15 @@ ui.command {
 	title = "A common decision model",
 	run = function()
 		models.decision_model:set({ harness = "claude-code", model = "sonnet-5", reasoning = "high" })
+	end,
+}
+
+-- The Browser Decision Model set (enabled fast loop), shown by its row.
+ui.command {
+	id = "test.models_settings_browser_decision_model",
+	title = "A browser decision model",
+	run = function()
+		models.browser_decision_model:set({ harness = "gemini-decision", model = "jev-latest" })
 	end,
 }
 

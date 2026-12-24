@@ -3164,6 +3164,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_TITLE_SETTINGS
             | methods::GET_DECISION_MODEL
             | methods::SET_DECISION_MODEL
+            | methods::GET_BROWSER_DECISION_MODEL
+            | methods::SET_BROWSER_DECISION_MODEL
             | methods::GET_TITLE_MODEL
             | methods::SET_TITLE_MODEL
             | methods::GET_COMMIT_CREDIT
@@ -4431,6 +4433,10 @@ impl RpcService for EngineRpc {
             }
             methods::GET_DECISION_MODEL => self.get_decision_model(params),
             methods::SET_DECISION_MODEL => Box::pin(self.set_decision_model(params)).await,
+            methods::GET_BROWSER_DECISION_MODEL => self.get_browser_decision_model(params),
+            methods::SET_BROWSER_DECISION_MODEL => {
+                Box::pin(self.set_browser_decision_model(params)).await
+            }
             methods::GET_TITLE_MODEL => self.get_title_model(params),
             methods::SET_TITLE_MODEL => Box::pin(self.set_title_model(params)).await,
             methods::GET_NATIVE_SUBAGENTS => {
