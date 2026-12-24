@@ -115,7 +115,10 @@ impl EngineRpc {
         }
         for binding in &preset.roles {
             if let Some(model) = binding.model.as_ref() {
-                self.check_binding(model).await?;
+                // A role is a model binding where it is used: a work role runs a
+                // standard model, a decision role may name a Decision Model
+                // (Gemini, Jev, …), capability checked through the catalog.
+                self.check_decision_binding(model).await?;
             }
         }
         Ok(())
@@ -473,7 +476,7 @@ impl EngineRpc {
                 recipes::clean_roles(clean_role_models(roles)).map_err(RpcError::BadParams)?;
             for binding in &roles {
                 if let Some(model) = binding.model.as_ref() {
-                    self.check_binding(model).await?;
+                    self.check_decision_binding(model).await?;
                 }
             }
             preset.roles = roles;

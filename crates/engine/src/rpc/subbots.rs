@@ -691,7 +691,13 @@ impl EngineRpc {
             ));
         }
         if let Some(model) = p.model.as_ref() {
-            self.check_binding(model).await?;
+            // A role is a model binding where it is used: a work role runs a
+            // standard model, while a decision role (or `reviewer`, the default
+            // judge) may name a Decision Model — Gemini or Jev, capability
+            // checked through the harness's catalog. Both kinds are accepted
+            // through the Decision check; a model this device cannot run is
+            // still refused by name.
+            self.check_decision_binding(model).await?;
         }
         // Whether the identity is written, and how (issue #608): a named subbot
         // sets it, an explicit `clearSubbot` or naming a `worker` takes it away,
@@ -910,6 +916,10 @@ impl EngineRpc {
         let mut out = serde_json::json!({
             "role": role,
             "templates": templates,
+            // Whether this role may decide a judged stage (so its direct model
+            // picker offers Decision Models: Gemini, Jev, …). The reviewer role
+            // is the default judge even when no template names it explicitly.
+            "decision": is_decision_role || role.eq_ignore_ascii_case(zeron_proto::REVIEWER_ROLE),
             "subbotId": account
                 .map(|binding| binding.subbot_id.as_str())
                 .filter(|id| !id.is_empty()),
