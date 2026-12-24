@@ -822,7 +822,9 @@
       },
       "mark_unread": "标为未读",
       "message_actions": "消息操作",
-      "unread_separator": "未读"
+      "unread_separator": "未读",
+      "fork": "Fork",
+      "forked": "Forked from {from}"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -3881,6 +3883,14 @@
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
       "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
+    },
+    "forks": {
+      "fork": "Fork",
+      "conversation": "Conversation",
+      "unread": "{n, plural, one {# unread} other {# unread}}",
+      "needs_you": "Needs you",
+      "working": "Working",
+      "failed": "Failed"
     }
   },
   "panel": {

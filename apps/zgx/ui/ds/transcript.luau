@@ -104,7 +104,7 @@ export type Message = {
 	-- finished, a mention, a promise due, an automation firing, mail that
 	-- didn't land): a backstage row of its own, never a speaker's words (issue
 	-- #55), folded to a compact row the reader opens (issue #57).
-	role: "user" | "assistant" | "switch" | "wake" | "bot" | "automation" | "notice",
+	role: "user" | "assistant" | "switch" | "fork" | "wake" | "bot" | "automation" | "notice",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
@@ -147,6 +147,12 @@ export type Message = {
 	to: string?,
 	from_mark: Mark.Name?,
 	to_mark: Mark.Name?,
+	-- A fork seam: the conversation the copied prefix came from, and the
+	-- source entry the fork was cut at (`fold`).
+	fork: { chat: string, title: string, entry: string }?,
+	source_chat_id: string?,
+	source_title: string?,
+	fork_point_entry_id: string?,
 	-- A person's that another chat sent: which, and its title when it was sent.
 	sender: { chat: string, title: string }?,
 	-- Who spoke, where the row says so (a bot's own conversation carries it on
@@ -216,6 +222,9 @@ export type Props = {
 	-- chat's): its kept states are its own, and `send` and `latest` reach
 	-- it by name. None: the chat page's.
 	name: string?,
+	-- Its node id, for a transcript beside another in the same page (the
+	-- horizontal fork lanes): the chat page's is "transcript".
+	id: string?,
 	-- The list, for `latest`.
 	ref: Ref?,
 	-- The text of the reply being written, apart from the list: a reply
@@ -327,6 +336,13 @@ export type Props = {
 	-- Mark a message unread (the message menu's Mark unread): the screen's
 	-- host call. Without it, the menu's Mark unread is disabled.
 	on_unread: ((id: string) -> ())?,
+	-- Fork this chat from a message (the message menu's Fork): the message's
+	-- entry id. Without it, no message offers Fork.
+	on_fork: ((id: string) -> ())?,
+	-- Where each mounted message row lies inside the viewport (its top and
+	-- height), as the view lays out and scrolls: the horizontal fork lanes
+	-- align their branch to the fork-point message's height.
+	on_row_pos: ((id: string, y: number, h: number) -> ())?,
 	-- The threads a turn started (issue #234, #256): a chip each, at the foot
 	-- of the bot's own message — the turn's reply (`turn` is the entry that
 	-- reply answers, as a thread's `parentTurnId` is the turn it was spawned
@@ -666,6 +682,37 @@ local function seam(m: Message): Node
 			},
 			switch_side(m.to, m.to_mark),
 		},
+	}
+end
+
+-- The seam in a forked chat's transcript: everything above was copied from
+-- another conversation, everything below is this chat's own.
+local function fork_seam(m: Message): Node
+	local title = m.source_title or (m.fork and m.fork.title) or "?"
+	return ui.row {
+		class = "message-fork-seam",
+		role = "group",
+		label = locale.t("ds.transcript.forked", { from = title }),
+		w_full = true,
+		items = "center",
+		justify = "center",
+		gap = "$space.2",
+		py = "$space.2",
+		selectable = false,
+		ui.div { grow = 1, h = 1, bg = "$border.subtle" },
+		ui.row {
+			gap = "$space.1",
+			items = "center",
+			color = "$text.tertiary",
+			Icon { name = "git-branch", size = 12 },
+			ui.text {
+				locale.t("ds.transcript.forked", { from = title }),
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+				weight = "$font.weight.medium",
+			},
+		},
+		ui.div { grow = 1, h = 1, bg = "$border.subtle" },
 	}
 end
 
@@ -1878,6 +1925,25 @@ local function Transcript(props: Props): Node
 	local tops: { [string]: Ref } = {}
 	-- Each mounted row, by id: what a place in the window is part of.
 	local rows: { [string]: { outer: Ref, inner: Ref, index: State<number>, m: Message, state: State<Message> } } = {}
+	-- Report where each mounted row lies inside the viewport, when the fork
+	-- lanes ask for it (their branches align to the fork-point message).
+	local function report_rows()
+		local report = props.on_row_pos
+		if not report then
+			return
+		end
+		local view = list:peek()
+		if not view or view.y == nil then
+			return
+		end
+		local top = view.y :: number
+		for id, r in rows do
+			local el = r.outer:peek()
+			if el and el.y ~= nil and el.height ~= nil then
+				report(id, (el.y :: number) - top, el.height)
+			end
+		end
+	end
 
 	-- A provider-switch seam directly above the message at `prompt_idx`, if any.
 	local function switch_above_index(prompt_idx: number): Message?
@@ -3248,6 +3314,16 @@ local function Transcript(props: Props): Node
 					end,
 				},
 				{
+					label = locale.t("ds.transcript.fork"),
+					icon = "git-branch",
+					disabled = props.on_fork == nil,
+					on_select = function()
+						if props.on_fork then
+							props.on_fork(m.id)
+						end
+					end,
+				},
+				{
 					label = locale.t("ds.transcript.mark_unread"),
 					icon = "eye-closed",
 					disabled = props.on_unread == nil,
@@ -3324,7 +3400,8 @@ local function Transcript(props: Props): Node
 					local from = if props.unread_from then props.unread_from() else nil
 					return from ~= nil and from == m.id
 				end, unread_separator()),
-				if m.role == "switch" then seam(m)
+				if m.role == "fork" then fork_seam(m)
+					elseif m.role == "switch" then seam(m)
 					elseif m.role == "bot" then BotMessage {
 						m = m,
 						open_chat = props.open_sender,
@@ -3460,9 +3537,10 @@ local function Transcript(props: Props): Node
 
 	-- Its rows: the chat's messages, virtualized. With `session`, one list
 	-- for each chat shown (`fresh` first), the rest of the transcript staying.
+	local list_id = props.id or "transcript"
 	local function List(): Node
 		return ui.list {
-			id = "transcript",
+			id = list_id,
 			ref = list,
 			label = locale.t("ds.transcript.conversation"),
 			data = messages,
@@ -3615,6 +3693,14 @@ local function Transcript(props: Props): Node
 	-- sizes. (The list's own `on_mount` then opens it where it should.)
 	-- (Each chat shown in it, for the scrollbar.)
 	local placed = ui.use_state(0)
+	-- Rows laid out, resized or scrolled: tell the lanes where the fork point is.
+	ui.effect(function()
+		offset:get()
+		count:get()
+		sized:get()
+		placed:get()
+		report_rows()
+	end)
 	local function fresh(id: string?)
 		if id == showing then
 			return
@@ -3695,7 +3781,7 @@ local function Transcript(props: Props): Node
 		-- height: at the window's edge, beside the composer rather than
 		-- under it, so scrolled to the end it reaches the page's end.
 		Rail {
-			id = "transcript-rail",
+			id = `{list_id}-rail`,
 			offset = offset,
 			-- (Another chat's rows placing themselves: no scroll to show.)
 			settle = function(): number

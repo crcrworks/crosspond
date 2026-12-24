@@ -58,9 +58,10 @@
 //!                                  `advance` finishes the task, `loopBack` asks
 //!                                  for another round, `escalate` leaves it
 //!                                  undecided (ADR 0058)
-//!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
-//!                                  `source` (`ForkSideChat`): its id, or the
-//!                                  engine's words for why not
+//!   sessions.fork({ source, parent?, id?, boundary? })  a side chat starting
+//!                                  as a copy of `source` (`ForkSideChat`), up
+//!                                  to its latest finished reply or `boundary`:
+//!                                  its id, or the engine's words for why not
 //!   sessions.archive(id), sessions.unarchive(id)
 //!   sessions.set_bot_archived(bot, archived)  archive a bot or bring it back
 //!                                  (`SetBotArchived`): it leaves the @ bots
@@ -810,7 +811,7 @@ fn child_row(
             .map(|since| since.timestamp()),
         sleep: None,
         running_subagents: 0,
-        unread: 0,
+        unread: unread(c),
         side_chats: 0,
         working_side_chats: 0,
         project: project.clone(),
@@ -908,6 +909,8 @@ fn child_row(
             "since",
             with.since.map_or(Value::Nil, |at| Value::from(at as f64)),
         ),
+        // How many of its messages the person has not read (a lane chip's badge).
+        ("unread", Value::from(with.unread as f64)),
     ]);
     rows.insert(
         id.to_owned(),
@@ -3315,11 +3318,15 @@ impl Sessions {
         // (The caller's id, where its tab shows "Forking…" first: the same id
         // tried again is the same fork.)
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
+        let boundary = field("boundary")
+            .or_else(|| field("entry"))
+            .or_else(|| field("boundary_entry_id"));
         let params = fork_params(
             &self.chats.borrow(),
             &id,
             &source,
             field("parent").as_deref(),
+            boundary.as_deref(),
         );
         engine::get().call("ForkSideChat", params).await?;
         Ok(Value::from(id.as_str()))
@@ -3554,18 +3561,40 @@ fn target_device(chats: &Json, bots: &Json, chat: &str, bot: &str) -> Option<Str
 }
 
 /// `ForkSideChat`'s params: the copy `id` of `source`, under `parent` (the
-/// source by default), made on the source's device.
-fn fork_params(chats: &Json, id: &str, source: &str, parent: Option<&str>) -> Json {
-    let device = chats
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|c| c["id"].as_str() == Some(source))
-        .and_then(|c| c["deviceId"].as_str());
-    let mut params =
-        json!({ "chatId": id, "sourceChatId": source, "parentChatId": parent.unwrap_or(source) });
+/// source's root conversation by default, so forks stay flat), cut at
+/// `boundary` when named, made on the source's device.
+fn fork_params(
+    chats: &Json,
+    id: &str,
+    source: &str,
+    parent: Option<&str>,
+    boundary: Option<&str>,
+) -> Json {
+    let rows = chats.as_array().map(Vec::as_slice).unwrap_or_default();
+    let source_row = rows.iter().find(|c| c["id"].as_str() == Some(source));
+    let device = source_row.and_then(|c| c["deviceId"].as_str());
+    let root_of = |start: &str| -> String {
+        let mut at = start.to_owned();
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(at.clone()) {
+            let Some(row) = rows.iter().find(|c| c["id"].as_str() == Some(at.as_str())) else {
+                break;
+            };
+            let Some(next) = row["parentChatId"].as_str().filter(|p| !p.is_empty()) else {
+                break;
+            };
+            at = next.to_owned();
+        }
+        at
+    };
+    let parent = parent.filter(|p| !p.trim().is_empty()).map(str::to_owned);
+    let parent = parent.map_or_else(|| root_of(source), |p| root_of(&p));
+    let mut params = json!({ "chatId": id, "sourceChatId": source, "parentChatId": parent });
     if let Some(device) = device {
         params["targetDeviceId"] = Json::from(device);
+    }
+    if let Some(boundary) = boundary.map(str::trim).filter(|b| !b.is_empty()) {
+        params["boundaryEntryId"] = Json::from(boundary);
     }
     params
 }
@@ -5902,13 +5931,26 @@ mod tests {
         );
         assert!(super::where_parent_is(&chats, "nope").is_none());
         assert_eq!(
-            super::fork_params(&chats, "new", "p", None),
+            super::fork_params(&chats, "new", "p", None, None),
             serde_json::json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "p", "targetDeviceId": "mac" })
         );
         // A side chat's own fork hangs beside it, under its parent.
         assert_eq!(
-            super::fork_params(&chats, "new", "p", Some("top"))["parentChatId"],
+            super::fork_params(&chats, "new", "p", Some("top"), None)["parentChatId"],
             "top"
+        );
+        // Without an explicit parent, a fork of a child lands under the root.
+        let nested = serde_json::json!([
+            { "id": "p", "deviceId": "mac" },
+            { "id": "child", "deviceId": "mac", "parentChatId": "p" },
+            { "id": "grand", "deviceId": "mac", "parentChatId": "child" },
+        ]);
+        assert_eq!(
+            super::fork_params(&nested, "new", "grand", None, Some("a1")),
+            serde_json::json!({
+                "chatId": "new", "sourceChatId": "grand", "parentChatId": "p",
+                "targetDeviceId": "mac", "boundaryEntryId": "a1"
+            })
         );
     }
 

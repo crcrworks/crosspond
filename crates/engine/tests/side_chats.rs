@@ -155,6 +155,7 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
             id: "fork:side".into(),
             source_chat_id: "main".into(),
             source_title: "Main conversation".into(),
+            fork_point_entry_id: "a1".into(),
         }]
     );
     client.call(methods::FORK_SIDE_CHAT, params).await.unwrap();
@@ -392,7 +393,8 @@ async fn forking_a_side_chat_can_land_as_a_sibling_under_the_main_chat() {
         .collect();
     // The untitled main chat falls back to the placeholder title.
     assert_eq!(seams, ["New session", "Side quest"]);
-    // An empty parent falls back to the source, like an omitted one.
+    // An empty or omitted parent lands under the root conversation, keeping
+    // forks flat instead of nesting indefinitely.
     let nested = client
         .call_as::<zeron_proto::Chat>(
             methods::FORK_SIDE_CHAT,
@@ -404,7 +406,18 @@ async fn forking_a_side_chat_can_land_as_a_sibling_under_the_main_chat() {
         )
         .await
         .unwrap();
-    assert_eq!(nested.parent_chat_id.as_deref(), Some("side"));
+    assert_eq!(nested.parent_chat_id.as_deref(), Some("main"));
+    let implicit = client
+        .call_as::<zeron_proto::Chat>(
+            methods::FORK_SIDE_CHAT,
+            serde_json::json!({
+                "chatId": "side-4",
+                "sourceChatId": "side",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(implicit.parent_chat_id.as_deref(), Some("main"));
 }
 
 /// A subagent still running in the source keeps running, and reporting,
@@ -1173,5 +1186,170 @@ async fn a_side_chat_keeps_its_subagent_tools_when_native_subagents_are_off() {
             ),
         ]
     );
+    core.shutdown().await;
+}
+
+
+/// Forking from an arbitrary boundary message copies only through that entry,
+/// records the fork point on the seam, and rejects a missing boundary.
+#[tokio::test]
+async fn fork_can_be_cut_at_an_arbitrary_boundary_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble(
+        dir.path(),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat("main", None, Some(&core.device_id), None, Some("/tmp".into()))
+        .unwrap();
+    core.workspace.rename_chat("main", "Root").unwrap();
+    core.workspace.set_chat_branch("main", "feature").unwrap();
+    core.workspace.set_chat_checkout("main", "checkout-1").unwrap();
+    let source = core.doc_host.open("main").unwrap();
+    for (id, role, text, status) in [
+        ("u1", MessageRole::User, "first prompt", MessageStatus::Complete),
+        ("a1", MessageRole::Assistant, "first answer", MessageStatus::Complete),
+        ("u2", MessageRole::User, "second prompt", MessageStatus::Complete),
+        ("a2", MessageRole::Assistant, "second answer", MessageStatus::Complete),
+    ] {
+        source
+            .doc()
+            .push_message(&message(id, role, text, status))
+            .unwrap();
+    }
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let fork = client
+        .call_as::<zeron_proto::Chat>(
+            methods::FORK_SIDE_CHAT,
+            serde_json::json!({
+                "chatId": "at-a1",
+                "sourceChatId": "main",
+                "boundaryEntryId": "a1",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fork.parent_chat_id.as_deref(), Some("main"));
+    assert_eq!(fork.cwd.as_deref(), Some("/tmp"));
+    assert_eq!(fork.branch.as_deref(), Some("feature"));
+    assert_eq!(fork.checkout_id.as_deref(), Some("checkout-1"));
+    assert_eq!(fork.child_kind, None, "a fork is an ordinary conversation");
+    let copied = core
+        .doc_host
+        .open("at-a1")
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    assert_eq!(
+        copied.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["u1", "a1", "fork:at-a1"]
+    );
+    assert_eq!(
+        copied[2].parts,
+        vec![MessagePart::Fork {
+            id: "fork:at-a1".into(),
+            source_chat_id: "main".into(),
+            source_title: "Root".into(),
+            fork_point_entry_id: "a1".into(),
+        }]
+    );
+    // Fork at a person's own message too: the boundary is inclusive.
+    let from_user = client
+        .call_as::<zeron_proto::Chat>(
+            methods::FORK_SIDE_CHAT,
+            serde_json::json!({
+                "chatId": "at-u2",
+                "sourceChatId": "main",
+                "boundaryEntryId": "u2",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(from_user.parent_chat_id.as_deref(), Some("main"));
+    let copied = core
+        .doc_host
+        .open("at-u2")
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    assert_eq!(
+        copied.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["u1", "a1", "u2", "fork:at-u2"]
+    );
+    let seam_point = match copied[3].parts.first() {
+        Some(MessagePart::Fork { fork_point_entry_id, .. }) => fork_point_entry_id.clone(),
+        other => panic!("expected fork seam, got {other:?}"),
+    };
+    assert_eq!(seam_point, "u2");
+    // A missing boundary is refused, and writes no row.
+    assert!(
+        client
+            .call(
+                methods::FORK_SIDE_CHAT,
+                serde_json::json!({
+                    "chatId": "missing-point",
+                    "sourceChatId": "main",
+                    "boundaryEntryId": "nope",
+                }),
+            )
+            .await
+            .is_err()
+    );
+    assert!(core.workspace.chat("missing-point").unwrap().is_none());
+    core.shutdown().await;
+}
+
+/// The default fork point is still the last *completed* assistant entry, and
+/// the copied prefix is the only history that reaches the provider.
+#[tokio::test]
+async fn default_fork_point_is_last_completed_assistant_and_history_stops_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(Capture(requests.clone())));
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.workspace
+        .create_chat("main", None, Some(&core.device_id), None, Some("/tmp".into()))
+        .unwrap();
+    let source = core.doc_host.open("main").unwrap();
+    for (id, role, text, status) in [
+        ("u1", MessageRole::User, "Remember PINEAPPLE", MessageStatus::Complete),
+        ("a1", MessageRole::Assistant, "I remember PINEAPPLE", MessageStatus::Complete),
+        ("u2", MessageRole::User, "Later secret", MessageStatus::Complete),
+        ("a2", MessageRole::Assistant, "Still streaming", MessageStatus::Streaming),
+    ] {
+        source
+            .doc()
+            .push_message(&message(id, role, text, status))
+            .unwrap();
+    }
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            methods::FORK_SIDE_CHAT,
+            serde_json::json!({ "chatId": "fork", "sourceChatId": "main" }),
+        )
+        .await
+        .unwrap();
+    let entries = core
+        .doc_host
+        .open("fork")
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    assert_eq!(
+        entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["u1", "a1", "fork:fork"]
+    );
+    let request = side_turn(&core, &requests, "fork", "What fruit?", "f1").await;
+    assert!(request.prompt.contains("PINEAPPLE"), "{}", request.prompt);
+    assert!(!request.prompt.contains("Later secret"), "{}", request.prompt);
+    assert!(!request.prompt.contains("Still streaming"), "{}", request.prompt);
     core.shutdown().await;
 }

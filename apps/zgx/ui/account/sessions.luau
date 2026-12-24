@@ -11,9 +11,10 @@
 --                          parent? }: with `parent`, a side chat of it, where it is;
 --                          with `cloud`, on a Cloud machine of its own: a
 --                          promise of { id, cwd }, or why not in words)
---   sessions.fork(source, parent?, id?)  a side chat starting as a copy of
---                          `source` (Fork chat): a promise of its id, or the
---                          engine's words for why not
+--   sessions.fork(source, parent?, id?, boundary?)  a side chat starting as a
+--                          copy of `source` (through its latest finished reply,
+--                          or the boundary entry id): a promise of its id, or
+--                          the engine's words for why not
 --   sessions.bots          the bots a message can name with `@handle`
 --                          (`{ id, name, handle, device, here, conversation,
 --                          backend }`; an archived one is left out, as the
@@ -157,6 +158,8 @@ export type Child = {
 	model: string?,
 	-- At work (or asking): since when, in Unix seconds.
 	since: number?,
+	-- How many of its messages the person has not read (shown on its lane chip).
+	unread: number?,
 }
 -- `github`: its GitHub repository (`owner/name`), the one a Cloud chat of it
 -- clones.
@@ -546,8 +549,8 @@ function M.mention(chat: string, text: string, title: string?): any
 	return ui.call("sessions.mention", { chat = chat, text = text, title = title })
 end
 
-function M.fork(source: string, parent: string?, id: string?): any
-	return ui.call("sessions.fork", { source = source, parent = parent, id = id })
+function M.fork(source: string, parent: string?, id: string?, boundary: string?): any
+	return ui.call("sessions.fork", { source = source, parent = parent, id = id, boundary = boundary })
 end
 
 -- How a device is called (`""` when it isn't known here).

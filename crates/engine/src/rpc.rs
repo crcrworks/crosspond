@@ -4687,23 +4687,47 @@ impl RpcService for EngineRpc {
                     chat_id: String,
                     source_chat_id: String,
                     /// Where the fork hangs in the tree. Defaults to the
-                    /// source; a side chat's own fork button passes the
-                    /// side chat's parent so the copy lists as a sibling.
+                    /// source's root conversation so forks stay a flat set of
+                    /// sibling lanes instead of nesting indefinitely.
                     #[serde(default)]
                     parent_chat_id: Option<String>,
+                    /// The source entry to cut the fork at. Defaults to the
+                    /// last completed assistant entry.
+                    #[serde(
+                        default,
+                        alias = "entryId",
+                        alias = "forkPointEntryId",
+                        alias = "forkPointId",
+                        alias = "boundary",
+                        alias = "boundary_entry_id"
+                    )]
+                    boundary_entry_id: Option<String>,
                 }
                 let p: ForkParams = parse_params(params)?;
-                let parent_chat_id = p
-                    .parent_chat_id
-                    .clone()
-                    .filter(|id| !id.trim().is_empty())
-                    .unwrap_or_else(|| p.source_chat_id.clone());
                 let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
                 let source = self
                     .workspace
                     .chat(&p.source_chat_id)
                     .map_err(failed)?
                     .ok_or_else(|| RpcError::Failed("Source chat no longer exists".into()))?;
+                let root_parent =
+                    source.parent_chat_id.clone().unwrap_or_else(|| source.id.clone());
+                // Forks are a flat set of lanes under a root conversation: a
+                // requested child parent is lifted to its own root rather than
+                // nesting, and an omitted one lands under the source's root.
+                let parent_chat_id = p
+                    .parent_chat_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| {
+                        self.workspace
+                            .chat(&id)
+                            .ok()
+                            .flatten()
+                            .map(|row| row.parent_chat_id.clone().unwrap_or(row.id))
+                            .unwrap_or_else(|| root_parent.clone())
+                    })
+                    .unwrap_or(root_parent);
                 if source.device_id != self.doc_host.device_id() {
                     return Err(RpcError::Failed(
                         "Fork must be created on the source device".into(),
@@ -4724,28 +4748,49 @@ impl RpcService for EngineRpc {
                     .doc()
                     .read_entries()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let boundary = entries
-                    .iter()
-                    .rposition(|entry| {
-                        entry.role == zeron_doc::MessageRole::Assistant
-                            && entry.status == Some(zeron_doc::MessageStatus::Complete)
-                    })
-                    .ok_or_else(|| {
-                        RpcError::Failed(
-                            "Wait for a completed response before starting a side chat".into(),
-                        )
-                    })?;
+                let requested_boundary = p
+                    .boundary_entry_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                let boundary = match requested_boundary {
+                    Some(id) => entries
+                        .iter()
+                        .position(|entry| entry.id == id)
+                        .ok_or_else(|| {
+                            RpcError::Failed(format!("Fork point message no longer exists: {id}"))
+                        })?,
+                    None => entries
+                        .iter()
+                        .rposition(|entry| {
+                            entry.role == zeron_doc::MessageRole::Assistant
+                                && entry.status == Some(zeron_doc::MessageStatus::Complete)
+                        })
+                        .ok_or_else(|| {
+                            RpcError::Failed(
+                                "Wait for a completed response before starting a side chat"
+                                    .into(),
+                            )
+                        })?,
+                };
+                let fork_point_entry_id = entries[boundary].id.clone();
                 let mut chat = source.clone();
                 chat.id = p.chat_id;
                 chat.parent_chat_id = Some(parent_chat_id);
                 chat.title = None; // First side-chat turn receives its own generated title.
+                chat.title_auto = None;
                 chat.archived = false;
                 chat.created_at = chrono::Utc::now();
                 chat.last_message_at = None;
                 chat.last_message_preview = None;
                 chat.last_seen_at = None;
+                chat.unread_count = 0;
+                chat.unread_from = None;
+                chat.sleep = None;
                 chat.harness_session_id = None;
                 chat.harness_session_cwd = None;
+                chat.harness_session_harness = None;
+                chat.child_kind = None;
                 chat.room_gen = Some(2);
                 // Missing rows open on chat2. Persist history before publishing
                 // the registry row so a crash cannot leave a discoverable empty fork.
@@ -4812,6 +4857,7 @@ impl RpcService for EngineRpc {
                                 id: marker_id,
                                 source_chat_id: source.id.clone(),
                                 source_title,
+                                fork_point_entry_id,
                             }],
                             created_at: chrono::Utc::now().timestamp_millis(),
                             device_id: self.doc_host.device_id().to_owned(),
