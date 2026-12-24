@@ -362,6 +362,15 @@ return function(props: Props): Node
 				return c
 			end
 		end
+		-- (A child chat — a fork, a side chat, a thread — is under its
+		-- parent in `children`, and is the open chat all the same.)
+		for _, list in sessions.now:get().children or {} do
+			for _, c in list do
+				if c.id == s.id then
+					return c
+				end
+			end
+		end
 		return nil
 	end)
 	local has_chat = ui.computed(function(): boolean

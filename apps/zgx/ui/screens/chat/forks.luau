@@ -69,24 +69,32 @@ local function fork_of(child: any, messages: { any }?, branches: any): string?
 	for _, m in messages or {} do
 		if m.role == "fork" then
 			has_seam = true
-			from_message = m.fork_point_entry_id or (m.fork and m.fork.entry) or nil
-			if from_message == "" then
-				from_message = nil
+			local point = m.fork_point_entry_id or (type(m.fork) == "table" and m.fork.entry) or nil
+			if type(point) == "string" and point ~= "" then
+				from_message = point
 			end
 		end
 	end
-	local marker = child.fork_point_entry_id
-		or child.fork_point
-		or child.forkPointEntryId
-		or (type(child.fork) == "table" and child.fork.entry)
-	if marker ~= nil and marker ~= "" then
+	local marker: string? = nil
+	for _, v in {
+		child.fork_point_entry_id,
+		child.fork_point,
+		child.forkPointEntryId,
+		if type(child.fork) == "table" then child.fork.entry else nil,
+	} do
+		if type(v) == "string" and v ~= "" then
+			marker = v
+			break
+		end
+	end
+	if marker ~= nil then
 		return marker
 	end
 	if from_message ~= nil then
 		return from_message
 	end
 	local branch = branches[child.id]
-	if branch and (branch.boundary or "") ~= "" then
+	if branch and type(branch.boundary) == "string" and branch.boundary ~= "" then
 		return branch.boundary
 	end
 	if has_seam or (type(child.fork) == "table") or child.fork == true or child.child_kind == "fork" or branch ~= nil then
@@ -471,9 +479,15 @@ local function LayoutView(props: {
 
 	-- Watch each direct conversational child so its seam can be read.
 	ui.effect(function()
+		local fam = base:get()
 		local a = active:get()
 		local want: { [string]: boolean } = {}
-		for _, c in base:get().children do
+		-- (A fork open: the source root is the lane peeking beside it, so it
+		-- is watched as any peeking lane is.)
+		if fam.root and fam.root ~= a then
+			want[fam.root] = true
+		end
+		for _, c in fam.children do
 			if c.id ~= a and conversational(c) then
 				want[c.id] = true
 			end
@@ -554,9 +568,16 @@ local function LayoutView(props: {
 
 	local view_width = ui.use_state(900)
 	local view_height = ui.use_state(684)
+	-- The lane row's laid-out width: the centring runs as the row is measured
+	-- at a new width, not while the scroll view still clamps to the old one.
+	local row_width = ui.use_state(0)
 	local READY_VIEW = 900
-	local PEEK = 120
-	local GAP = 16
+	-- How much of the neighboring lane shows beside the active chat (and
+	-- how tight the lanes sit and the space they leave each side): the
+	-- forked chat reads as a lane right beside the conversation, not a
+	-- sliver at the window's edge.
+	local PEEK = 200
+	local GAP = 8
 	local function width_now(): number
 		local w = view_width:get()
 		return if w > 0 then w else READY_VIEW
@@ -570,7 +591,9 @@ local function LayoutView(props: {
 		end
 		local branches = lanes.branches:get()
 		local seam_map = seams:get()
-		local active_msgs = if a == fam.root then store.messages:get() else {}
+		-- The chat the window shows (root or a fork): its own transcript
+		-- says where it was forked from.
+		local active_msgs = store.messages:get()
 		local forks: { any } = {}
 		local seen_forks: { [string]: boolean } = {}
 		for _, c in fam.children do
@@ -580,6 +603,12 @@ local function LayoutView(props: {
 			local point: string? = nil
 			if c.id == a then
 				point = fork_of(c, active_msgs, branches)
+				if point == nil then
+					local seam = seam_map[c.id]
+					if seam and seam.fork then
+						point = seam.entry or ""
+					end
+				end
 			else
 				local seam = seam_map[c.id]
 				if fork_hint(c, branches) then
@@ -609,7 +638,6 @@ local function LayoutView(props: {
 		-- Keep only real child conversations of the root; the active fork is
 		-- already included above if it is one.
 		local w = width_now()
-		local col_w = math.max(360, w - 2 * PEEK)
 		local left, right = {}, {}
 		for i, f in forks do
 			local side = if i % 2 == 1 then "right" else "left"
@@ -664,6 +692,11 @@ local function LayoutView(props: {
 				break
 			end
 		end
+		-- Room each side is only kept for a lane that is actually there: a
+		-- fork alone on one side leaves the active chat the other side's
+		-- width, and the peeking lane shows PEEK of its conversation.
+		local sides = (if active_idx > 1 then 1 else 0) + (if active_idx < #ordered then 1 else 0)
+		local col_w = math.max(360, w - (PEEK + GAP) * sides)
 		for i, lane in ordered do
 			lane.index = i
 			lane.active = lane.id == a
@@ -674,11 +707,23 @@ local function LayoutView(props: {
 				offset_y = 0
 			end
 			lane.h = math.max(0, body_h - offset_y)
-			lane.display_side = if i < active_idx then "left" else "right"
+			lane.display_side = if i < active_idx then "left" elseif i > active_idx then "right" else "center"
 			lane.peek_x = if lane.display_side == "left" then math.max(0, col_w - PEEK) else 0
 		end
 		return ordered
 	end)
+
+	-- Room the lanes keep at each end of the row: only where a lane peeks.
+	local function pads_of(list: { any }): (number, number)
+		local idx = 1
+		for i, lane in list do
+			if lane.active then
+				idx = i
+				break
+			end
+		end
+		return if idx > 1 then PEEK else 0, if idx < #list then PEEK else 0
+	end
 
 	-- Only show the lane layout when there is at least one fork (otherwise
 	-- the chat page stays exactly as it was).
@@ -715,24 +760,38 @@ local function LayoutView(props: {
 	local scroll_offset = ui.state("chat_forks_scroll_offset", 0)
 	local expected_offset = scroll_offset:peek()
 	local scroll_token = 0
+	-- (The offset the view is being put at, while it is being put there: the
+	-- centring runs once the row is laid out at its new width, so the scroll
+	-- view does not clamp the put to the previous extent, and while it is on
+	-- its way the offset's changes are not the person's scrolling.)
+	local centering: number? = nil
 
-	local function step(lanes_list: { any }, idx: number): number
+	-- Where a lane's left edge sits at offset 0, and so the offset that puts
+	-- lane `idx` at its place in the view: the first lane opens at the
+	-- left edge, any other one past a peeking lane and the gap after it.
+	local function offset_for(lanes_list: { any }, idx: number): number
 		local first = lanes_list[1]
 		local w = first and first.w or width_now()
-		return (idx - 1) * (w + GAP)
+		if idx <= 1 then
+			return 0
+		end
+		return (idx - 1) * (w + GAP) - GAP
 	end
 
 	local function center_on(lanes_list: { any }, idx: number)
-		local target = step(lanes_list, idx)
-		expected_offset = target
-		if math.abs(scroll_offset:peek() - target) >= 0.5 then
-			scroll_offset:set(target)
+		expected_offset = offset_for(lanes_list, idx)
+		centering = expected_offset
+		if math.abs(scroll_offset:peek() - expected_offset) >= 0.5 then
+			scroll_offset:set(expected_offset)
 		end
 	end
 
 	local last_center: string? = nil
 	ui.effect(function()
 		local list = lanes_out:get()
+		-- (Read so this runs once the row has been laid out at the width the
+		-- offsets are measured in.)
+		local laid = row_width:get()
 		if #list <= 1 then
 			return
 		end
@@ -743,7 +802,7 @@ local function LayoutView(props: {
 				break
 			end
 		end
-		local key = `{list[idx].id}:{#list}:{list[1].w}`
+		local key = `{list[idx].id}:{#list}:{list[1].w}:{laid}`
 		if key == last_center then
 			return
 		end
@@ -755,7 +814,28 @@ local function LayoutView(props: {
 	ui.effect(function()
 		local at = scroll_offset:get()
 		local list = lanes_out:get()
-		if #list <= 1 or math.abs(at - expected_offset) < 0.5 then
+		if #list <= 1 then
+			centering = nil
+			return
+		end
+		-- (While the view is being put at a lane, the offset's changes are
+		-- the put's, not the person's scrolling: `center_on` carries it. Once
+		-- it rests there — or the view's own limit keeps it from it — the
+		-- offset is the person's again.)
+		if centering ~= nil then
+			if math.abs(at - expected_offset) < 0.5 then
+				centering = nil
+				return
+			end
+			local want = expected_offset
+			ui.after(0, function()
+				if centering == want and math.abs(scroll_offset:peek() - want) >= 0.5 then
+					centering = nil
+				end
+			end)
+			return
+		end
+		if math.abs(at - expected_offset) < 0.5 then
 			return
 		end
 		local first = list[1]
@@ -772,11 +852,15 @@ local function LayoutView(props: {
 			if #list_now <= 1 then
 				return
 			end
-			local w = list_now[1].w
-			local step_w = w + GAP
-			local idx = math.floor((scroll_offset:peek() + step_w / 2) / step_w) + 1
-			idx = math.max(1, math.min(#list_now, idx))
-			local target = list_now[idx]
+			local at_now = scroll_offset:peek()
+			local target: any = nil
+			local best = math.huge
+			for i, lane in list_now do
+				local distance = math.abs(offset_for(list_now, i) - at_now)
+				if distance < best then
+					target, best = lane, distance
+				end
+			end
 			if target and not target.active then
 				props.on_open(target.id)
 			end
@@ -864,14 +948,26 @@ local function LayoutView(props: {
 				if #list == 0 then
 					return width_now()
 				end
-				local w = list[1].w
-				return #list * w + (#list - 1) * GAP + 2 * PEEK
+				local left, right = pads_of(list)
+				return #list * list[1].w + (#list - 1) * GAP + left + right
+			end,
+			on_resize = function(size: { w: number, h: number })
+				local w = math.floor(size.w)
+				if w > 0 and math.abs(w - row_width:peek()) >= 1 then
+					row_width:set(w)
+				end
 			end,
 			h_full = true,
 			items = "start",
 			gap = ui.raw(GAP, "the gap between horizontal lanes"),
-			pl = ui.raw(PEEK, "room for an adjacent lane to peek"),
-			pr = ui.raw(PEEK, "room for an adjacent lane to peek"),
+			pl = function(): number
+				local left = pads_of(lanes_out:get())
+				return ui.raw(left, "room for a lane peeking on the left of the active chat")
+			end,
+			pr = function(): number
+				local _, right = pads_of(lanes_out:get())
+				return ui.raw(right, "room for a lane peeking on the right of the active chat")
+			end,
 			ui.each(left_lanes, function(lane: any): Node
 				return lane_node(lane)
 			end, { key = function(lane: any): string

@@ -2783,7 +2783,9 @@ local lanes_mod = require("@app/screens/chat/lanes") :: any
 lanes_mod.watch = function(slot: string, id: string?, _frozen: boolean?, _chat: string?)
 	local view = lanes_mod.view(slot)
 	if id then
-		view.messages:set((LANE_MESSAGES[id] or { { id = `{id}-m`, role = "assistant", text = `This is {id}`, at = "9:15 AM" } }) :: any)
+		-- A lane's own transcript: the fork's (its seam and messages), else
+		-- the chat's own transcript as the host would stream it.
+		view.messages:set((LANE_MESSAGES[id] or TRANSCRIPTS[id] or { { id = `{id}-m`, role = "assistant", text = `This is {id}`, at = "9:15 AM" } }) :: any)
 		local s = table.clone(META[id] or { title = id })
 		s.id = id
 		s.state = if META[id] then "ready" else "ready"
