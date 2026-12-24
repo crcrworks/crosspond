@@ -100,6 +100,10 @@ struct Chats {
     /// rather than vanishing as if it were never set up.
     model_notes: RefCell<HashMap<String, String>>,
     catalog: RefCell<Vec<Shared>>,
+    /// Every looked-at device's catalog by key: empty for this device, or
+    /// the device's id (Cloud's machines under `cloud`). Settings pages list
+    /// rows for several devices at once, and each row's picker reads its own.
+    catalogs: RefCell<Vec<Shared>>,
     catalog_state: Cell<CatalogState>,
     /// A catalog asked for again while it was being listed (`harnesses_changed`:
     /// a provider switched on meanwhile): looked at once more as this one lands.
@@ -1329,6 +1333,7 @@ struct Open {
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let chats = CHATS.with(Rc::clone);
     chats.catalog.borrow_mut().push(host.shared("chat.catalog", chats.catalog_value()));
+    chats.catalogs.borrow_mut().push(host.shared("chat.catalogs", chats.catalogs_value()));
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     chats.pending_shared.borrow_mut().push(host.shared("chat.pending_asks", chats.pending_asks_value()));
@@ -1490,6 +1495,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.action("chat.catalog_on", move |arg| {
         let device = arg.field("device").map(crate::auth::text).unwrap_or_default();
         c.catalog_on(&device);
+    });
+    // A device's catalog looked at for a picker on a row that isn't the
+    // composer's own device (Settings → Bot lists bots from several devices).
+    let c = chats.clone();
+    host.action("chat.catalog_for", move |arg| {
+        let device = arg.field("device").map(crate::auth::text).unwrap_or_default();
+        c.catalog_for_device(&device);
     });
     let pick = which.clone();
     host.async_action("chat.send", move |req| {
@@ -2378,7 +2390,35 @@ impl Chats {
         for shared in self.catalog.borrow().iter() {
             shared.set(value.clone());
         }
+        let catalogs = self.catalogs_value();
+        for shared in self.catalogs.borrow().iter() {
+            shared.set(catalogs.clone());
+        }
         self.publish_views();
+    }
+
+    /// Make sure `device`'s catalog is looked at (or looked at again): this
+    /// device's through `load_catalog`, another through the engine's
+    /// `targetDeviceId` route. Published in `chat.catalogs` for a picker
+    /// whose row runs on that device.
+    fn catalog_for_device(self: &Rc<Self>, device: &str) {
+        let here = self.here.borrow().clone();
+        if device.is_empty() || here.as_deref() == Some(device) {
+            if self.catalog_state.get() != CatalogState::Ready {
+                let me = self.clone();
+                engine::get().spawn(async move { me.load_catalog(true).await });
+            }
+            return;
+        }
+        if self.known_remotes.borrow().get(known_key(device)).is_some_and(|r| r.ready) {
+            return;
+        }
+        let (me, device) = (self.clone(), device.to_owned());
+        engine::get().spawn(async move {
+            if me.load_device_catalog(&device).await {
+                me.publish_catalog();
+            }
+        });
     }
 
     /// `harness`'s logins on `device` ("" or this one: here) changed: its
@@ -2642,34 +2682,64 @@ impl Chats {
             if self.known_remotes.borrow().get(known_key(&device)).is_some_and(|r| r.ready) {
                 continue;
             }
-            let params = json!({ "targetDeviceId": device, "includeRegistry": true });
-            let Ok(list) = engine::get().call("ListHarnesses", params).await else { continue };
-            let harnesses: Vec<Json> = list.as_array().into_iter().flatten().filter(|h| offered(h, &device)).cloned().collect();
-            let mut models = HashMap::new();
-            let mut notes = HashMap::new();
-            let mut whole = true;
-            for id in harnesses.iter().filter_map(|h| h["id"].as_str()) {
-                let params = json!({ "harness": id, "targetDeviceId": device });
-                match engine::get().call("ListModels", params).await {
-                    Ok(list) => {
-                        models.insert(id.to_owned(), list.as_array().cloned().unwrap_or_default());
-                    }
-                    Err(error) => {
-                        whole = false;
-                        notes.insert(id.to_owned(), models_note(&error).to_owned());
-                    }
+            if self.load_device_catalog(&device).await {
+                self.publish_catalog();
+            }
+        }
+    }
+
+    /// `device`'s agents and every one's models, read from the engine with
+    /// `targetDeviceId`, kept in `known_remotes` (and published by the caller).
+    async fn load_device_catalog(&self, device: &str) -> bool {
+        let params = json!({ "targetDeviceId": device, "includeRegistry": true });
+        let Ok(list) = engine::get().call("ListHarnesses", params).await else {
+            return false;
+        };
+        let harnesses: Vec<Json> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|h| offered(h, device))
+            .cloned()
+            .collect();
+        let mut models = HashMap::new();
+        let mut notes = HashMap::new();
+        let mut whole = true;
+        for id in harnesses.iter().filter_map(|h| h["id"].as_str()) {
+            let params = json!({ "harness": id, "targetDeviceId": device });
+            match engine::get().call("ListModels", params).await {
+                Ok(list) => {
+                    models.insert(id.to_owned(), list.as_array().cloned().unwrap_or_default());
+                }
+                Err(error) => {
+                    whole = false;
+                    notes.insert(id.to_owned(), models_note(&error).to_owned());
                 }
             }
-            crate::agents::remember_icons(&harnesses);
-            // (One opened meanwhile has its own, as new.)
-            keep_known(&mut self.known_remotes.borrow_mut(), Remote { device, harnesses, models, notes, ready: whole });
         }
+        crate::agents::remember_icons(&harnesses);
+        // (One opened meanwhile has its own, as new.)
+        keep_known(
+            &mut self.known_remotes.borrow_mut(),
+            Remote {
+                device: device.to_owned(),
+                harnesses,
+                models,
+                notes,
+                ready: whole,
+            },
+        );
+        true
     }
 
     fn catalog_value(&self) -> Value {
         if let Some(r) = self.remote.borrow().as_ref() {
             return catalog_of(&r.harnesses, &r.models, &r.notes, r.ready, Some(&r.device));
         }
+        self.local_catalog_value()
+    }
+
+    fn local_catalog_value(&self) -> Value {
         catalog_of(
             &self.harnesses.borrow(),
             &self.models.borrow(),
@@ -2677,6 +2747,32 @@ impl Chats {
             self.catalog_state.get() == CatalogState::Ready,
             None,
         )
+    }
+
+    /// Every device's catalog the window knows: this one under `""`, each
+    /// other under its `known_key` (`cloud` for every Cloud machine), the
+    /// composer's current remote winning over its kept copy.
+    fn catalogs_value(&self) -> Value {
+        let mut entries: Vec<(String, Value)> = vec![(String::new(), self.local_catalog_value())];
+        let remote = self.remote.borrow();
+        let remote_key = remote.as_ref().map(|r| known_key(&r.device).to_owned());
+        for r in self.known_remotes.borrow().values() {
+            let key = known_key(&r.device).to_owned();
+            if remote_key.as_deref() == Some(key.as_str()) {
+                continue;
+            }
+            entries.push((
+                key,
+                catalog_of(&r.harnesses, &r.models, &r.notes, r.ready, Some(&r.device)),
+            ));
+        }
+        if let Some(r) = remote.as_ref() {
+            entries.push((
+                known_key(&r.device).to_owned(),
+                catalog_of(&r.harnesses, &r.models, &r.notes, r.ready, Some(&r.device)),
+            ));
+        }
+        Value::record(entries)
     }
 
     fn chat(&self, id: &str) -> Option<Json> {
@@ -2752,6 +2848,20 @@ impl Chats {
         };
         // (This device's, else the composer's other device's, else any other
         // device's looked at.)
+        find(&self.models.borrow())
+            .or_else(|| self.remote.borrow().as_ref().and_then(|r| find(&r.models)))
+            .or_else(|| self.known_remotes.borrow().values().find_map(|r| find(&r.models)))
+    }
+
+    /// The catalog entry for a model as any looked-at device lists it: this
+    /// device's, the composer's other device's, else any other device's.
+    fn model_info(&self, harness: &str, model: &str) -> Option<Json> {
+        let find = |by: &HashMap<String, Vec<Json>>| {
+            by.get(harness)?
+                .iter()
+                .find(|m| m["id"].as_str() == Some(model))
+                .cloned()
+        };
         find(&self.models.borrow())
             .or_else(|| self.remote.borrow().as_ref().and_then(|r| find(&r.models)))
             .or_else(|| self.known_remotes.borrow().values().find_map(|r| find(&r.models)))
@@ -3828,7 +3938,7 @@ impl View {
         // (Asked once, when there's a file to send: `store_takes_files`.)
         let mut through_store = None;
         let mut transfers: Vec<Json> = Vec::new();
-        for a in req.field("attachments").map(Value::list).unwrap_or_default() {
+        for a in req.field("attachments").map(|v| v.list()).unwrap_or_default() {
             let path = a.field("path").map(text).unwrap_or_default();
             let name = a.field("name").map(text).unwrap_or_else(|| path.clone());
             if path.is_empty() {
@@ -3884,7 +3994,7 @@ impl View {
         // the words (src/appshots, the shipping app's `with_appshots`).
         let shots: Vec<crate::appshots::Context> = req
             .field("appshots")
-            .map(Value::list)
+            .map(|v| v.list())
             .unwrap_or_default()
             .iter()
             .map(|s| {
@@ -4290,7 +4400,7 @@ impl View {
             _ => {
                 let mut labels: Vec<String> = args
                     .field("values")
-                    .map(Value::list)
+                    .map(|v| v.list())
                     .unwrap_or_default()
                     .iter()
                     .map(text)
@@ -5090,15 +5200,11 @@ fn merged_config(config: &Json, args: &Value) -> Json {
     // The model's Fast option, as the catalog lists it (nil: it has none,
     // or the catalog isn't in yet).
     let fast_of_model = {
-        let chats = CHATS.with(Rc::clone);
-        let harness = c["harness"].as_str().unwrap_or_default().to_owned();
-        let model = c["model"].as_str().unwrap_or_default().to_owned();
-        let found = chats
-            .models
-            .borrow()
-            .get(&harness)
-            .and_then(|l| l.iter().find(|m| m["id"].as_str() == Some(&model)).cloned());
-        found.and_then(|m| fast_option(&m))
+        let harness = c["harness"].as_str().unwrap_or_default();
+        let model = c["model"].as_str().unwrap_or_default();
+        CHATS
+            .with(|chats| chats.model_info(harness, model))
+            .and_then(|m| fast_option(&m))
     };
     // The model's other options, picked whole: each option's choice by id
     // (one at its default is left out, as the shipping app leaves it);
@@ -5171,7 +5277,7 @@ fn split_attachments(prompt: &str) -> (String, Vec<String>) {
 /// The paths a request's attachments have on this device.
 fn local_paths(req: &Value) -> Vec<String> {
     req.field("attachments")
-        .map(Value::list)
+        .map(|v| v.list())
         .unwrap_or_default()
         .iter()
         .filter_map(|a| a.field("path").map(text))
@@ -9711,6 +9817,81 @@ mod tests {
         assert!(chats.catalog_value().field("device").is_none());
     }
 
+    /// Every looked-at device's catalog is published together (the local
+    /// one under "", each other under its id), so a picker on a remote row
+    /// reads its own device's list while the composer's selection is
+    /// elsewhere.
+    #[test]
+    fn every_looked_at_devices_catalog_is_published_together() {
+        use super::text;
+        let chats = Rc::new(Chats::default());
+        *chats.here.borrow_mut() = Some("mac".into());
+        *chats.harnesses.borrow_mut() = vec![json!({ "id": "codex", "name": "Codex" })];
+        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })]);
+        chats.catalog_state.set(super::CatalogState::Ready);
+        chats.known_remotes.borrow_mut().insert(
+            "mini".into(),
+            Remote {
+                device: "mini".into(),
+                harnesses: vec![json!({ "id": "claude-code", "name": "Claude Code" })],
+                models: HashMap::from([("claude-code".into(), vec![json!({ "id": "mini-opus", "label": "Mini Opus" })])]),
+                notes: HashMap::new(),
+                ready: true,
+            },
+        );
+        *chats.remote.borrow_mut() = Some(Remote {
+            device: "box".into(),
+            harnesses: vec![json!({ "id": "claude-code", "name": "Claude Code" })],
+            models: HashMap::from([("claude-code".into(), vec![json!({ "id": "box-opus", "label": "Box Opus" })])]),
+            notes: HashMap::new(),
+            ready: true,
+        });
+        let all = chats.catalogs_value();
+        let local = all.field("").expect("the local device's catalog");
+        assert!(local.field("device").is_none(), "the local catalog names no device");
+        let local_models = local.field("models").map(|v| v.list()).unwrap_or_default();
+        assert!(local_models.iter().any(|m| m.field("value").map(text).as_deref() == Some("codex/gpt")));
+        let mini = all.field("mini").expect("mini's own catalog");
+        assert_eq!(mini.field("device").map(text).as_deref(), Some("mini"));
+        let mini_models = mini.field("models").map(|v| v.list()).unwrap_or_default();
+        assert!(mini_models.iter().any(|m| m.field("value").map(text).as_deref() == Some("claude-code/mini-opus")));
+        assert!(!mini_models.iter().any(|m| m.field("value").map(text).as_deref() == Some("codex/gpt")));
+        let box_cat = all.field("box").expect("box's current catalog");
+        assert_eq!(box_cat.field("device").map(text).as_deref(), Some("box"));
+        // The composer's own selected catalog is still the box's.
+        assert_eq!(chats.catalog_value().field("device").map(text).as_deref(), Some("box"));
+    }
+
+    /// A remote model's Fast option is read from its own catalog, not only
+    /// this device's models.
+    #[test]
+    fn a_remote_models_option_is_known_to_configuration() {
+        let chats = Rc::new(Chats::default());
+        *chats.here.borrow_mut() = Some("mac".into());
+        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })]);
+        *chats.remote.borrow_mut() = Some(Remote {
+            device: "box".into(),
+            harnesses: vec![json!({ "id": "claude-code", "name": "Claude Code" })],
+            models: HashMap::from([(
+                "claude-code".into(),
+                vec![json!({
+                    "id": "opus",
+                    "label": "Opus",
+                    "options": [{
+                        "id": "fastMode",
+                        "label": "Fast Mode",
+                        "defaultChoice": "off",
+                        "choices": [{ "id": "off", "label": "Off" }, { "id": "on", "label": "On" }],
+                    }],
+                })],
+            )]),
+            notes: HashMap::new(),
+            ready: true,
+        });
+        let found = chats.model_info("claude-code", "opus").expect("remote model found");
+        assert_eq!(super::fast_option(&found), Some(("fastMode".into(), "on".into(), "off".into())));
+    }
+
     /// An agent configured here whose models didn't list stays a tab, saying
     /// why: a provider signed out (or whose command is missing) was left out
     /// of the tabs entirely, which read as if it were never set up (issue
@@ -11474,11 +11655,11 @@ mod tests {
         assert_eq!(fast_option(&m), Some(("speed".into(), "fast".into(), "standard".into())));
         let v = model_value("devin", &m);
         assert!(matches!(v.field("fast"), Some(Value::Bool(true))));
-        let options = v.field("options").map(Value::list).unwrap_or_default();
+        let options = v.field("options").map(|v| v.list()).unwrap_or_default();
         assert_eq!(options.len(), 1);
         assert_eq!(options[0].field("id").map(text).as_deref(), Some("lead"));
         assert_eq!(options[0].field("default").map(text).as_deref(), Some("a"));
-        assert_eq!(options[0].field("choices").map(Value::list).map(<[Value]>::len), Some(2));
+        assert_eq!(options[0].field("choices").map(|v| v.list()).map(<[Value]>::len), Some(2));
         // A chat's picks: Fast read as Fast, the rest as they are.
         let config = json!({ "speed": "fast", "lead": "b", "n": 3 });
         assert!(fast_in(&config));

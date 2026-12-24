@@ -34,6 +34,7 @@ local ds = require("@ds")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
+local sessions = require("@account/sessions")
 
 local M = {}
 
@@ -128,6 +129,55 @@ M.session = ui.shared("chat.session", nil :: Session?)
 M.messages = ui.shared("chat.messages", {} :: { Message })
 M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
 M.catalog = ui.shared("chat.catalog", { state = "looking", harnesses = {}, models = {} } :: Catalog)
+-- Every looked-at device's catalog, keyed by device: "" for this one (and
+-- Cloud's machines under "cloud"). The composer reads M.catalog; a picker
+-- on a row of another device reads that device's here.
+M.catalogs = ui.shared("chat.catalogs", {} :: { [string]: Catalog })
+
+-- The key a device's catalog is kept under: local (nil, empty or this
+-- device's id) is "", every Cloud machine shares "cloud", others their id.
+function M.catalog_key(device: string?): string
+	if device == nil or device == "" then
+		return ""
+	end
+	local here = sessions.here:get()
+	if here ~= nil and device == here then
+		return ""
+	end
+	for _, d in sessions.now:get().devices or {} do
+		if d.id == device and d.here then
+			return ""
+		end
+	end
+	if device == "cloud" or string.sub(device, 1, 6) == "cloud-" then
+		return "cloud"
+	end
+	return device
+end
+
+-- `device`'s catalog: the published per-device one, else the composer's own
+-- when it is that device's (fixtures and before any map arrives), else a
+-- looking catalog while its first look is on the way.
+function M.catalog_for(device: string?): Catalog
+	local key = M.catalog_key(device)
+	local all = M.catalogs:get() :: { [string]: Catalog }
+	local found = all[key]
+	if found then
+		return found
+	end
+	local shown = M.catalog:get()
+	local any = next(all) ~= nil
+	if not any or key == "" or (shown :: any).device == key or (shown :: any).device == device then
+		return shown
+	end
+	return { state = "looking", complete = false, harnesses = {}, models = {}, device = key } :: any
+end
+
+-- Ask the host to look at `device`'s catalog (for a row's picker whose device
+-- is not the composer's).
+function M.catalog_device(device: string?)
+	pcall(ui.invoke, "chat.catalog_for", { device = device or "" })
+end
 
 -- Whether the agent `model` ("<harness>/<id>") runs on has an auto mode of
 -- its own (the catalog's `auto`): the access picker offers Auto, and the

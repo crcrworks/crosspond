@@ -185,14 +185,23 @@ local ThreadFooter = ui.component(function(props: {
 		end
 		return { session = s, project = p, device = device }
 	end
-	local catalog = store.catalog
+	local function catalog_now(): any
+		local f = fixed()
+		local s = if f then f.session else nil
+		return store.catalog_for(if s then s.device else nil)
+	end
+	ui.effect(function()
+		local f = fixed()
+		local s = if f then f.session else nil
+		store.catalog_device(if s then s.device else nil)
+	end)
 	local function model_name(): string
 		local f = fixed()
 		local s = if f then f.session else nil
 		if not s then
 			return ""
 		end
-		for _, m in catalog:get().models do
+		for _, m in catalog_now().models do
 			if m.value == s.model then
 				return m.label
 			end
@@ -205,7 +214,7 @@ local ThreadFooter = ui.component(function(props: {
 		if not s or not s.effort then
 			return ""
 		end
-		for _, m in catalog:get().models do
+		for _, m in catalog_now().models do
 			if m.value == s.model then
 				for _, e in m.efforts or {} do
 					if e.value == s.effort then
@@ -711,6 +720,25 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local options = ui.state(`chat_lane_options_{chat}`, nil :: { [string]: any }?)
 	local plan = ui.state(`chat_lane_plan_{chat}`, false)
 	local branch = ui.state(`chat_lane_branch_{chat}`, nil :: string?)
+	-- The catalog of the chat this pane's composer shows (split panes can be
+	-- chats on different devices), looked at as the chat's device changes.
+	local function catalog_device(): string?
+		local s = session:get()
+		return if s and s.device then s.device else device:get()
+	end
+	local function catalog_now(): any
+		local catalog = store.catalog_for(catalog_device())
+		return {
+			models = catalog.models or {},
+			harnesses = catalog.harnesses or {},
+			complete = (catalog :: any).complete == true,
+			state = catalog.state,
+			device = (catalog :: any).device,
+		}
+	end
+	ui.effect(function()
+		store.catalog_device(catalog_device())
+	end)
 	-- Where it was seeded from (its parent's place), so a send can tell
 	-- whether the person moved it.
 	local seed = ui.state(`chat_lane_place_{chat}`, nil :: { [string]: any }?)
@@ -760,7 +788,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
 		if not want and harness then
-			for _, m in store.catalog:get().models do
+			for _, m in catalog_now().models do
 				if m.harness == harness then
 					want = m.value
 					break
@@ -900,7 +928,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local function picks(): { [string]: any }
 		local m = model:peek()
 		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek(), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
-		for _, c in store.catalog:peek().models do
+		for _, c in catalog_now().models do
 			if c.value == m then
 				out.harness = c.harness
 			end
@@ -1122,13 +1150,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_alert_action = machine.on_alert,
 		on_dismiss_alert = machine.dismiss,
 		harnesses = function(): { any }
-			return store.catalog:get().harnesses
+			return catalog_now().harnesses
 		end,
 		models_loading = function(): boolean
-			return store.catalog:get().complete ~= true
+			return catalog_now().complete ~= true
 		end,
 		models = function(): { any }
-			return store.catalog:get().models
+			return catalog_now().models
 		end,
 		accounts = accounts.accounts,
 		account_group = accounts.account_group,
@@ -1236,8 +1264,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			local mid = store.new_id()
 			req.message_id = mid
-			local catalog = store.catalog:peek()
-			local from_h = T.session_harness(catalog, session:peek())
+			local catalog = catalog_now()
+			local from_h = T.session_harness(catalog :: any, session:peek())
 			local to_h = req.harness or (if type(req.model) == "string" then string.match(req.model, "^([^/]+)/") else nil)
 			local sw = if not is_unsent then T.switch_row(catalog, from_h, to_h, mid) else nil
 			local sent: any = nil

@@ -248,6 +248,31 @@ subbots.roles_request = function(): any
 	}
 end
 
+-- The per-device catalogs the host keeps (`chat.catalogs`): the local one,
+-- and the Mac mini's, with a model this Mac does not offer.
+local remote_catalogs = ui.shared("chat.catalogs", {} :: any)
+ui.command {
+	id = "test.bots_settings_remote_catalog",
+	title = "A remote bot's device has its own model catalog",
+	run = function()
+		local local_catalog = chat_store.catalog:peek()
+		remote_catalogs:set({
+			[""] = local_catalog,
+			["mini"] = {
+				state = "ready",
+				complete = true,
+				harnesses = {
+					{ id = "claude-code", label = "Claude Code" },
+				},
+				models = {
+					{ value = "claude-code/mini-opus", label = "Mini Opus", harness = "claude-code", efforts = { { value = "high", label = "High" } } },
+					{ value = "claude-code/mini-only", label = "Mini Only", harness = "claude-code", efforts = {} },
+				},
+			},
+		})
+	end,
+}
+
 -- The page, with the toast stack a refused pick says its reason in (the
 -- window's root holds one; a page alone does not).
 return ui.column {
