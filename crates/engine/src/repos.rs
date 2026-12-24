@@ -212,6 +212,10 @@ struct ReposInner {
     /// concurrent creations cannot choose the same fresh name before either
     /// has created its branch/path.
     worktree_create: tokio::sync::Mutex<()>,
+    /// Repositories this process cut worktrees from: lets a later cleanup pass
+    /// prune stale registrations even when the worktree directory itself has
+    /// already vanished and the repo was never added to `repos.json`.
+    worktree_repos: std::sync::Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -281,12 +285,41 @@ impl Repos {
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
                 workspace_search: WorkspaceSearch::new(),
                 worktree_create: tokio::sync::Mutex::new(()),
+                worktree_repos: std::sync::Mutex::new(HashSet::new()),
             }),
         }
     }
 
     pub fn worktree_settings(&self) -> zeron_proto::WorktreeSettingsStatus {
         self.inner.worktrees.status()
+    }
+
+    /// The device's effective worktree root (custom Location or `~/.zeron/worktrees`).
+    pub fn worktrees_root(&self) -> PathBuf {
+        self.inner.worktrees.root()
+    }
+
+    /// The repositories this device remembers, as paths (for maintenance walks).
+    pub(crate) fn known_repo_paths(&self) -> Vec<PathBuf> {
+        self.load_paths().into_iter().map(PathBuf::from).collect()
+    }
+
+    /// Repositories this process has cut worktrees from (for cleanup pruning).
+    pub(crate) fn known_worktree_repo_paths(&self) -> Vec<PathBuf> {
+        self.inner
+            .worktree_repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `path` lies inside this device's managed worktree root. Missing
+    /// paths are compared through their nearest existing ancestor so a worktree
+    /// removed earlier still classifies the same way before it is restored.
+    pub fn is_managed_worktree_path(&self, path: &Path) -> bool {
+        managed_path_within(&self.worktrees_root(), path)
     }
 
     pub async fn set_worktree_settings(
@@ -1632,6 +1665,11 @@ impl Repos {
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
         std::fs::create_dir_all(&base)?;
+        self.inner
+            .worktree_repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(repo_path.to_path_buf());
         let branch_name = format!("zeron/{name}");
         #[cfg(windows)]
         self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
@@ -1754,7 +1792,8 @@ impl Repos {
         Ok(())
     }
 
-    async fn branch_exists(&self, path: &Path, branch: &str) -> bool {
+    /// Whether a local branch exists in the repository at `path`.
+    pub async fn branch_exists(&self, path: &Path, branch: &str) -> bool {
         self.git(
             &[
                 "show-ref",
@@ -1816,13 +1855,27 @@ impl Repos {
         self.current_branch(worktree_path).await
     }
 
-    /// Best-effort worktree removal (if it still exists), then prune stale refs.
-    /// Deletes the worktree's branch ONLY when zeron created it (`zeron/…`) — the
-    /// user may have checked out their own branch inside the worktree.
+    /// Best-effort worktree removal (if it still exists), then prune stale
+    /// worktree metadata. The branch is kept: the worktree is a checkout, while
+    /// the `zeron/<name>` branch is the record of its commits (ADR 0060), and a
+    /// deleted worktree can be restored from it.
     pub async fn delete_worktree(
         &self,
         repo_path: &Path,
         worktree_path: &Path,
+    ) -> Result<(), EngineError> {
+        self.delete_worktree_with_branch(repo_path, worktree_path, false)
+            .await
+    }
+
+    /// [`Self::delete_worktree`] with an explicit opt-in to delete the branch
+    /// too. Even then only a Crosspond-created `zeron/…` branch is deleted —
+    /// a branch the user checked out there is left alone.
+    pub async fn delete_worktree_with_branch(
+        &self,
+        repo_path: &Path,
+        worktree_path: &Path,
+        delete_branch: bool,
     ) -> Result<(), EngineError> {
         let branch = if worktree_path.exists() {
             self.current_branch(worktree_path).await.unwrap_or_default()
@@ -1846,11 +1899,96 @@ impl Repos {
                 let _ = std::fs::remove_dir_all(worktree_path);
             }
         }
-        let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
-        if branch.starts_with("zeron/") {
+        let _ = self
+            .git(&["worktree", "prune", "--expire", "now"], Some(repo_path))
+            .await;
+        if delete_branch && branch.starts_with("zeron/") {
             let _ = self.git(&["branch", "-D", &branch], Some(repo_path)).await;
         }
         Ok(())
+    }
+
+    /// Recreate a previously removed managed worktree at the same path from its
+    /// retained branch (no new branch is minted). Stale worktree metadata is
+    /// pruned first so the path can be registered again.
+    pub async fn recreate_worktree(
+        &self,
+        repo_path: &Path,
+        worktree_path: &Path,
+        branch: &str,
+    ) -> Result<Worktree, EngineError> {
+        let branch = branch.trim();
+        if branch.is_empty() || !self.branch_exists(repo_path, branch).await {
+            return Err(EngineError::Other(format!(
+                "branch {branch:?} no longer exists in {}",
+                repo_path.display()
+            )));
+        }
+        let _creating = self.inner.worktree_create.lock().await;
+        if worktree_path.exists() {
+            return Err(EngineError::Other(format!(
+                "cannot recreate worktree at {}: the path already exists",
+                worktree_path.display()
+            )));
+        }
+        #[cfg(windows)]
+        validate_windows_worktree_path(&worktree_path.to_string_lossy())?;
+        let _ = self
+            .git(&["worktree", "prune", "--expire", "now"], Some(repo_path))
+            .await;
+        if let Some(parent) = worktree_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        self.git(
+            &[
+                "worktree",
+                "add",
+                &worktree_path.to_string_lossy(),
+                branch,
+            ],
+            Some(repo_path),
+        )
+        .await?;
+        let checkout = self.checkout_identity(worktree_path).await?;
+        let name = worktree_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Ok(Worktree {
+            repo_path: repo_path.to_string_lossy().to_string(),
+            path: worktree_path.to_string_lossy().to_string(),
+            branch: branch.to_string(),
+            name,
+            checkout_id: Some(checkout.id),
+        })
+    }
+
+    /// Whether the worktree has uncommitted changes or non-ignored untracked
+    /// files (`git status --porcelain` ignores gitignored paths).
+    pub async fn worktree_dirty(&self, worktree_path: &Path) -> Result<bool, EngineError> {
+        let output = self
+            .git(
+                &["status", "--porcelain", "--untracked-files=normal"],
+                Some(worktree_path),
+            )
+            .await?;
+        Ok(!output.trim().is_empty())
+    }
+
+    /// Remove only gitignored files/directories from a dirty worktree, leaving
+    /// tracked modifications and non-ignored untracked work untouched.
+    pub async fn clean_ignored_worktree(
+        &self,
+        worktree_path: &Path,
+    ) -> Result<String, EngineError> {
+        self.git(&["clean", "-fdX"], Some(worktree_path)).await
+    }
+
+    /// Prune stale linked-worktree registrations whose directories vanished.
+    pub async fn prune_worktrees(&self, repo_path: &Path) -> bool {
+        self.git(&["worktree", "prune", "--expire", "now"], Some(repo_path))
+            .await
+            .is_ok()
     }
 
     // ── ListFolders ─────────────────────────────────────────────────────────
@@ -2609,6 +2747,35 @@ fn is_git_metadata(relative: &str) -> bool {
 fn canonical_search_root(root: &Path) -> Result<PathBuf, EngineError> {
     std::fs::canonicalize(root)
         .map_err(|e| EngineError::Other(format!("could not search workspace: {e}")))
+}
+
+/// Path containment check for managed worktree paths. Canonicalizes the root
+/// when it exists, and the path itself (or its nearest existing ancestor plus
+/// the remaining components) when it may already have been deleted.
+fn managed_path_within(root: &Path, path: &Path) -> bool {
+    if root.as_os_str().is_empty() {
+        return false;
+    }
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let mut existing = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !existing.exists() {
+            let Some(name) = existing.file_name().map(|n| n.to_os_string()) else {
+                break;
+            };
+            tail.push(name);
+            if !existing.pop() {
+                break;
+            }
+        }
+        let mut base = std::fs::canonicalize(&existing).unwrap_or(existing);
+        for part in tail.into_iter().rev() {
+            base.push(part);
+        }
+        base
+    });
+    path.starts_with(root)
 }
 
 /// Turn a generated chat title into the semantic portion of a Crosspond branch

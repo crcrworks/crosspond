@@ -9013,7 +9013,7 @@ impl DocHost {
                 // and steer→new-turn fallbacks reuse the created path instead of
                 // minting another checkout.
                 let worktree_spec = request.worktree.take();
-                let fresh_worktree = match &worktree_spec {
+                let mut fresh_worktree = match &worktree_spec {
                     Some(spec) => match self.materialize_worktree(chat_id, &spec).await {
                         Ok((cwd, fresh)) => {
                             request.cwd = cwd;
@@ -9034,6 +9034,29 @@ impl DocHost {
                     },
                     None => None,
                 };
+                // A chat whose worktree was removed by cleanup still names the
+                // same path and branch. Recreate it from the retained
+                // `zeron/<name>` branch before dispatching, so an unarchive or
+                // resumed follow-up lands back in its own checkout (issue #1038).
+                if worktree_spec.is_none() && fresh_worktree.is_none() {
+                    if let Some(target) = self.missing_worktree_target(chat_id, &request.cwd) {
+                        match self.restore_worktree(chat_id, &target).await {
+                            Ok(Some(worktree)) => {
+                                tracing::info!(chat = %chat_id, path = %worktree.path,
+                                    branch = %worktree.branch,
+                                    "worktree recreated from its retained branch");
+                                request.cwd = worktree.path.clone();
+                                fresh_worktree = Some(worktree);
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                tracing::warn!(chat = %chat_id, worktree = %target, error = %err,
+                                    "a removed worktree could not be recreated from its branch");
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
                 // Claim-on-first-command: a run for a chat with no workspace row
                 // creates the row under our device id (we are about to host it).
                 if let Some(ws) = self.workspace() {
@@ -9683,15 +9706,17 @@ impl DocHost {
         chat_id: &str,
         spec: &zeron_proto::WorktreeSpec,
     ) -> Result<(String, Option<zeron_proto::Worktree>), EngineError> {
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && let Some(cwd) = chat.cwd
-            && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd)).is_some_and(
+        let chat = self
+            .workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten());
+        if let Some(chat) = &chat
+            && let Some(cwd) = chat.cwd.as_deref()
+            && crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd)).is_some_and(
                 |root| same_file::is_same_file(&root, &spec.repo_path).unwrap_or(false),
             )
         {
             tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-            return Ok((cwd, None));
+            return Ok((cwd.to_string(), None));
         }
         let repos = self
             .inner
@@ -9712,9 +9737,28 @@ impl DocHost {
                 "worktree spec: the repository has no commit yet; running in its folder");
             return Ok((spec.repo_path.clone(), None));
         }
-        let worktree = repos
-            .create_worktree(repo, &spec.base)
-            .await?;
+        // The chat's worktree was removed by cleanup, keeping its branch: put
+        // it back at the same path from that branch instead of minting a
+        // second worktree/branch off it.
+        if let Some(chat) = &chat
+            && let Some(cwd) = chat.cwd.as_deref().filter(|cwd| !cwd.trim().is_empty())
+            && !std::path::Path::new(cwd).exists()
+            && repos.is_managed_worktree_path(std::path::Path::new(cwd))
+            && let Some(branch) = retained_worktree_branch(chat, std::path::Path::new(cwd))
+            && repos.branch_exists(repo, &branch).await
+        {
+            let worktree = repos
+                .recreate_worktree(repo, std::path::Path::new(cwd), &branch)
+                .await?;
+            tracing::info!(
+                chat = %chat_id,
+                path = %worktree.path,
+                branch = %worktree.branch,
+                "worktree recreated from its retained branch"
+            );
+            return Ok((worktree.path.clone(), Some(worktree)));
+        }
+        let worktree = repos.create_worktree(repo, &spec.base).await?;
         tracing::info!(
             chat = %chat_id,
             path = %worktree.path,
@@ -9722,6 +9766,128 @@ impl DocHost {
             "worktree materialized for run"
         );
         Ok((worktree.path.clone(), Some(worktree)))
+    }
+
+    /// The missing managed-worktree target a resumed run should restore, if any.
+    fn missing_worktree_target(&self, chat_id: &str, request_cwd: &str) -> Option<String> {
+        let repos = self.inner.repos.get()?;
+        let missing = |cwd: &str| {
+            !cwd.trim().is_empty()
+                && !std::path::Path::new(cwd).exists()
+                && repos.is_managed_worktree_path(std::path::Path::new(cwd))
+        };
+        if missing(request_cwd) {
+            return Some(request_cwd.to_string());
+        }
+        let workspace = self.workspace()?;
+        if let Ok(Some(chat)) = workspace.chat(chat_id)
+            && let Some(cwd) = chat.cwd.as_deref()
+            && missing(cwd)
+        {
+            return Some(cwd.to_string());
+        }
+        self.workflows()
+            .and_then(|store| store.for_thread(chat_id))
+            .and_then(|run| run.cwd)
+            .filter(|cwd| missing(cwd))
+    }
+
+    /// Restore a missing managed worktree named by a dispatch cwd before the
+    /// harness launches there (queued sends, revivals and other dispatch paths
+    /// that bypass the command drain still land back in the chat's checkout).
+    pub(crate) async fn restore_cwd_worktree(
+        &self,
+        chat_id: &str,
+        cwd: &mut String,
+    ) -> Result<bool, EngineError> {
+        let Some(repos) = self.inner.repos.get() else {
+            return Ok(false);
+        };
+        let missing = |value: &str| {
+            !value.trim().is_empty()
+                && !std::path::Path::new(value).exists()
+                && repos.is_managed_worktree_path(std::path::Path::new(value))
+        };
+        let target = if missing(cwd) {
+            Some(cwd.clone())
+        } else {
+            self.workspace()
+                .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                .and_then(|chat| chat.cwd)
+                .filter(|row_cwd| missing(row_cwd))
+        };
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        match self.restore_worktree(chat_id, &target).await? {
+            Some(worktree) => {
+                tracing::info!(chat = %chat_id, path = %worktree.path,
+                    branch = %worktree.branch,
+                    "worktree recreated from its retained branch before dispatch");
+                *cwd = worktree.path;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Recreate a chat's removed managed worktree from the branch its row kept
+    /// (`zeron/<name>`), in the repository its project (or known repos) names.
+    async fn restore_worktree(
+        &self,
+        chat_id: &str,
+        target: &str,
+    ) -> Result<Option<zeron_proto::Worktree>, EngineError> {
+        let Some(repos) = self.inner.repos.get() else {
+            return Ok(None);
+        };
+        let Some(workspace) = self.workspace() else {
+            return Ok(None);
+        };
+        let path = std::path::Path::new(target);
+        if !path.is_absolute() || path.exists() || !repos.is_managed_worktree_path(path) {
+            return Ok(None);
+        }
+        let Ok(Some(chat)) = workspace.chat(chat_id) else {
+            return Ok(None);
+        };
+        let Some(branch) = retained_worktree_branch(&chat, path) else {
+            return Ok(None);
+        };
+        let device = workspace.device_id().to_string();
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(space) = chat
+            .space_id
+            .as_deref()
+            .and_then(|id| workspace.space(id).ok().flatten())
+            .filter(|space| space.device_id == device)
+        {
+            candidates.push(std::path::PathBuf::from(space.path));
+        }
+        for space in workspace.read_spaces().unwrap_or_default() {
+            if space.device_id == device {
+                candidates.push(std::path::PathBuf::from(space.path));
+            }
+        }
+        candidates.extend(repos.known_repo_paths());
+        if let Ok(entries) = std::fs::read_dir(repos.data_dir().join("repos")) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    candidates.push(entry.path());
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for repo in candidates {
+            if !seen.insert(repo.clone()) || !repo.exists() {
+                continue;
+            }
+            if repos.branch_exists(&repo, &branch).await {
+                let worktree = repos.recreate_worktree(&repo, path, &branch).await?;
+                return Ok(Some(worktree));
+            }
+        }
+        Ok(None)
     }
 
     fn complete_worktree_setup_handoff(
@@ -11204,3 +11370,17 @@ mod remote_delivery;
 
 #[path = "doc_host_attachments.rs"]
 mod attachment_store;
+
+/// The `zeron/<name>` branch a chat row kept for its managed worktree.
+fn retained_worktree_branch(chat: &zeron_proto::Chat, path: &std::path::Path) -> Option<String> {
+    if let Some(branch) = chat
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        return branch.starts_with("zeron/").then(|| branch.to_string());
+    }
+    let folder = path.file_name()?.to_string_lossy();
+    (!folder.is_empty()).then(|| format!("zeron/{folder}"))
+}

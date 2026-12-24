@@ -72,6 +72,7 @@ mod chat_persistence;
 mod cloud_accounts;
 pub mod cloud_client;
 pub mod cloud_disk;
+pub mod worktree_cleanup;
 pub mod collaborations;
 pub mod commands;
 pub mod commit_credit;
@@ -848,6 +849,45 @@ impl EngineCore {
         // through the same durable queue as every other wake).
         let bot_threads = bot_threads::BotThreads::open(profile.store_root());
         doc_host.set_bot_threads(bot_threads.clone());
+        // Archiving a chat runs the same guarded worktree cleanup as the
+        // post-startup sweep (issue #1038): the workspace row flips first, so
+        // every referencing chat (including live siblings) is consulted.
+        {
+            let repos = repos.clone();
+            let threads = bot_threads.clone();
+            let workflows = doc_host.workflows();
+            let hook_workspace = workspace.clone();
+            workspace.set_chat_archive_hook(Arc::new(move |chat_id| {
+                let workspace = hook_workspace.clone();
+                let repos = repos.clone();
+                let threads = threads.clone();
+                let workflows = workflows.clone();
+                let chat_id = chat_id.to_owned();
+                let Ok(handle) = tokio::runtime::Handle::try_current() else {
+                    return;
+                };
+                handle.spawn(async move {
+                    let report = crate::worktree_cleanup::cleanup_after_archive(
+                        &workspace,
+                        Some(&threads),
+                        workflows.as_ref(),
+                        &repos,
+                        &chat_id,
+                        chrono::Utc::now(),
+                        crate::worktree_cleanup::DEFAULT_IDLE,
+                    )
+                    .await;
+                    if report.changed() {
+                        tracing::info!(
+                            chat = %chat_id,
+                            removed = report.removed.len(),
+                            cleaned_ignored = report.cleaned_ignored.len(),
+                            "archived chat's worktree cleanup finished"
+                        );
+                    }
+                });
+            }));
+        }
         // The device's shared bot default store: a creation-time initial value
         // since issue #641, wired for SetBotModelDefault/GetBotModelDefault and
         // new-bot seeding; turns never resolve through it.
@@ -1523,6 +1563,68 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|cloud| cloud.broker().clone())
+    }
+
+    /// Apply the worktree cleanup rule now, with production's default idle
+    /// window (7 days). Returns what was examined, removed, cleaned or kept.
+    pub async fn sweep_worktrees(&self) -> crate::worktree_cleanup::CleanupReport {
+        self.sweep_worktrees_at(chrono::Utc::now(), crate::worktree_cleanup::DEFAULT_IDLE)
+            .await
+    }
+
+    /// [`Self::sweep_worktrees`] with an explicit clock and idle window
+    /// (tests backdate activity instead of waiting a week).
+    pub async fn sweep_worktrees_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        idle: std::time::Duration,
+    ) -> crate::worktree_cleanup::CleanupReport {
+        let threads = self.doc_host.bot_threads();
+        let workflows = self.doc_host.workflows();
+        crate::worktree_cleanup::sweep(
+            &self.workspace,
+            threads.as_ref(),
+            workflows.as_ref(),
+            &self.repos,
+            now,
+            idle,
+        )
+        .await
+    }
+
+    /// Run the worktree sweep in the background at engine startup and then
+    /// periodically, reclaiming stale checkouts accumulated by older builds.
+    pub fn start_worktree_sweep(self: &Arc<Self>) {
+        let workspace = self.workspace.clone();
+        let repos = self.repos.clone();
+        let threads = self.doc_host.bot_threads();
+        let workflows = self.doc_host.workflows();
+        self.doc_host.spawn_worker(async move {
+            const START_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+            const EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+            tokio::time::sleep(START_DELAY).await;
+            loop {
+                let report = crate::worktree_cleanup::sweep(
+                    &workspace,
+                    threads.as_ref(),
+                    workflows.as_ref(),
+                    &repos,
+                    chrono::Utc::now(),
+                    crate::worktree_cleanup::DEFAULT_IDLE,
+                )
+                .await;
+                if report.changed() || !report.kept.is_empty() {
+                    tracing::info!(
+                        examined = report.examined,
+                        removed = report.removed.len(),
+                        cleaned_ignored = report.cleaned_ignored.len(),
+                        kept = report.kept.len(),
+                        "worktree sweep finished"
+                    );
+                }
+                tokio::time::sleep(EVERY).await;
+            }
+        });
     }
 
     /// Install the operation helper, reap orphans from a previous engine, and
@@ -2765,6 +2867,10 @@ impl Engine {
         let _refresh_loop = auth.spawn_refresh_loop();
 
         let runtime = Self::assemble_runtime(&config, auth, profile).await?;
+        // Reclaim stale managed worktrees in the background after startup
+        // (issue #1038); the desktop engine spawns the same sweep in
+        // DeferredEngine::spawn_boot, and in-process test assemblies do not.
+        runtime.core_arc().start_worktree_sweep();
         // The desktop app or `zeron update` may install a newer binary under
         // a running service; restart into it once no run or terminal is live.
         if let Some(updater) = runtime.core().updater() {

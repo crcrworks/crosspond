@@ -1604,6 +1604,13 @@ impl SessionsEngine {
         }
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
+        // A chat whose worktree cleanup removed its checkout (keeping the
+        // branch) gets the same path recreated from that branch before the
+        // harness launches there — queued sends and resumed turns dispatch
+        // through here without the command drain (issue #1038).
+        if let Some(host) = self.inner.doc_host() {
+            host.restore_cwd_worktree(chat_id, &mut request.cwd).await?;
+        }
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.
         zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
