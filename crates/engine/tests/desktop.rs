@@ -1094,3 +1094,167 @@ async fn a_takeover_names_only_a_machine_that_is_there_and_the_persons_input_rea
     assert!(!said.contains("the person is operating"), "{said}");
     assert!(!said.contains("not input the display takes"), "{said}");
 }
+
+#[tokio::test]
+async fn a_bot_defaults_to_its_persistent_headless_vm_and_can_cut_out_an_isolated_one() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let templates = zeron_engine::workflows::TemplateLibrary::bundled();
+    let tasks = core.doc_host.tasks().unwrap();
+    for (task_id, bot_id, chat_id) in [
+        ("task-ada", "ada", "chat-thread-ada"),
+        ("task-bo", "bo", "chat-thread-bo"),
+    ] {
+        tasks
+            .create(
+                zeron_engine::tasks::NewTask {
+                    task_id: task_id.into(),
+                    bot_id: bot_id.into(),
+                    parent_chat_id: format!("chat-{bot_id}"),
+                    parent_turn_id: None,
+                    title: "VPN mail".into(),
+                    workflow: None,
+                    path: None,
+                    criteria: vec![],
+                    threads: vec![zeron_proto::task::TaskThread {
+                        thread_id: format!("thread-{bot_id}"),
+                        chat_id: chat_id.into(),
+                        added_at: chrono::Utc::now(),
+                    }],
+                    workflow_run_id: None,
+                },
+                &templates,
+                zeron_proto::task::MAX_THREADS,
+                chrono::Utc::now(),
+            )
+            .unwrap();
+    }
+
+    // Default in a bot context: the bot's persistent VM, headless when asked
+    // for the CLI/headless profile.
+    let started = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "start", "profile": "headless" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["owner"], "bot:ada", "{started}");
+    assert_eq!(started["machine"], "crosspond-bot-ada", "{started}");
+    assert_eq!(started["persistent"], true, "{started}");
+    assert_eq!(started["isolation"], "bot", "{started}");
+    assert_eq!(started["profile"], "headless", "{started}");
+    assert!(started["viewer"].is_null(), "{started}");
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine create --name crosspond-bot-ada"),
+        "{calls}"
+    );
+    assert!(calls.contains("--label crosspond.persistent=1"), "{calls}");
+
+    // Headless refuses display-only actions clearly.
+    let refused = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "tree" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("headless"), "{refused}");
+
+    // Exec runs inside the headless VM and returns stdout/stderr/exitCode.
+    let ran = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "exec", "command": "echo hi" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["owner"], "bot:ada", "{ran}");
+    assert!(ran.get("stdout").is_some(), "{ran}");
+    assert!(ran.get("exitCode").is_some(), "{ran}");
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("WAYLAND_DISPLAY="),
+        "headless exec has no display session: {calls}"
+    );
+
+    // Stop keeps the persistent disk.
+    let stopped = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "stop" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stopped["owner"], "bot:ada", "{stopped}");
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("machine delete --force --name crosspond-bot-ada"),
+        "stopping a persistent VM must not delete it: {calls}"
+    );
+    let status = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "status" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["owner"], "bot:ada", "{status}");
+    assert_eq!(status["state"], "stopped", "{status}");
+
+    // Explicit isolated mode keeps the old task-scoped disposable VM.
+    let isolated = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "start", "isolation": "isolated", "profile": "headless" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(isolated["owner"], "task-ada", "{isolated}");
+    assert_eq!(isolated["machine"], "crosspond-task-ada", "{isolated}");
+    assert_eq!(isolated["isolation"], "isolated", "{isolated}");
+    assert_eq!(isolated["persistent"], false, "{isolated}");
+    let calls = fake.calls();
+    assert!(
+        calls
+            .lines()
+            .any(|line| line.starts_with("machine create --name crosspond-task-ada")),
+        "{calls}"
+    );
+    assert!(
+        !calls.lines().any(
+            |line| line.starts_with("machine create --name crosspond-bot-ada")
+                && line.contains("task-ada")
+        ),
+        "{calls}"
+    );
+
+    // A bot cannot reach another bot's persistent VM by naming it.
+    let refused = as_agent(
+        &core,
+        "chat-thread-bo",
+        methods::DESKTOP,
+        json!({ "action": "status", "owner": "bot:ada" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("not this chat's VM"), "{refused}");
+
+    // A chat with no bot has no persistent VM to default to.
+    let refused = as_agent(
+        &core,
+        "chat-human",
+        methods::DESKTOP,
+        json!({ "action": "start", "isolation": "bot" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("no bot"), "{refused}");
+}

@@ -429,14 +429,11 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         // 1724 bytes over the 1536 budget (issue #754): the schema skeleton
         // alone is 989 bytes, so the words have ~547 to spend.
         super::desktop::DESKTOP => {
-            "Linux GUI machine for this task/thread: browser login, installer, layout \
-             check. `start` boots it (a `recipe`; named `mounts`, `worktree`=/workspace \
-             rw - only host folders it sees) and keeps it for the task; `status`/`stop`; \
-             idle stops itself. Use the a11y tree, not pixels: `tree` lists \
-             roles/names/values/bounds/states, `find` gets one by `role`/`nameContains`; \
-             `activate`/`set_text`/`set_value`/`focus`/`scroll` act on `id`, return it. \
-             `run`: shell **inside**. `key`: key/chord. `click` x/y: last resort. \
-             `screenshot` only for looks."
+            "Linux VM: `start` `isolation` bot (persistent default) or isolated; \
+             `profile` headless/desktop. GUI via a11y `tree`/`find`/`activate`/`set_text`/\
+             `set_value`/`focus`/`scroll`, `key`, `click`, `screenshot`; headless refuses \
+             them. `exec`/`run` shell (`cwd`, `stdin`), `reset` deletes disk; `start` takes \
+             `recipe`/`mounts`/`worktree`."
         }
         super::SHOW_VISUAL => {
             "Show an interactive visual (chart, table, dashboard, diagram, simulation, 3D view) \

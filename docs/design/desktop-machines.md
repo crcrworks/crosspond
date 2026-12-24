@@ -6,6 +6,12 @@ this page is what a person running it needs.
 
 ## What it is
 
+> Since issue #1098 a **bot** defaults to its own persistent VM (headless by
+> default, with `isolation: "isolated"` for the existing disposable task/chat
+> machine), and `zeron vm exec` gives bots a headless CLI path. See
+> [Bot VMs](bot-vms.md); the rest of this page describes the desktop machine
+> and its floor, which both profiles still use.
+
 One Linux GUI machine per **task** (or per **thread**, when it has no task),
 started by the agent's first `desktop` call and used until the work is done: a
 real desktop with a browser, for what a shell cannot do — a browser login or

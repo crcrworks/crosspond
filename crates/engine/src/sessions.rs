@@ -4424,6 +4424,33 @@ impl Inner {
         }
     }
 
+    /// The per-run token file for the bot's `zeron vm` CLI (issue #1098), minted
+    /// with the same chat binding the MCP server gets and held until a new run
+    /// of this chat replaces it. Reuses the stdio MCP server's file when one
+    /// was already minted for this chat.
+    fn bot_cli_token(&self, chat_id: &str) -> Option<Arc<zeron_rpc::ipc_auth::RunTokenFile>> {
+        if let Some((_, file)) = lock(&self.run_token_files)
+            .iter()
+            .rev()
+            .find(|(chat, _)| chat == chat_id)
+        {
+            return Some(file.clone());
+        }
+        let tokens = lock(&self.run_tokens).clone()?;
+        let dir = lock(&self.run_token_dir).clone()?;
+        let run = tokens.mint(chat_id).ok()?;
+        let file = zeron_rpc::ipc_auth::RunTokenFile::publish(
+            run,
+            zeron_rpc::ipc_auth::run_token_path(&dir, &crate::new_id()),
+        )
+        .ok()?;
+        let file = Arc::new(file);
+        let mut held = lock(&self.run_token_files);
+        held.retain(|(chat, _)| chat != chat_id);
+        held.push((chat_id.to_owned(), file.clone()));
+        Some(file)
+    }
+
     fn zeron_mcp(
         &self,
         chat_id: &str,
@@ -7062,6 +7089,24 @@ async fn drive_run(
                     zeron_proto::ORIGIN_ENV.into(),
                     zeron_proto::chat_origin(&chat_id),
                 );
+                // A bot's shell may call `zeron vm` (issue #1098): give the
+                // run its chat-bound token and loopback port. The CLI dials
+                // as an agent, never with the app's full token; a human shell
+                // has no token file and is refused.
+                if let Some(file) = inner.bot_cli_token(&chat_id) {
+                    wire_request.env.insert(
+                        zeron_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
+                        file.path().display().to_string(),
+                    );
+                    wire_request.env.insert(
+                        zeron_proto::McpServer::CHAT_ID_ENV.to_owned(),
+                        chat_id.clone(),
+                    );
+                    let port = inner.ipc_port.load(std::sync::atomic::Ordering::Relaxed);
+                    if port != 0 {
+                        wire_request.env.insert("ZERON_IPC_PORT".to_owned(), port.to_string());
+                    }
+                }
                 // Host-resolved spawn env (a Cloud device's credential broker);
                 // `RunRequest::env` is serde-skipped, never persisted.
                 let prepared = inner
