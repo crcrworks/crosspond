@@ -1222,7 +1222,9 @@
       "a_bot": "A bot",
       "context": "Context used",
       "new_chat": "New chat with this bot",
-      "actions": "Bot actions"
+      "actions": "Bot actions",
+      "collapse_chats": "Collapse {name}'s conversations",
+      "expand_chats": "Expand {name}'s conversations"
     },
     "speaker_card": {
       "label": "{name}'s message",
