@@ -1046,6 +1046,9 @@ pub struct EngineRpc {
     /// The forge a workflow's declared publish steps write to (issue #292):
     /// the real `gh` by default, and a scripted one in the tests.
     forge: std::sync::Arc<dyn crate::ForgePublisher>,
+    /// Whether `forge` is still the default one that follows the shared
+    /// GitHub client (a substituted forge is left as it is).
+    forge_is_default: bool,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1146,6 +1149,7 @@ impl EngineRpc {
             change_requests,
             github,
             forge,
+            forge_is_default: true,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1262,6 +1266,7 @@ impl EngineRpc {
     /// the engine's real `gh` unless a caller substitutes one.
     pub fn with_forge(mut self, forge: std::sync::Arc<dyn crate::ForgePublisher>) -> Self {
         self.forge = forge;
+        self.forge_is_default = false;
         self
     }
 
@@ -1314,9 +1319,14 @@ impl EngineRpc {
         self
     }
 
-    #[cfg(test)]
+    /// Share one GitHub client (cache and rate-limit latch) across the board,
+    /// checkout badges, and the default forge.
     pub(crate) fn with_github(mut self, github: GitHubCli) -> Self {
-        self.github = github;
+        self.github = github.clone();
+        if self.forge_is_default {
+            self.forge =
+                std::sync::Arc::new(crate::source_control::GitHubForge::with_github(github));
+        }
         self
     }
 
