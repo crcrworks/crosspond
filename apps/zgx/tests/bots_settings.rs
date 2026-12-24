@@ -707,15 +707,29 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
         "no per-bot role row in the shared detail: {}",
         app.tree()
     );
-    app.click("#panel-bot-info-role-subbot-implementer >> role:button");
+    app.click("#panel-bot-info-role-model-implementer >> role:button");
     app.frames(20);
-    app.click("#panel-bot-info-role-subbot-implementer >> role:menuitem ~\"Umi's reviewer\"");
+    if app.find("#panel-bot-info-role-model-implementer >> .folded").is_some() {
+        app.click("#panel-bot-info-role-model-implementer >> .folded");
+        app.frames(20);
+    }
+    app.click("#panel-bot-info-role-model-implementer >> role:tab \"Subbot\"");
+    app.frames(10);
+    // The tab offers the subbots this bot may run: Ada's own and the shared
+    // ones, never another bot's own (Umi's reviewer).
+    assert!(
+        app.find("#panel-bot-info-role-model-implementer >> role:option ~\"Umi's reviewer\"")
+            .is_none(),
+        "another bot's own subbot was offered to Ada: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-role-model-implementer >> role:option ~\"implementer\"");
     app.frames(20);
     let wrote = called(&calls, "roles.set");
     assert_eq!(wrote.len(), 1, "the pick wrote nothing: {:?}", calls.borrow());
     assert_eq!(wrote[0]["role"], "implementer");
     assert_eq!(wrote[0]["bot"], "Ada");
-    assert_eq!(wrote[0]["subbot"], "s2");
+    assert_eq!(wrote[0]["subbot"], "s1");
     // Collapsing puts the detail away again.
     app.click("#settings-bots-toggle-Ada");
     app.frames(20);

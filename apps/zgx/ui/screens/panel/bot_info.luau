@@ -45,6 +45,7 @@ local limits = require("@account/limits")
 local send_mode = require("@account/send_mode")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
+local ModelPicker = require("@ds/model_picker")
 local toast = require("@ds/toast")
 local Links = require("@ds/links")
 
@@ -1101,13 +1102,45 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
+-- A role's direct model as the picker reads it: the composer's spelling, ""
+-- where the role pins none (it inherits its subbot's own model or the bot's
+-- threads model).
+local function role_model_value(model: subbots.RoleModel?): string
+	if model == nil or model.model == nil then
+		return ""
+	end
+	local model_id = declared_id(model.harness, model.model) or model.model
+	return if model.harness == "" then model_id else `{model.harness}/{model_id}`
+end
+
+-- The picker's value read back as a role's direct model: the agent comes with
+-- the model, and an effort the picked model does not declare is let go rather
+-- than refused (the engine checks it again).
+local function role_model_of_pick(value: string, effort: string?, fallback: string?, device: string?): subbots.RoleModel?
+	if value == "" then
+		return nil
+	end
+	local m = catalog_model(value, device)
+	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
+	if harness == nil or harness == "" then
+		return nil
+	end
+	local reasoning: string? = nil
+	for _, level in (if m then m.efforts else nil) or {} do
+		if level.value == effort then
+			reasoning = effort
+		end
+	end
+	return { harness = harness, model = declared_id(harness, value), reasoning = reasoning }
+end
+
 -- What a bot's workflow roles run, in the same words the account's page uses
--- (issue #387): one row per role the templates name, who fills the role for
--- this bot, and the model the role resolves to, said with the layer that
--- answered. A role is bound to a subbot here; what it runs is the subbot's own
--- model or this bot's threads model, never a per-role model picker here (issue
--- #689). Existing per-role model overrides were cleared by the engine's
--- one-shot migration; presets may still carry one through the API.
+-- (issue #387): one row per role the templates name, and a single picker per
+-- role choosing either a named subbot (in the Subbot tab) or a direct model
+-- binding (with reasoning), or resetting to the layer below. A subbot carries
+-- its own model configuration; a direct model runs as the bot itself with that
+-- model and reasoning. The two are mutually exclusive on the role binding, and
+-- the resolved line under the picker says what a run uses.
 local BotRoles = ui.component(function(props: { bot: string }): Node
 	local rows = ui.computed(function(): { subbots.RoleRow }
 		return subbots.bot_roles(props.bot)
@@ -1126,14 +1159,6 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 		end
 		pcall(subbots.load_bot_roles, bot)
 	end)
-	-- The account's listings, so a role's subbot has words rather than an id.
-	local function subbot_name(id: string?): string
-		if id == nil or id == "" then
-			return locale.s("panel.bot_info.roles.default")
-		end
-		local row = subbots.get(id)
-		return if row then row.name else id
-	end
 	local function failed(title: Message): (any) -> ()
 		return function(err: any)
 			toast.show {
@@ -1144,11 +1169,41 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 			subbots.load_bot_roles(props.bot)
 		end
 	end
-	local function write(role: string, write: { subbot: string?, clear_subbot: boolean? })
+	local function write(role: string, write: { subbot: string?, model: subbots.RoleModel?, clear_subbot: boolean?, clear_model: boolean? })
 		write.bot = props.bot
 		subbots.set_role(role, write):after(function()
 			subbots.load_bot_roles(props.bot)
 		end, failed(locale.t("panel.bot_info.roles.failed")))
+	end
+	local function device(): string?
+		local b = live_bot(props.bot)
+		return if b then b.device else nil
+	end
+	-- The subbots the Subbot tab offers for this role: the ones this bot may
+	-- run (its own, then the shared ones), with their effective model beside
+	-- what they are for; a bound id the listing no longer has stays named
+	-- rather than disappearing from its own row.
+	local function subbot_options(row: subbots.RoleRow): { ModelPicker.Subbot }
+		local out: { ModelPicker.Subbot } = {}
+		local known = false
+		for _, s in subbots.of_bot(props.bot) do
+			if s.id == row.override_subbot then
+				known = true
+			end
+			table.insert(out, {
+				id = s.id,
+				name = s.name,
+				description = subbots.hint(s),
+				model = subbots.describe(s),
+			})
+		end
+		if row.override_subbot and not known then
+			table.insert(out, { id = row.override_subbot, name = row.override_subbot })
+		end
+		return out
+	end
+	local function default_words(): string
+		return locale.s("panel.bot_info.roles.bot_itself")
 	end
 	local function layer_words(row: subbots.RoleRow): string
 		if row.override_model then
@@ -1197,44 +1252,67 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 						color = "$text.primary",
 					},
 				},
-				-- Who fills the role for this bot: the overall setting's subbot
-				-- (the first choice, which clears an override) or one of this
-				-- profile's — the same item the account's page has.
+				-- Who fills the role and what it runs: one picker whose opt-in
+				-- Subbot tab chooses a specialist (its own model configuration
+				-- answers) or whose model tabs choose a direct binding (the bot
+				-- itself, with that model and reasoning). The default row resets
+				-- both to the layer below.
 				ui.div {
-					id = `panel-bot-info-role-subbot-{row.role}`,
+					id = `panel-bot-info-role-model-{row.role}`,
 					w_full = true,
-					ds.Select {
-						value = ui.computed(function(): string
-							return if row.override_subbot then row.override_subbot else ""
-						end),
-						name = row.role,
-						w_full = true,
-						options = function(): { any }
-							local out: { any } = {
-								{
-									value = "",
-									label = locale.s("panel.bot_info.roles.bot_itself"),
-								},
-							}
-							for _, s in subbots.pickable() do
-								-- What it is for first, then what it runs (issue
-								-- #452): the picker chooses a specialist.
-								local hint = subbots.hint(s)
-								local model = subbots.describe(s)
-								table.insert(out, {
-									value = s.id,
-									label = s.name,
-									description = if hint then `{hint} · {model}` else model,
-								})
-							end
-							return out
+					ds.ModelSetting {
+						model = function(): string
+							return role_model_value(row.override_model)
 						end,
-						on_change = function(value: string)
-							if value == "" then
-								write(row.role, { clear_subbot = true })
+						effort = function(): string?
+							local m = row.override_model
+							return if m then m.reasoning else nil
+						end,
+						subbot = function(): string?
+							return row.override_subbot
+						end,
+						subbots = function(): { ModelPicker.Subbot }
+							return subbot_options(row)
+						end,
+						allowSubbot = true,
+						subbot_default = default_words(),
+						none = locale.s("panel.bot_info.roles.bot_itself"),
+						clear_label = locale.s("panel.bot_info.roles.bot_itself"),
+						label = locale.s("panel.bot_info.field.model"),
+						harnesses = function(): { ds.Harness }
+							return chat_store.catalog_for(device()).harnesses or {}
+						end,
+						models = function(): { ds.Model }
+							return chat_store.catalog_for(device()).models or {}
+						end,
+						loading = function(): boolean
+							return chat_store.catalog_for(device()).state ~= "ready"
+						end,
+						allowStandard = true,
+						allowDecision = row.decision == true,
+						panel_width = 280,
+						on_write = function(value: string, effort: string?, _revert: (() -> ())?)
+							local fallback = if row.override_model then row.override_model.harness else nil
+							local model = role_model_of_pick(value, effort, fallback, device())
+							if model == nil then
+								write(row.role, { clear_subbot = true, clear_model = true })
 								return
 							end
-							write(row.role, { subbot = value })
+							-- A direct model runs as the bot itself: the subbot identity
+							-- is cleared in the same write.
+							write(row.role, { model = model, clear_subbot = true })
+						end,
+						on_subbot_write = function(id: string?, _revert: (() -> ())?)
+							if id == nil then
+								write(row.role, { clear_subbot = true, clear_model = true })
+								return
+							end
+							-- The subbot brings its own model: any stale direct model
+							-- override is cleared in the same write.
+							write(row.role, { subbot = id, clear_model = true })
+						end,
+						on_clear = function(_revert: (() -> ())?)
+							write(row.role, { clear_subbot = true, clear_model = true })
 						end,
 					},
 				},

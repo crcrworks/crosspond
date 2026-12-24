@@ -12839,6 +12839,89 @@ async fn a_decision_model_judges_triage_through_typed_questions() {
 }
 
 
+/// A stage's decision role carries a direct model binding too: the binding is
+/// capability checked (a Decision Model row such as Jev is accepted, never
+/// hardcoded to one Gemini slug), and the stage's thread judges through that
+/// provider's model. Clearing the model returns the role to the layer below.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_roles_direct_model_binding_accepts_jev_and_judges_with_it() {
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+        choice: None,
+        needs_key: false,
+    }));
+    let chat = rig.chat("ada").await;
+    // The bundled `development` entry gate names `triage` as its decision role;
+    // binding it directly to the second provider's model must be accepted.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "triage",
+            "bot": "ada",
+            "model": { "harness": "gemini-decision", "model": "jev-latest" },
+        }),
+    )
+    .await
+    .expect("a decision role accepts a Jev binding");
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let triage = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "triage")
+        .cloned()
+        .expect("triage is listed");
+    assert_eq!(triage["decision"], json!(true), "{triage}");
+    assert_eq!(triage["overrideModel"]["model"], "jev-latest", "{triage}");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the parser rejects an unknown stage"] }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "implement", "triage judged and advanced: {started}");
+    let stored = rig.store().get(run["id"].as_str().unwrap()).unwrap();
+    let verdict = stored.verdicts.last().expect("the recorded verdict");
+    assert!(
+        verdict.reason.contains("TypeSafe AI Jev (jev-latest)"),
+        "the verdict names the provider and model that judged: {}",
+        verdict.reason
+    );
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0]["model"], json!("jev-latest"), "{requests:?}");
+
+    // Clearing the role's model hands it back to the existing judgment chain,
+    // while the other provider's row remains a valid decision-role binding.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "triage", "bot": "ada", "clearModel": true }),
+    )
+    .await
+    .expect("clear the triage model");
+    let cleared = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let triage = cleared["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "triage")
+        .cloned()
+        .expect("triage is listed");
+    assert!(triage["overrideModel"].is_null(), "{triage}");
+    rig.core.shutdown().await;
+}
+
 /// A stage that declares outcomes keeps its bare verdict routes: a Decision
 /// Model can choose `loopBack` on a stage with an `on: loopBack` transition
 /// even when it also declares named outcomes, and the existing verdict ledger

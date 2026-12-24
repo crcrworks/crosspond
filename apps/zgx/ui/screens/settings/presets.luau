@@ -28,6 +28,7 @@ local models = require("@account/models")
 local presets = require("@account/presets")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
+local ModelPicker = require("@ds/model_picker")
 local toast = require("@ds/toast")
 
 local M = {}
@@ -394,21 +395,42 @@ local function normalized_role(entry: any): any?
 	return entry
 end
 
--- One workflow role's draft row in a preset's editor: who fills it (or not
--- declared at all) and, optionally, the model it pins.
+-- The subbots a preset role may bind, with their effective model beside what
+-- they are for.
+local function preset_subbot_options(current: string?): { ModelPicker.Subbot }
+	local out: { ModelPicker.Subbot } = {}
+	local known = false
+	for _, s in subbots.pickable() do
+		if s.id == current then
+			known = true
+		end
+		table.insert(out, {
+			id = s.id,
+			name = s.name,
+			description = subbots.hint(s),
+			model = subbots.describe(s),
+		})
+	end
+	if current and not known then
+		table.insert(out, { id = current, name = current })
+	end
+	return out
+end
+
+-- One workflow role's draft row in a preset's editor: not declared at all, a
+-- named subbot, or a direct model — one picker for all three, as the bot's
+-- role rows are.
 local RoleEditRow = ui.component(function(props: {
 	preset: string,
 	role: string,
-	subbot: () -> string,
+	subbot: () -> string?,
 	model: () -> string,
 	effort: () -> string?,
-	on_subbot: (string) -> (),
+	decision: boolean?,
+	on_subbot: (string?) -> (),
 	on_model: (string, string?) -> (),
-	on_clear_model: () -> (),
+	on_clear: () -> (),
 }): Node
-	local chosen = ui.computed(function(): string
-		return props.subbot()
-	end)
 	return ui.column {
 		id = `settings-preset-role-{props.preset}-{props.role}`,
 		w_full = true,
@@ -420,69 +442,37 @@ local RoleEditRow = ui.component(function(props: {
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
-		ui.row {
+		ui.div {
+			id = `settings-preset-role-subbot-{props.preset}-{props.role}`,
 			w_full = true,
-			gap = "$space.2",
-			items = "center",
-			flex_wrap = true,
-			ui.div {
-				id = `settings-preset-role-subbot-{props.preset}-{props.role}`,
-				grow = 1,
-				min_w = 160,
-				ds.Select {
-					value = chosen,
-					name = props.role,
-					w_full = true,
-					size = "sm",
-					options = function(): { any }
-						local out: { any } = {
-							{ value = "__none", label = ui.t("settings.presets.edit.role_undeclared") },
-							{ value = "", label = ui.t("settings.presets.edit.role_bot_itself") },
-						}
-						local current = props.subbot()
-						local known = false
-						for _, s in subbots.pickable() do
-							if s.id == current then
-								known = true
-							end
-							local hint = subbots.hint(s)
-							local model = subbots.describe(s)
-							table.insert(out, {
-								value = s.id,
-								label = s.name,
-								description = if hint then `{hint} · {model}` else model,
-							})
-						end
-						if current ~= "__none" and current ~= "" and not known then
-							table.insert(out, { value = current, label = current })
-						end
-						return out
-					end,
-					on_change = function(value: string)
-						props.on_subbot(value)
-					end,
-				},
-			},
-			ui.div {
-				shrink = 0,
-				ds.ModelSetting {
-					id = `settings-preset-role-model-{props.preset}-{props.role}`,
-					model = props.model,
-					effort = props.effort,
-					none = ui.t("settings.presets.edit.role_model_none"),
-					clear_label = ui.t("settings.presets.edit.role_model_none"),
-					label = ui.t("settings.presets.edit.role_model"),
-					harnesses = harnesses,
-					models = catalog_models,
-					loading = catalog_loading,
-					panel_width = 280,
-					on_write = function(value: string, effort: string?, _revert: () -> ())
-						props.on_model(value, effort)
-					end,
-					on_clear = function(_revert: (() -> ())?)
-						props.on_clear_model()
-					end,
-				},
+			ds.ModelSetting {
+				id = `settings-preset-role-model-{props.preset}-{props.role}`,
+				model = props.model,
+				effort = props.effort,
+				subbot = props.subbot,
+				subbots = function(): { ModelPicker.Subbot }
+					return preset_subbot_options(props.subbot())
+				end,
+				allowSubbot = true,
+				subbot_default = ui.t("settings.presets.edit.role_undeclared"),
+				none = ui.t("settings.presets.edit.role_undeclared"),
+				clear_label = ui.t("settings.presets.edit.role_undeclared"),
+				label = ui.t("settings.presets.edit.role_model"),
+				harnesses = harnesses,
+				models = catalog_models,
+				loading = catalog_loading,
+				allowStandard = true,
+				allowDecision = props.decision == true,
+				panel_width = 280,
+				on_write = function(value: string, effort: string?, _revert: (() -> ())?)
+					props.on_model(value, effort)
+				end,
+				on_subbot_write = function(id: string?, _revert: (() -> ())?)
+					props.on_subbot(id)
+				end,
+				on_clear = function(_revert: (() -> ())?)
+					props.on_clear()
+				end,
 			},
 		},
 	}
@@ -517,20 +507,20 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 	local role_rows = ui.computed(function(): { any }
 		local out: { any } = {}
 		local seen: { [string]: boolean } = {}
-		local function put(role: string)
+		local function put(role: string, decision: boolean?)
 			local key = string.lower(role)
 			if not seen[key] then
 				seen[key] = true
-				table.insert(out, { role = role })
+				table.insert(out, { role = role, decision = decision == true })
 			end
 		end
 		for _, row in subbots.role_list:get() do
 			if #row.templates > 0 then
-				put(row.role)
+				put(row.role, row.decision == true)
 			end
 		end
 		for _, entry in roles_state:get() do
-			put(entry.role)
+			put(entry.role, false)
 		end
 		return out
 	end)
@@ -558,12 +548,9 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		roles_state:set(list)
 	end
 
-	local function subbot_value(role: string): string
+	local function subbot_value(role: string): string?
 		local entry = find_role(roles_state:get(), role)
-		if entry == nil or (entry.subbotId == nil and entry.model == nil) then
-			return "__none"
-		end
-		return if entry.subbotId then entry.subbotId else ""
+		return if entry then entry.subbotId else nil
 	end
 
 	local function role_model_value(role: string): string
@@ -576,15 +563,14 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		return if entry and entry.model then entry.model.reasoning else nil
 	end
 
-	local function set_role_subbot(role: string, value: string)
-		if value == "__none" then
-			edit_role(role, function()
-				return nil
-			end)
-			return
-		end
+	local function set_role_subbot(role: string, value: string?)
 		edit_role(role, function(entry)
-			entry.subbotId = if value == "" then nil else value
+			entry.subbotId = value
+			-- A named subbot carries its own model; a direct model is the bot
+			-- itself running it. The two are mutually exclusive.
+			if value ~= nil then
+				entry.model = nil
+			end
 			return normalized_role(entry)
 		end)
 	end
@@ -593,14 +579,16 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		edit_role(role, function(entry)
 			local fallback = if entry.model then entry.model.harness else nil
 			entry.model = binding_of_pick(value, effort, fallback)
+			if entry.model ~= nil then
+				entry.subbotId = nil
+			end
 			return normalized_role(entry)
 		end)
 	end
 
-	local function clear_role_model(role: string)
-		edit_role(role, function(entry)
-			entry.model = nil
-			return normalized_role(entry)
+	local function clear_role(role: string)
+		edit_role(role, function()
+			return nil
 		end)
 	end
 
@@ -704,7 +692,8 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		table.insert(role_nodes, RoleEditRow {
 			preset = id,
 			role = role,
-			subbot = function(): string
+			decision = row.decision == true,
+			subbot = function(): string?
 				return subbot_value(role)
 			end,
 			model = function(): string
@@ -713,14 +702,14 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 			effort = function(): string?
 				return role_model_effort(role)
 			end,
-			on_subbot = function(value: string)
+			on_subbot = function(value: string?)
 				set_role_subbot(role, value)
 			end,
 			on_model = function(value: string, effort: string?)
 				set_role_model(role, value, effort)
 			end,
-			on_clear_model = function()
-				clear_role_model(role)
+			on_clear = function()
+				clear_role(role)
 			end,
 		})
 	end

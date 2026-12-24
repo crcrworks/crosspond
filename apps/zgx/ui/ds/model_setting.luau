@@ -65,6 +65,23 @@ export type Props = {
 	allowDecision: boolean?,
 	allow_standard: boolean?,
 	allow_decision: boolean?,
+	-- The opt-in Subbot tab (ModelPicker's): hidden unless enabled. A role
+	-- binding picks a named subbot or a direct model, never both; the clear /
+	-- default row resets to inheritance.
+	allowSubbot: boolean?,
+	allow_subbot: boolean?,
+	-- The stored subbot id, followed as it changes (nil/"" none).
+	subbot: (() -> string?)?,
+	-- The subbots the Subbot tab lists (ModelPicker's rows).
+	subbots: (() -> { ModelPicker.Subbot })?,
+	-- What the default / reset row says ("The bot itself").
+	subbot_default: string | Message?,
+	-- A subbot picked (nil: default / the bot itself). A pick clears the
+	-- direct model and effort; the surface writes it (usually clearing the
+	-- role's model override too).
+	on_subbot_write: ((id: string?, revert: (() -> ())?) -> ())?,
+	-- An accepted short spelling for script callers.
+	on_subbot: ((id: string?, revert: (() -> ())?) -> ())?,
 	-- The catalog is still on its way (a device's first look).
 	loading: (() -> boolean)?,
 	label: Label?,
@@ -95,19 +112,30 @@ return ui.component(function(props: Props): Node
 	local function stored_effort(): string?
 		return if props.effort then props.effort() else nil
 	end
+	local function stored_subbot(): string?
+		return if props.subbot then spelling(props.subbot()) else nil
+	end
+	local function subbot_allowed(): boolean
+		return props.allowSubbot == true or props.allow_subbot == true
+	end
 	local chosen = ui.use_state(stored())
 	local level = ui.use_state(stored_effort())
+	local chosen_sub = ui.use_state(stored_subbot())
 	-- What the storage said last: followed when it changes (a write landing, a
 	-- bot bound elsewhere), and not while a pick is on its way to it.
 	local seen = ui.use_state(stored())
+	local seen_sub = ui.use_state(stored_subbot())
 	ui.effect(function()
 		local want = stored()
-		if want == seen:peek() and stored_effort() == level:peek() then
+		local want_sub = stored_subbot()
+		if want == seen:peek() and stored_effort() == level:peek() and want_sub == seen_sub:peek() then
 			return
 		end
 		seen:set(want)
+		seen_sub:set(want_sub)
 		chosen:set(want)
 		level:set(stored_effort())
+		chosen_sub:set(want_sub)
 	end)
 	local resets = props.reset
 	local at = ui.use_state(if resets then resets:get() else 0)
@@ -119,10 +147,12 @@ return ui.component(function(props: Props): Node
 		at:set(now)
 		chosen:set(stored())
 		level:set(stored_effort())
+		chosen_sub:set(stored_subbot())
 	end)
 	local function revert()
 		chosen:set(stored())
 		level:set(stored_effort())
+		chosen_sub:set(stored_subbot())
 	end
 	-- The level of `wanted` a model declares (nil where it declares none: a
 	-- level it has not is let go, as the engine would refuse it).
@@ -146,8 +176,37 @@ return ui.component(function(props: Props): Node
 	local function write(value: string, effort: string?)
 		chosen:set(spelling(value))
 		level:set(effort)
+		-- A direct model is the bot itself running it: the subbot choice is
+		-- cleared, never left beside a stale model.
+		chosen_sub:set(nil)
 		if props.on_write then
 			props.on_write(value, effort, revert)
+		end
+	end
+	local function reset_all()
+		ui.batch(function()
+			chosen:set(nil)
+			level:set(nil)
+			chosen_sub:set(nil)
+		end)
+	end
+	local function write_subbot(id: string?)
+		local sid = spelling(id)
+		ui.batch(function()
+			chosen_sub:set(sid)
+			-- A subbot brings its own model: the direct model and its reasoning
+			-- are cleared, never kept as a stale role override.
+			chosen:set(nil)
+			level:set(nil)
+		end)
+		if sid == nil and props.on_clear then
+			-- The default row is the picker's reset: inherit the layer below.
+			props.on_clear(revert)
+			return
+		end
+		local on_subbot = props.on_subbot_write or props.on_subbot
+		if on_subbot then
+			on_subbot(sid, revert)
 		end
 	end
 	-- What the chip says with no model: the surface's own words; and a model
@@ -162,12 +221,17 @@ return ui.component(function(props: Props): Node
 	local picker = ModelPicker {
 		model = chosen,
 		effort = level,
+		subbot = chosen_sub,
+		subbots = if subbot_allowed() then (props.subbots or (function(): { ModelPicker.Subbot } return {} end)) else nil,
+		subbot_default = props.subbot_default or props.none,
 		harnesses = props.harnesses,
 		models = props.models,
 		allowStandard = props.allowStandard,
 		allowDecision = props.allowDecision,
 		allow_standard = props.allow_standard,
 		allow_decision = props.allow_decision,
+		allowSubbot = subbot_allowed(),
+		allow_subbot = subbot_allowed(),
 		loading = props.loading,
 		model_label = named,
 		label = props.label,
@@ -191,16 +255,14 @@ return ui.component(function(props: Props): Node
 			end
 			write(v, now)
 		end,
+		on_subbot_pick = write_subbot,
 		clear = if props.on_clear
 			then {
 				label = if props.clear_label then props.clear_label else props.none,
 				id = if props.id then `{props.id}-clear` else nil,
 				on_click = function()
 					local clear = props.on_clear :: (revert: (() -> ())?) -> ()
-					ui.batch(function()
-						chosen:set(nil)
-						level:set(nil)
-					end)
+					reset_all()
 					clear(revert)
 				end,
 			}

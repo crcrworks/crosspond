@@ -113,6 +113,9 @@ export type RoleRow = {
 	subbot: string?,
 	model: RoleModel?,
 	templates: { string },
+	-- Whether the role may decide a judged stage (so its model picker offers
+	-- Decision Models: Gemini, Jev, … as well as standard models).
+	decision: boolean?,
 	-- (A bot's view: what that bot says instead of the account, and what a run
 	-- of the role uses there.)
 	bot: string?,
@@ -464,11 +467,22 @@ local function role_row(raw: any): RoleRow
 			table.insert(templates, id)
 		end
 	end
+	local decision: boolean? = nil
+	if type(raw.decision) == "boolean" then
+		decision = raw.decision
+	else
+		-- (An older host/fixture that does not send the flag: the default judge
+		-- and the bundled entry gate's decision role still offer Decision
+		-- Models, as they may decide a judged stage.)
+		local lowered = string.lower(tostring(raw.role or ""))
+		decision = lowered == "reviewer" or lowered == "triage" or lowered == "decision"
+	end
 	return {
 		role = raw.role,
 		subbot = if type(raw.subbotId) == "string" and raw.subbotId ~= "" then raw.subbotId else nil,
 		model = role_model(raw.model),
 		templates = templates,
+		decision = decision,
 		bot = if type(raw.botId) == "string" and raw.botId ~= "" then raw.botId else nil,
 		override_subbot = if type(raw.overrideSubbotId) == "string" and raw.overrideSubbotId ~= "" then raw.overrideSubbotId else nil,
 		override_model = role_model(raw.overrideModel),

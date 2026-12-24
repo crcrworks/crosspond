@@ -95,6 +95,26 @@ test("Models puts the app-wide model settings above the presets", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("Decision Model and Title Model pickers hide the Subbot tab", function()
+	local app = open("Models")
+	app:resize(1200, 2400)
+	app:frames(20)
+	for _, id in { "settings-models-decision-model", "settings-models-title-model" } do
+		app:click(`#{id} >> role:button`)
+		app:frames(20)
+		if app:has(`#{id} >> .folded`) then
+			app:click(`#{id} >> .folded`)
+			app:frames(20)
+		end
+		local tree = app:tree(`#{id}`)
+		expect(tree).to_contain("tab")
+		expect(tree).never.to_contain('tab "Subbot"')
+		app:key("Escape")
+		app:frames(10)
+	end
+	expect(app:error()).to_be(nil)
+end)
+
 test("Preset previews before applying, then applies the chosen bot, and duplicates a copy", function()
 	local app = open("Models")
 	-- (A window tall enough for both cards' controls, so a click lands inside
@@ -175,10 +195,14 @@ test("a preset's declared items are editable with pickers, and save through pres
 	-- Threads: read-only off (the model stays declared).
 	app:click("#settings-preset-threads-readonly-my-recipe >> role:switch")
 	app:frames(10)
-	-- Workflow roles: give reviewer a subbot.
-	app:click("#settings-preset-role-subbot-my-recipe-reviewer >> role:button")
+	-- Workflow roles: give reviewer a subbot from the picker's Subbot tab.
+	app:click("#settings-preset-role-model-my-recipe-reviewer >> role:button")
 	app:frames(20)
-	app:click('#settings-preset-role-subbot-my-recipe-reviewer >> role:menuitem "reviewer"')
+	if app:has('#settings-preset-role-model-my-recipe-reviewer >> role:tab "Subbot"') then
+		app:click('#settings-preset-role-model-my-recipe-reviewer >> role:tab "Subbot"')
+		app:frames(10)
+	end
+	app:click('#settings-preset-role-model-my-recipe-reviewer >> role:option ~"reviewer"')
 	app:frames(20)
 	app:click("#settings-preset-save-my-recipe")
 	app:frames(30)
