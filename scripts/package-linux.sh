@@ -65,7 +65,7 @@ if [[ -n "$ZGX_VERSION" ]]; then
   (cd "$ROOT/apps/zgx" && ZERON_BETA_VERSION="$ZGX_VERSION" cargo build --release --locked --features beta \
     --manifest-path "$ROOT/apps/zgx/Cargo.toml" --target-dir "$ROOT/apps/zgx/target")
   BIN="$ROOT/apps/zgx/target/release/zeron-zgx"
-  [[ "$("$BIN" --version)" == "Crosspond $ZGX_VERSION" ]] ||
+  [[ "$("$BIN" --version)" == "zeron $ZGX_VERSION" ]] ||
     { echo "$BIN isn't the $ZGX_VERSION app (it says '$("$BIN" --version)')" >&2; exit 1; }
   # Luau without its asserts (a fifth of script time): zgx-script compiles its
   # warning about them in only when they're on (cfg luau_asserts).

@@ -40,7 +40,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
 }
 
 #[test]
-fn version_is_crosspond_and_the_workspace_s() {
+fn version_is_zeron_and_the_workspace_s() {
     let out = Command::new(env!("CARGO_BIN_EXE_zeron"))
         .arg("--version")
         .output()
@@ -48,7 +48,7 @@ fn version_is_crosspond_and_the_workspace_s() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("Crosspond {}", env!("CARGO_PKG_VERSION"))
+        format!("zeron {}", env!("CARGO_PKG_VERSION"))
     );
 }
 
