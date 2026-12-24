@@ -355,7 +355,9 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
 
     // MARK: Rendering
 
-    private var runningThreads: [BotThreadSummary] { threads }
+    private var runningThreads: [BotThreadSummary] {
+        BotThreadFilter.loose(threads, tasks: tasks)
+    }
 
     private func count(for section: Section) -> Int? {
         switch section {

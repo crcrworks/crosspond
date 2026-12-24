@@ -1029,6 +1029,9 @@ local function Composer(): Node
 		chat = function(): string?
 			return session_id:get()
 		end,
+		bot = function(): string?
+			return bot_of(open())
+		end,
 	}
 
 	-- A queued message being edited in the composer: which, and the draft

@@ -822,7 +822,9 @@
       },
       "mark_unread": "标为未读",
       "message_actions": "消息操作",
-      "unread_separator": "未读"
+      "unread_separator": "未读",
+      "fork": "Fork",
+      "forked": "Forked from {from}"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -1860,6 +1862,19 @@
         "bot_description": "没有自己模型的新机器人从它开始。每个机器人拥有自己的最终设置；之后要改，请应用预设或编辑该机器人。",
         "bot_none": "Agent 默认",
         "bot_failed": "机器人默认值未能更改"
+      },
+      "common": {
+        "title": "所有机器人共用",
+        "terms": "共用 共通 所有 机器人 决策 标题 模型 workflow titles",
+        "description": "本设备上所有机器人共用同一个值。只有在这里未设置时，机器人原有的单独设置才继续生效；在这里选择后会替换所有机器人的设置。",
+        "decision_model": "决策模型",
+        "decision_model_description": "每个机器人的评审 workflow 阶段作判断时使用的模型。未设置时，各阶段使用自己的 decision role 或 reviewer 回退。",
+        "decision_model_none": "Reviewer 回退",
+        "decision_model_failed": "决策模型没有改变",
+        "title_model": "标题模型",
+        "title_model_description": "每个机器人自动生成聊天标题时使用的 harness 和模型。未设置时，标题跟随本设备的线程命名设置，再使用聊天自己的 agent 和所选模型。",
+        "title_model_none": "设备设置",
+        "title_model_failed": "标题模型没有改变"
       },
       "table": {
         "title": "所有机器人",
@@ -2926,6 +2941,8 @@
       "title": "子机器人",
       "terms": "子机器人 worker implementer reviewer 角色 身份",
       "never": "不会和你说话",
+      "expand": "显示 {name} 的设置",
+      "collapse": "隐藏 {name} 的设置",
       "archive": "归档",
       "archive_failed": "这个子机器人没有归档",
       "restore": "恢复",
@@ -2939,11 +2956,10 @@
       "list": {
         "title": "这个配置里的子机器人",
         "terms": "列表 子机器人 归档 恢复",
-        "empty": "还没有子机器人。在下面新建一个，或在机器人的侧栏里给角色指定一个。"
+        "empty": "还没有子机器人。用 + 新建一个，或在机器人的侧栏里给角色指定一个。"
       },
       "model": {
         "label": "模型",
-        "description": "它的运行用什么模型思考。默认跟随父机器人的模型。",
         "inherited": "跟随 {bot} 的模型",
         "inherited_shared": "跟随机器人的模型",
         "failed": "模型没有改成",
@@ -2951,46 +2967,60 @@
       },
       "memory": {
         "label": "记忆",
-        "description": "它在任务之间记住什么：沿着线程的机器人记忆、它自己的记忆，或什么都不记。",
         "inherit": "机器人的",
         "own": "它自己的",
         "off": "不记",
         "failed": "记忆没有改成"
       },
-      "read_only": {
-        "label": "只读",
-        "description": "它的运行可以读工作的文件，但不能写，无论线程怎么说。",
-        "failed": "这个子机器人没有改成"
-      },
       "name": {
         "label": "名字",
-        "description": "这个子机器人叫什么，在角色选择和任务时间线里都用它。名字在账号内唯一：重名的会被引擎拒绝。",
         "placeholder": "implementer",
         "save": "保存",
         "failed": "名字没有改成"
       },
       "blurb": {
         "label": "描述",
-        "description": "用你自己的话说明什么时候用它：机器人决定一件工作该交给谁时，会在名字旁边读到这一句。留空的话，它就只剩名字可以猜。",
         "placeholder": "只看 diff，不看作者。",
         "save": "保存"
       },
       "add": {
         "title": "新建子机器人",
         "terms": "新建 创建 子机器人 描述 什么时候用",
-        "description": "给它一个名字，并说明它属于谁。它的模型、记忆和权限，在它建好后到它自己的行里修改。",
         "scope": "属于谁",
         "owner": "机器人",
         "action": "新建"
       },
       "blurb_failed": "描述没有改成",
-      "description": "机器人在线程中运行的工具。子机器人拥有自己的模型、记忆和权限——它从不和你说话。"
+      "description": "机器人的线程可以使用的专家身份。"
     },
     "workflows": {
       "title": "Workflow",
       "description": "任务可以遵循的流程：模板及其阶段声明的角色。Workflow 既不拥有子机器人，也不拥有模型——这些由每个机器人在自己的设置里绑定。",
       "terms": "workflow workflows 模板 流程 角色 阶段",
       "ownership": "这里只有模板和角色名。子机器人是工具，由每个机器人绑定；模型也在每个机器人上设置。",
+      "updates": {
+        "section": "更新",
+        "terms": "更新 本地修改 内置 workflow",
+        "description": "本地编辑过且内置版本已更新的已播种 workflow。在你选择 Update 之前不会覆盖任何文件。",
+        "notice_title": "{name} 有 workflow 更新",
+        "notice_body": "本地编辑过的 workflow 有较新的内置版本。",
+        "title": "{name} · {bot}",
+        "body": "你保存的副本与较新的内置 workflow 不同。请查看差异，然后选择更新为内置副本或保留你的副本。",
+        "review": "查看",
+        "update": "更新",
+        "keep": "保留我的",
+        "kept_body": "在你的副本或内置 workflow 再次变化前，保留你的本地副本。",
+        "modified_body": "你的本地副本已编辑；内置版本尚未变化。",
+        "badge": "本地已修改",
+        "file_locally_modified": "你编辑的副本",
+        "file_update_available": "内置变更",
+        "file_diff": "+{added} −{removed}",
+        "more_lines": "还有 {count} 行变更",
+        "updated": "已为 {bot} 更新 {name}",
+        "update_failed": "未能更新 {name}",
+        "kept": "已为 {bot} 保留 {name}",
+        "keep_failed": "未能保留 {name}"
+      },
       "templates": {
         "title": "模板",
         "description": "任务经过哪些阶段，以及每个阶段交付什么。模板来自引擎或机器人主目录。",
@@ -3000,6 +3030,7 @@
         "roles": "角色：{roles}",
         "no_roles": "没有声明角色",
         "bundled": "内置",
+        "locally_modified": "本地已修改",
         "rejected_title": "无法加载的文件"
       },
       "roles": {
@@ -3256,7 +3287,8 @@
         "settings": "设置",
         "update_watch": "更新监视器",
         "search": "搜索",
-        "new_project": "新建项目"
+        "new_project": "新建项目",
+        "update_card": "更新卡片"
       }
     },
     "title_bar": {
@@ -3398,9 +3430,16 @@
       "private": "私有",
       "on_device": "在 {device} 上",
       "from_github": "来自 GitHub",
-      "add_cloud_project": "添加项目"
+      "add_cloud_project": "添加项目",
+      "adding_repo": "正在添加 {repo}…",
+      "from_github_url": "从 GitHub URL",
+      "add_from_url": "添加项目 {repo}",
+      "add_from_url_generic": "从 URL 添加项目",
+      "not_github_url": "{url} 不是 GitHub 仓库 URL：请使用 https://github.com/owner/repo 或 owner/repo"
     },
     "updates": {
+      "dev": "开发版",
+      "dev_tip": "开发版本",
       "available": "有可用更新",
       "button": "{n, plural, other {# 个更新}}",
       "check_again": "再次检查",
@@ -3844,6 +3883,14 @@
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
       "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
+    },
+    "forks": {
+      "fork": "Fork",
+      "conversation": "Conversation",
+      "unread": "{n, plural, one {# unread} other {# unread}}",
+      "needs_you": "Needs you",
+      "working": "Working",
+      "failed": "Failed"
     }
   },
   "panel": {
@@ -4083,16 +4130,19 @@
       "automations_empty": "还没有自动化。",
       "all_threads": "所有会话",
       "group": {
+        "decision_model": "决策模型",
+        "title_model": "标题模型",
         "profile": "资料",
         "projects": "项目",
         "model": "模型",
         "limits": "线程上限",
         "send_mode": "执行中发送",
         "mcp": "MCP 服务器",
-        "tools": "Zeron 工具",
+        "tools": "Crosspond 工具",
         "skills": "技能",
         "memory": "记忆",
-        "automations": "自动化"
+        "automations": "自动化",
+        "workflows": "工作流"
       },
       "limits": {
         "note": "这个机器人能分出多少线程。这里设的值属于它自己；没设的项按设备默认，设备默认在「设置 → 机器人」里改。受限的是同时挂起的数量，不是一轮里启动了几个。",
@@ -4132,6 +4182,22 @@
         "worker": "线程",
         "roles": "Workflow 角色"
       },
+      "decision_model": {
+        "note": "每个评审工作流阶段作判断时使用的模型。清除后，阶段按原来的 decision role 或 reviewer 回退来决定。",
+        "label": "决策模型",
+        "none": "Reviewer 回退",
+        "fallback": "未设置——评审阶段使用 reviewer 回退。",
+        "fallback_short": "Reviewer 回退",
+        "failed": "决策模型没有改变"
+      },
+      "title_model": {
+        "note": "这个机器人自动生成聊天标题时使用的 harness 和模型。清除后，标题跟随设备的「线程命名」设置，再回退到当前对话的 agent 与所选模型。",
+        "label": "标题模型",
+        "none": "跟随设备设置",
+        "fallback": "未设置——标题继承设备的「线程命名」设置，再回退到 Auto。",
+        "fallback_short": "设备设置",
+        "failed": "标题模型没有改变"
+      },
       "worker": {
         "summary": "线程运行的模型",
         "note": "没有指定 workflow 角色的线程运行它——上面没有任何设置的角色也运行它。",
@@ -4153,10 +4219,10 @@
       "tools": {
         "note": "插件、模板和主题的创作工具是可选的：每次请求都要花声明 token。核心工具始终提供，只打开这个机器人需要的类别。",
         "forced": "完整（固定）",
-        "forced_note": "Settings 始终保留完整的 zeron 工具配置，因此这些保持开启。",
+        "forced_note": "Settings 始终保留完整的 Crosspond 工具配置，因此这些保持开启。",
         "summary": "{n}/3 个类别",
         "summary_none": "只用核心工具",
-        "failed": "zeron 工具配置没有改变",
+        "failed": "Crosspond 工具配置没有改变",
         "category": {
           "plugins": "插件",
           "templates": "模板",
@@ -4198,6 +4264,8 @@
         "gone": "This task is no longer here.",
         "workflow": "Workflow",
         "stage": "Stage",
+        "graph": "Workflow graph",
+        "graph_now": "Now",
         "started": "Started",
         "moved": "Last activity",
         "criteria": "Acceptance criteria",
@@ -4227,7 +4295,11 @@
           "another": "再来一轮",
           "undecided": "暂不决定",
           "failed": "决定未能记录"
-        }
+        },
+        "graph_zoom_in": "Zoom in",
+        "graph_zoom_out": "Zoom out",
+        "graph_fit": "Fit graph",
+        "graph_reset": "Reset layout"
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
@@ -4245,6 +4317,14 @@
         "unresolved": "尚未解析",
         "its_subbot": "子机器人自己的模型",
         "bot_itself": "机器人自己"
+      },
+      "workflows": {
+        "note": "这个机器人可以附加到任务的工作流。关闭 Development 后，它不会再出现在这个机器人的模板列表和任务启动里；文件仍保留在主目录，重新打开即可恢复。",
+        "development": "Development 工作流",
+        "development_description": "把内置的 Development 工作流（triage → implement → review → fix → merge-proposal → merge → done）提供给这个机器人的任务。",
+        "summary_on": "Development 已开启",
+        "summary_off": "Development 已关闭",
+        "failed": "Development 工作流设置没有改变"
       }
     },
     "bot_browser": {

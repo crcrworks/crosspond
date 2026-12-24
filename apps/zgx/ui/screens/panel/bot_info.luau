@@ -38,6 +38,7 @@ local AutomationsSection = require("@app/screens/panel/automations")
 local AddProject = require("@app/screens/shell/add_project")
 local BotView = require("@app/screens/panel/bot_view")
 local ThreadsView = require("@app/screens/panel/bot_threads")
+local TaskGraph = require("@app/screens/panel/task_graph")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 local limits = require("@account/limits")
@@ -306,6 +307,16 @@ local function uses_mcp_server(bot: sessions.Bot?, id: string): boolean
 	return false
 end
 
+-- Whether this bot offers the engine's `development` workflow (issue #999):
+-- absent on a row written before the setting existed means enabled.
+local function development_workflow_enabled(bot: sessions.Bot?): boolean
+	if bot == nil then
+		return true
+	end
+	local value: any = (bot :: any).developmentWorkflow
+	return value ~= false
+end
+
 local function binding_of(id: string): sessions.BotBinding?
 	local b = live_bot(id)
 	return if b and type(b.backend) == "table" then b.backend else nil
@@ -335,10 +346,10 @@ local function wired(pinned: { harness: string?, model: string?, reasoning: stri
 	return if harness == "" then model else `{harness}/{model}`
 end
 
--- This device's catalog (`chat.catalog`, as the composer reads it): the models
--- a bot's binding may name.
-local function catalog_model(value: string): any
-	for _, m in chat_store.catalog:get().models or {} do
+-- The catalog of the device the bot runs on: the models a binding on it may
+-- name (this device's when it is here).
+local function catalog_model(value: string, device: string?): any
+	for _, m in chat_store.catalog_for(device).models or {} do
 		if m.value == value then
 			return m
 		end
@@ -352,11 +363,12 @@ end
 -- than refused. `revert` puts the picker back on the binding still in use.
 local function write_binding(id: string, value: string, reasoning: string?, revert: (() -> ())?)
 	local now = binding_of(id)
+	local bot = live_bot(id)
 	local harness = if now and type(now.harness) == "string" then now.harness else ""
 	local model: string? = nil
 	local kept: string? = nil
 	if value ~= "" then
-		local m = catalog_model(value)
+		local m = catalog_model(value, if bot then bot.device else nil)
 		if m then
 			harness = m.harness or harness
 			model = declared_id(harness, value)
@@ -629,11 +641,11 @@ end
 -- The picker's value read back as a subbot's model configuration: the agent
 -- comes with the model, and an effort the picked model does not declare is let
 -- go rather than refused by the engine.
-local function subbot_model_of_pick(value: string, effort: string?, fallback: string?): subbots.Model
+local function subbot_model_of_pick(value: string, effort: string?, fallback: string?, device: string?): subbots.Model
 	if value == "" then
 		return { inherit = true }
 	end
-	local m = catalog_model(value)
+	local m = catalog_model(value, device)
 	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
 	local reasoning: string? = nil
 	for _, level in (if m then m.efforts else nil) or {} do
@@ -968,6 +980,10 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local function write(promise: any)
 		promise:after(function() end, failed())
 	end
+	local function device(): string?
+		local now = live:get()
+		return if now then now.device else nil
+	end
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
@@ -993,13 +1009,13 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 				none = locale.s("panel.bot_info.worker.inherited"),
 				label = locale.s("panel.bot_info.field.model"),
 				harnesses = function(): { ds.Harness }
-					return (chat_store.catalog:get() :: any).harnesses or {}
+					return chat_store.catalog_for(device()).harnesses or {}
 				end,
 				models = function(): { ds.Model }
-					return (chat_store.catalog:get() :: any).models or {}
+					return chat_store.catalog_for(device()).models or {}
 				end,
 				loading = function(): boolean
-					return chat_store.catalog:get().state ~= "ready"
+					return chat_store.catalog_for(device()).state ~= "ready"
 				end,
 				panel_width = 280,
 				on_write = function(value: string, effort: string?, _revert: () -> ())
@@ -1010,7 +1026,7 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 					local harness = if now.threads and now.threads.model and now.threads.model.harness then now.threads.model.harness else nil
 					write(sessions.set_bot_threads({
 						bot = now.id,
-						model = subbot_model_of_pick(value, effort, harness),
+						model = subbot_model_of_pick(value, effort, harness, now.device),
 					}))
 				end,
 				on_clear = function(_revert: (() -> ())?)
@@ -1462,6 +1478,10 @@ local function model_fields(id: string): Node
 	local function binding(): sessions.BotBinding?
 		return binding_of(id)
 	end
+	local function device(): string?
+		local b = live_bot(id)
+		return if b then b.device else nil
+	end
 	return ui.div {
 		id = "panel-bot-info-model",
 		w_full = true,
@@ -1476,14 +1496,16 @@ local function model_fields(id: string): Node
 			none = locale.s("panel.bot_info.model.none"),
 			label = locale.s("panel.bot_info.field.model"),
 			harnesses = function(): { ds.Harness }
-				return (chat_store.catalog:get() :: any).harnesses or {}
+				return chat_store.catalog_for(device()).harnesses or {}
 			end,
 			models = function(): { ds.Model }
-				return (chat_store.catalog:get() :: any).models or {}
+				return chat_store.catalog_for(device()).models or {}
 			end,
 			loading = function(): boolean
-				return chat_store.catalog:get().state ~= "ready"
+				return chat_store.catalog_for(device()).state ~= "ready"
 			end,
+			allowStandard = true,
+			allowDecision = false,
 			panel_width = 280,
 			on_write = function(value: string, effort: string?, revert: () -> ())
 				write_binding(id, value, effort, revert)
@@ -1580,7 +1602,11 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 				},
 			},
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
+		-- (A thread a task holds has its PRs on the task row; only a loose
+		-- single thread keeps its own chip as the fallback — issue #861.)
+		ui.show(function(): boolean
+			return not TasksStore.holds_thread(t.chat)
+		end, ui.slot("zeron.thread.pr", { shrink = 0 })),
 		badge.Badge {
 			function(): string
 				return state_word(t)
@@ -1639,7 +1665,7 @@ end
 -- The moves it offers come from the template, not from the stage count: a
 -- template that declares no `loopBack` out of this stage is not offered one.
 local function awaiting_person(r: TasksStore.Run?): boolean
-	if r == nil or r.mergeMode ~= "confirm" then
+	if r == nil or r.finished == true or r.mergeMode ~= "confirm" then
 		return false
 	end
 	-- (The last move is the one the `confirm` gate holds: no `advance` into the
@@ -2235,6 +2261,81 @@ local ToolProfileCard = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
+-- Whether this bot offers the engine's `development` workflow (issue #999).
+-- Turning it off hides the template from this bot's task starts and template
+-- list without deleting the seeded files in its home.
+local DevelopmentWorkflowCard = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	local on = ui.use_state(true)
+	local seen = ui.use_state("")
+	ui.effect(function()
+		local now = live:get()
+		local want = if now == nil then "" else tostring(development_workflow_enabled(now))
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		on:set(development_workflow_enabled(now))
+	end)
+	local label = locale.s("panel.bot_info.workflows.development")
+	local function write(value: boolean)
+		local now = live:peek()
+		if now == nil then
+			on:set(true)
+			return
+		end
+		sessions.set_bot_development_workflow(now.id, value):after(function() end, function(err: any)
+			local latest = live_bot(props.bot)
+			on:set(development_workflow_enabled(latest))
+			toast.show {
+				title = locale.s("panel.bot_info.workflows.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.workflows.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.row {
+			id = "panel-bot-info-development-workflow",
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			py = "$space.1",
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.text { label, w_full = true, text_size = "$font.size.sm", color = "$text.primary" },
+				ui.text {
+					locale.t("panel.bot_info.workflows.development_description"),
+					w_full = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			},
+			ds.Switch {
+				value = on,
+				label = label,
+				on_change = function(value: boolean)
+					write(value)
+				end,
+			},
+		},
+	}
+end)
+
 -- The bot's settings groups (the pane's own, and the Dashboard's
 -- `M.Settings`): one stack of cards, read from the bot's row, the MCP
 -- servers and the skills its agent declares.
@@ -2317,6 +2418,20 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 					part("panel-bot-info-model-part-roles", locale.s("panel.bot_info.model_part.roles")),
 					BotRoles { bot = bot.id },
 				}
+			end),
+			-- Whether this bot offers the engine's `development` workflow (issue
+			-- #999): its own setting, on the bot row, so a disabled bot's task
+			-- starts and template list never offer `development`.
+			grouped("workflows", locale.s("panel.bot_info.group.workflows"), function(): string
+				local b = if bot ~= nil then live_bot(bot.id) else nil
+				return if development_workflow_enabled(b)
+					then locale.s("panel.bot_info.workflows.summary_on")
+					else locale.s("panel.bot_info.workflows.summary_off")
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return DevelopmentWorkflowCard { bot = bot.id }
 			end),
 			-- How much it may fan out (issue #406): each cap its own value or this
 			-- device's default. The summary says the three, so a folded group
@@ -2439,12 +2554,6 @@ end
 -- `WatchBots` moves the row; `anchor` keeps each surface's open-group state
 -- apart (per chat in the pane, per bot elsewhere).
 M.Detail = ui.component(function(props: { bot: string, anchor: string?, embedded: boolean? }): Node
-	-- This device's models, for the pickers the cards hold.
-	ui.effect(function()
-		if chat_store.catalog:get().state == "looking" then
-			pcall(chat_store.load_catalog)
-		end
-	end)
 	-- The MCP servers, read once while a detail is shown (the account's, as
 	-- Settings → MCP lists them).
 	ui.effect(function()
@@ -2457,6 +2566,15 @@ M.Detail = ui.component(function(props: { bot: string, anchor: string?, embedded
 	if bot == nil then
 		return ui.column { w_full = true }
 	end
+	-- The bot's device catalog, for the pickers the cards hold.
+	ui.effect(function()
+		local now = live_bot(props.bot)
+		local device = if now then now.device else nil
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking" then
+			pcall(chat_store.load_catalog)
+		end
+	end)
 	local anchor = props.anchor or bot.id
 	local harness = if bot.backend then bot.backend.harness else nil
 	read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
@@ -2607,13 +2725,16 @@ function M.Pane(props: Props): Node
 			ui.text { id = label_id, title, text_size = SUB, weight = "$font.weight.medium" },
 		}
 	end
-	-- This device's models, for the bot's own model picker (the catalog the
-	-- composer reads): read once while the pane is up, never on a timer.
+	-- The bot's device catalog, for its own model picker: read once while the
+	-- pane is up, never on a timer.
 	ui.effect(function()
 		if props.showing and not props.showing() then
 			return
 		end
-		if chat_store.catalog:get().state == "looking" then
+		local c = ctx:peek()
+		local device = if c then c.bot.device else nil
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking" then
 			pcall(chat_store.load_catalog)
 		end
 	end)
@@ -2811,9 +2932,14 @@ function M.Pane(props: Props): Node
 		-- One task in the card: its state, its title, where it stands and when
 		-- it last moved. A click opens its detail in this pane.
 		local function task_row(t: TasksStore.Task): Node
+			local task_links = ui.computed(function(): any
+				local current = TasksStore.get(chat:get(), t.id) or t
+				return TasksStore.links(current)
+			end)
 			return ui.button {
 				id = `bot-info-task-{t.id}`,
 				class = "bot-info-task-row",
+				provide = { task = task_links },
 				w_full = true,
 				h = ROW,
 				px = PAD,
@@ -2855,6 +2981,7 @@ function M.Pane(props: Props): Node
 							text_size = SUB,
 							color = "$text.tertiary",
 						},
+						ui.slot("zeron.task.links", { direction = "row", shrink = 0, items = "center", gap = "$zeron.space.hair" }),
 						ui.show(function(): boolean
 							return at_word(t.updated) ~= nil
 						end, ui.text {
@@ -3150,6 +3277,22 @@ function M.Pane(props: Props): Node
 						}),
 					},
 				},
+				-- (The task's GitHub issue and its threads' aggregated pull
+				-- requests, with CI state — issue #861.)
+				ui.row {
+					id = "panel-bot-info-task-links",
+					provide = { task = ui.computed(function(): any
+						local n = found:get()
+						return if n then TasksStore.links(n) else nil
+					end) },
+					w_full = true,
+					px = CARD_PAD,
+					pb = "$space.2",
+					gap = "$zeron.space.tight",
+					wrap = true,
+					items = "center",
+					ui.slot("zeron.task.links", { direction = "row", wrap = true, gap = "$zeron.space.tight" }),
+				},
 				rule(),
 				-- (Where it stands, in from the card's edge as its title and its
 				-- headings are: a field's vertical padding is its own, its
@@ -3182,6 +3325,30 @@ function M.Pane(props: Props): Node
 					end),
 				},
 				rule(),
+				-- (Where the task stands in its workflow, as the graph of the route's
+				-- stages: the current stage set apart from the ones it left and the
+				-- ones ahead, with the template's transitions between them. The
+				-- nodes can be dragged to read the graph a way the person prefers;
+				-- positions are display-only and kept for this session.)
+				ui.show(function(): boolean
+					local n = found:get()
+					if n == nil or n.workflow == nil or n.workflow == "" then
+						return false
+					end
+					local stage = if n.run and n.run.stage and n.run.stage ~= "" then n.run.stage else n.stage
+					return stage ~= nil and stage ~= ""
+				end, ui.column {
+					id = "panel-bot-info-task-graph-section",
+					w_full = true,
+					heading("panel-bot-info-task-graph-heading", locale.s("panel.bot_info.task.graph")),
+					ui.column {
+						w_full = true,
+						px = CARD_PAD,
+						pb = "$space.2",
+						TaskGraph.Graph { task = found },
+					},
+					rule(),
+				}),
 				-- (ADR 0022: a workflowless task freezes no criteria, so with
 				-- none written its section is not there at all — no heading, no
 				-- "None written.", no rule around an empty part. A task walking

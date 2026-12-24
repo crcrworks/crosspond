@@ -13,7 +13,10 @@ are not supported yet.
 
 `scripts/package-windows.ps1` builds the portable ZIP, the standalone updater
 payload `.exe`, and `zeron-<version>-windows-<arch>-setup.exe` (Inno Setup 6
-required: `winget install JRSoftware.InnoSetup`). Pass `-ZgxVersion <version>`
+required: `winget install JRSoftware.InnoSetup`). The Windows package does not
+include the Linux GUI-machine helper (`zeron-atspi-helper`): Windows has no
+smolvm runtime for it, and the `desktop` tool refuses with the unsupported-host
+message. Pass `-ZgxVersion <version>`
 and `-ZgxEngine <path-to-engine-zeron.exe>` (as `.github/workflows/zgx-build.yml`
 does) to package the shipping **zgx** app (`apps/zgx` with `--features beta`,
 plus `beta\<version>\{ui,plugins-builtin,engine\zeron.exe}`); omitting them

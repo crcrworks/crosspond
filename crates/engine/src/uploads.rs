@@ -658,6 +658,115 @@ pub fn read_chat_image_chunk(
     })
 }
 
+/// Copy one reply image from strictly inside `source_root` (a child chat's
+/// working folder) into `dest_root` (the parent chat's working folder), under
+/// `thread-images/<sha256>.<ext>`, and return the copied path.
+///
+/// Uses the same source rules as [`read_chat_image_chunk`]: no link on the
+/// way, a regular raster file of at most [`zeron_proto::IMAGE_MAX_BYTES`] whose
+/// extension and first bytes agree. The destination is written atomically
+/// under a canonical, link-checked folder; an existing entry is reused only
+/// when it is a regular file with the same bytes, never followed or replaced.
+/// Anything invalid or outside `source_root` is refused without writing.
+pub(crate) fn copy_chat_image(
+    path: &str,
+    source_root: &Path,
+    dest_root: &Path,
+) -> Result<PathBuf, EngineError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let refused = |why: &str| EngineError::Other(why.into());
+    let resolved = jail_without_links(path, source_root)
+        .ok_or_else(|| refused("Image is outside the child's folder, or behind a link"))?;
+    let meta = std::fs::metadata(&resolved)?;
+    if !meta.is_file() {
+        return Err(refused("Image is not a file"));
+    }
+    if meta.len() > zeron_proto::IMAGE_MAX_BYTES as u64 {
+        return Err(refused("Image is too large"));
+    }
+    let mime = mime_by_ext(&resolved)
+        .filter(|mime| {
+            matches!(
+                *mime,
+                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+            )
+        })
+        .ok_or_else(|| refused("Not a PNG, JPEG, WebP, or GIF image"))?;
+    let bytes = std::fs::read(&resolved)?;
+    if bytes.len() as u64 != meta.len() || bytes.len() > zeron_proto::IMAGE_MAX_BYTES {
+        return Err(refused("Image changed while it was read"));
+    }
+    if raster_signature(&bytes[..bytes.len().min(12)]).map(|(_, mime)| mime) != Some(mime) {
+        return Err(refused("Image content doesn't match its name"));
+    }
+
+    let root = std::fs::canonicalize(dest_root)?;
+    if !std::fs::metadata(&root)?.is_dir() {
+        return Err(refused("The parent's folder is not a directory"));
+    }
+    let dir = root.join("thread-images");
+    let valid_dir = || -> Result<bool, std::io::Error> {
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Ok(false);
+                }
+                let canonical = std::fs::canonicalize(&dir)?;
+                Ok(canonical.starts_with(&root) && canonical != root)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    };
+    if !valid_dir()? {
+        match std::fs::symlink_metadata(&dir) {
+            Ok(_) => return Err(refused("The destination image folder is not a folder")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if !valid_dir()? {
+            return Err(refused("The destination image folder is not a folder"));
+        }
+    }
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => unreachable!(),
+    };
+    let name = format!("{:x}.{ext}", Sha256::digest(&bytes));
+    let destination = dir.join(name);
+    match std::fs::symlink_metadata(&destination) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink()
+                || !meta.is_file()
+                || std::fs::read(&destination)? != bytes
+            {
+                return Err(refused("The destination image already exists"));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
+            temporary.write_all(&bytes)?;
+            temporary.as_file().sync_all()?;
+            temporary
+                .persist_noclobber(&destination)
+                .map_err(|error| EngineError::Io(error.error))?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(destination)
+}
+
 /// One chunk of an audio file an agent's reply names in Markdown
 /// (`![alt](path)`), read from strictly inside `root`, the chat's working
 /// folder as configured, with no link on the way. Only an MP3, WAV, FLAC,
@@ -1355,6 +1464,78 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{path:?} in {root:?}: {e}"));
                 assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
             }
+        }
+    }
+
+    #[test]
+    fn copied_chat_images_come_only_from_the_child_folder_and_never_follow_links() {
+        let child = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let png = encoded(3, 2, image::ImageFormat::Png);
+        let jpeg = encoded(3, 2, image::ImageFormat::Jpeg);
+        std::fs::create_dir(child.path().join("shots")).unwrap();
+        let inside = child.path().join("shots").join("before.png");
+        std::fs::write(&inside, &png).unwrap();
+        std::fs::write(child.path().join("photo.jpg"), &jpeg).unwrap();
+        std::fs::write(elsewhere.path().join("secret.png"), &png).unwrap();
+        std::fs::write(child.path().join("fake.png"), b"not a png").unwrap();
+        std::fs::write(child.path().join("notes.txt"), b"secret").unwrap();
+
+        let copy = |path: &Path| copy_chat_image(path.to_str().unwrap(), child.path(), parent.path());
+        let copied = copy(&inside).unwrap();
+        assert!(copied.starts_with(std::fs::canonicalize(parent.path()).unwrap()));
+        assert_eq!(std::fs::read(&copied).unwrap(), png);
+        assert_eq!(copy(&inside).unwrap(), copied, "the same image copies once");
+        // The copy is readable under the parent's reply-image jail.
+        let chunk = read_chat_image_chunk(copied.to_str().unwrap(), 0, parent.path()).unwrap();
+        assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
+        // JPEG is stored as jpg by its actual format, not its original name.
+        let photo = copy(&child.path().join("photo.jpg")).unwrap();
+        assert!(photo.to_string_lossy().ends_with(".jpg"));
+        assert_eq!(std::fs::read(&photo).unwrap(), jpeg);
+
+        let escape = child.path().join("..").join(elsewhere.path().file_name().unwrap()).join("secret.png");
+        for path in [
+            elsewhere.path().join("secret.png"),
+            escape,
+            child.path().to_path_buf(),
+            child.path().join("shots"),
+            child.path().join("fake.png"),
+            child.path().join("notes.txt"),
+            child.path().join("missing.png"),
+        ] {
+            assert!(copy(&path).is_err(), "copied {path:?}");
+        }
+
+        #[cfg(unix)]
+        {
+            let link = child.path().join("linked.png");
+            std::os::unix::fs::symlink(elsewhere.path().join("secret.png"), &link).unwrap();
+            assert!(copy(&link).is_err(), "followed a link out of the child folder");
+            let self_link = child.path().join("self.png");
+            std::os::unix::fs::symlink(&inside, &self_link).unwrap();
+            assert!(copy(&self_link).is_err(), "followed a link inside the child folder");
+
+            // A planted link at the destination folder is refused; the parent's
+            // copy never lands through it.
+            let linked_parent = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), linked_parent.path().join("thread-images")).unwrap();
+            assert!(copy_chat_image(inside.to_str().unwrap(), child.path(), linked_parent.path()).is_err());
+            assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+
+            // A planted link at the content-addressed destination is refused.
+            use sha2::{Digest, Sha256};
+            let hash = format!("{:x}.png", Sha256::digest(&png));
+            let existing_parent = tempfile::tempdir().unwrap();
+            std::fs::create_dir(existing_parent.path().join("thread-images")).unwrap();
+            std::os::unix::fs::symlink(
+                elsewhere.path().join("secret.png"),
+                existing_parent.path().join("thread-images").join(hash),
+            )
+            .unwrap();
+            assert!(copy_chat_image(inside.to_str().unwrap(), child.path(), existing_parent.path()).is_err());
         }
     }
 

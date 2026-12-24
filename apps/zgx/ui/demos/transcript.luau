@@ -19,7 +19,7 @@ local TURNS = 300
 -- a model's usual pace, and a fast one's.
 local SPEEDS: { [string]: number } = { slow = 45, steady = 220, fast = 900 }
 -- How often the reply's text is committed: often enough that it reads as a
--- flow, not lumps (Zeron's 120 ms read as lumps), rarely enough that each
+-- flow, not lumps (Crosspond's 120 ms read as lumps), rarely enough that each
 -- commit carries a few words.
 local TICK = 33
 

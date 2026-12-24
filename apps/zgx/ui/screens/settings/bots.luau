@@ -43,6 +43,7 @@ M.TITLE = "Bot"
 
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
+	{ key = "common", title = ui.t("settings.bots.common.title"), terms = ui.t("settings.bots.common.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
 	{ key = "limits", title = ui.t("settings.bots.limits.title"), terms = ui.t("settings.bots.limits.terms") },
 })
@@ -79,18 +80,18 @@ local function wired(binding: any): string
 end
 
 -- The composer's picker (ds.ModelSetting, the same picker the chat composer
--- wears) reads this device's catalog: its agents and their models, followed as
--- they come and change.
-local function harnesses(): { ds.Harness }
-	return chat_store.catalog:get().harnesses or {}
+-- wears) reads the catalog of the device the row runs on: its agents and
+-- their models, followed as they come and change.
+local function harnesses(device: string?): { ds.Harness }
+	return chat_store.catalog_for(device).harnesses or {}
 end
 
-local function catalog_models(): { ds.Model }
-	return chat_store.catalog:get().models or {}
+local function catalog_models(device: string?): { ds.Model }
+	return chat_store.catalog_for(device).models or {}
 end
 
-local function catalog_loading(): boolean
-	return chat_store.catalog:get().state ~= "ready"
+local function catalog_loading(device: string?): boolean
+	return chat_store.catalog_for(device).state ~= "ready"
 end
 
 -- The effort a binding keeps of its model: only a level the model declares (a
@@ -102,9 +103,10 @@ local function level_of(binding: any): string?
 	return binding.reasoning
 end
 
--- What an agent's model declares, looked up by the picker's value.
-local function catalog_model(value: string): any
-	for _, m in chat_store.catalog:get().models or {} do
+-- What an agent's model declares, looked up by the picker's value on that
+-- bot's device.
+local function catalog_model(value: string, device: string?): any
+	for _, m in chat_store.catalog_for(device).models or {} do
 		if m.value == value then
 			return m
 		end
@@ -156,7 +158,7 @@ local function pick(id: string, value: string, effort: string?, revert: (() -> (
 	local model: string? = nil
 	local reasoning: string? = nil
 	if value ~= "" then
-		local m = catalog_model(value)
+		local m = catalog_model(value, bot.device)
 		harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or harness
 		model = declared(harness, value)
 		-- (The effort is kept only where the chosen model declares it: a level
@@ -213,6 +215,10 @@ local function model_picker(id: string): Node
 		local bot = bot_of(id)
 		return if bot then bot.backend else nil
 	end
+	local function device(): string?
+		local bot = bot_of(id)
+		return if bot then bot.device else nil
+	end
 	return ds.ModelSetting {
 		id = `settings-bots-model-{id}`,
 		model = function(): string
@@ -223,9 +229,17 @@ local function model_picker(id: string): Node
 		end,
 		none = ui.t("settings.bots.model.none"),
 		label = ui.t("settings.bots.model.label"),
-		harnesses = harnesses,
-		models = catalog_models,
-		loading = catalog_loading,
+		harnesses = function(): { ds.Harness }
+			return harnesses(device())
+		end,
+		models = function(): { ds.Model }
+			return catalog_models(device())
+		end,
+		loading = function(): boolean
+			return catalog_loading(device())
+		end,
+		allowStandard = true,
+		allowDecision = false,
 		on_write = function(value: string, effort: string?, revert: () -> ())
 			pick(id, value, effort, revert)
 		end,
@@ -313,6 +327,23 @@ end
 
 -- The section's own trail: every bot's box, how many are chosen, and the
 -- model a choice sets on all of them at once.
+-- The device of the selected bots, when they share one (else this device).
+local function selected_device(): string?
+	local picked = selected:get()
+	local only: string? = nil
+	for _, b in sessions.bots:get() do
+		if picked[b.id] then
+			local d = b.device or ""
+			if only == nil then
+				only = d
+			elseif only ~= d then
+				return nil
+			end
+		end
+	end
+	return only
+end
+
 local function trail(): Node
 	local n = ui.computed(count_selected)
 	return ui.row {
@@ -360,9 +391,17 @@ local function trail(): Node
 			-- row's is, not as the chip says what a pick does.)
 			clear_label = ui.t("settings.bots.model.none"),
 			label = ui.t("settings.bots.model.for_selected"),
-			harnesses = harnesses,
-			models = catalog_models,
-			loading = catalog_loading,
+			harnesses = function(): { ds.Harness }
+				return harnesses(selected_device())
+			end,
+			models = function(): { ds.Model }
+				return catalog_models(selected_device())
+			end,
+			loading = function(): boolean
+				return catalog_loading(selected_device())
+			end,
+			allowStandard = true,
+			allowDecision = false,
 			reset = bulk_at,
 			on_write = function(value: string, effort: string?, revert: () -> ())
 				local picked = selected:get()
@@ -399,6 +438,78 @@ local function trail(): Node
 	}
 end
 
+-- One device-wide model setting, in the composer's own picker (ds.ModelSetting):
+-- its stored binding, a pick written through `write`, and a clear (nil) that
+-- returns the setting to its fallback. A refused pick is said out loud and the
+-- picker goes back to what is stored, so it only ever shows a value the engine
+-- kept.
+local function device_model_picker(opts: {
+	id: string,
+	label: any,
+	none: any,
+	failed: any,
+	binding: () -> models.Binding?,
+	load: () -> (),
+	write: (models.Binding?) -> any,
+	allowStandard: boolean?,
+	allowDecision: boolean?,
+}): Node
+	local function refused(revert: (() -> ())?)
+		return function(err: any)
+			toast.show {
+				title = opts.failed:get(),
+				body = said(err),
+				tone = "danger",
+			}
+			if revert then
+				revert()
+			end
+			opts.load()
+		end
+	end
+	local function pick(value: string, effort: string?, revert: (() -> ())?)
+		if value == "" then
+			opts.write(nil):after(function()
+				opts.load()
+			end, refused(revert))
+			return
+		end
+		local m = catalog_model(value, nil)
+		if m == nil then
+			return
+		end
+		opts.write({ harness = m.harness or "", model = declared(m.harness, value), reasoning = effort }):after(function()
+			opts.load()
+		end, refused(revert))
+	end
+	return ds.ModelSetting {
+		id = opts.id,
+		model = function(): string
+			return wired(opts.binding())
+		end,
+		effort = function(): string?
+			return level_of(opts.binding())
+		end,
+		none = opts.none,
+		label = opts.label,
+		harnesses = function(): { ds.Harness }
+			return harnesses(nil)
+		end,
+		models = function(): { ds.Model }
+			return catalog_models(nil)
+		end,
+		loading = function(): boolean
+			return catalog_loading(nil)
+		end,
+		allowStandard = opts.allowStandard,
+		allowDecision = opts.allowDecision,
+		on_write = pick,
+		on_clear = function(revert: (() -> ())?)
+			pick("", nil, revert)
+		end,
+	}
+end
+
 -- The device's shared **bot default** (issue #85): the binding a bot whose
 -- own binding pins no model runs in its conversation — above the agent's own
 -- default, under a bot's pinned model. The engine resolves it on every turn,
@@ -406,56 +517,60 @@ end
 -- written and no restart. "Agent default" clears it, and the agent's own
 -- default decides again.
 local function bot_default_picker(): Node
-	local function binding(): models.Binding?
-		return models.bot_default:get()
-	end
-	-- A refused pick is said out loud and the picker goes back to what is
-	-- stored, so it only ever shows a default the engine kept.
-	local function refused(revert: (() -> ())?)
-		return function(err: any)
-			toast.show {
-				title = ui.t("settings.bots.defaults.bot_failed"):get(),
-				body = said(err),
-				tone = "danger",
-			}
-			if revert then
-				revert()
-			end
-			models.load_default()
-		end
-	end
-	local function write(value: string, effort: string?, revert: (() -> ())?)
-		if value == "" then
-			models.set_bot_default(nil):after(function()
-				models.load_default()
-			end, refused(revert))
-			return
-		end
-		local m = catalog_model(value)
-		if m == nil then
-			return
-		end
-		models.set_bot_default({ harness = m.harness or "", model = declared(m.harness, value), reasoning = effort }):after(function()
-			models.load_default()
-		end, refused(revert))
-	end
-	return ds.ModelSetting {
+	return device_model_picker {
 		id = "settings-bots-default-bot",
-		model = function(): string
-			return wired(binding())
-		end,
-		effort = function(): string?
-			return level_of(binding())
-		end,
-		none = ui.t("settings.bots.defaults.bot_none"),
 		label = ui.t("settings.bots.defaults.bot"),
-		harnesses = harnesses,
-		models = catalog_models,
-		loading = catalog_loading,
-		on_write = write,
-		on_clear = function(revert: (() -> ())?)
-			write("", nil, revert)
+		none = ui.t("settings.bots.defaults.bot_none"),
+		failed = ui.t("settings.bots.defaults.bot_failed"),
+		binding = function(): models.Binding?
+			return models.bot_default:get()
 		end,
+		load = models.load_default,
+		write = models.set_bot_default,
+		allowStandard = true,
+		allowDecision = false,
+	}
+end
+
+-- The device-wide common Decision Model (Settings → Bot): one model every
+-- bot's judged workflow stages decide with. Unset, each bot's legacy per-bot
+-- value (if a row still carries one) and then the stage's decision role or
+-- reviewer fallback decide.
+local function decision_model_picker(): Node
+	return device_model_picker {
+		id = "settings-bots-decision-model",
+		label = ui.t("settings.bots.common.decision_model"),
+		none = ui.t("settings.bots.common.decision_model_none"),
+		failed = ui.t("settings.bots.common.decision_model_failed"),
+		binding = function(): models.Binding?
+			return models.decision_model:get()
+		end,
+		load = models.load_decision_model,
+		write = models.set_decision_model,
+		-- Both kinds: standard conversational models keep working in the
+		-- Decision Model picker alongside typed Decision models.
+		allowStandard = true,
+		allowDecision = true,
+	}
+end
+
+-- The device-wide common Title Model (Settings → Bot): one harness/model every
+-- bot's automatic chat titles use. Unset, each bot's legacy per-bot value (if a
+-- row still carries one), then the device's Thread naming setting and Auto
+-- decide.
+local function title_model_picker(): Node
+	return device_model_picker {
+		id = "settings-bots-title-model",
+		label = ui.t("settings.bots.common.title_model"),
+		none = ui.t("settings.bots.common.title_model_none"),
+		failed = ui.t("settings.bots.common.title_model_failed"),
+		binding = function(): models.Binding?
+			return models.title_model:get()
+		end,
+		load = models.load_title_model,
+		write = models.set_title_model,
+		allowStandard = true,
+		allowDecision = false,
 	}
 end
 
@@ -536,17 +651,23 @@ local function nothing(): Node
 end
 
 function M.view(): Node
-	-- This device's models are the picker's, read once while the page is up (as
-	-- the composer reads them).
+	-- Each bot's device catalog is its row picker's: looked at while the page
+	-- is up, and this device's for the device-wide defaults.
 	ui.effect(function()
+		for _, bot in sessions.bots:get() do
+			chat_store.catalog_device(bot.device)
+		end
+		chat_store.catalog_device(nil)
 		if chat_store.catalog:get().state == "looking" then
 			pcall(chat_store.load_catalog)
 		end
 	end)
-	-- The shared bot default is its own setting, read once while the page is up
-	-- and again after a pick (issue #85).
+	-- The shared bot default and the common Decision/Title Model are their own
+	-- settings, read once while the page is up and again after a pick.
 	ui.effect(function()
 		pcall(models.load_default)
+		pcall(models.load_decision_model)
+		pcall(models.load_title_model)
 	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
@@ -564,6 +685,27 @@ function M.view(): Node
 						label = ui.t("settings.bots.defaults.bot"),
 						description = ui.t("settings.bots.defaults.bot_description"),
 						control = bot_default_picker(),
+					},
+				}
+			),
+		},
+		-- The two models shared by every bot on this device: one card, apart
+		-- from the bots table, because neither is one bot's setting.
+		ds.Settings.Section {
+			title = ui.t("settings.bots.common.title"),
+			description = ui.t("settings.bots.common.description"),
+			search.anchor(
+				"common",
+				ds.Settings.Group {
+					ds.Settings.Row {
+						label = ui.t("settings.bots.common.decision_model"),
+						description = ui.t("settings.bots.common.decision_model_description"),
+						control = decision_model_picker(),
+					},
+					ds.Settings.Row {
+						label = ui.t("settings.bots.common.title_model"),
+						description = ui.t("settings.bots.common.title_model_description"),
+						control = title_model_picker(),
 					},
 				}
 			),

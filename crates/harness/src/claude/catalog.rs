@@ -145,6 +145,7 @@ fn model(
     options: Vec<ModelOption>,
 ) -> Model {
     Model {
+        kind: Default::default(),
         default: false,
         id: id.into(),
         label: label.into(),
@@ -235,6 +236,7 @@ fn models_with_settings(path: &std::path::Path) -> Vec<Model> {
     {
         if !models.iter().any(|m| m.id == id) {
             models.push(Model {
+                kind: Default::default(),
                 default: false,
                 id: id.into(),
                 label: id.into(),
@@ -426,6 +428,7 @@ pub(super) fn with_discovered_models_for(
             ladder.extend([ReasoningLevel::Ultracode, ReasoningLevel::Ultrathink]);
         }
         models.push(Model {
+            kind: Default::default(),
             default: false,
             id: id.into(),
             label: label.unwrap_or(id).into(),
