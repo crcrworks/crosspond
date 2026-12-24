@@ -23,8 +23,10 @@
 //!   refused.
 //! - **One queue per tab.** A slow page blocks its own next call and nobody
 //!   else's.
-//! - **Ownership.** A tab belongs to the chat that opened it; another chat's
-//!   name for it is [`BrowserError::NoSuchTab`], never a peek at it.
+//! - **Ownership is attribution, not a barrier.** A tab records the chat that
+//!   opened it (or [`PERSON`] for a tab the person opened), and any chat may
+//!   list, inspect and act on any tab in Crosspond's window; a tab the person
+//!   took over still refuses acts until they let it go.
 
 pub mod door;
 mod registry;
@@ -33,6 +35,10 @@ mod snapshot;
 
 pub use registry::{Limits, Pages, Registry, origin_of};
 pub use script::{ACT, BASE, HANDOFF, SNAPSHOT};
+
+/// The owner name of a tab the person opened in Crosspond's own browser: it
+/// belongs to no chat, and is still a tab every chat's `browser` may use.
+pub const PERSON: &str = "person";
 pub use snapshot::{RawNode, parse_snapshot};
 
 use std::time::Duration;

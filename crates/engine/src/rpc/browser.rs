@@ -4,11 +4,11 @@
 //! exactly three things, and each is the same discipline ADR 0071 set for GUI
 //! machines:
 //!
-//! - **Ownership.** A tab belongs to the chat that opened it. The engine takes
-//!   that chat from the transport ([`super::bot_threads::calling_chat`]), never
-//!   from the arguments: an agent's token names its chat, a person's app names
-//!   one, and a `tab` in the call is only ever resolved within it — the app's
-//!   registry refuses another chat's tab with "no such tab".
+//! - **Ownership is attribution.** A tab records the chat that opened it, or
+//!   the person for one they opened. The engine takes the calling chat from
+//!   the transport ([`super::bot_threads::calling_chat`]), never from the
+//!   arguments, so `open` attributes a new tab to the real caller; any chat may
+//!   list, inspect and act on any tab in the window (issue #1040).
 //! - **One door, this device's.** The app writes its door (`browser-host.json`)
 //!   into the engine's own data dir: a loopback port, a bearer minted for that
 //!   run, the app's pid and version. Nothing on the public network, no CDP
@@ -276,9 +276,8 @@ pub(crate) async fn approve_login(
 use super::{EngineRpc, parse_params};
 
 impl EngineRpc {
-    /// The chat this call acts for. A GUI machine's owner, a browser tab's
-    /// owner and an agent's identity are all the same reading: the app's own
-    /// caller (pinned to the chat its token names), then the chat it carried.
+    /// The chat this call acts for when it opens a tab. The app's own caller
+    /// (pinned to the chat its token names), then the chat it carried.
     fn browser_owner(&self, chat_id: Option<&str>) -> Result<String, RpcError> {
         let calling = match zeron_rpc::caller() {
             zeron_rpc::Caller::Agent { .. } => super::bot_threads::calling_chat(),
@@ -286,7 +285,7 @@ impl EngineRpc {
         };
         calling.ok_or_else(|| {
             RpcError::Failed(
-                "a browser tab belongs to a chat: this call names none, and an agent's run says which chat it serves"
+                "a browser call belongs to a chat: this call names none, and an agent's run says which chat it serves so an opened tab has an owner"
                     .to_owned(),
             )
         })
@@ -337,6 +336,9 @@ impl EngineRpc {
             .map_err(RpcError::Failed)?;
         let rows: Vec<Value> = tabs
             .into_iter()
+            // (The viewer lists the bots' tabs: a tab the person opened in
+            // the Browser is already theirs, not a bot's work to watch.)
+            .filter(|tab| tab.owner != zeron_browser::PERSON)
             .map(|tab| {
                 let (title, chat) = self.desktop_owner_context(&tab.owner);
                 let is_task = self.doc_host.tasks().is_some_and(|tasks| {
@@ -381,8 +383,8 @@ impl EngineRpc {
                     .into(),
             ));
         }
-        // (A name in the call grants nothing: the tab is looked up in the
-        // caller's own list by the app, and another chat's is no tab.)
+        // (The caller is attribution for `open`, not a boundary: the app's
+        // registry resolves a named tab across the whole window.)
         let host = self.browser_door()?;
         let owner_for_call = owner.clone();
         let reply: Result<BrowserReply, String> =

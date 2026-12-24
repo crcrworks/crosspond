@@ -333,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_another_chat_holds_is_no_tab_of_this_one() {
+    fn a_name_that_is_no_tab_in_the_window_is_refused() {
         let host = Host::open(None, "test").unwrap();
         let door = host.door().clone();
         let pages: zeron_browser::Pages = std::rc::Rc::new(|_owner, _call| {

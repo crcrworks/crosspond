@@ -25,15 +25,18 @@
 -- app host): zgx queues a page's commands until its view is in a window, so a
 -- page nothing mounts runs nothing. The host window is a window of its own,
 -- not the main window, so the page lives on when the main window is hidden,
--- minimized, switched to another chat or closed. A tab a panel shows is the
--- panel's to mount — two views of one page fight over it — so `M.shown` says
--- which, and an `eval` that never answers is given up on (a page's turn is
--- never held for good).)
+-- minimized, switched to another chat or closed. That covers a person's tabs
+-- as well as a bot's (issue #1040): `Bot.follow` names both, and a chat's
+-- `browser` may act on either. A tab a panel shows is the panel's to mount —
+-- two views of one page fight over it — so `M.shown` says which, and an
+-- `eval` that never answers is given up on (a page's turn is never held for
+-- good).)
 --   Bot.install()                  the effect that drains the requests
 --   Bot.declare_host()             declare the hidden host window (`ui.window`)
 --   Bot.host()                     the host window's mount for a tab no panel shows
 --   Bot.make(owner, web, url)      a tab's page, made by the panel's factory
 --   Bot.follow(web, page)          the panel's own page, where the host reads it
+--   Bot.forget(web)                the person closed a page it followed
 --   Bot.changed(web, url)          the page navigated, or its DOM moved on:
 --                                  the refs the host handed out are stale,
 --                                  and the tab is at `url`
@@ -355,10 +358,29 @@ function M.presenter(web_id: string): string?
 end
 
 -- (The panel's own pages, which this module does not make: followed the
--- same way, so a bot's tab showing one reads where it is.)
+-- same way, so a bot's tab showing one reads where it is. A page the person
+-- opened (`panel-browser-<tab>`) is also registered with the host's registry
+-- so every chat's `browser` can list and act on it; a `bot-<owner>-<n>` page
+-- is already there from the host's `open`.)
 function M.follow(web_id: string, web: any)
 	made[web_id] = web
 	generation:add(1)
+	if string.sub(web_id, 1, 4) ~= "bot-" then
+		(require :: any)("@app/screens/panel/browser_api").followed(web_id)
+	end
+end
+
+-- The page is gone (the person closed its tab): stop publishing it and let
+-- the host's registry forget it. A bot's own page closed through the tool is
+-- already forgotten there; its panel's `web:close` ends this side too.
+function M.forget(web_id: string)
+	if made[web_id] ~= nil then
+		made[web_id] = nil
+		generation:add(1)
+	end
+	if string.sub(web_id, 1, 4) ~= "bot-" then
+		(require :: any)("@app/screens/panel/browser_api").unfollowed(web_id)
+	end
 end
 
 -- A tab's page for `owner`: the host's id names it, so the panel's strip and
@@ -432,8 +454,9 @@ end
 -- `host_window_options`), so its hiding does not depend on the main window's
 -- visibility or lifetime.
 function M.host(): Node
-	-- (A bot's pages alone: the panel's own (`panel-browser-<tab>`) are the
-	-- panel's to mount.)
+	-- (Every followed page no panel tab shows — the person's and each bot's:
+	-- a page the person opened may be in a background tab, and a chat's
+	-- `browser` still has to read it.)
 	local function hosted(): { string }
 		local held = holders:get()
 		local open = panel_open:get()
@@ -446,7 +469,7 @@ function M.host(): Node
 			-- from the panel's side, kept for a page whose claim is on its
 			-- way.)
 			local claimed = open and (shown:peek()[web_id] or held[web_id] ~= nil)
-			if not claimed and string.sub(web_id, 1, 4) == "bot-" then
+			if not claimed then
 				table.insert(ids, web_id)
 			end
 		end

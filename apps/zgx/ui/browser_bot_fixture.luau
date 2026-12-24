@@ -59,10 +59,13 @@ api.host_call = function(name: string, arg: any)
 	local what = if name == "browser.changed" then "changed"
 		elseif name == "browser.takeover" then "takeover"
 		elseif name == "browser.shown" then "shown"
+		elseif name == "browser.follow" then "follow"
+		elseif name == "browser.unfollow" then "unfollow"
 		else name
 	local detail = if name == "browser.changed" then changed_detail(arg)
 		elseif name == "browser.takeover" then `{arg.web}:{tostring(arg.on)}`
 		elseif name == "browser.shown" then `{arg.web}:{tostring(arg.shown)}`
+		elseif name == "browser.follow" or name == "browser.unfollow" then tostring(arg.web)
 		else tostring(arg)
 	host_said:set(if host_said:peek() == "" then `{what}:{detail}` else `{host_said:peek()},{what}:{detail}`)
 end
@@ -227,6 +230,10 @@ ui.effect(function()
 		Bot.claim(web, tail)
 	elseif name == "release" then
 		Bot.release(web, tail)
+	elseif name == "follow" then
+		Bot.follow(web, api.web(web))
+	elseif name == "forget" then
+		Bot.forget(web)
 	end
 end)
 

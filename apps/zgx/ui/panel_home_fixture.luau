@@ -307,6 +307,8 @@ end }
 -- its labels in `test_menu_labels`; `port_menu_pick` does the one
 -- `test_menu_pick` names. Opening outside is noted (`external:<url>`).
 local stub_browser = require("@app/screens/panel/browser_api") :: any
+-- (This fixture has no host: the browser host's one-way actions are no-ops.)
+stub_browser.host_call = function(_name: string, _arg: any) end
 -- (As the host says them: this fixture has no host.)
 do
 	local said = ui.shared("chat.subagents", {} :: { any })

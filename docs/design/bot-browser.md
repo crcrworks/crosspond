@@ -67,16 +67,20 @@ of a second call.
 - **A person's field.** A password, a payment, a one-time code or a
   confirmation is marked sensitive, never read, and refused for `fill`/`click`.
   A tab the person takes over is refused for acting until they let it go.
-- **Ownership.** A tab belongs to the chat that opened it; the engine takes the
-  owner from its own token, and the host resolves a named tab within that list
-  only. Another chat's name is "no such tab".
+- **Ownership is attribution.** A tab records the chat that opened it, or the
+  person for a tab they opened in the Browser (`panel-browser-<tab>`); the
+  engine takes the calling chat from its own token when a new tab is opened.
+  Any chat may `list`, inspect and act on any tab in Crosspond's window —
+  the person's tabs and other chats' included (issue #1040) — while a tab the
+  person took over still refuses acts until they let it go.
 - **The app is the browser.** The pages live in Crosspond's process; if the
   app is not running there are no pages, and the tool says so in words rather
   than opening a second browser. A dedicated invisible host window
   (`browser-host`, declared by `browser_bot.luau`'s `declare_host` and opened
   unseen by the app host) mounts the pages no panel shows, so hiding,
   minimizing, switching chats or closing the main window does not stop a bot's
-  page; the app process stays alive while that window is open.
+  page (or a person's followed tab); the app process stays alive while that
+  window is open.
 
 ## What a model sees
 
@@ -88,10 +92,13 @@ snapshot in the same reply, so a snapshot to confirm a click is not needed. A
 stale ref's refusal says whether its document was replaced or its node left or
 changed, and names the generation that is live.
 
-`list` is the chat's own tabs (`id`, address, title, whether a person took it
-over). A bot's tab is one of the app's pages (the panel's page factory makes it),
-made when the bot first acts and reached by its id: a page its snapshot reads
-while the panel is on another tab.
+`list` is every tab the window holds (`id`, `web`, owner, address, title,
+whether a person took it over): the person's own Browser tabs and every chat's
+bot tabs. A tab is named by its `tab` id (or its `web` page id). A bot's tab is
+one of the app's pages (the panel's page factory makes it), made when the bot
+first acts and reached by its id; a tab the person opened is followed into the
+same registry when the panel makes its page, and the window's hidden mount keeps
+either running while no panel shows it.
 
 `screenshot` is refused, in words: a page is the platform's own view, and zgx's
 picture of the window is what it drew under the page, not the page. It is named
@@ -169,9 +176,10 @@ with the tab, and the bot's next call naming it is refused by name
 the recovery is the one it already has for a page that is not there. The ×
 shows under the row's pointer, as the panel's tab strip shows its own.
 
-`BrowserTabs` is the app's read; an agent gets its own chat's `Browser` list
-and is refused the whole window. The door's `ALL_OWNERS` is only a name the
-app sends over the same bearer, so it grants nothing a bot's call can use.
+`BrowserTabs` is the app viewer's read (filtered to the bots' tabs); an agent
+lists every tab in the window through its `browser` tool and is refused
+`BrowserTabs` itself. The door's `ALL_OWNERS` is only a name the app sends over
+the same bearer, so it grants nothing a bot's call can use.
 
 The panel reaches it through the app's own bridge: `BrowserTabs` is a host
 action (`apps/zgx/src/browser.rs`) that asks the engine and hands the scripts

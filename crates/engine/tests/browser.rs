@@ -130,7 +130,14 @@ async fn the_browser_tool_is_offered_where_a_bot_works() {
         bot_workspace: true,
         ..Default::default()
     });
-    assert!(!conversation.has("browser"), "a bot's conversation coordinates");
+    assert!(conversation.has("browser"), "the bot's own conversation can use the browser");
+    let review = tools(Origin {
+        chat_id: Some("review-1".into()),
+        bot_workspace: true,
+        workflow_review: Some("run-1".into()),
+        ..Default::default()
+    });
+    assert!(!review.has("browser"), "a review thread reads and judges only");
 }
 
 #[tokio::test]
