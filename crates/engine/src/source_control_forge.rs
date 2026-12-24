@@ -15,18 +15,21 @@
 //!   branch and the default branch come from Git and `gh`, and a detached or
 //!   repository-less checkout is refused by name.
 
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use zeron_proto::workflow::PublishStep;
 
 use super::{
-    ChangeRequestError, ChangeRequestResolver, GitCheckoutInspector,
-    GitHubCli, ProcessRequest, ProcessRunner, classify_github_failure, classify_run_error,
-    github_request, validated_pull_request_url,
+    ChangeRequestError, ChangeRequestResolver, GitCheckoutInspector, GitHubCli, ProcessRequest,
+    ProcessRunner, classify_github_failure, classify_run_error, github_request,
+    validated_pull_request_url,
 };
-use crate::workflow_publish::{ForgePublisher, PublishFailure, PublishReceipt, PublishRequest};
+use crate::workflow_publish::{
+    ForgePublisher, PublishFailure, PublishReceipt, PublishRequest, markdown_image_references,
+};
 
 /// A forge write through the `gh` CLI and the checkout's own Git.
 pub struct GitHubForge {
@@ -99,6 +102,13 @@ impl GitHubForge {
                  request needs a branch of its own"
             )));
         }
+        // Only the report's safe local images are candidates for `--attach`; a
+        // pull request with none keeps the existing `gh api` path unchanged and
+        // never asks `gh` for its version.
+        let images = report_images(cwd, &request.body);
+        if !images.is_empty() {
+            self.require_gh_attach().await?;
+        }
         // Push before looking the pull request up: the branch carries whatever
         // the run has committed at this gate — a fix round's commits reach the
         // pull request the earlier `publish-pr` opened, because this step is
@@ -130,9 +140,23 @@ impl GitHubForge {
                 )),
             })?
         {
+            let url = found.url;
+            if images.is_empty() || found.state != zeron_proto::ChangeRequestState::Open {
+                return Ok(PublishReceipt {
+                    detail: format!("pull request {url} already covered `{branch}`"),
+                    url,
+                    number: None,
+                });
+            }
+            self.edit_pull_request_with_images(cwd, &url, &request.body, &images)
+                .await?;
             return Ok(PublishReceipt {
-                detail: format!("pull request {} already covered `{branch}`", found.url),
-                url: found.url,
+                detail: format!(
+                    "pull request {url} already covered `{branch}` and was updated with {} \
+                     attached image(s)",
+                    images.len()
+                ),
+                url,
                 number: None,
             });
         }
@@ -155,6 +179,20 @@ impl GitHubForge {
                 "the work is on `{branch}`, which is the repository's default branch: a pull \
                  request needs a branch of its own"
             )));
+        }
+        if !images.is_empty() {
+            return self
+                .create_pull_request_with_images(
+                    cwd,
+                    &request.title,
+                    &request.body,
+                    &branch,
+                    &base,
+                    &owner,
+                    &repository,
+                    &images,
+                )
+                .await;
         }
         let endpoint = format!("repos/{owner}/{repository}/pulls");
         let payload = serde_json::to_vec(&serde_json::json!({
@@ -208,6 +246,167 @@ impl GitHubForge {
             url,
             number: None,
         })
+    }
+
+    /// Refuse before creating or editing a pull request when this `gh` cannot
+    /// upload report images: silently dropping `--attach` would publish a body
+    /// with local paths that mean nothing on the forge.
+    async fn require_gh_attach(&self) -> Result<(), PublishFailure> {
+        let output = self
+            .resolver
+            .github
+            .runner
+            .run(ProcessRequest {
+                args: vec!["--version".into()],
+                ..github_request()
+            })
+            .await
+            .map_err(|error| {
+                format!(
+                    "`gh --version` could not be run: {}",
+                    classify_run_error(error)
+                )
+            })?;
+        if !output.success {
+            return Err(PublishFailure::Failed(format!(
+                "`gh --version` failed: {}",
+                classify_github_failure(&output.stderr)
+            )));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Some(version) = parse_gh_version(&text) else {
+            return Err(PublishFailure::Failed(format!(
+                "`gh --version` did not name a version this engine can read, so `--attach` support \
+                 could not be verified: {}",
+                text.lines().next().unwrap_or_default().trim()
+            )));
+        };
+        if version < (2, 99, 0) {
+            return Err(PublishFailure::Failed(format!(
+                "`gh` {}.{}.{} does not support `--attach` (requires gh v2.99.0 or newer): the \
+                 report's local images cannot be embedded in the pull request — upgrade `gh` and \
+                 advance again",
+                version.0, version.1, version.2
+            )));
+        }
+        Ok(())
+    }
+
+    /// Open the pull request with `gh pr create --attach`, so the body's local
+    /// image references are uploaded and rewritten to the forge's asset URLs.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_pull_request_with_images(
+        &self,
+        cwd: &Path,
+        title: &str,
+        body: &str,
+        branch: &str,
+        base: &str,
+        owner: &str,
+        repository: &str,
+        images: &[ReportImage],
+    ) -> Result<PublishReceipt, PublishFailure> {
+        let mut args = vec![
+            "pr".to_string(),
+            "create".to_string(),
+            "--repo".to_string(),
+            format!("{owner}/{repository}"),
+            "--base".to_string(),
+            base.to_string(),
+            "--head".to_string(),
+            branch.to_string(),
+            "--title".to_string(),
+            title.to_string(),
+            "--body".to_string(),
+            body.to_string(),
+        ];
+        for image in images {
+            args.push("--attach".to_string());
+            args.push(image.reference.clone());
+        }
+        let output = self
+            .resolver
+            .github
+            .runner
+            .run(ProcessRequest {
+                args,
+                cwd: Some(cwd.to_path_buf()),
+                ..github_request()
+            })
+            .await
+            .map_err(|error| {
+                format!(
+                    "`gh pr create` could not be run: {}",
+                    classify_run_error(error)
+                )
+            })?;
+        if !output.success {
+            let mut reason = format!(
+                "`gh pr create` refused the pull request while attaching the report's local images: \
+                 {}",
+                classify_github_failure(&output.stderr)
+            );
+            if let Some(url) = created_pull_request_url(&output.stdout) {
+                reason.push_str(&format!(" (gh reported {url}; a retry adopts it)"));
+            }
+            return Err(PublishFailure::Failed(reason));
+        }
+        let url = created_pull_request_url(&output.stdout).ok_or_else(|| {
+            "`gh pr create` did not print the pull request URL it opened".to_string()
+        })?;
+        Ok(PublishReceipt {
+            detail: format!(
+                "opened {url} from `{branch}` into `{base}` with {} attached image(s)",
+                images.len()
+            ),
+            url,
+            number: None,
+        })
+    }
+
+    /// Update an existing pull request's body and embed the report's local
+    /// images with `gh pr edit --attach`, rather than re-opening it.
+    async fn edit_pull_request_with_images(
+        &self,
+        cwd: &Path,
+        url: &str,
+        body: &str,
+        images: &[ReportImage],
+    ) -> Result<(), PublishFailure> {
+        let mut args = vec![
+            "pr".to_string(),
+            "edit".to_string(),
+            url.to_string(),
+            "--body".to_string(),
+            body.to_string(),
+        ];
+        for image in images {
+            args.push("--attach".to_string());
+            args.push(image.reference.clone());
+        }
+        let output = self
+            .resolver
+            .github
+            .runner
+            .run(ProcessRequest {
+                args,
+                cwd: Some(cwd.to_path_buf()),
+                ..github_request()
+            })
+            .await
+            .map_err(|error| {
+                format!(
+                    "`gh pr edit` could not be run: {}",
+                    classify_run_error(error)
+                )
+            })?;
+        if !output.success {
+            return Err(PublishFailure::Failed(format!(
+                "`gh pr edit {url}` refused to attach the report's local images: {}",
+                classify_github_failure(&output.stderr)
+            )));
+        }
+        Ok(())
     }
 
     /// Make the remote carry the branch's current commit: the push a pull
@@ -490,6 +689,164 @@ impl GitHubForge {
     }
 }
 
+/// One safe local image the report references: the spelling in the body (so
+/// `gh --attach` rewrites that reference).
+struct ReportImage {
+    reference: String,
+}
+
+/// The valid local image references in `body`, resolved against `cwd`.
+fn report_images(cwd: &Path, body: &str) -> Vec<ReportImage> {
+    let Ok(root) = std::fs::canonicalize(cwd) else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    let mut seen = Vec::new();
+    for (_, target) in markdown_image_references(body) {
+        let Some(reference) = local_image_reference(&target) else {
+            continue;
+        };
+        let Some(path) = safe_image_path(cwd, &root, &reference) else {
+            continue;
+        };
+        if seen.contains(&path) {
+            continue;
+        }
+        seen.push(path);
+        images.push(ReportImage { reference });
+    }
+    images
+}
+
+/// A local path spelling, never a URL or anything `gh --attach` would read as
+/// an alt-text separator.
+fn local_image_reference(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty()
+        || target.contains(['\n', '\r', '#'])
+        || target.starts_with("data:")
+        || target.contains("://")
+    {
+        return None;
+    }
+    Some(target.to_string())
+}
+
+/// Resolve one reference to a regular image file inside the checkout, with no
+/// symlink anywhere on its path. Anything else is skipped, not attached.
+fn safe_image_path(cwd: &Path, root: &Path, reference: &str) -> Option<PathBuf> {
+    let raw = Path::new(reference);
+    let relative = if raw.is_absolute() {
+        raw.strip_prefix(root)
+            .or_else(|_| raw.strip_prefix(cwd))
+            .ok()?
+            .to_path_buf()
+    } else {
+        raw.to_path_buf()
+    };
+    let mut candidate = root.to_path_buf();
+    let mut saw_component = false;
+    for component in relative.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                saw_component = true;
+                candidate.push(part);
+                let metadata = std::fs::symlink_metadata(&candidate).ok()?;
+                if metadata.file_type().is_symlink() {
+                    return None;
+                }
+            }
+            // Parent traversal, an absolute root, or a prefix is not a path
+            // inside this checkout.
+            _ => return None,
+        }
+    }
+    if !saw_component {
+        return None;
+    }
+    let metadata = std::fs::symlink_metadata(&candidate).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !is_image_file(&candidate) {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(&candidate).ok()?;
+    canonical.starts_with(root).then_some(canonical)
+}
+
+/// Whether the file's extension and signature both say it is an image `gh`
+/// can attach.
+fn is_image_file(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let Some(extension) = extension else {
+        return false;
+    };
+    if !matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
+    ) {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0u8; 512];
+    let Ok(read) = file.read(&mut buffer) else {
+        return false;
+    };
+    let header = &buffer[..read];
+    match extension.as_str() {
+        "png" => header.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => header.starts_with(&[0xff, 0xd8, 0xff]),
+        "gif" => header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a"),
+        "webp" => header.len() >= 12 && header.starts_with(b"RIFF") && &header[8..12] == b"WEBP",
+        "bmp" => header.starts_with(b"BM"),
+        "svg" => std::str::from_utf8(header)
+            .map(|text| text.to_ascii_lowercase().contains("<svg"))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// The semver `gh --version` printed, when it printed one.
+fn parse_gh_version(output: &str) -> Option<(u64, u64, u64)> {
+    for token in output.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+        let core = cleaned.split(['-', '+']).next().unwrap_or(cleaned);
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.len() == 3
+            && let (Ok(major), Ok(minor), Ok(patch)) = (
+                parts[0].parse::<u64>(),
+                parts[1].parse::<u64>(),
+                parts[2].parse::<u64>(),
+            )
+        {
+            return Some((major, minor, patch));
+        }
+    }
+    None
+}
+
+/// The pull request URL `gh pr create` printed, even alongside a partial
+/// attachment failure.
+fn created_pull_request_url(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Ok(url) = validated_pull_request_url(line) {
+            return Some(url);
+        }
+        for token in line.split_whitespace() {
+            if let Ok(url) = validated_pull_request_url(token) {
+                return Some(url);
+            }
+        }
+    }
+    None
+}
+
 /// The GitHub repository a checkout publishes to, or why there is none.
 ///
 /// `gh` is pinned to github.com by every request this engine makes
@@ -700,6 +1057,12 @@ mod tests {
         /// What `gh pr merge` answers (issue #377): a refusal is a string for
         /// its stderr, and a merge that landed is no error at all.
         merge_failure: Option<String>,
+        /// What `gh --version` prints (attachment support is checked only when
+        /// the report references a local image).
+        gh_version: String,
+        /// What `gh pr create` / `gh pr edit` answer when attachment fails.
+        create_failure: Option<String>,
+        edit_failure: Option<String>,
     }
 
     impl Default for ScriptedForge {
@@ -712,6 +1075,11 @@ mod tests {
                 issue_state: "open".into(),
                 pull_request_state: "OPEN".into(),
                 merge_failure: None,
+                gh_version: "gh version 2.105.0 (2026-11-17)\n\
+                             https://github.com/cli/cli/releases/tag/v2.105.0"
+                    .into(),
+                create_failure: None,
+                edit_failure: None,
             }
         }
             }
@@ -805,6 +1173,27 @@ mod tests {
                     success(self.remote_head.clone())
                 }
                 ("git", ["push", "--set-upstream", "origin", "feature/x"]) => success(Vec::new()),
+                // Attachment publishing: the version gate and the two commands
+                // that carry `--attach`.
+                ("gh", ["--version"]) => success(self.gh_version.clone().into_bytes()),
+                ("gh", ["pr", "create", ..]) => match &self.create_failure {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.as_bytes().to_vec(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(format!("{PR}\n")),
+                },
+                ("gh", ["pr", "edit", ..]) => match &self.edit_failure {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.as_bytes().to_vec(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(format!("{PR}\n")),
+                },
                 // The forge: this branch has no pull request, the repository's
                 // default branch is `main`, and the write opens one.
                 ("gh", ["pr", "list", ..]) => success(self.listed.clone()),
@@ -1528,6 +1917,326 @@ mod tests {
         assert!(
             runner.ran().is_empty(),
             "the forge is never asked: {:?}",
+            runner.ran()
+        );
+    }
+
+    fn write_png(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"\x89PNG\r\n\x1a\nreport image").unwrap();
+    }
+
+    fn image_request(cwd: &Path, body: &str) -> PublishRequest {
+        let mut pull = request(PublishStep::PullRequest);
+        pull.cwd = Some(cwd.to_path_buf());
+        pull.body = body.to_string();
+        pull
+    }
+
+    fn attached_paths(request: &ProcessRequest) -> Vec<&str> {
+        request
+            .args
+            .windows(2)
+            .filter(|pair| pair[0] == "--attach")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
+    /// A report's safe local image references reach the pull request body and
+    /// are uploaded with `gh pr create --attach`, so the local paths are
+    /// rewritten to the forge's asset URLs instead of being published broken.
+    #[tokio::test]
+    async fn report_images_are_attached_when_the_pull_request_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shots/before.png"));
+        let after = root.join("shots/after.png");
+        write_png(&after);
+        let body = format!(
+            "## Report\n\n![Before](./shots/before.png)\n![After]({})\n",
+            after.display()
+        );
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let receipt = forge
+            .publish(image_request(root, &body))
+            .await
+            .expect("the images are attached");
+        assert_eq!(receipt.url, PR);
+        assert!(receipt.detail.contains("opened"), "{}", receipt.detail);
+        assert!(
+            receipt.detail.contains("2 attached image"),
+            "{}",
+            receipt.detail
+        );
+
+        let requests = runner.requests();
+        let created = requests
+            .iter()
+            .find(|request| request.args.starts_with(&["pr".into(), "create".into()]))
+            .expect("gh pr create was used");
+        assert_eq!(created.cwd.as_deref(), Some(root));
+        assert_eq!(
+            attached_paths(created),
+            vec!["./shots/before.png", after.to_str().unwrap()]
+        );
+        let body_arg = created
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--body")
+            .map(|pair| pair[1].as_str())
+            .unwrap();
+        assert!(
+            body_arg.contains("![Before](./shots/before.png)"),
+            "{body_arg}"
+        );
+        assert!(body_arg.contains("![After]("), "{body_arg}");
+        assert!(
+            runner.ran().iter().any(|call| call == "gh --version"),
+            "the version gate ran: {:?}",
+            runner.ran()
+        );
+        assert!(
+            !runner
+                .ran()
+                .iter()
+                .any(|call| call.contains("api --method POST repos/acme/zeron/pulls")),
+            "the API path is not also used: {:?}",
+            runner.ran()
+        );
+    }
+
+    /// Unsafe references — outside the worktree, a symlink, missing, a non-image
+    /// file (even with an image suffix), a URL — are never handed to `--attach`.
+    #[tokio::test]
+    async fn unsafe_report_images_are_not_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside = outside_dir.path().join("outside.png");
+        write_png(&outside);
+        write_png(&root.join("real.png"));
+        std::fs::write(root.join("fake.png"), b"not an image").unwrap();
+        std::fs::write(root.join("notes.txt"), b"plain text").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("real.png"), root.join("link.png")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("link-out.png")).unwrap();
+        }
+        let body = format!(
+            "![outside]({})\n![missing](missing.png)\n![fake](fake.png)\n\
+             ![text](notes.txt)\n![traversal](../outside.png)\n![remote](https://example.com/a.png)\n\
+             ![symlink](link.png)\n![symlink out](link-out.png)\n",
+            outside.display()
+        );
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let receipt = forge
+            .publish(image_request(root, &body))
+            .await
+            .expect("no safe image means the existing path");
+        assert_eq!(receipt.url, PR);
+        let ran = runner.ran();
+        assert!(
+            !ran.iter().any(|call| call.contains("--attach")),
+            "nothing unsafe is attached: {ran:?}"
+        );
+        assert!(
+            !ran.iter().any(|call| call == "gh --version"),
+            "no attachment means no version check: {ran:?}"
+        );
+        assert!(
+            ran.iter()
+                .any(|call| call.contains("POST") && call.contains("pulls")),
+            "the existing gh api path still opens the pull request: {ran:?}"
+        );
+
+        // Mixed valid and unsafe references: only the safe file is attached.
+        let mixed_body = format!("![good](real.png)\n![bad](fake.png)\n");
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+        forge
+            .publish(image_request(root, &mixed_body))
+            .await
+            .expect("the safe image is attached");
+        let created = runner
+            .requests()
+            .into_iter()
+            .find(|request| request.args.starts_with(&["pr".into(), "create".into()]))
+            .expect("gh pr create was used for the safe image");
+        assert_eq!(attached_paths(&created), vec!["real.png"]);
+    }
+
+    /// An existing pull request is updated with `gh pr edit --attach` (its body
+    /// carries the report image references so gh rewrites them), not re-opened;
+    /// with no images the adoption stays the unchanged no-op.
+    #[tokio::test]
+    async fn report_images_update_an_existing_pull_request_with_gh_pr_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shots/before.png"));
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request(),
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let receipt = forge
+            .publish(image_request(root, "![Before](shots/before.png)\n"))
+            .await
+            .expect("the existing pull request is updated");
+        assert_eq!(receipt.url, PR);
+        assert!(
+            receipt.detail.contains("already covered"),
+            "{}",
+            receipt.detail
+        );
+        assert!(
+            receipt.detail.contains("updated with 1 attached image"),
+            "{}",
+            receipt.detail
+        );
+        let requests = runner.requests();
+        let edited = requests
+            .iter()
+            .find(|request| request.args.starts_with(&["pr".into(), "edit".into()]))
+            .expect("gh pr edit was used");
+        assert_eq!(&edited.args[..3], ["pr", "edit", PR]);
+        assert_eq!(attached_paths(edited), vec!["shots/before.png"]);
+        assert!(
+            !runner.ran().iter().any(|call| call.contains("pr create")
+                || call.contains("api --method POST repos/acme/zeron/pulls")),
+            "no second pull request is opened: {:?}",
+            runner.ran()
+        );
+    }
+
+    /// `gh` older than v2.99.0 has no `--attach`: a report with images is a
+    /// refusal naming the requirement rather than a silent drop; a report with
+    /// no images never asks the version and keeps working on old `gh`.
+    #[tokio::test]
+    async fn an_old_gh_refuses_attachments_explicitly() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shot.png"));
+        let runner = Arc::new(ScriptedForge {
+            gh_version: "gh version 2.98.3 (2025-01-01)".into(),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let error = forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect_err("old gh cannot attach");
+        assert!(!error.is_unavailable(), "a refusal, not a skip: {error}");
+        assert!(error.reason().contains("2.98.3"), "{error}");
+        assert!(error.reason().contains("2.99.0"), "{error}");
+        assert!(error.reason().contains("--attach"), "{error}");
+        let ran = runner.ran();
+        assert!(ran.iter().any(|call| call == "gh --version"), "{ran:?}");
+        assert!(
+            !ran.iter().any(|call| call.contains("pr create")
+                || call.contains("pr edit")
+                || call.contains("--attach")),
+            "nothing is attached or opened: {ran:?}"
+        );
+
+        // v2.99.0 is the boundary that supports `--attach`.
+        let runner = Arc::new(ScriptedForge {
+            gh_version: "gh version 2.99.0 (2026-01-01)".into(),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect("2.99.0 supports --attach");
+
+        // Without images, an old gh still publishes through the existing path.
+        let runner = Arc::new(ScriptedForge {
+            gh_version: "gh version 2.0.0 (2020-01-01)".into(),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        forge
+            .publish(image_request(root, "no images here\n"))
+            .await
+            .expect("no images needs no --attach");
+        assert!(
+            !runner.ran().iter().any(|call| call == "gh --version"),
+            "the version is not consulted without images: {:?}",
+            runner.ran()
+        );
+    }
+
+    /// A failed `--attach` upload is a refusal that names the attachment, never
+    /// a published pull request that silently lost its images.
+    #[tokio::test]
+    async fn an_attachment_upload_failure_is_a_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shot.png"));
+
+        let runner = Arc::new(ScriptedForge {
+            create_failure: Some("HTTP 422: failed to upload attachment".into()),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        let error = forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect_err("a failed attachment refuses the publish");
+        assert!(!error.is_unavailable(), "{error}");
+        assert!(error.reason().contains("gh pr create"), "{error}");
+        assert!(error.reason().contains("local images"), "{error}");
+
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request(),
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+            edit_failure: Some("HTTP 422: failed to upload attachment".into()),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        let error = forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect_err("a failed edit attachment refuses the publish");
+        assert!(!error.is_unavailable(), "{error}");
+        assert!(error.reason().contains("gh pr edit"), "{error}");
+        assert!(error.reason().contains("local images"), "{error}");
+    }
+
+    /// A merged pull request whose head is the branch's head is already the
+    /// work's record: adoption stays the idempotent no-op even when the report
+    /// references images, because a merged pull request cannot be edited.
+    #[tokio::test]
+    async fn a_merged_pull_request_at_the_head_is_adopted_without_editing_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shot.png"));
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request_in("MERGED", HEAD),
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        let receipt = forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect("the merged pull request is adopted");
+        assert!(receipt.detail.contains("already covered"), "{}", receipt.detail);
+        assert!(
+            !runner
+                .ran()
+                .iter()
+                .any(|call| call.contains("pr edit") || call.contains("pr create")),
+            "a merged pull request is not edited: {:?}",
             runner.ran()
         );
     }
