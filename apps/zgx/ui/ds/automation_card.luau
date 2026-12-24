@@ -197,7 +197,7 @@ return ui.component(function(props: { m: Message, time: (() -> string?)? }): Nod
 				text_size = "$font.size.xs",
 				color = "$text.tertiary",
 			},
-			ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
+			ui.row { class = "message-actions", hook = "chat.message.actions", gap = "$space.2", items = "center", selectable = false },
 		},
 		-- What fires when, in the trigger's own words, and who it wakes.
 		ui.text {

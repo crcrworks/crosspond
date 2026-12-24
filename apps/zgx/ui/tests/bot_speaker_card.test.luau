@@ -60,6 +60,8 @@ test("a card's time sits in its header beside the name, with no bottom Copy butt
 	app:hover('~"The parser fix is in"')
 	app:frames(10)
 	expect(app:count('role:button "Copy message"')).to_be(0)
+	-- The action row keeps its class for plugins, in the header band.
+	expect(app:has('.message-bot-speech >> .message-actions')).to_be(true)
 	-- The person's prompt has its time above its bubble.
 	expect(app:has('#transcript >> "9:02 AM"')).to_be(true)
 	local prompt = y_in(app:tree("#transcript"), '"Morning, Ada')

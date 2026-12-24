@@ -450,10 +450,9 @@ local function trace(what: string, ...: any)
 	end
 end
 
--- The foot lane a reply holds only while it is being written (its working
--- state). A settled message reserves no bottom lane: its time sits in the
--- header and its actions are in the right-click menu.
-local LANE = 32
+-- A message reserves no bottom lane: its time (and, while a reply is being
+-- written, its compact working state) sits in the header, and its actions are
+-- in the right-click menu.
 
 -- The entry a reply just took the reader back to, marked a moment so it's
 -- found as it comes into view: one map, as the copied one, not a state per
@@ -866,9 +865,10 @@ export type TurnLine = { text: string, spinner: boolean?, step: string?, summary
 
 -- The line said in a working word's place: a ring while it's still on its
 -- way, then its words, in the working word's quiet ink.
-local function turn_line(line: () -> TurnLine?): Node
+local function turn_line(line: () -> TurnLine?, compact: boolean?): Node
 	return ui.row {
-		gap = "$space.2",
+		h = if compact then 16 else nil,
+		gap = if compact then "$space.1" else "$space.2",
 		items = "center",
 		role = "status",
 		ui.show(function(): boolean
@@ -880,11 +880,38 @@ local function turn_line(line: () -> TurnLine?): Node
 				local l = line()
 				return if l then l.text else ""
 			end,
-			text_size = "$font.size.sm",
-			line_height = "$font.line.sm",
+			text_size = if compact then "$font.size.xs" else "$font.size.sm",
+			line_height = if compact then "$font.line.xs" else "$font.line.sm",
 			color = "$text.tertiary",
 		},
 	}
+end
+
+-- While a reply is being written, its header row carries the compact working
+-- state in the time's place: the lane under the words is gone, and the row
+-- keeps the same height when the turn settles and the time appears, so the
+-- words never move as a turn ends.
+local function working_in_header(row: State<Message>, view: View?, seed: string): Node
+	return ui.show(function(): boolean
+		return row:get().streaming == true
+	end, ui.presence(function()
+		local said = view and view.turn_state and view.turn_state(row:get(), false)
+		return if said then "said" else "working"
+	end, function(kind: string): Node
+		if kind == "said" then
+			return turn_line(function(): TurnLine?
+				return view and view.turn_state and view.turn_state(row:get(), false)
+			end, true)
+		end
+		return Working {
+			compact = true,
+			since = function(): number
+				local m = row:get()
+				return m.turn_from or m.started or ui.now() / 1000
+			end,
+			seed = seed_of(seed),
+		}
+	end, { exit = { opacity = 0, duration = 160 } }))
 end
 
 type View = {
@@ -1471,7 +1498,17 @@ local function reply(
 		w_full = true,
 		gap = "$space.3",
 		if not card and view and view.time
-			then ui.row { w_full = true, justify = "end", stamp(view.time) }
+			then ui.row {
+				class = "message-actions",
+				w_full = true,
+				justify = "end",
+				items = "center",
+				gap = "$space.2",
+				selectable = false,
+				working_in_header(row, view, m.id),
+				stamp(view.time),
+				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
+			}
 			else nil,
 		if m.runs ~= nil or (m.blocks ~= nil and m.streaming)
 			-- Its blocks set aside by the host (a long settled reply), or
@@ -1544,42 +1581,6 @@ local function reply(
 		-- (The threads its turn handed out (issue #256): at the foot of the
 		-- reply's words, where the bot announced the work.)
 		if view then view.footer else nil,
-		-- Its foot, only while the turn runs: that it's working and how long.
-		-- A settled reply keeps no bottom lane (its time is in the header, its
-		-- Copy in the right-click menu).
-		ui.show(function(): boolean
-			return now().streaming == true
-		end, ui.overlay {
-			w_full = true,
-			h = LANE,
-			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
-			ui.presence(function()
-				-- (No turn to speak of: why, in the working word's place.)
-				local said = view and view.turn_state and view.turn_state(now(), false)
-				return if said then "said" else "working"
-			end, function(kind: string)
-				if kind == "said" then
-					return ui.column {
-						mt = ui.raw(8, "the block gap less the indicator's own line spacing"),
-						turn_line(function(): TurnLine?
-							return view and view.turn_state and view.turn_state(now(), false)
-						end),
-					}
-				end
-				return ui.column {
-					-- (Where it stood as a slot of its own: the block gap less
-					-- the 4 its own line height already gives.)
-					mt = ui.raw(8, "the block gap less the indicator's own line spacing"),
-					Working {
-						since = function(): number
-							local m = now()
-							return m.turn_from or m.started or ui.now() / 1000
-						end,
-						seed = seed_of(m.id),
-					},
-				}
-			end, { exit = { opacity = 0, duration = 160 } }),
-		}),
 	}
 end
 
@@ -3300,7 +3301,7 @@ local function Transcript(props: Props): Node
 							audio = props.sent_audio,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						ui.row { hook = "chat.message.actions", w_full = true, justify = "end", gap = "$space.2", items = "center" },
+						ui.row { class = "message-actions", hook = "chat.message.actions", w_full = true, justify = "end", gap = "$space.2", items = "center", selectable = false },
 						waiting_line(state, props.on_retry, props.turn_state, choose_delete),
 					}
 					-- A bot's own reply (issue #55): its speaker card, with its work
@@ -3317,6 +3318,9 @@ local function Transcript(props: Props): Node
 						speaker = says_now,
 						id = m.id,
 						time = when,
+						working = function(): Node
+							return working_in_header(state, { turn_state = props.turn_state }, m.id)
+						end,
 						-- (Still a reply to a plugin's selector: the card is what a
 						-- reply is now.)
 						hook = "chat.message.reply",

@@ -44,6 +44,9 @@ export type Props = {
 	-- status), built inside the card. (A builder, not made beforehand: a
 	-- component's props are copied, and elements aren't.)
 	body: () -> Node,
+	-- Shown in the header row in place of the time while its reply is being
+	-- written (a compact working state inside the card's own band).
+	working: (() -> Node)?,
 	hook: string?,
 	class: string?,
 }
@@ -146,6 +149,7 @@ return ui.component(function(props: Props): Node
 				color = "$text.secondary",
 				opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
 			}),
+			if props.working then props.working() else nil,
 			if props.note
 				then ui.text {
 					props.note(),
@@ -156,7 +160,7 @@ return ui.component(function(props: Props): Node
 					color = "$text.tertiary",
 				}
 				else nil,
-			ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
+			ui.row { class = "message-actions", hook = "chat.message.actions", gap = "$space.2", items = "center", selectable = false },
 		},
 		props.body(),
 	}
