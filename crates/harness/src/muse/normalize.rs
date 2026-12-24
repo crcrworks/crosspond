@@ -344,9 +344,14 @@ fn tool_call(tool: &str, args: &Value) -> ToolCall {
                 })
                 .collect(),
         },
+        name if name.starts_with("crosspond_") => ToolCall::Mcp {
+            server: "crosspond".into(),
+            tool: name["crosspond_".len()..].into(),
+            input: Some(args.clone()),
+        },
         name if name.starts_with("zeron_") => ToolCall::Mcp {
             server: "zeron".into(),
-            tool: name[6..].into(),
+            tool: name["zeron_".len()..].into(),
             input: Some(args.clone()),
         },
         name => match name.split_once("__") {

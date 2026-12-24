@@ -543,7 +543,7 @@ impl ZeronToolCategory {
     }
 }
 
-/// A named zeron tool profile: the default offers core tools only, while
+/// A named Crosspond tool profile: the default offers core tools only, while
 /// `full` turns on every optional category in [`ZeronToolCategory::ALL`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -583,7 +583,7 @@ impl ZeronToolProfile {
     }
 }
 
-/// Which optional zeron tool categories a bot is offered (issue #659). The
+/// Which optional Crosspond tool categories a bot is offered (issue #659). The
 /// default (absent on rows written before it) offers every core tool and none
 /// of the optional plugin/template/theme groups; `full` or a named category
 /// opts in to those 21 tools.
@@ -659,11 +659,11 @@ impl BotToolProfile {
     /// off rather than losing the bot row.
     pub fn validate(&self) -> Result<(), String> {
         if self.profile == ZeronToolProfile::Unknown {
-            return Err("unknown zeron tool profile: use `default` or `full`".into());
+            return Err("unknown Crosspond tool profile: use `default` or `full`".into());
         }
         if self.categories.contains(&ZeronToolCategory::Unknown) {
             return Err(format!(
-                "unknown zeron tool category: use {}",
+                "unknown Crosspond tool category: use {}",
                 ZeronToolCategory::ALL
                     .iter()
                     .map(|category| category.as_str())
@@ -790,7 +790,7 @@ pub struct Bot {
     /// it, resolves exactly as it behaved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_mode: Option<crate::SendMode>,
-    /// Which optional zeron MCP tool categories this bot is offered (issue
+    /// Which optional Crosspond MCP tool categories this bot is offered (issue
     /// #659). Absent is the default profile: core tools only, without the 21
     /// plugin/template/theme authoring tools. `full` or a named category opts
     /// in; the Settings bot always has them.

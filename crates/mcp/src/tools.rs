@@ -452,9 +452,9 @@ const IN_BOT_WORKSPACE_OR_REVIEW: &str = "where a task's run is read: a bot's ow
 const IN_REVIEW_THREAD: &str = "in the task's review thread, which `workflow_review` opens (the thread that did the work cannot record a verdict)";
 const IN_FANOUT_CHILD: &str = "in a fan-out child chat, which reports to the parent whose `workflow_fanout` started it";
 const IN_SETTINGS_BOT: &str = "in the settings bot's own conversation, which alone creates and configures bots";
-const IN_PLUGIN_TOOLS: &str = "when this bot's zeron tool profile enables the `plugins` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
-const IN_TEMPLATE_TOOLS: &str = "when this bot's zeron tool profile enables the `templates` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
-const IN_THEME_TOOLS: &str = "when this bot's zeron tool profile enables the `themes` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
+const IN_PLUGIN_TOOLS: &str = "when this bot's Crosspond tool profile enables the `plugins` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
+const IN_TEMPLATE_TOOLS: &str = "when this bot's Crosspond tool profile enables the `templates` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
+const IN_THEME_TOOLS: &str = "when this bot's Crosspond tool profile enables the `themes` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
 
 /// The bot a run speaks as: the engine stamps it only for a bot's own
 /// conversation, and an empty id is nobody.
@@ -590,7 +590,7 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: CREATE_PRESET,
-            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?, readOnly}`), its optional zeron tool profile (`toolProfile`: `{profile?, categories?}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
+            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?, readOnly}`), its optional Crosspond tool profile (`toolProfile`: `{profile?, categories?}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -598,7 +598,7 @@ fn preset_tools() -> Vec<ToolDef> {
                     "description": { "type": "string", "description": "One line saying what the recipe is for." },
                     "backend": { "type": "object", "description": "The bot's main model to declare: `{harness, model?, reasoning?}`. Omit to leave the bot's backend untouched when applied." },
                     "threads": { "type": "object", "description": "The bot's Threads setting to declare: `{model?: {harness, model?, reasoning?}, readOnly?: boolean}`. Omit to leave the bot's threads setting untouched when applied." },
-                    "toolProfile": { "type": "object", "description": "The optional zeron tool categories to declare: `{profile?: \"default\"|\"full\", categories?: [\"plugins\"|\"templates\"|\"themes\"]}`. Omit to leave the bot's profile untouched." },
+                    "toolProfile": { "type": "object", "description": "The optional Crosspond tool categories to declare: `{profile?: \"default\"|\"full\", categories?: [\"plugins\"|\"templates\"|\"themes\"]}`. Omit to leave the bot's profile untouched." },
                     "roles": { "type": "array", "items": { "type": "object" }, "description": "Workflow role bindings to declare: `{role, subbotId?, model?: {harness, model?, reasoning?}}`. Roles not listed are untouched when applied." }
                 },
                 "required": ["name"]
@@ -618,7 +618,7 @@ fn preset_tools() -> Vec<ToolDef> {
                     "clearBackend": { "type": "boolean", "description": "Undeclare the main model." },
                     "threads": { "type": "object", "description": "Declare/modify the Threads setting `{model?, readOnly?}`." },
                     "clearThreads": { "type": "boolean", "description": "Undeclare the Threads setting." },
-                    "toolProfile": { "type": "object", "description": "Declare/modify the zeron tool profile `{profile?, categories?}`." },
+                    "toolProfile": { "type": "object", "description": "Declare/modify the Crosspond tool profile `{profile?, categories?}`." },
                     "clearToolProfile": { "type": "boolean", "description": "Undeclare the tool profile." },
                     "roles": { "type": "array", "items": { "type": "object" }, "description": "The whole declared role list `{role, subbotId?, model?}`; empty undeclares every role." }
                 },
@@ -1376,7 +1376,7 @@ fn catalog() -> Vec<ToolDef> {
                     "toolCategories": {
                         "type": "array",
                         "items": { "type": "string", "enum": ["plugins", "templates", "themes"] },
-                        "description": "Optional zeron tool categories this bot may use — the whole set. Omit to leave unchanged; empty clears them."
+                        "description": "Optional Crosspond tool categories this bot may use — the whole set. Omit to leave unchanged; empty clears them."
                     },
                     "includeAvailable": { "type": "boolean", "description": "Default true; false leaves the device-wide skill and MCP server listings out of the read reply." }
                 }
@@ -1579,7 +1579,7 @@ read_bot_model_default, is copied in only at creation). Only what the harness de
 (see list_models): never guess a model id, and report a refusal as it is.";
 
 const CONFIGURE_BOT_CAPABILITIES_DESCRIPTION: &str = "\
-Read which skills, MCP servers and optional zeron tool categories a bot holds, or change them. \
+Read which skills, MCP servers and optional Crosspond tool categories a bot holds, or change them. \
 Each set is per bot and written whole: what you pass replaces that set, so pass everything the bot \
 should keep. Without `skills`, `mcpServers`, `toolProfile` and `toolCategories` it only reads; \
 pass `includeAvailable: false` to leave the device-wide lists out of the reply. The 21 plugin, \
@@ -10225,7 +10225,7 @@ mod tests {
         )
         .await;
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(init["result"]["serverInfo"]["name"], "zeron");
+        assert_eq!(init["result"]["serverInfo"]["name"], "crosspond");
         let list =
             crate::jsonrpc::handle_request(&tools, json!(2), "tools/list", Value::Null).await;
         assert!(list["result"]["tools"].as_array().unwrap().len() >= 10);

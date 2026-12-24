@@ -107,15 +107,15 @@ one's output.";
 /// starts (output, time, and the whole process group when the chat goes away),
 /// but the model reached for `bash` first and never read that tool's own
 /// description. The note therefore names the tool and the mode, and says what
-/// `sleep` costs; `zeron_command_output` takes `wait_secs`, so waiting for the
+/// `sleep` costs; `crosspond_command_output` takes `wait_secs`, so waiting for the
 /// end needs no sleep between polls either.
 const BACKGROUND_COMMAND_NOTE: &str = "\
 `bash` blocks until its command ends and has no background mode, so a build, a test suite, a \
 server or a watcher run through it spends the turn waiting, and `sleep` is not how to wait for one: \
-use the Crosspond tool `zeron_run_command` with `background: true` instead. It returns an `id` at \
-once; call `zeron_command_output` with that id and `wait_secs` (up to 600) to wait for it to end — \
+use the Crosspond tool `crosspond_run_command` with `background: true` instead. It returns an `id` at \
+once; call `crosspond_command_output` with that id and `wait_secs` (up to 600) to wait for it to end — \
 it returns as soon as it does, or with `running` and what it printed so far when the wait runs out — \
-check `running`, `exited` or `stopped`, and `zeron_stop_command` ends it. A `sleep` long enough \
+check `running`, `exited` or `stopped`, and `crosspond_stop_command` ends it. A `sleep` long enough \
 to cover a build is a turn spent doing nothing: waiting with `wait_secs` is how you wait, not \
 sleeping between polls. Keep `bash` for the short commands whose end you need before the next step.";
 

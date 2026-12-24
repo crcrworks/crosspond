@@ -116,7 +116,7 @@ if (process.argv[2] === 'server') {
         tools.zeron_tool_call.execute('call', {name: 'create_plugin', arguments: {mode: 'error'}}),
         new RegExp(chat),
       );
-      await assert.rejects(tools.zeron_tool_call.execute('call', {name: 'does_not_exist'}), /No Zeron tool named/);
+      await assert.rejects(tools.zeron_tool_call.execute('call', {name: 'does_not_exist'}), /No Crosspond tool named/);
       await assert.rejects(tools.zeron_tool_call.execute('call', {}), /needs a tool `name`/);
       await assert.rejects(tools.zeron_tool_call.execute('call', {name: 'create_plugin', arguments: []}), /must be an object/);
       const controller = new AbortController();

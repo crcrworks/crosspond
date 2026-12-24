@@ -4474,7 +4474,7 @@ impl Inner {
                     .collect();
                     return Some((
                         zeron_proto::McpServer {
-                            name: "zeron".into(),
+                            name: "crosspond".into(),
                             command,
                             args: vec![MCP_PROXY_SUBCOMMAND.into()],
                             env,
@@ -4540,7 +4540,7 @@ impl Inner {
         }
         Some((
             zeron_proto::McpServer {
-                name: "zeron".into(),
+                name: "crosspond".into(),
                 command,
                 args: vec!["mcp".into()],
                 env,
@@ -4588,7 +4588,7 @@ impl Inner {
     /// Collect all extra MCP servers stamped onto an agent run: allowed
     /// plugins' native MCP servers plus managed external MCP servers (remote
     /// servers routed via the loopback MCP Gateway + local stdio servers).
-    /// Names are deduplicated and `"zeron"` is always reserved.
+    /// Names are deduplicated and `"crosspond"` and `"zeron"` are always reserved.
     ///
     /// A **bot's** run — its conversation, or a thread it started — gets only
     /// the servers attached to that bot (ADR 0023): an ordinary chat keeps the
@@ -4616,6 +4616,7 @@ impl Inner {
             .iter()
             .map(|s| s.name.clone())
             .collect();
+        seen.insert("crosspond".to_owned());
         seen.insert("zeron".to_owned());
 
         if let Some(mcp_servers) = self.mcp_servers.get() {

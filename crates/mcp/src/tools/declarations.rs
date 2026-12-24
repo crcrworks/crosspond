@@ -470,7 +470,7 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              themes are read-only: copy one with `create_theme`."
         }
         super::bots_admin::CONFIGURE_BOT_CAPABILITIES => {
-            "Read or change a bot's `skills`, `mcpServers`, and optional zeron tool categories \
+            "Read or change a bot's `skills`, `mcpServers`, and optional Crosspond tool categories \
              (`toolProfile`: `default`, `full`, or `{profile?, categories?}`; `toolCategories`: \
              `plugins`, `templates`, `themes`). Each set is whole: pass everything to keep; omit to \
              leave it. The 21 plugin/template/theme authoring tools are off by default except on \

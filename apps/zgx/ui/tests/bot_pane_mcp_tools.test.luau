@@ -83,7 +83,7 @@ test("the Settings bot keeps the full zeron tool profile read-only", function()
 	expect(app:has("#panel-bot-info-group-tools")).to_be(true)
 	app:click("#panel-bot-info-group-tools")
 	app:frames(30)
-	expect(app:tree("#panel-bot-info-group-tools-body")).to_contain("Settings always keeps the full zeron tool profile")
+	expect(app:tree("#panel-bot-info-group-tools-body")).to_contain("Settings always keeps the full Crosspond tool profile")
 	for _, category in { "plugins", "templates", "themes" } do
 		expect(checked(app, `#panel-bot-info-tool-{category}`)).to_be(true)
 	end

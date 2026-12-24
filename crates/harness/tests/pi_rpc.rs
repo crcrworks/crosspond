@@ -432,10 +432,10 @@ async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
         );
         assert!(background.contains("has no background mode"), "{background}");
         assert!(
-            background.contains("`zeron_run_command` with `background: true`"),
+            background.contains("`crosspond_run_command` with `background: true`"),
             "{background}"
         );
-        assert!(background.contains("`zeron_command_output`"), "{background}");
+        assert!(background.contains("`crosspond_command_output`"), "{background}");
         assert!(background.contains("`wait_secs`"), "{background}");
         // A `sleep` is named as the thing not to wait with.
         assert!(

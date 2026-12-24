@@ -75,7 +75,7 @@ export function toolCallBound(params) {
 /// chat may still be working, so its next call is a look rather than a retry.
 export function toolCallTimeoutMessage(params, bound) {
   const name = params?.name ? `\`${params.name}\`` : "the tool";
-  return `Zeron MCP ${name} did not answer within ${Math.round(bound / 1000)} s, so the bridge gave up ` +
+  return `Crosspond MCP ${name} did not answer within ${Math.round(bound / 1000)} s, so the bridge gave up ` +
     "waiting for it. The chat may still be working: call get_chat before waiting again.";
 }
 
@@ -237,27 +237,32 @@ export function registeredToolName(prefix, name) {
   return `${prefix}_${name}`;
 }
 
+const BUILTIN_PREFIXES = ["crosspond", "zeron"];
+
+function acceptedPrefixes(prefix) {
+  return BUILTIN_PREFIXES.includes(prefix)
+    ? [...new Set([prefix, ...BUILTIN_PREFIXES])]
+    : [prefix];
+}
+
 export function resolveToolName(tools, prefix, input) {
   const raw = String(input ?? "").trim();
   if (!raw) return undefined;
   const byName = new Map(tools.map(tool => [tool.name, tool]));
   if (byName.has(raw)) return byName.get(raw);
-  const markers = [
-    `mcp__${prefix}__`,
-    `${prefix}__`,
-    `${prefix}_`,
-    `${prefix}.`,
-  ];
-  for (const marker of markers) {
-    if (raw.startsWith(marker)) {
-      const bare = raw.slice(marker.length);
-      if (byName.has(bare)) return byName.get(bare);
+  for (const alias of acceptedPrefixes(prefix)) {
+    const markers = [
+      `mcp__${alias}__`,
+      `${alias}__`,
+      `${alias}_`,
+      `${alias}.`,
+    ];
+    for (const marker of markers) {
+      if (raw.startsWith(marker)) {
+        const bare = raw.slice(marker.length);
+        if (byName.has(bare)) return byName.get(bare);
+      }
     }
-  }
-  // A model that saw a registered name elsewhere may still send `<prefix>_<tool>`.
-  if (raw.startsWith(`${prefix}_`)) {
-    const bare = raw.slice(prefix.length + 1);
-    if (byName.has(bare)) return byName.get(bare);
   }
   return undefined;
 }
@@ -292,7 +297,7 @@ function toolCallParameters() {
     properties: {
       name: {
         type: "string",
-        description: "The tool to call, with or without the server prefix (e.g. `create_plugin` or `zeron_create_plugin`).",
+        description: "The tool to call, with or without the server prefix (e.g. `create_plugin` or `crosspond_create_plugin`).",
       },
       tool: {
         type: "string",
@@ -330,7 +335,7 @@ function parseCallArguments(args) {
 export default function (pi) {
   const config = JSON.parse(process.env.ZERON_PI_MCP);
   const prefix = config.name;
-  const display = prefix === "zeron" ? "Zeron" : prefix;
+  const display = BUILTIN_PREFIXES.includes(prefix) ? "Crosspond" : prefix;
   let child, lines, nextId = 0, connecting, stopped = false;
   let catalog = [];
   const pending = new Map();
@@ -354,14 +359,14 @@ export default function (pi) {
     connecting = undefined;
     lines?.close();
     lines = undefined;
-    fail(new Error("Zeron MCP connection closed"));
+    fail(new Error("Crosspond MCP connection closed"));
     owned?.kill();
   }
   /// Send on one child without connecting: `connect` uses this for its own
   /// handshake, and `rpc` only after the connection is ready.
   function send(target, method, params, signal) {
-    if (!target?.stdin?.writable) return Promise.reject(new Error("Zeron MCP is not connected"));
-    if (signal?.aborted) return Promise.reject(new Error("Zeron MCP request cancelled"));
+    if (!target?.stdin?.writable) return Promise.reject(new Error("Crosspond MCP is not connected"));
+    if (signal?.aborted) return Promise.reject(new Error("Crosspond MCP request cancelled"));
     return new Promise((resolve, reject) => {
       const id = ++nextId;
       const cleanup = () => {
@@ -372,7 +377,7 @@ export default function (pi) {
       const abort = () => {
         target.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/cancelled", params: {requestId: id}}) + "\n");
         cleanup();
-        reject(new Error("Zeron MCP request cancelled"));
+        reject(new Error("Crosspond MCP request cancelled"));
       };
       const bound = method === "tools/call" ? toolCallBound(params) : 15_000;
       const timer = setTimeout(() => {
@@ -380,7 +385,7 @@ export default function (pi) {
         reject(
           method === "tools/call"
             ? new Error(toolCallTimeoutMessage(params, bound))
-            : new Error(`Zeron MCP ${method} timed out`),
+            : new Error(`Crosspond MCP ${method} timed out`),
         );
       }, bound);
       pending.set(id, {
@@ -397,7 +402,7 @@ export default function (pi) {
   /// later call share the attempt, so concurrent calls await one handshake.
   /// A failed attempt is forgotten, not cached, and the next call tries again.
   function connect() {
-    if (stopped) return Promise.reject(new Error("Zeron MCP is not connected"));
+    if (stopped) return Promise.reject(new Error("Crosspond MCP is not connected"));
     if (connecting) return connecting;
     if (child?.stdin.writable) return Promise.resolve();
     const attempt = (async () => {
@@ -409,7 +414,7 @@ export default function (pi) {
         child = owned;
         const broken = error => forget(owned, error);
         owned.on("error", broken);
-        owned.on("exit", () => broken(new Error("Zeron MCP server exited")));
+        owned.on("exit", () => broken(new Error("Crosspond MCP server exited")));
         owned.stdin.on("error", broken);
         lines = createInterface({input: owned.stdout});
         lines.on("line", line => {
@@ -422,7 +427,7 @@ export default function (pi) {
           else request.resolve(message.result);
         });
         await send(owned, "initialize", {protocolVersion: "2024-11-05", capabilities: {}, clientInfo: {name: "zeron-pi", version: "1"}});
-        if (child !== owned) throw new Error("Zeron MCP connection closed");
+        if (child !== owned) throw new Error("Crosspond MCP connection closed");
         owned.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"}) + "\n");
       } catch (error) {
         if (owned) forget(owned, error);
@@ -439,14 +444,14 @@ export default function (pi) {
   /// A call heals a dead connection: the next one after a child dies starts a
   /// fresh child rather than failing this chat forever.
   async function rpc(method, params, signal) {
-    if (signal?.aborted) return Promise.reject(new Error("Zeron MCP request cancelled"));
+    if (signal?.aborted) return Promise.reject(new Error("Crosspond MCP request cancelled"));
     await connect();
     return send(child, method, params, signal);
   }
   async function callTool(name, args, signal) {
     const result = await rpc("tools/call", {name, arguments: args ?? {}}, signal);
     if (result.isError) {
-      throw new Error(result.content?.filter(c => c.type === "text").map(c => c.text).join("\n") || "Zeron tool failed");
+      throw new Error(result.content?.filter(c => c.type === "text").map(c => c.text).join("\n") || "Crosspond tool failed");
     }
     return {content: result.content, details: result.structuredContent ?? {}};
   }
