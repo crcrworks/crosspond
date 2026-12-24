@@ -146,6 +146,100 @@ class ZgxSuiteTests(unittest.TestCase):
                          [("ios-core", "linux"), ("ios-tests", "macos"), ("macos-native", "macos")])
 
 
+class ZgxBuildMacSelfHostedTests(unittest.TestCase):
+    """The zgx-build macOS job runs on the dedicated self-hosted Mac runner.
+
+    The repository is public, so the label is a trust boundary, and the host
+    keeps tools, keychains, caches and workspace between jobs: every one of
+    those assumptions is guarded in the workflow.
+    """
+
+    def setUp(self):
+        self.workflow = spec("zgx-build.yml")
+        self.macos = self.workflow["jobs"]["macos"]
+
+    def _step(self, name):
+        matches = [step for step in self.macos["steps"] if step.get("name") == name]
+        self.assertEqual(len(matches), 1, name)
+        return matches[0]
+
+    def test_macos_runs_on_the_dedicated_self_hosted_runner(self):
+        self.assertEqual(self.macos["runs-on"],
+                         ["self-hosted", "macOS", "ARM64", "crosspond-ios"])
+
+    def test_zgx_build_has_no_untrusted_trigger(self):
+        triggers = self.workflow.get("on", self.workflow.get(True))
+        self.assertEqual(set(triggers), {"workflow_call"})
+        self.assertNotIn("pull_request", triggers)
+
+    def test_macos_concurrency_queues_without_cancelling(self):
+        concurrency = self.macos["concurrency"]
+        self.assertTrue(concurrency["group"])
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_keychain_is_temporary_and_cleaned_up(self):
+        import_step = self._step("import Developer ID certificate")
+        self.assertIn("mktemp -d", import_step["run"])
+        self.assertIn("security list-keychains -d user >", import_step["run"])
+        self.assertIn("ZGX_KEYCHAIN_SEARCH_LIST", import_step["run"])
+        cleanup = self._step("clean up signing material and temporary caches")
+        self.assertEqual(" ".join(cleanup["if"].split()), "always()")
+        self.assertIn("security delete-keychain", cleanup["run"])
+        self.assertIn('security list-keychains -d user -s "${restore[@]}"', cleanup["run"])
+        self.assertIn("ac_api_key.p8", cleanup["run"])
+
+    def test_caches_are_isolated_from_the_host_home(self):
+        env = self.macos["env"]
+        self.assertIn(".cache/zgx-ghostty", env["ZGX_GHOSTTY_CACHE"])
+        self.assertIn(".cache/cargo", env["CARGO_HOME"])
+        self.assertEqual(env["ZIG_GLOBAL_CACHE_DIR"],
+                         env["ZGX_GHOSTTY_CACHE"] + "/zig-global")
+        cache_steps = [step for step in self.macos["steps"]
+                       if step.get("uses", "").startswith("actions/cache")]
+        self.assertTrue(cache_steps)
+        for step in cache_steps:
+            path = step["with"]["path"]
+            self.assertNotIn("~/Library/Caches", path)
+            self.assertIn(".cache/", path)
+            self.assertNotEqual(path, "${{ github.workspace }}/.cache/zig")
+        self.assertIn("git clean -ffdx", self._step("clean self-hosted workspace residue")["run"])
+
+    def test_rust_cache_is_confined_to_the_workspace_cargo_home(self):
+        rust_cache = next(step for step in self.macos["steps"]
+                          if step.get("uses", "").startswith("Swatinem/rust-cache"))
+        self.assertIs(rust_cache["with"]["cache-bin"], False)
+        cleanup = self._step("clean up signing material and temporary caches")["run"]
+        self.assertIn("$CARGO_HOME", cleanup)
+        self.assertIn('"${GITHUB_REF:-}" != "refs/heads/main"', cleanup)
+
+    def test_existing_tools_are_verified_and_pinned(self):
+        self.assertIn("RUSTUP_TOOLCHAIN",
+                      self._step("rust toolchain (rust-toolchain.toml)")["run"])
+        self.assertIn('echo "ZIG=$zig_bin"', self._step("pin and verify Zig 0.16.0")["run"])
+        preflight = self._step("self-hosted Mac preflight")["run"]
+        for tool in ("cmake", "pkg-config", "python3"):
+            self.assertIn(tool, preflight)
+
+    def test_packaging_does_not_touch_the_runner_users_python(self):
+        env = self._step("package dmg")["env"]
+        self.assertIn(".cache/python-user", env["PYTHONUSERBASE"])
+        self.assertIn(".cache/pip", env["PIP_CACHE_DIR"])
+
+    def test_signing_and_inspection_steps_remain(self):
+        names = {step.get("name") for step in self.macos["steps"]}
+        for name in ("import Developer ID certificate", "notary credentials",
+                     "package dmg", "inspect the bundle"):
+            self.assertIn(name, names)
+        inspect = self._step("inspect the bundle")["run"]
+        for check in ("codesign --verify", "spctl --assess", "stapler validate"):
+            self.assertIn(check, inspect)
+
+    def test_linux_and_windows_jobs_are_preserved(self):
+        jobs_ = self.workflow["jobs"]
+        self.assertEqual(jobs_["linux"]["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(jobs_["windows"]["runs-on"], "windows-2025")
+
+
 class UiParallelTests(unittest.TestCase):
     """Issue #460, lever 4: `test-zgx.sh ui` runs the files in parallel."""
 
