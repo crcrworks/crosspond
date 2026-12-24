@@ -240,6 +240,48 @@ class ZgxBuildMacSelfHostedTests(unittest.TestCase):
         self.assertEqual(jobs_["windows"]["runs-on"], "windows-2025")
 
 
+class TestFlightRunnerTests(unittest.TestCase):
+    """The TestFlight job runs on the dedicated self-hosted Mac.
+
+    The repository is public, so a self-hosted label is only safe if
+    nothing untrusted can reach it: the workflow must have no
+    `pull_request` trigger, the job `if` must admit only a `main`
+    dispatch and a `v*` tag push (reached via release.yml's
+    `workflow_call`), the credentials must stay in the `apple-release`
+    environment, and no other workflow may pick up the label
+    (zgx-build.yml is the one other admitted user: `workflow_call` only,
+    guarded by ZgxBuildMacSelfHostedTests above).
+    """
+
+    def test_upload_runs_on_the_dedicated_self_hosted_label(self):
+        runs_on = jobs("testflight.yml")["upload"]["runs-on"]
+        self.assertEqual(runs_on, ["self-hosted", "macOS", "ARM64", "crosspond-ios"])
+
+    def test_no_other_workflow_uses_the_self_hosted_label(self):
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            if path.name in {"testflight.yml", "zgx-build.yml"}:
+                continue
+            with self.subTest(workflow=path.name):
+                self.assertNotIn("crosspond-ios", path.read_text(), path.name)
+
+    def test_no_untrusted_trigger_can_reach_the_job(self):
+        document = spec("testflight.yml")
+        # PyYAML reads the bare key `on` as the boolean True (YAML 1.1).
+        # Only a manual dispatch and a call from release.yml may enter;
+        # the caller context the `if` sees is then checked below.
+        triggers = document.get(True, document.get("on"))
+        self.assertEqual(set(triggers), {"workflow_dispatch", "workflow_call"})
+
+    def test_the_job_if_admits_only_main_dispatch_and_v_tag_push(self):
+        upload = jobs("testflight.yml")["upload"]
+        self.assertEqual(
+            " ".join(upload["if"].split()),
+            "(github.event_name == 'workflow_dispatch' && "
+            "github.ref == 'refs/heads/main') || "
+            "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))")
+        self.assertEqual(upload["environment"], "apple-release")
+
+
 class UiParallelTests(unittest.TestCase):
     """Issue #460, lever 4: `test-zgx.sh ui` runs the files in parallel."""
 

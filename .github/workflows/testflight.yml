@@ -31,10 +31,15 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-    # Xcode 27.1 (the iOS 27.1 SDK): built with an older SDK the app runs in
-    # compatibility mode on iPhone Duo, without its vertical bars or layouts.
-    # macos-latest tops out at Xcode 26; the xcode-27 image has 27.1.
-    runs-on: xcode-27
+    # On the dedicated self-hosted Mac (see the `crosspond-ios` label), not a
+    # hosted image: it carries Xcode 27.1+ (the iOS 27.1 SDK), which
+    # macos-latest tops out below. This repository is public, so the label
+    # is a safety boundary, not just a selector: only this workflow may
+    # reference it (test_ci_workflows.py enforces that), this workflow has
+    # no `pull_request` trigger at all, the job `if` above admits only a
+    # `main` dispatch and a `v*` tag push, and the `apple-release`
+    # environment below holds the credentials.
+    runs-on: [self-hosted, macOS, ARM64, crosspond-ios]
     # App Store Connect credentials live in this environment (main and v* tags).
     environment: apple-release
     # Keep uploads serialized whether they come from a dispatch or release.yml.
@@ -162,10 +167,13 @@ jobs:
           key: ios-core
           cache-on-failure: true
 
-      # Pick the newest Xcode installed on the xcode-27 image globally rather
+      # Pick the newest Xcode installed under /Applications globally rather
       # than via DEVELOPER_DIR: build-core.sh runs cargo under `env -i`.
       # iPhone Duo's native vertical bars need the iOS 27.1+ SDK, so fail
       # rather than silently shipping a compatibility-mode TestFlight build.
+      # On the self-hosted Mac that Xcode is already the selected one and
+      # `sudo` would prompt for a password nobody can type; only switch
+      # (with sudo, as hosted runners allow) when the selection differs.
       - name: Select Xcode and require iOS 27.1+ SDK
         run: |
           xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
@@ -173,8 +181,12 @@ jobs:
             echo "No Xcode installation found under /Applications." >&2
             exit 1
           fi
-          echo "Selecting $xcode"
-          sudo xcode-select -s "$xcode"
+          if [ "$(xcode-select -p 2>/dev/null || true)" = "$xcode/Contents/Developer" ]; then
+            echo "$xcode is already selected"
+          else
+            echo "Selecting $xcode"
+            sudo xcode-select -s "$xcode"
+          fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
