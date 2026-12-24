@@ -5231,7 +5231,11 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
         .expect("the Default preset");
     assert_eq!(default.name, "Default");
     assert!(default.bundled, "it is the engine's own recipe");
-    assert_eq!(default.roles.len(), 2);
+    // The shipped recipe declares nothing: a new bot starts as it did before
+    // there was a preset, and the person declares what every new bot inherits
+    // (issue #1081).
+    assert!(default.roles.is_empty(), "{default:?}");
+    assert!(!default.declares_anything(), "{default:?}");
     assert!(
         doc.read_presets()
             .unwrap()
