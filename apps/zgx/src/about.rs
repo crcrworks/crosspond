@@ -155,7 +155,13 @@ impl Desktop {
         let edge = production_edge().to_owned();
         let checker = {
             let _runtime = tokio().enter();
-            Updater::spawn_desktop(edge.clone())
+            let checker = Updater::spawn_desktop(edge.clone());
+            // A machine waking from sleep asks the checker for a throttled
+            // check (zeron_sync::wake detects the wall-clock jump, or hears
+            // the OS's own wake notification where the process registers for
+            // one).
+            checker.follow_wakes(zeron_sync::wake::subscribe());
+            checker
         };
         let blocker = install.desktop_update_blocker();
         Some(Rc::new(Self {
@@ -339,6 +345,20 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
     about.shared.borrow_mut().push(host.shared("about", about.value()));
 
+    // Coming back to the app in front: the window going active again asks the
+    // desktop checker for a throttled check (its hourly poll still runs).
+    let active = cx.ui.observe_window_active();
+    let mut focus_return = FocusReturn::new(active.with_untracked(|active| *active));
+    let a = about.clone();
+    let focus_watch = cx.ui.runtime.effect(move || {
+        if focus_return.observe(active.get())
+            && let Some(desktop) = a.desktop.borrow().clone()
+        {
+            desktop.checker.trigger_check();
+        }
+    });
+    cx.on_closed(move || drop(focus_watch));
+
     let a = about.clone();
     host.async_action("about.check", move |_| {
         let a = a.clone();
@@ -449,6 +469,27 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
         a.publish();
     });
+}
+
+/// Whether a window becoming active is a foreground return: it was away
+/// (inactive) and came back, not merely still in front, and not the initial
+/// active state as the window first opens.
+struct FocusReturn {
+    was_active: bool,
+}
+
+impl FocusReturn {
+    fn new(active: bool) -> Self {
+        Self {
+            was_active: active,
+        }
+    }
+
+    fn observe(&mut self, active: bool) -> bool {
+        let returned = active && !self.was_active;
+        self.was_active = active;
+        returned
+    }
 }
 
 /// The first window's: the app's own updater (an app install), and the
@@ -655,6 +696,19 @@ mod tests {
             "unmanaged"
         );
         assert_eq!(apply_outcome("already up to date (0.2.131)"), "current");
+    }
+
+    #[test]
+    fn a_foreground_return_is_an_inactive_to_active_transition() {
+        let mut in_front = FocusReturn::new(true);
+        assert!(!in_front.observe(true), "opening in front is not a return");
+        assert!(!in_front.observe(false));
+        assert!(in_front.observe(true), "away and back is a return");
+        assert!(!in_front.observe(true), "still in front is not another return");
+
+        let mut behind = FocusReturn::new(false);
+        assert!(!behind.observe(false));
+        assert!(behind.observe(true), "first shown from behind is a return");
     }
 
     #[test]
