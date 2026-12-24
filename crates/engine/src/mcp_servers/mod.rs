@@ -49,7 +49,13 @@ use self::vault_client::{
 };
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const RESERVED_SERVER_ID: &str = "zeron";
+/// Ids reserved for Crosspond's built-in server: the current name and the
+/// name installations and external configs may still carry.
+const RESERVED_SERVER_IDS: [&str; 2] = ["crosspond", "zeron"];
+
+fn is_reserved_server_id(id: &str) -> bool {
+    RESERVED_SERVER_IDS.contains(&id)
+}
 const MAX_SERVER_ID_LEN: usize = 64;
 /// The longest account name (it rides into agents' tool names, slugged).
 const MAX_ACCOUNT_LABEL_LEN: usize = 40;
@@ -587,7 +593,7 @@ impl McpServers {
     ///   `Authorization: Bearer {grant_token}` AND fallback `mcp-proxy` stdio
     ///   command (`ZERON_MCP_URL`, `ZERON_MCP_TOKEN`).
     /// - Local (`Stdio`) servers that are enabled get direct stdio configs.
-    /// - Never emits a server named `"zeron"`.
+    /// - Never emits a server named `"crosspond"` or `"zeron"`.
     ///
     /// `only` is a bot's attachment set (ADR 0023): `Some` stamps only those
     /// servers, by id, because a bot holds the servers it was given rather than
@@ -603,7 +609,9 @@ impl McpServers {
     ) -> Vec<McpServer> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        seen.insert(RESERVED_SERVER_ID.to_owned());
+        for id in RESERVED_SERVER_IDS {
+            seen.insert(id.to_owned());
+        }
         let attached = |id: &str| -> bool {
             only.is_none_or(|only| only.iter().any(|attached| attached == id))
         };
@@ -1176,7 +1184,7 @@ impl McpServers {
             .filter(|s| !s.is_empty())
             .unwrap_or(name);
         let base = slugify_id(seed);
-        let base = if base.is_empty() || base == RESERVED_SERVER_ID {
+        let base = if base.is_empty() || is_reserved_server_id(&base) {
             "mcp-server".to_owned()
         } else {
             base
@@ -1558,8 +1566,8 @@ fn validate_server_id(id: &str) -> Result<(), String> {
             "MCP server id must be 1..={MAX_SERVER_ID_LEN} characters"
         ));
     }
-    if id == RESERVED_SERVER_ID {
-        return Err("MCP server id 'zeron' is reserved".into());
+    if is_reserved_server_id(id) {
+        return Err(format!("MCP server id '{id}' is reserved"));
     }
     let bytes = id.as_bytes();
     if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
@@ -1600,8 +1608,8 @@ fn agent_slug(input: &str, max: usize) -> String {
 /// name's: two custom servers of one name are two accounts of it. One
 /// account goes by the service's name (`linear`); several by it and each's
 /// account name (`linear_work`), or its place among them when it has none
-/// (`linear_2`). Never `zeron` (Crosspond's own server, whose id an install
-/// already has configured), never two alike.
+/// (`linear_2`). Never `crosspond` or `zeron` (Crosspond's own server, whose
+/// id an install already has configured), never two alike.
 fn assign_agent_names(servers: &mut [McpServerView]) {
     const SERVICE_MAX: usize = 20;
     let service = |v: &McpServerView| {
@@ -1614,7 +1622,7 @@ fn assign_agent_names(servers: &mut [McpServerView]) {
         let slug = agent_slug(seed, SERVICE_MAX);
         match slug.as_str() {
             "" => "mcp".to_owned(),
-            RESERVED_SERVER_ID => format!("{RESERVED_SERVER_ID}_mcp"),
+            reserved if is_reserved_server_id(reserved) => format!("{reserved}_mcp"),
             _ => slug,
         }
     };
@@ -1626,7 +1634,10 @@ fn assign_agent_names(servers: &mut [McpServerView]) {
             None => groups.push((key, vec![i])),
         }
     }
-    let mut taken: HashSet<String> = HashSet::from([RESERVED_SERVER_ID.to_owned()]);
+    let mut taken: HashSet<String> = RESERVED_SERVER_IDS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
     for (key, members) in groups {
         let several = members.len() > 1;
         for (place, &i) in members.iter().enumerate() {
@@ -1767,6 +1778,7 @@ mod tests {
         // A bot: one server, and never the built-in one.
         let one = mgr.extra_mcp_servers(None, None, Some(&ids[..1]));
         assert_eq!(one.len(), 1, "{one:?}");
+        assert_ne!(one[0].name, "crosspond");
         assert_ne!(one[0].name, "zeron");
 
         // Nothing attached is nothing stamped — never "all of them".
@@ -1855,20 +1867,22 @@ mod tests {
             .unwrap();
         assert!(mgr.snapshot().servers.is_empty());
 
-        // Reject reserved "zeron" id
-        let err = mgr
-            .handle_rpc(
-                methods::UPSERT_MCP_SERVER,
-                serde_json::json!({
-                    "id": "zeron",
-                    "name": "Crosspond",
-                    "transport": "http",
-                    "url": "https://example.com/mcp",
-                    "authKind": "none"
-                }),
-            )
-            .await;
-        assert!(err.is_err());
+        // Reject reserved built-in ids, both the current and legacy names.
+        for id in ["crosspond", "zeron"] {
+            let err = mgr
+                .handle_rpc(
+                    methods::UPSERT_MCP_SERVER,
+                    serde_json::json!({
+                        "id": id,
+                        "name": "Crosspond",
+                        "transport": "http",
+                        "url": "https://example.com/mcp",
+                        "authKind": "none"
+                    }),
+                )
+                .await;
+            assert!(err.is_err(), "{id} is reserved");
+        }
     }
 
     #[tokio::test]
@@ -2549,11 +2563,11 @@ mod tests {
     }
 
     #[test]
-    fn agent_names_are_never_zeron_alike_or_long() {
+    fn agent_names_are_never_reserved_or_long() {
         let mut servers = [
-            // The reserved id is ours (`zeron`, the one an install already has
-            // configured), so a person's server of that name steps aside; one
-            // named Crosspond is an ordinary service name.
+            // The reserved ids are ours (`crosspond`, and the legacy `zeron`
+            // an install already has configured), so a person's server of
+            // either name steps aside.
             view("zeron-1", "Zeron", None, None),
             view("crosspond-1", "Crosspond", None, None),
             view("a", "Sentry", Some("sentry"), Some("Work")),
@@ -2562,7 +2576,7 @@ mod tests {
         ];
         let names = named(&mut servers);
         assert_eq!(names[0].1, "zeron_mcp");
-        assert_eq!(names[1].1, "crosspond");
+        assert_eq!(names[1].1, "crosspond_mcp");
         assert_eq!(names[2].1, "sentry_work");
         assert_eq!(names[3].1, "sentry_work_2");
         assert!(names[4].1.starts_with("sentry_an_account"));

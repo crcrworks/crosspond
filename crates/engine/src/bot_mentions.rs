@@ -385,7 +385,14 @@ impl Supervisor {
         reply: &str,
         now: DateTime<Utc>,
     ) {
-        let entry = reply_entry(row, reply, now.timestamp_millis(), self.doc_host.device_id());
+        let reply = crate::reply_images::rewrite_result_images(
+            &self.doc_host,
+            &self.workspace,
+            &row.bot_chat_id,
+            &row.mention_chat_id,
+            reply,
+        );
+        let entry = reply_entry(row, &reply, now.timestamp_millis(), self.doc_host.device_id());
         let handle = match self.doc_host.open(&row.mention_chat_id) {
             Ok(handle) => handle,
             Err(error) => {
@@ -411,7 +418,7 @@ impl Supervisor {
         // The sidebar's preview, as a message of the person's would: the chat
         // moves when an answer arrives in it, and its unread count follows the
         // reply row just written (issue #811).
-        self.workspace.note_message(&mention_chat.id, reply);
+        self.workspace.note_message(&mention_chat.id, &reply);
         crate::unread::note_unread(&self.doc_host, &self.workspace, &mention_chat.id);
         // The mention's thread has now reported: hand its row back to the
         // ordinary result path, but mark this answer as already reported so

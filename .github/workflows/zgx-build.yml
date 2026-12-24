@@ -12,6 +12,13 @@ name: zgx build
 # Any other run is ad-hoc signed.
 #
 # Artifacts: zgx-<platform>-<arch>, each of the files the feed carries.
+#
+# Caches (issue #865): a cache saved under a tag ref is not restorable from
+# the next tag, and these jobs run almost only on tags — so the rust caches
+# save only on `main` (`save-if`), where every ref can restore them, and the
+# weekly zgx-cache-seed.yml run from `main` is what seeds them. Tag runs
+# restore that cache and save nothing back. `cache-on-failure` keeps a failed
+# macOS packaging step from discarding the compile it already paid for.
 
 on:
   workflow_call:
@@ -36,7 +43,19 @@ jobs:
   # Apple silicon only, as the old app's build.
   macos:
     if: contains(inputs.platforms, 'macos')
-    runs-on: macos-latest
+    # Dedicated self-hosted Apple silicon Mac (`crosspond-mac-testflight`,
+    # labels below), shared with the iOS TestFlight job. This repository is
+    # public, so that label is a trust boundary: zgx-build must stay
+    # workflow_call-only (release.yml, zgx-beta.yml and zgx-cache-seed.yml,
+    # none of which runs on pull_request), and only trusted tags, maintainer
+    # dispatches and main-scheduled runs may reach it.
+    runs-on: [self-hosted, macOS, ARM64, crosspond-ios]
+    # The self-hosted Mac runs one job at a time, and a running release build
+    # must never be cancelled by a retry or another run of the same ref:
+    # queue instead. (The runner also serializes TestFlight jobs with us.)
+    concurrency:
+      group: zgx-macos-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
     timeout-minutes: 120
     environment: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/beta-v')) && 'apple-release' || '' }}
     env:
@@ -46,25 +65,122 @@ jobs:
       AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
       AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
       ZGX_VERSION: ${{ inputs.version }}
+      # The self-hosted Mac keeps its home directory between jobs. Keep every
+      # build cache inside this job's workspace and remove it at the end or on
+      # the next job's start, rather than reading or writing the machine's
+      # ~/.cargo, ~/Library/Caches/zgx-ghostty or ~/Library/Caches/zig:
+      # zgx-ghostty-sys puts Zig's global/local caches inside ZGX_GHOSTTY_CACHE
+      # (zig-global/zig-local), and Swatinem/rust-cache derives all of its
+      # restore, clean and save paths from CARGO_HOME.
+      ZGX_GHOSTTY_CACHE: ${{ github.workspace }}/.cache/zgx-ghostty
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.cache/zgx-ghostty/zig-global
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: clean self-hosted workspace residue
+        run: |
+          # A self-hosted workspace and temp directory survive between jobs:
+          # start from a clean tree and remove any packaging output, old
+          # cache, keychain or secret a previous/killed job left behind.
+          git clean -ffdx
+          rm -rf "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR" "$CARGO_HOME" \
+            "$GITHUB_WORKSPACE/.cache/bin" \
+            "$RUNNER_TEMP"/zgx-keychain.* \
+            "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/ac_api_key.p8"
+          mkdir -p "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR" "$CARGO_HOME"
       - name: rust toolchain (rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          set -euo pipefail
+          # A self-hosted Mac can carry a Homebrew rustc/cargo or a stray
+          # RUSTUP_TOOLCHAIN; rust-toolchain.toml's toolchain must win. Put a
+          # run-scoped bin dir with the exact rustup/cargo/rustc first on PATH
+          # for every later step, so Homebrew cannot shadow them.
+          unset RUSTUP_TOOLCHAIN
+          rustup_bin="$(command -v rustup || true)"
+          if [ -z "$rustup_bin" ]; then
+            for dir in "$HOME/.cargo/bin" /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$dir/rustup" ]; then rustup_bin="$dir/rustup"; break; fi
+            done
+          fi
+          [ -n "$rustup_bin" ] || { echo "rustup is required on the self-hosted Mac" >&2; exit 1; }
+          "$rustup_bin" show active-toolchain || "$rustup_bin" toolchain install
+          toolchain="$("$rustup_bin" show active-toolchain | awk '{print $1}')"
+          cargo_bin="$(dirname "$("$rustup_bin" which --toolchain "$toolchain" cargo)")"
+          bin="$GITHUB_WORKSPACE/.cache/bin"
+          mkdir -p "$bin"
+          ln -sf "$rustup_bin" "$bin/rustup"
+          ln -sf "$cargo_bin/cargo" "$bin/cargo"
+          ln -sf "$cargo_bin/rustc" "$bin/rustc"
+          echo "$bin" >>"$GITHUB_PATH"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+          # A launchd-run self-hosted Mac often lacks Homebrew's bin dirs on
+          # PATH; add them last so cmake/pkg-config are found while the pinned
+          # Rust bin (and setup-zig's own prepend) stay first.
+          path="$bin:$cargo_bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
+          echo "PATH=$path" >>"$GITHUB_ENV"
+          export PATH="$path"
+          rustc --version
+          cargo --version
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          test "$host" = aarch64-apple-darwin || {
+            echo "expected an aarch64-apple-darwin Rust toolchain, got $host" >&2; exit 1; }
       # zgx's terminals are Ghostty's, built with Zig 0.16 (zgx-ghostty-sys).
+      # Its Zig global/local caches live under ZGX_GHOSTTY_CACHE (zig-global,
+      # zig-local), so the Ghostty cache restore/save covers them too.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+          use-cache: false
+      - name: pin and verify Zig 0.16.0
+        run: |
+          set -euo pipefail
+          zig_bin="$(command -v zig || true)"
+          [ -n "$zig_bin" ] || { echo "Zig 0.16.0 is required on the self-hosted Mac" >&2; exit 1; }
+          zig_version="$("$zig_bin" version)"
+          [ "$zig_version" = 0.16.0 ] || {
+            echo "expected Zig 0.16.0, got $zig_version at $zig_bin" >&2; exit 1; }
+          # zgx-ghostty-sys prefers Homebrew's keg-only zig@0.16 on macOS
+          # unless ZIG is set; pin the setup-zig binary for this run so a
+          # pre-existing Homebrew Zig cannot shadow or change the toolchain.
+          echo "ZIG=$zig_bin" >>"$GITHUB_ENV"
+      - name: self-hosted Mac preflight
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64 || {
+            echo "the macOS build needs an Apple silicon (arm64) runner" >&2; exit 1; }
+          sw_vers
+          xcode-select -p >/dev/null 2>&1 || {
+            echo "Xcode Command Line Tools are required on the self-hosted Mac" >&2; exit 1; }
+          for tool in cmake pkg-config python3 openssl security plutil tiffutil ditto git; do
+            command -v "$tool" >/dev/null || {
+              echo "$tool is required on the self-hosted Mac" >&2; exit 1; }
+          done
+          xcrun --find clang >/dev/null
+          xcrun --find codesign >/dev/null
+          rustc --version
+          cargo --version
+          zig version
+          cmake --version
+          pkg-config --version
+          python3 --version
+      - id: zgx-ghostty-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ~/Library/Caches/zgx-ghostty
-          key: zgx-ghostty-${{ hashFiles('apps/zgx/Cargo.lock') }}
-          restore-keys: zgx-ghostty-
+          path: ${{ github.workspace }}/.cache/zgx-ghostty
+          key: zgx-ghostty-selfhosted-${{ hashFiles('apps/zgx/Cargo.lock') }}
+          restore-keys: zgx-ghostty-selfhosted-
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: zgx-beta
           workspaces: |
             . -> target
             apps/zgx -> target
+          # Never cache or clean CARGO_HOME/bin (the runner's Rust binaries
+          # live in the host's ~/.cargo/bin); only the workspace CARGO_HOME's
+          # registry/git and the target dirs are restored and saved.
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: the engine, from this commit
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
@@ -76,18 +192,46 @@ jobs:
       - name: import Developer ID certificate
         if: env.MACOS_CERT_P12 != ''
         run: |
-          keychain="$RUNNER_TEMP/release.keychain-db"
+          set -eo pipefail
+          umask 077
+          # A unique temporary keychain, with the runner user's original
+          # keychain search list saved for the always-run cleanup below: a
+          # self-hosted Mac must keep its user keychain list and temp files
+          # exactly as they were.
+          keychain_dir="$(mktemp -d "$RUNNER_TEMP/zgx-keychain.XXXXXX")"
+          chmod 700 "$keychain_dir"
+          keychain="$keychain_dir/release.keychain-db"
+          original="$keychain_dir/search-list.txt"
+          security list-keychains -d user >"$original"
           pass="$(openssl rand -hex 16)"
           security create-keychain -p "$pass" "$keychain"
+          {
+            echo "ZGX_KEYCHAIN_PATH=$keychain"
+            echo "ZGX_KEYCHAIN_SEARCH_LIST=$original"
+          } >>"$GITHUB_ENV"
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$pass" "$keychain"
-          printf '%s' "$MACOS_CERT_P12" | base64 -d >"$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+          cert="$keychain_dir/cert.p12"
+          trap 'rm -f "$cert"' EXIT
+          printf '%s' "$MACOS_CERT_P12" | base64 -d >"$cert"
+          security import "$cert" -k "$keychain" \
             -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/cert.p12"
+          rm -f "$cert"
           security set-key-partition-list -S apple-tool:,apple: \
             -s -k "$pass" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" login.keychain-db
+          existing=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            line="${line#\"}"
+            line="${line%\"}"
+            [ -n "$line" ] && existing+=("$line")
+          done <"$original"
+          if [ "${#existing[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "$keychain" "${existing[@]}"
+          else
+            security list-keychains -d user -s "$keychain" login.keychain-db
+          fi
           identity="$(security find-identity -v -p codesigning "$keychain" \
             | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
           [ -n "$identity" ] || { echo "p12 contains no Developer ID Application identity"; exit 1; }
@@ -95,9 +239,14 @@ jobs:
       - name: notary credentials
         if: env.AC_API_KEY_P8 != ''
         run: |
-          printf '%s' "$AC_API_KEY_P8" >"$RUNNER_TEMP/ac_api_key.p8"
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/ac_api_key.p8"
+          rm -f "$key"
+          printf '%s' "$AC_API_KEY_P8" >"$key"
+          chmod 600 "$key"
           {
-            echo "NOTARY_KEY_PATH=$RUNNER_TEMP/ac_api_key.p8"
+            echo "NOTARY_KEY_PATH=$key"
             echo "NOTARY_KEY_ID=$AC_API_KEY_ID"
             echo "NOTARY_ISSUER_ID=$AC_API_ISSUER_ID"
           } >>"$GITHUB_ENV"
@@ -107,10 +256,29 @@ jobs:
         # installed by the engine at boot from beside itself.
         run: scripts/desktop/build-helper.sh
       - name: package dmg
-        timeout-minutes: 20
+        # The cold GUI compile alone outgrew 20 minutes in the v0.3.22 run
+        # (run 50445311606) before codesign/notarization even started; the
+        # Windows cold build takes ~57 minutes end to end. Compile + sign +
+        # notarize stay in one step until the split in #865 lands.
+        timeout-minutes: 60
         env:
           CARGO_FLAGS: --locked
+          # Don't install dmgbuild into the self-hosted runner user's site
+          # packages or leave pip's cache in their home.
+          PYTHONUSERBASE: ${{ github.workspace }}/.cache/python-user
+          PIP_CACHE_DIR: ${{ github.workspace }}/.cache/pip
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
+      # After the compile that fills them, and even when it (or signing)
+      # failed: a failed run must leave a cache the next run can restore.
+      # Main only, like the rust caches above — a tag-scoped entry restores
+      # nowhere. The `cache-hit` guard keeps save from failing on a
+      # (restored-from-another-job) key that already exists.
+      - name: save the Ghostty cache
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.zgx-ghostty-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ github.workspace }}/.cache/zgx-ghostty
+          key: zgx-ghostty-selfhosted-${{ hashFiles('apps/zgx/Cargo.lock') }}
       - name: inspect the bundle
         run: |
           app="target/package-zgx/Crosspond.app"
@@ -129,6 +297,10 @@ jobs:
           test "$("$app/Contents/MacOS/zeron" --version)" = "zeron $ZGX_VERSION"
           test -x "$app/Contents/MacOS/Crosspond Engine"
           test -f "$app/Contents/Resources/ui/app.luau"
+          # The Linux guest helper ships as a sealed resource, not host code
+          # in Contents/MacOS (where codesign --verify --strict rejects it).
+          test -f "$app/Contents/Resources/zeron-atspi-helper"
+          test ! -e "$app/Contents/MacOS/zeron-atspi-helper"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -d --entitlements - "$app"
           if [ -n "${NOTARY_KEY_PATH:-}" ]; then
@@ -144,6 +316,48 @@ jobs:
             target/package-zgx/*.dmg
             target/package-zgx/*.tar.gz
           if-no-files-found: error
+      - name: clean up signing material and temporary caches
+        if: always()
+        run: |
+          set -eo pipefail
+          # Remove the temporary signing keychain (even when importing failed)
+          # and restore the runner user's original keychain search list exactly.
+          if [ -n "${ZGX_KEYCHAIN_PATH:-}" ]; then
+            security delete-keychain "$ZGX_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          fi
+          if [ -n "${ZGX_KEYCHAIN_SEARCH_LIST:-}" ] && [ -f "$ZGX_KEYCHAIN_SEARCH_LIST" ]; then
+            restore=()
+            while IFS= read -r line; do
+              line="${line#"${line%%[![:space:]]*}"}"
+              line="${line%"${line##*[![:space:]]}"}"
+              line="${line#\"}"
+              line="${line%\"}"
+              [ -n "$line" ] && restore+=("$line")
+            done <"$ZGX_KEYCHAIN_SEARCH_LIST"
+            if [ "${#restore[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${restore[@]}"
+            fi
+          fi
+          # Keep the rust target dirs and workspace CARGO_HOME until
+          # Swatinem/rust-cache's post step saves them on main; remove the
+          # explicit caches, bin wrappers, packaging/helper output and
+          # credentials now. The next job also cleans workspace targets and
+          # CARGO_HOME at startup.
+          rm -rf "$RUNNER_TEMP"/zgx-keychain.* \
+            "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/ac_api_key.p8" \
+            "$GITHUB_WORKSPACE/target/package-zgx" \
+            "$GITHUB_WORKSPACE/crates/desktop/helper/dist" \
+            "$GITHUB_WORKSPACE/crates/desktop/helper/target" \
+            "$ZGX_GHOSTTY_CACHE" "$ZIG_GLOBAL_CACHE_DIR" \
+            "$GITHUB_WORKSPACE/.cache/bin" \
+            "$GITHUB_WORKSPACE/.cache/python-user" \
+            "$GITHUB_WORKSPACE/.cache/pip"
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            # Tag runs do not save rust-cache in its post step: leave no
+            # target or cargo registry residue on the self-hosted runner.
+            rm -rf "$CARGO_HOME" "$GITHUB_WORKSPACE/target" \
+              "$GITHUB_WORKSPACE/apps/zgx/target"
+          fi
 
   linux:
     if: contains(inputs.platforms, 'linux')
@@ -175,6 +389,8 @@ jobs:
           workspaces: |
             . -> target
             apps/zgx -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: the engine, from this commit
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
@@ -187,7 +403,9 @@ jobs:
         timeout-minutes: 10
         run: scripts/desktop/build-helper.sh
       - name: package
-        timeout-minutes: 20
+        # Same cold GUI compile as macOS's `package dmg`: 20 minutes was
+        # already too tight there (v0.3.22, run 50445311606).
+        timeout-minutes: 60
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-linux.sh
       - name: inspect and install the tarball
         run: |
@@ -224,7 +442,9 @@ jobs:
 
   windows:
     if: contains(inputs.platforms, 'windows')
-    runs-on: windows-2022
+    # windows-2025 (issue #865): the current standard image; the steps below
+    # glob the SDK/fxc paths, so nothing here pins the 2022 image's layout.
+    runs-on: windows-2025
     timeout-minutes: 150
     defaults:
       run:
@@ -249,6 +469,8 @@ jobs:
           workspaces: |
             . -> target
             apps/zgx -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       # (A Windows release has no separate engine: it runs as `zeron.exe engine`.)
       - name: the engine, from this commit
         env:
@@ -280,6 +502,7 @@ jobs:
           foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin", "$dir/zeron-update.json")) {
             if (-not (Test-Path -LiteralPath $path)) { throw "no $path in the package" }
           }
+          if (Test-Path -LiteralPath "$dir/zeron-atspi-helper") { throw 'the Windows package must not carry the Linux arm64 GUI helper' }
           if (Test-Path -LiteralPath "$files/ui/tests") { throw 'the tests are in the package' }
           $feed = (Get-Content -Raw "$dir/zeron-update.json" | ConvertFrom-Json).releases_url
           if ($feed -ne $env:FEED) { throw "the feed is $feed" }

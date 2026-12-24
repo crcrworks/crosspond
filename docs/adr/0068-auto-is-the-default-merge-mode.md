@@ -2,6 +2,9 @@
 
 - Status: Accepted (implemented: `MergeMode::default`, `development_template`,
   `RawTemplate::merge_mode`, the bundled procedure §5–§6)
+- Amended by: [0090](0090-the-agent-merges-and-the-engine-verifies-the-receipt.md)
+  (issue #844) — the reviewer's `advance` now enters the agent-run `merge`
+  stage; the run reaches `done` on the verified receipt
 - Date: 2026-12-06
 - Issue: [#379](https://github.com/crcrworks/crosspond/issues/379)
 - Amends: [0058](0058-a-workflow-says-who-says-done.md) §1 and §4 (the default

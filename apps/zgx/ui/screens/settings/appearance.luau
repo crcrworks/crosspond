@@ -350,8 +350,8 @@ function M.view(): Node
 					},
 				}),
 				theme_rows(),
-				-- The accent: the theme's own, or one of Crosspond's presets, the
-				-- whole window wearing it (ds.look).
+				-- The accent: Crosspond's own first (the default), then the theme's
+				-- own and the presets, the whole window wearing it (ds.look).
 				row("accent", {
 					label = ui.t("settings.appearance.accent.label"),
 					description = function(): string

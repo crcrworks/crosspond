@@ -290,6 +290,8 @@
     "no_repository": "Link a project to this bot, or set a repository (owner/name) in the GitHub plugin's settings."
   },
   "chip": {
-    "open": "Open pull request #{number}: {title}"
+    "open": "Open pull request #{number}: {title}",
+    "issue_open": "Open GitHub issue #{number}",
+    "issue_closed": "Closed GitHub issue #{number}"
   }
 }

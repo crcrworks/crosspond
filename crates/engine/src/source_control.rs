@@ -37,7 +37,11 @@ const SSH_CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
 const GITHUB_REPOSITORY_QUERY: &str =
     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
 const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
-const GITHUB_RESULT_LIMIT: &str = "20";
+/// One repository snapshot serves every checkout badge of that repository,
+/// so it asks for enough pull requests to cover branches beyond the newest 20.
+const GITHUB_REPOSITORY_RESULT_LIMIT: &str = "100";
+/// A rate limit discovered by any request pauses every GitHub path for this long.
+const RATE_LIMIT_LATCH: Duration = Duration::from_secs(15 * 60);
 const GITHUB_JSON_FIELDS: &str =
     "number,title,url,state,baseRefName,headRefName,headRefOid,updatedAt,isCrossRepository,headRepositoryOwner";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
@@ -86,6 +90,22 @@ pub fn valid_pr_repository(repository: &str) -> bool {
 
 type PrResult = Result<serde_json::Value, ChangeRequestError>;
 type PrFetch = futures::future::Shared<futures::future::BoxFuture<'static, PrResult>>;
+
+/// A GitHub request stopped before or after running: either the shared rate-limit
+/// latch is active (so nothing is run) or the process itself failed.
+enum GitHubRunError {
+    RateLimited,
+    Run(ProcessRunError),
+}
+
+impl GitHubRunError {
+    fn into_change_request(self) -> ChangeRequestError {
+        match self {
+            Self::RateLimited => ChangeRequestError::RateLimited,
+            Self::Run(error) => classify_run_error(error),
+        }
+    }
+}
 
 #[derive(Default)]
 struct PrRequestCache {
@@ -147,6 +167,12 @@ pub enum ChangeRequestError {
     Authentication,
     #[error("GitHub API rate limit reached")]
     RateLimited,
+    /// The same rate limit, with the window the forge named (`Retry-After` /
+    /// `x-ratelimit-reset`): carried out of a command failure so a publish gate
+    /// can wait for it instead of losing it in the unit classification (issue
+    /// #911).
+    #[error("GitHub API rate limit reached")]
+    RateLimitedWindow(Duration),
     #[error("GitHub request timed out")]
     Timeout,
     #[error("GitHub returned an invalid response")]
@@ -193,6 +219,35 @@ impl ChangeRequestResolver {
         Self {
             inspector: GitCheckoutInspector::new(runner.clone()),
             github: GitHubCli::with_runner(runner),
+        }
+    }
+
+    /// The same resolver over a GitHub client shared with the board and forge,
+    /// so their cache and rate-limit latch are one.
+    pub fn with_github(github: GitHubCli) -> Self {
+        let runner = github.runner.clone();
+        Self {
+            inspector: GitCheckoutInspector::new(runner),
+            github,
+        }
+    }
+
+    /// The selected checkout's remote URL, local only: the branch's remote as
+    /// `inspect_checkout` resolves it, or `origin` when the checkout is
+    /// detached/unborn and has no branch context (issue #844's merge receipt
+    /// verification needs the repository identity even there). `None` when the
+    /// folder is not a checkout or has no remote.
+    pub async fn checkout_remote_url(&self, cwd: &Path) -> Option<String> {
+        match self.inspect_checkout(cwd).await {
+            Ok(source) => source
+                .branch
+                .remote_url
+                .filter(|url| !url.trim().is_empty()),
+            Err(_) => self
+                .inspector
+                .git_optional(cwd, &["remote", "get-url", "origin"])
+                .await
+                .filter(|url| !url.trim().is_empty()),
         }
     }
 
@@ -271,7 +326,20 @@ impl ChangeRequestResolver {
         if remote.host.eq_ignore_ascii_case("github.com") {
             return Some(slug);
         }
-        if !is_ssh_remote(remote_url) || !valid_ssh_alias(&remote.host) {
+        if !is_ssh_remote(remote_url) {
+            return None;
+        }
+        self.resolve_ssh_hostname(&remote.host)
+            .await
+            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+            .then_some(slug)
+    }
+
+    /// The hostname an SSH alias from `~/.ssh/config` points at, or `None`
+    /// when the alias is unsafe or `ssh -G` cannot read it. Local only: `-G`
+    /// prints configuration and never connects.
+    async fn resolve_ssh_hostname(&self, host: &str) -> Option<String> {
+        if !valid_ssh_alias(host) {
             return None;
         }
         let output = self
@@ -279,7 +347,7 @@ impl ChangeRequestResolver {
             .runner
             .run(ProcessRequest {
                 program: "ssh".into(),
-                args: vec!["-G".into(), remote.host.clone()],
+                args: vec!["-G".into(), host.to_string()],
                 stdin: None,
                 cwd: None,
                 env: Vec::new(),
@@ -291,9 +359,25 @@ impl ChangeRequestResolver {
         if !output.success || output.stdout_truncated {
             return None;
         }
-        ssh_config_hostname(&String::from_utf8_lossy(&output.stdout))
-            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
-            .then_some(slug)
+        ssh_config_hostname(&String::from_utf8_lossy(&output.stdout)).map(str::to_string)
+    }
+
+    /// Validate a merge receipt URL against the checkout's remote (issue #844),
+    /// resolving an SSH alias through the same local `ssh -G` seam as the
+    /// checkout's GitHub identity so a `git@github-work:...` remote matches the
+    /// `https://github.com/...` change request it points at.
+    pub async fn validate_merge_url(
+        &self,
+        url: &str,
+        remote_url: &str,
+    ) -> Result<String, String> {
+        let identity = merge_remote_identity(remote_url)?;
+        let resolved = if identity.ssh {
+            self.resolve_ssh_hostname(&identity.host).await
+        } else {
+            None
+        };
+        validate_merge_url_against(url, &identity, resolved.as_deref())
     }
 
     pub async fn resolve_github(
@@ -380,7 +464,9 @@ impl GitHubCli {
         if let Some(index) = cache.entries.iter().position(|entry| entry.0 == key) {
             let entry = cache.entries.remove(index);
             let ttl = match &entry.2 {
-                Err(ChangeRequestError::RateLimited) => Duration::from_secs(15 * 60),
+                Err(ChangeRequestError::RateLimited | ChangeRequestError::RateLimitedWindow(_)) => {
+                    Duration::from_secs(15 * 60)
+                }
                 // An explicit retry always reaches GitHub again.
                 Err(_) if refresh => Duration::ZERO,
                 Err(_) => Duration::from_secs(60),
@@ -396,7 +482,7 @@ impl GitHubCli {
         }
         if cache
             .rate_limited_at
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(15 * 60))
+            .is_some_and(|at| at.elapsed() < RATE_LIMIT_LATCH)
         {
             return Err(ChangeRequestError::RateLimited);
         }
@@ -413,7 +499,11 @@ impl GitHubCli {
                         .await
                         .unwrap_or(Err(ChangeRequestError::CommandFailed));
                     let mut cache = shared.lock().await;
-                    if matches!(result, Err(ChangeRequestError::RateLimited)) {
+                    if matches!(
+                        result,
+                        Err(ChangeRequestError::RateLimited
+                            | ChangeRequestError::RateLimitedWindow(_))
+                    ) {
                         cache.rate_limited_at = Some(Instant::now());
                     }
                     if cache
@@ -444,6 +534,39 @@ impl GitHubCli {
         pending.await
     }
 
+    async fn rate_limit_active(&self) -> bool {
+        let cache = self.pr_cache.lock().await;
+        cache
+            .rate_limited_at
+            .is_some_and(|at| at.elapsed() < RATE_LIMIT_LATCH)
+    }
+
+    async fn record_rate_limited(&self) {
+        self.pr_cache.lock().await.rate_limited_at = Some(Instant::now());
+    }
+
+    /// Run one GitHub process unless the shared rate-limit latch is active.
+    /// A run that reports a rate limit trips the latch for every caller, and
+    /// the latch refuses later reads and writes before they spawn `gh`.
+    async fn execute(
+        &self,
+        request: ProcessRequest,
+    ) -> Result<ProcessOutput, GitHubRunError> {
+        if self.rate_limit_active().await {
+            return Err(GitHubRunError::RateLimited);
+        }
+        let output = self.runner.run(request).await.map_err(GitHubRunError::Run)?;
+        if !output.success
+            && matches!(
+                classify_github_failure(&output.stderr),
+                ChangeRequestError::RateLimited | ChangeRequestError::RateLimitedWindow(_)
+            )
+        {
+            self.record_rate_limited().await;
+        }
+        Ok(output)
+    }
+
     pub async fn detail(
         &self,
         url: &str,
@@ -469,104 +592,50 @@ impl GitHubCli {
         refresh: bool,
     ) -> Result<bool, ChangeRequestError> {
         let url = validated_pull_request_url(url)?;
-        let github = self.clone();
-        let key = format!("merged:{url}");
-        let value = self
-            .cached_pr_request(key, refresh, async move {
-                github.fetch_state(&url).await
-            })
-            .await?;
+        let value = self.fetch_state(&url, refresh).await?;
         Ok(value
             .as_str()
             .is_some_and(|state| state.eq_ignore_ascii_case("merged")))
     }
 
-    /// Merge a pull request (issue #377): the write `merge-pr` makes when a
-    /// run leaves `merge-proposal` into the person's `done`.
-    ///
-    /// Idempotent by reading the forge first: a pull request that is already
-    /// merged is the answer (`Ok(false)`), not a second merge. That is what
-    /// lets this step coexist with the merge settlement of issue #354, where
-    /// the person merged on GitHub themselves and the run was settled on it —
-    /// the gate then re-reads the same fact instead of failing on it.
-    ///
-    /// The read is made fresh rather than served from the board's cache: this
-    /// is a decision to act on, and a five-minute-old "open" must not decide a
-    /// merge. A merge the forge refuses — a conflict, a closed pull request, a
-    /// required review, a signed-out `gh` — is an error saying which, and the
-    /// move that asked for it is refused with it. Never retried here, like
-    /// every other write in this module.
-    pub async fn merge(&self, url: &str) -> Result<bool, String> {
-        let url = validated_pull_request_url(url).map_err(|error| error.to_string())?;
-        let state = self
-            .fetch_state(&url)
-            .await
-            .map_err(|error| format!("the pull request could not be read: {error}"))?;
-        if state
-            .as_str()
-            .is_some_and(|state| state.eq_ignore_ascii_case("merged"))
-        {
-            return Ok(false);
-        }
-        let output = self
-            .runner
-            .run(ProcessRequest {
-                args: vec![
-                    "pr".into(),
-                    "merge".into(),
-                    url.clone(),
-                    // A merge commit, not a squash: what the reviewer certified
-                    // is the branch's history, and collapsing it is a decision
-                    // about the person's repository this gate does not make.
-                    "--merge".into(),
-                ],
-                ..github_request()
-            })
-            .await
-            .map_err(|error| {
-                format!("`gh` could not be run: {}", classify_run_error_str(error))
-            })?;
-        if !output.success {
-            return Err(merge_refusal(&output.stderr));
-        }
-        // The write changed what a read answers: drop this pull request's
-        // cached state (`merged:`) and detail (`false:`) so the next read sees
-        // the merge rather than the state from before it.
-        let mut cache = self.pr_cache.lock().await;
-        cache.entries.retain(|entry| !entry.0.contains(&url));
-        cache.in_flight.retain(|entry, _| !entry.contains(&url));
-        drop(cache);
-        Ok(true)
-    }
-
-    /// The `state` `gh pr view` reports for one pull request.
-    async fn fetch_state(&self, url: &str) -> Result<serde_json::Value, ChangeRequestError> {
-        let output = self
-            .runner
-            .run(ProcessRequest {
-                args: vec![
-                    "pr".into(),
-                    "view".into(),
-                    url.to_string(),
-                    "--json".into(),
-                    "state".into(),
-                ],
-                ..github_request()
-            })
-            .await
-            .map_err(classify_run_error)?;
-        if !output.success {
-            return Err(classify_github_failure(&output.stderr));
-        }
-        if output.stdout_truncated {
-            return Err(ChangeRequestError::Decode);
-        }
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
-        value
-            .get("state")
-            .cloned()
-            .ok_or(ChangeRequestError::Decode)
+    /// The `state` `gh pr view` reports for one pull request. Cached and
+    /// gated like every other shared GitHub read.
+    async fn fetch_state(
+        &self,
+        url: &str,
+        refresh: bool,
+    ) -> Result<serde_json::Value, ChangeRequestError> {
+        let url = validated_pull_request_url(url)?;
+        let github = self.clone();
+        let key = format!("state:{url}");
+        self.cached_pr_request(key, refresh, async move {
+            let output = github
+                .execute(ProcessRequest {
+                    args: vec![
+                        "pr".into(),
+                        "view".into(),
+                        url,
+                        "--json".into(),
+                        "state".into(),
+                    ],
+                    ..github_request()
+                })
+                .await
+                .map_err(GitHubRunError::into_change_request)?;
+            if !output.success {
+                return Err(classify_github_failure(&output.stderr));
+            }
+            if output.stdout_truncated {
+                return Err(ChangeRequestError::Decode);
+            }
+            let value: serde_json::Value =
+                serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
+            value
+                .get("state")
+                .cloned()
+                .ok_or(ChangeRequestError::Decode)
+        })
+        .await
     }
 
     pub async fn diff(&self, url: &str, refresh: bool) -> Result<String, ChangeRequestError> {
@@ -625,8 +694,7 @@ impl GitHubCli {
             parts[0], parts[1], parts[3]
         );
         let output = self
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 // The body travels on stdin: a long comment would not fit a
                 // Windows command line.
                 args: vec![
@@ -644,7 +712,7 @@ impl GitHubCli {
                 ..github_request()
             })
             .await
-            .map_err(classify_run_error)?;
+            .map_err(GitHubRunError::into_change_request)?;
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }
@@ -684,8 +752,7 @@ impl GitHubCli {
         let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
         let endpoint = format!("repos/{}/{}/pulls/{}/comments", parts[0], parts[1], parts[3]);
         let output = self
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec!["api".into(), "--method".into(), "POST".into(), endpoint, "--input".into(), "-".into()],
                 stdin: Some(
                     serde_json::to_vec(&serde_json::json!({
@@ -700,7 +767,7 @@ impl GitHubCli {
                 ..github_request()
             })
             .await
-            .map_err(classify_run_error)?;
+            .map_err(GitHubRunError::into_change_request)?;
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }
@@ -767,8 +834,7 @@ impl GitHubCli {
     /// One GraphQL write, its body on stdin.
     async fn graphql_write(&self, query: &str, variables: serde_json::Value) -> PrResult {
         let output = self
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()],
                 stdin: Some(
                     serde_json::to_vec(&serde_json::json!({ "query": query, "variables": variables }))
@@ -777,7 +843,7 @@ impl GitHubCli {
                 ..github_request()
             })
             .await
-            .map_err(classify_run_error)?;
+            .map_err(GitHubRunError::into_change_request)?;
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }
@@ -795,8 +861,7 @@ impl GitHubCli {
         let parsed = reqwest::Url::parse(url).map_err(|_| ChangeRequestError::Decode)?;
         let parts: Vec<_> = parsed.path().trim_matches('/').split('/').collect();
         let output = self
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     format!("repos/{}/{}/compare/{base}...{head}", parts[0], parts[1]),
@@ -806,7 +871,7 @@ impl GitHubCli {
                 ..github_request()
             })
             .await
-            .map_err(classify_run_error)?;
+            .map_err(GitHubRunError::into_change_request)?;
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }
@@ -836,13 +901,12 @@ impl GitHubCli {
             args.extend(["--json".into(), "title,body,url,number,author,baseRefName,headRefName,headRefOid,baseRefOid,state,isDraft,reviewDecision,mergeable,additions,deletions,comments,reviews,files,statusCheckRollup".into()]);
         }
         let output = self
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args,
                 ..github_request()
             })
             .await
-            .map_err(classify_run_error)?;
+            .map_err(GitHubRunError::into_change_request)?;
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }
@@ -907,8 +971,7 @@ impl GitHubCli {
         })?;
         let parts: Vec<_> = url.split('/').collect();
         let output = self
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     "graphql".into(),
@@ -924,7 +987,7 @@ impl GitHubCli {
                 ..github_request()
             })
             .await
-            .map_err(classify_run_error)?;
+            .map_err(GitHubRunError::into_change_request)?;
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }
@@ -964,8 +1027,7 @@ impl GitHubCli {
                 .split_once('/')
                 .ok_or(ChangeRequestError::UnsupportedRepository)?;
             let output = github
-                .runner
-                .run(ProcessRequest {
+                .execute(ProcessRequest {
                     args: vec![
                         "api".into(),
                         "graphql".into(),
@@ -979,7 +1041,7 @@ impl GitHubCli {
                     ..github_request()
                 })
                 .await
-                .map_err(classify_run_error)?;
+                .map_err(GitHubRunError::into_change_request)?;
             if !output.success {
                 return Err(classify_github_failure(&output.stderr));
             }
@@ -1190,7 +1252,10 @@ impl GitHubCli {
             stdin: None,
             ..github_request()
         };
-        let output = self.runner.run(request).await.map_err(classify_run_error)?;
+        let output = self
+            .execute(request)
+            .await
+            .map_err(GitHubRunError::into_change_request)?;
         let response = (!output.stdout_truncated)
             .then(|| serde_json::from_slice::<GhSearchResponse>(&output.stdout).ok())
             .flatten();
@@ -1257,65 +1322,120 @@ impl GitHubCli {
         ))
     }
 
+    /// Pull requests for the branch's repository, fetched once and shared by
+    /// every branch and checkout of that repository in one gh call.
+    async fn list_for_repository(
+        &self,
+        source: &CheckoutSourceContext,
+    ) -> Result<Vec<GhPullRequest>, ChangeRequestError> {
+        let (Some(host), Some(owner), Some(repository)) = (
+            source.branch.host.as_deref(),
+            source.branch.owner.as_deref(),
+            source.branch.repository.as_deref(),
+        ) else {
+            return Err(ChangeRequestError::UnsupportedRepository);
+        };
+        let repository_key = format!(
+            "{}/{}/{}",
+            host.to_ascii_lowercase(),
+            owner.to_ascii_lowercase(),
+            repository.to_ascii_lowercase()
+        );
+        let key = format!("pull-requests:{repository_key}");
+        let github = self.clone();
+        let checkout_root = source.checkout_root.clone();
+        let result = self
+            .cached_pr_request(key, false, async move {
+                let request = ProcessRequest {
+                    program: "gh".into(),
+                    args: vec![
+                        "pr".into(),
+                        "list".into(),
+                        "--state".into(),
+                        "all".into(),
+                        "--limit".into(),
+                        GITHUB_REPOSITORY_RESULT_LIMIT.into(),
+                        "--json".into(),
+                        GITHUB_JSON_FIELDS.into(),
+                    ],
+                    stdin: None,
+                    cwd: Some(checkout_root),
+                    env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
+                    timeout: GITHUB_TIMEOUT,
+                    output_limit: GITHUB_OUTPUT_LIMIT,
+                };
+                let output = github
+                    .execute(request)
+                    .await
+                    .map_err(GitHubRunError::into_change_request)?;
+                if !output.success {
+                    return Err(classify_github_failure(&output.stderr));
+                }
+                if output.stdout_truncated {
+                    return Err(ChangeRequestError::Decode);
+                }
+                let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+                    .map_err(|_| ChangeRequestError::Decode)?;
+                serde_json::from_value::<Vec<GhPullRequest>>(value.clone())
+                    .map_err(|_| ChangeRequestError::Decode)?;
+                Ok(value)
+            })
+            .await?;
+        serde_json::from_value(result).map_err(|_| ChangeRequestError::Decode)
+    }
+
+    /// The repository's pull requests that may answer for `selector`.
+    ///
+    /// `gh pr list --head` would spend one GraphQL query per branch; the
+    /// repository snapshot above answers every branch of the repository from
+    /// one call (and `select_pull_request` checks the exact head).
     async fn list_for_selector(
         &self,
         source: &CheckoutSourceContext,
-        selector: &str,
+        _selector: &str,
     ) -> Result<Vec<GhPullRequest>, ChangeRequestError> {
-        let request = ProcessRequest {
-            program: "gh".into(),
-            args: vec![
-                "pr".into(),
-                "list".into(),
-                "--head".into(),
-                selector.into(),
-                "--state".into(),
-                "all".into(),
-                "--limit".into(),
-                GITHUB_RESULT_LIMIT.into(),
-                "--json".into(),
-                GITHUB_JSON_FIELDS.into(),
-            ],
-            stdin: None,
-            cwd: Some(source.checkout_root.clone()),
-            env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
-            timeout: GITHUB_TIMEOUT,
-            output_limit: GITHUB_OUTPUT_LIMIT,
-        };
-        let output = self.runner.run(request).await.map_err(classify_run_error)?;
-        if !output.success {
-            return Err(classify_github_failure(&output.stderr));
-        }
-        if output.stdout_truncated {
-            return Err(ChangeRequestError::Decode);
-        }
-        serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)
+        self.list_for_repository(source).await
     }
 
     /// Where an open pull request's review and checks stand (`gh pr view
     /// --json reviewDecision,reviewRequests,statusCheckRollup`), and whether
     /// a review is requested of the signed-in account. `None` on any failure.
     async fn signals_for(&self, source: &CheckoutSourceContext, url: &str) -> Option<zeron_proto::ChangeRequestSignals> {
-        let request = ProcessRequest {
-            program: "gh".into(),
-            args: vec![
-                "pr".into(),
-                "view".into(),
-                url.into(),
-                "--json".into(),
-                "reviewDecision,reviewRequests,statusCheckRollup".into(),
-            ],
-            stdin: None,
-            cwd: Some(source.checkout_root.clone()),
-            env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
-            timeout: GITHUB_TIMEOUT,
-            output_limit: GITHUB_OUTPUT_LIMIT,
-        };
-        let output = self.runner.run(request).await.ok()?;
-        if !output.success || output.stdout_truncated {
-            return None;
-        }
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        let github = self.clone();
+        let key = format!("signals:{url}");
+        let url_owned = url.to_owned();
+        let checkout_root = source.checkout_root.clone();
+        let value = self
+            .cached_pr_request(key, false, async move {
+                let request = ProcessRequest {
+                    program: "gh".into(),
+                    args: vec![
+                        "pr".into(),
+                        "view".into(),
+                        url_owned,
+                        "--json".into(),
+                        "reviewDecision,reviewRequests,statusCheckRollup".into(),
+                    ],
+                    stdin: None,
+                    cwd: Some(checkout_root),
+                    env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
+                    timeout: GITHUB_TIMEOUT,
+                    output_limit: GITHUB_OUTPUT_LIMIT,
+                };
+                let output = github
+                    .execute(request)
+                    .await
+                    .map_err(GitHubRunError::into_change_request)?;
+                if !output.success {
+                    return Err(classify_github_failure(&output.stderr));
+                }
+                if output.stdout_truncated {
+                    return Err(ChangeRequestError::Decode);
+                }
+                serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)
+            })
+            .await
+            .ok()?;
         let viewer = self.store_account().await;
         Some(signals_from(&value, viewer.as_deref()))
     }
@@ -1332,29 +1452,55 @@ impl GitHubCli {
         let host = source.branch.host.as_deref()?;
         let owner = source.branch.owner.as_deref()?;
         let repository = source.branch.repository.as_deref()?;
-        let request = ProcessRequest {
-            program: "gh".into(),
-            args: vec![
-                "repo".into(),
-                "view".into(),
-                format!("{host}/{owner}/{repository}"),
-                "--json".into(),
-                "defaultBranchRef".into(),
-            ],
-            stdin: None,
-            cwd: Some(source.checkout_root.clone()),
-            env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
-            timeout: GITHUB_TIMEOUT,
-            output_limit: GITHUB_OUTPUT_LIMIT,
-        };
-        let output = self.runner.run(request).await.ok()?;
-        if !output.success || output.stdout_truncated {
-            return None;
-        }
-        let view: GhRepoView = serde_json::from_slice(&output.stdout).ok()?;
-        view.default_branch_ref
-            .map(|reference| reference.name)
-            .filter(|name| !name.is_empty())
+        let repository_key = format!(
+            "{}/{}/{}",
+            host.to_ascii_lowercase(),
+            owner.to_ascii_lowercase(),
+            repository.to_ascii_lowercase()
+        );
+        let key = format!("default-branch:{repository_key}");
+        let github = self.clone();
+        let checkout_root = source.checkout_root.clone();
+        let full = format!("{host}/{owner}/{repository}");
+        let value = self
+            .cached_pr_request(key, false, async move {
+                let request = ProcessRequest {
+                    program: "gh".into(),
+                    args: vec![
+                        "repo".into(),
+                        "view".into(),
+                        full,
+                        "--json".into(),
+                        "defaultBranchRef".into(),
+                    ],
+                    stdin: None,
+                    cwd: Some(checkout_root),
+                    env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
+                    timeout: GITHUB_TIMEOUT,
+                    output_limit: GITHUB_OUTPUT_LIMIT,
+                };
+                let output = github
+                    .execute(request)
+                    .await
+                    .map_err(GitHubRunError::into_change_request)?;
+                if !output.success {
+                    return Err(classify_github_failure(&output.stderr));
+                }
+                if output.stdout_truncated {
+                    return Err(ChangeRequestError::Decode);
+                }
+                let view: GhRepoView =
+                    serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
+                Ok(view
+                    .default_branch_ref
+                    .map(|reference| reference.name)
+                    .filter(|name| !name.is_empty())
+                    .map(serde_json::Value::String)
+                    .unwrap_or(serde_json::Value::Null))
+            })
+            .await
+            .ok()?;
+        value.as_str().map(str::to_owned)
     }
 }
 
@@ -1401,8 +1547,8 @@ impl GitHubCli {
     /// Unlike [`ChangeRequestProvider::find_for_branch`] — the checkout
     /// badge, which rightly shows a merged pull request when no open one
     /// exists — adoption is narrower, because the ledger records the adopted
-    /// pull request as the run's publication and `merge-pr` later merges
-    /// *it*: a merged pull request the branch has since moved past cannot
+    /// pull request as the run's publication and the merge receipt later
+    /// names *it*: a merged pull request the branch has since moved past cannot
     /// carry the new commits, so adopting it would settle the run on a
     /// merge that merged nothing. Only two states cover the branch:
     ///
@@ -1565,6 +1711,240 @@ pub fn parse_git_remote(remote_url: &str) -> Option<GitRemote> {
         owner: owner.to_owned(),
         repository: repository.to_owned(),
     })
+}
+
+/// Validate an agent-recorded merge receipt URL against the checkout's remote
+/// (issue #844), forge-agnostically: it must be a well-formed https URL naming
+/// the same repository (host, port and at least the remote's path, e.g.
+/// `owner/repo`) as the checkout's remote. The path shape after that is the
+/// forge's business — `/pull/1`, `/-/merge_requests/3`, `/pulls/4` all pass — so
+/// a GitLab, Forgejo or self-hosted remote is not rejected for not being
+/// GitHub. Returns the trimmed URL as the canonical receipt address.
+///
+/// An http/https remote's explicit port is carried into the identity and
+/// compared with the URL's port (443 when omitted), so a self-hosted forge on
+/// `:8443` matches its own remote and a portless remote does not. An SSH
+/// remote's port is its SSH transport port, not the forge's web port, so it is
+/// ignored for comparison. An SSH alias is resolved through the local `ssh -G`
+/// configuration; an alias that resolves to itself (no config entry) is
+/// unresolved and its literal host still has to match the URL, never any host.
+pub fn validate_merge_url(url: &str, remote_url: &str) -> Result<String, String> {
+    let identity = merge_remote_identity(remote_url)?;
+    let url_host = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string));
+    let resolved = if identity.ssh
+        && !url_host
+            .as_deref()
+            .is_some_and(|host| host.eq_ignore_ascii_case(&identity.host))
+    {
+        resolve_ssh_hostname_sync(&identity.host)
+    } else {
+        None
+    };
+    validate_merge_url_against(url, &identity, resolved.as_deref())
+}
+
+/// The remote a merge receipt URL is checked against: host, effective https
+/// port (an omitted port is 443), repository path segments, and whether the
+/// remote is an SSH form whose host may be an alias.
+struct MergeRemoteIdentity {
+    host: String,
+    /// The forge's https port for an http/https remote (443 when omitted).
+    /// `None` for an SSH remote, whose port is its SSH transport port and says
+    /// nothing about the forge's web port.
+    port: Option<u16>,
+    segments: Vec<String>,
+    ssh: bool,
+}
+
+fn merge_remote_identity(remote_url: &str) -> Result<MergeRemoteIdentity, String> {
+    let raw = remote_url.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return Err(remote_identity_error(remote_url));
+    }
+    let (scheme, authority, path) = if let Some((scheme, remainder)) = raw.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "ssh" | "http" | "https") {
+            return Err(remote_identity_error(remote_url));
+        }
+        let (authority, path) = remainder
+            .split_once('/')
+            .ok_or_else(|| remote_identity_error(remote_url))?;
+        (scheme, authority, path)
+    } else {
+        let (authority, path) = raw
+            .split_once(':')
+            .ok_or_else(|| remote_identity_error(remote_url))?;
+        if authority.contains('/') || path.starts_with('/') {
+            return Err(remote_identity_error(remote_url));
+        }
+        ("ssh".to_string(), authority, path)
+    };
+    let (host, explicit_port) = parse_authority(authority)
+        .ok_or_else(|| remote_identity_error(remote_url))?;
+    let ssh = scheme == "ssh";
+    let port = if ssh {
+        None
+    } else {
+        Some(explicit_port.unwrap_or(443))
+    };
+    let path = path.trim_matches('/');
+    let mut segments: Vec<String> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect();
+    let last = segments
+        .pop()
+        .ok_or_else(|| remote_identity_error(remote_url))?;
+    let last = last.strip_suffix(".git").unwrap_or(&last).to_string();
+    if last.is_empty() {
+        return Err(remote_identity_error(remote_url));
+    }
+    segments.push(last);
+    if segments.len() < 2 {
+        return Err(remote_identity_error(remote_url));
+    }
+    Ok(MergeRemoteIdentity {
+        host: host.to_ascii_lowercase(),
+        port,
+        segments,
+        ssh,
+    })
+}
+
+fn remote_identity_error(remote_url: &str) -> String {
+    format!(
+        "the checkout's remote `{}` does not name a repository (host plus owner/repository), \
+         so the merge receipt URL cannot be matched against it",
+        remote_url.trim()
+    )
+}
+
+/// Authority `[user@]host[:port]` -> `(host, port)`, rejecting invalid ports.
+fn parse_authority(authority: &str) -> Option<(&str, Option<u16>)> {
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = match host_port.split_once(':') {
+        Some((host, port)) => {
+            if port.is_empty() {
+                (host, None)
+            } else {
+                (host, Some(port.parse::<u16>().ok()?))
+            }
+        }
+        None => (host_port, None),
+    };
+    (!host.is_empty()).then_some((host, port))
+}
+
+fn validate_merge_url_against(
+    url: &str,
+    identity: &MergeRemoteIdentity,
+    resolved_host: Option<&str>,
+) -> Result<String, String> {
+    let raw = url.trim();
+    if raw.is_empty() {
+        return Err("a merge receipt needs the merged change request's `url`".into());
+    }
+    let parsed = reqwest::Url::parse(raw)
+        .map_err(|error| format!("the merge receipt URL `{raw}` is not a valid URL: {error}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "the merge receipt URL `{raw}` must be an https URL, not `{}`",
+            parsed.scheme()
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "the merge receipt URL `{raw}` must not carry credentials in the URL"
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(format!("the merge receipt URL `{raw}` names no host"));
+    };
+    let url_port = parsed.port().unwrap_or(443);
+    if let Some(expected_port) = identity.port
+        && url_port != expected_port
+    {
+        return Err(format!(
+            "the merge receipt URL `{raw}` uses port {url_port}, but the checkout's remote \
+             names `{}{}` (https port {expected_port}) — the URL must name the same repository",
+            identity.display_repository(),
+            format_at_port(expected_port)
+        ));
+    }
+    let segments: Vec<&str> = parsed
+        .path()
+        .trim_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.iter().any(|segment| *segment == "." || *segment == "..")
+        || segments.len() <= identity.segments.len()
+    {
+        return Err(format!(
+            "the merge receipt URL `{raw}` does not name a change request inside the checkout's \
+             repository `{}`",
+            identity.display_repository()
+        ));
+    }
+    let host_matches = host.eq_ignore_ascii_case(&identity.host)
+        || resolved_host.is_some_and(|resolved| host.eq_ignore_ascii_case(resolved));
+    let same_repository = host_matches
+        && segments
+            .iter()
+            .zip(identity.segments.iter())
+            .all(|(left, right)| left.eq_ignore_ascii_case(right));
+    if !same_repository {
+        return Err(format!(
+            "the merge receipt URL `{raw}` does not name the checkout's repository \
+             `{}` — what was merged must be the repository this run worked in",
+            identity.display_repository()
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+impl MergeRemoteIdentity {
+    fn display_repository(&self) -> String {
+        format!(
+            "{}/{}{}",
+            self.host,
+            self.segments.join("/"),
+            self.port
+                .filter(|port| *port != 443)
+                .map(format_at_port)
+                .unwrap_or_default()
+        )
+    }
+}
+
+fn format_at_port(port: u16) -> String {
+    if port == 443 {
+        String::new()
+    } else {
+        format!(":{port}")
+    }
+}
+
+/// Resolve an SSH alias synchronously for [`validate_merge_url`] callers with
+/// no async runner seam. `ssh -G` reads local configuration only and never
+/// connects; an unsafe alias is never passed to it.
+fn resolve_ssh_hostname_sync(host: &str) -> Option<String> {
+    if !valid_ssh_alias(host) {
+        return None;
+    }
+    let output = std::process::Command::new("ssh")
+        .args(["-G", host])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    ssh_config_hostname(&String::from_utf8_lossy(&output.stdout)).map(str::to_string)
 }
 
 /// The scp-like (`git@host:owner/repo`) and `ssh://` forms, whose host may
@@ -2259,6 +2639,7 @@ fn to_summary(
         state: pull_request.state.into(),
         base_ref: pull_request.base_ref_name,
         head_ref: pull_request.head_ref_name,
+        head_ref_oid: pull_request.head_ref_oid.unwrap_or_default(),
         signals: None,
     })
 }
@@ -2399,14 +2780,23 @@ fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequestError> {
 }
 
 fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {
-    let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if stderr.contains("rate limit") || stderr.contains("secondary rate") {
-        ChangeRequestError::RateLimited
-    } else if stderr.contains("not logged")
-        || stderr.contains("authentication")
-        || stderr.contains("authenticate")
-        || stderr.contains("gh auth login")
-        || stderr.contains("bad credentials")
+    let raw = String::from_utf8_lossy(stderr);
+    if crate::workflow_publish::looks_rate_limited(&raw) {
+        return match crate::workflow_publish::rate_limit_retry_after(
+            &crate::workflow_publish::PublishFailure::Failed(raw.to_string()),
+            chrono::Utc::now(),
+        )
+        .flatten()
+        {
+            Some(retry_after) => ChangeRequestError::RateLimitedWindow(retry_after),
+            None => ChangeRequestError::RateLimited,
+        };
+    }
+    if raw.to_ascii_lowercase().contains("not logged")
+        || raw.to_ascii_lowercase().contains("authentication")
+        || raw.to_ascii_lowercase().contains("authenticate")
+        || raw.to_ascii_lowercase().contains("gh auth login")
+        || raw.to_ascii_lowercase().contains("bad credentials")
     {
         ChangeRequestError::Authentication
     } else {
@@ -2414,52 +2804,11 @@ fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {
     }
 }
 
-/// Why `gh pr merge` refused, in words this module chose (issue #377).
-///
-/// `ChangeRequestError` is the board's vocabulary and its `Display` deliberately
-/// never carries command output, but a refused merge has to reach the person as
-/// *what stopped it*: a conflict, a closed pull request, a required review. So
-/// the reason is classified here — from the keywords GitHub uses — and composed
-/// from fixed sentences: no line of `gh`'s own output is ever returned.
-fn merge_refusal(stderr: &[u8]) -> String {
-    let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if stderr.contains("not mergeable")
-        || stderr.contains("merge conflict")
-        || stderr.contains("conflict")
-        || stderr.contains("cannot be cleanly created")
-    {
-        "GitHub says the pull request has a merge conflict: its branch cannot be merged into its \
-         base as it stands — resolve it on the branch, advance again, and the merge is retried"
-            .into()
-    } else if stderr.contains("closed") || stderr.contains("merged") {
-        "GitHub says the pull request is not open: a closed (or already merged) pull request \
-         cannot be merged — reopen it, or let the run settle on the forge's own record"
-            .into()
-    } else if stderr.contains("required status check")
-        || stderr.contains("required review")
-        || stderr.contains("review required")
-        || stderr.contains("protected branch")
-    {
-        "GitHub says the pull request does not meet its repository's merge conditions (a \
-         required check or review is outstanding): satisfy them on the forge and advance again"
-            .into()
-    } else if stderr.contains("rate limit") {
-        "GitHub's rate limit was reached: the merge was not attempted — try again when the \
-         limit resets"
-            .into()
-    } else if stderr.contains("not logged")
-        || stderr.contains("authentication")
-        || stderr.contains("authenticate")
-        || stderr.contains("gh auth login")
-        || stderr.contains("bad credentials")
-    {
-        "`gh` is not signed in for github.com, so the merge was not attempted: sign in \
-         (`gh auth login`) and advance again"
-            .into()
-    } else {
-        "GitHub refused the merge and named no condition this engine can read: check the pull \
-         request on the forge (a permission, a branch rule), then advance again"
-            .into()
+fn classify_run_error(error: ProcessRunError) -> ChangeRequestError {
+    match error {
+        ProcessRunError::Spawn(io::ErrorKind::NotFound) => ChangeRequestError::CliUnavailable,
+        ProcessRunError::Timeout => ChangeRequestError::Timeout,
+        ProcessRunError::Spawn(_) | ProcessRunError::Io => ChangeRequestError::CommandFailed,
     }
 }
 
@@ -2469,14 +2818,6 @@ fn classify_run_error_str(error: ProcessRunError) -> &'static str {
         ProcessRunError::Spawn(io::ErrorKind::NotFound) => "the GitHub CLI is not installed",
         ProcessRunError::Timeout => "the request timed out",
         ProcessRunError::Spawn(_) | ProcessRunError::Io => "the process could not be run",
-    }
-}
-
-fn classify_run_error(error: ProcessRunError) -> ChangeRequestError {
-    match error {
-        ProcessRunError::Spawn(io::ErrorKind::NotFound) => ChangeRequestError::CliUnavailable,
-        ProcessRunError::Timeout => ChangeRequestError::Timeout,
-        ProcessRunError::Spawn(_) | ProcessRunError::Io => ChangeRequestError::CommandFailed,
     }
 }
 
@@ -3288,6 +3629,129 @@ mod tests {
     }
 
     #[test]
+    fn merge_url_validation_is_forge_agnostic_and_repo_bound() {
+        for (url, remote) in [
+            ("https://github.com/acme/zeron/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://gitlab.com/acme/zeron/-/merge_requests/7", "https://gitlab.com/acme/zeron.git"),
+            (
+                "https://gitlab.com/acme/platform/zeron/-/merge_requests/7",
+                "git@gitlab.com:acme/platform/zeron.git",
+            ),
+            (
+                "https://forge.example:8443/acme/zeron/pulls/3",
+                "https://forge.example/acme/zeron.git",
+            ),
+            (
+                "https://gitlab.example:8443/acme/zeron/-/merge_requests/1",
+                "https://gitlab.example:8443/acme/zeron.git",
+            ),
+            (
+                "https://gitlab.example/acme/zeron/-/merge_requests/1",
+                "ssh://git@gitlab.example:2222/acme/zeron.git",
+            ),
+            (
+                "https://gitlab.example:8443/acme/zeron/-/merge_requests/1",
+                "ssh://git@gitlab.example:2222/acme/zeron.git",
+            ),
+            ("https://github.com/acme/zeron/pull/1", "ssh://git@github.com:22/acme/zeron.git"),
+        ] {
+            let checked = validate_merge_url(url, remote);
+            if url.contains(":8443") && remote.starts_with("https://") && !remote.contains(":8443") {
+                assert!(checked.is_err(), "an explicit port is not the default https port");
+            } else {
+                assert_eq!(checked.as_deref(), Ok(url), "{url} against {remote}");
+            }
+        }
+        for (url, remote) in [
+            ("http://github.com/acme/zeron/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://gitlab.com/acme/zeron/-/merge_requests/7", "https://github.com/acme/zeron.git"),
+            ("https://github.com/acme/other/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://github.com/acme/zeron-extra/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://github.com/acme/zeron", "git@github.com:acme/zeron.git"),
+            (
+                "https://gitlab.example/acme/zeron/-/merge_requests/1",
+                "https://gitlab.example:8443/acme/zeron.git",
+            ),
+            (
+                "https://gitlab.example:8443/acme/zeron/-/merge_requests/1",
+                "https://gitlab.example/acme/zeron.git",
+            ),
+            ("https://user@github.com/acme/zeron/pull/1", "git@github.com:acme/zeron.git"),
+            ("not a url", "https://github.com/acme/zeron.git"),
+            ("https://github.com/acme/zeron/pull/1", "not a remote"),
+        ] {
+            assert!(
+                validate_merge_url(url, remote).is_err(),
+                "{url} against {remote} must be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_url_validation_resolves_an_ssh_alias_through_ssh_config() {
+        let runner = FakeProcessRunner::with_responses([
+            command_success("user git\nhostname github.com\nport 22\n"),
+            command_success("user git\nhostname github.com\nport 22\n"),
+            command_success("user git\nhostname github-work\nport 22\n"),
+            command_success("user git\nhostname github-work\nport 22\n"),
+            command_success("user git\nhostname gitlab.example\nport 2222\n"),
+        ]);
+        let resolver = ChangeRequestResolver {
+            inspector: GitCheckoutInspector::new(runner.clone()),
+            github: GitHubCli::with_runner(runner),
+        };
+        let checked = resolver
+            .validate_merge_url(
+                "https://github.com/acme/zeron/pull/1",
+                "git@github-work:acme/zeron.git",
+            )
+            .await;
+        assert_eq!(
+            checked.as_deref(),
+            Ok("https://github.com/acme/zeron/pull/1"),
+            "the alias resolves to the URL host through ssh -G"
+        );
+        let wrong = resolver
+            .validate_merge_url(
+                "https://gitlab.com/acme/zeron/-/merge_requests/1",
+                "git@github-other:acme/zeron.git",
+            )
+            .await;
+        assert!(wrong.is_err(), "a resolved alias on another host is refused: {wrong:?}");
+        // An alias with no ssh config entry resolves to itself; it must not
+        // accept a URL on an unrelated host just because owner/repo match.
+        let unresolved = resolver
+            .validate_merge_url(
+                "https://gitlab.com/acme/zeron/-/merge_requests/1",
+                "git@github-work:acme/zeron.git",
+            )
+            .await;
+        assert!(unresolved.is_err(), "an unresolved alias is not any host: {unresolved:?}");
+        let literal = resolver
+            .validate_merge_url(
+                "https://github-work/acme/zeron/pull/1",
+                "git@github-work:acme/zeron.git",
+            )
+            .await;
+        assert_eq!(
+            literal.as_deref(),
+            Ok("https://github-work/acme/zeron/pull/1"),
+            "the literal alias host still matches"
+        );
+        let ssh_port = resolver
+            .validate_merge_url(
+                "https://gitlab.example/acme/zeron/-/merge_requests/1",
+                "ssh://git@gitlab.example:2222/acme/zeron.git",
+            )
+            .await;
+        assert_eq!(
+            ssh_port.as_deref(),
+            Ok("https://gitlab.example/acme/zeron/-/merge_requests/1"),
+            "an SSH transport port is not compared with the web URL's port"
+        );
+    }
+
+    #[test]
     fn pr_detail_rejects_unsafe_or_non_pr_targets() {
         for url in [
             "--help",
@@ -3683,12 +4147,10 @@ mod tests {
             [
                 "pr",
                 "list",
-                "--head",
-                "feature/status",
                 "--state",
                 "all",
                 "--limit",
-                "20",
+                GITHUB_REPOSITORY_RESULT_LIMIT,
                 "--json",
                 GITHUB_JSON_FIELDS,
             ]
@@ -4410,7 +4872,7 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
         });
         let resolver = ChangeRequestResolver {
             inspector: GitCheckoutInspector::new(runner.clone()),
-            github: GitHubCli::with_runner(runner),
+            github: GitHubCli::with_runner(runner.clone()),
         };
 
         let resolution = resolver
@@ -4464,6 +4926,12 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             fake_gh_contents.replace("feature/status", &worktree.branch),
         )
         .unwrap();
+        // A fresh resolver (no cached repository snapshot from the first
+        // checkout) reads the scripted answer for the worktree's branch.
+        let resolver = ChangeRequestResolver {
+            inspector: GitCheckoutInspector::new(runner.clone()),
+            github: GitHubCli::with_runner(runner),
+        };
         let resolution = resolver
             .resolve_github(Path::new(&worktree.path))
             .await
@@ -4764,7 +5232,7 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
 
     // Issue #601: the badge may show a merged pull request, but `publish-pr`
     // must not adopt one the branch has moved past — the ledger would record
-    // it as the run's publication and `merge-pr` would merge nothing.
+    // it as the run's publication and its merge receipt would name nothing.
     #[tokio::test]
     async fn a_merged_pull_request_behind_the_head_does_not_cover_it() {
         let source = source("feature/status", "acme", Some("main"));
@@ -4856,35 +5324,22 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
         assert_eq!(summary.state, ChangeRequestState::Open);
     }
 
-    // The covering lookup must not stop at a selector that covers nothing
-    // (review pin): the badge answers from the first selector naming any
-    // candidate, but a stale merged pull request under the first selector
-    // says nothing about the next one. Without the fall-through this
-    // returns `None` after a single `gh pr list`.
+    // A repository snapshot includes every branch's candidates at once, so
+    // a stale merged pull request never hides an open one that covers the
+    // head (one repository query, no per-selector `gh pr list`).
     #[tokio::test]
-    async fn a_covering_lookup_moves_to_the_next_selector_when_the_first_covers_nothing() {
+    async fn a_covering_lookup_reads_all_branches_from_one_repository_snapshot() {
         let mut source = source("feature/status", "acme", Some("main"));
         source.branch.head_selectors =
             vec!["feature/status".into(), "published/status".into()];
         let head = "c".repeat(40);
-        let stale = serde_json::to_vec(&vec![pull_request_at_head(
-            91,
-            "MERGED",
-            &"b".repeat(40),
-            "2026-08-15T14:00:00Z",
-        )])
-        .unwrap();
-        let open = serde_json::to_vec(&vec![pull_request(
-            94,
-            "OPEN",
-            "acme",
-            "feature/status",
-            "2026-08-15T10:00:00Z",
-        )])
+        let candidates = serde_json::to_vec(&vec![
+            pull_request_at_head(91, "MERGED", &"b".repeat(40), "2026-08-15T14:00:00Z"),
+            pull_request(94, "OPEN", "acme", "feature/status", "2026-08-15T10:00:00Z"),
+        ])
         .unwrap();
         let runner = FakeProcessRunner::with_responses([
-            command_success(stale),
-            command_success(open),
+            command_success(candidates),
             command_failure("no signals"),
         ]);
         let github = GitHubCli::with_runner(runner.clone());
@@ -4893,17 +5348,16 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
 
         assert_eq!(result.unwrap().number, 94);
         let requests = runner.requests();
-        assert_eq!(requests[0].args[3], "feature/status");
-        assert_eq!(
-            requests[1].args[3], "published/status",
-            "the first selector covered nothing, so the next was asked"
-        );
+        assert_eq!(requests.len(), 2, "one list, then the open one's signals");
+        assert_eq!(requests[0].args[0], "pr");
+        assert_eq!(requests[0].args[1], "list");
+        assert!(!requests[0].args.iter().any(|arg| arg == "--head"));
     }
 
     #[tokio::test]
     async fn a_branch_without_a_pull_request_costs_one_gh_run() {
-        // (It cost two: an `owner:branch` selector `gh` can't match, then the
-        // branch's own name.)
+        // One repository snapshot answers for every branch, never one
+        // `gh pr list --head` per branch.
         let source = source("feature/status", "acme", Some("main"));
         let runner = FakeProcessRunner::with_responses([command_success(b"[]".to_vec())]);
         let github = GitHubCli::with_runner(runner.clone());
@@ -4912,7 +5366,8 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
 
         let requests = runner.requests();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].args[3], "feature/status");
+        assert!(!requests[0].args.iter().any(|arg| arg == "--head"));
+        assert!(requests[0].args.iter().any(|arg| arg == "list"));
     }
 
     #[tokio::test]
@@ -4983,6 +5438,158 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
         let (result, _) =
             resolve_with(&source, command_failure("GraphQL: API rate limit exceeded")).await;
         assert_eq!(result.unwrap_err(), ChangeRequestError::RateLimited);
+    }
+
+    #[tokio::test]
+    async fn checkout_badges_share_one_repository_pull_request_snapshot() {
+        let first = source("feature/a", "acme", Some("main"));
+        let second = source("feature/b", "acme", Some("main"));
+        let candidates = serde_json::to_vec(&vec![
+            pull_request(1, "MERGED", "acme", "feature/a", "2026-08-15T12:00:00Z"),
+            pull_request(2, "MERGED", "acme", "feature/b", "2026-08-15T12:30:00Z"),
+        ])
+        .unwrap();
+        let runner = FakeProcessRunner::with_responses([command_success(candidates)]);
+        let github = GitHubCli::with_runner(runner.clone());
+
+        let (a, b) = tokio::join!(
+            github.find_for_branch(&first),
+            github.find_for_branch(&second)
+        );
+        assert_eq!(a.unwrap().unwrap().number, 1);
+        assert_eq!(b.unwrap().unwrap().number, 2);
+
+        let requests = runner.requests();
+        assert_eq!(requests.len(), 1, "one repository query, not one per branch");
+        assert_eq!(requests[0].args[0], "pr");
+        assert_eq!(requests[0].args[1], "list");
+        assert!(!requests[0].args.iter().any(|arg| arg == "--head"));
+        assert!(requests[0].args.iter().any(|arg| arg == "100"));
+    }
+
+    #[tokio::test]
+    async fn branch_signals_default_branch_and_state_are_cached() {
+        // A merged pull request on `main` with an unknown default branch asks
+        // the repository snapshot and then the default branch once.
+        let main = source("main", "acme", None);
+        let merged = serde_json::to_vec(&vec![pull_request(
+            99,
+            "MERGED",
+            "acme",
+            "main",
+            "2026-08-15T12:00:00Z",
+        )])
+        .unwrap();
+        let runner = FakeProcessRunner::with_responses([
+            command_success(merged),
+            command_success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec()),
+            command_success(br#"{"reviewDecision":"APPROVED","reviewRequests":[],"statusCheckRollup":[]}"#.to_vec()),
+            command_success(br#"{"state":"OPEN"}"#.to_vec()),
+        ]);
+        let github = GitHubCli::with_runner(runner.clone());
+        // (The local account lookup is not a GitHub API read.)
+        *github.account.lock().await = Some((Instant::now(), Some("ada".into())));
+
+        assert_eq!(github.find_for_branch(&main).await.unwrap(), None);
+        assert_eq!(github.find_for_branch(&main).await.unwrap(), None);
+        assert_eq!(
+            runner.requests().len(),
+            2,
+            "the branch list and default branch are each asked once"
+        );
+        assert!(github.signals_for(&main, PR).await.is_some());
+        assert!(github.signals_for(&main, PR).await.is_some());
+        assert_eq!(runner.requests().len(), 3);
+        assert!(!github.merged("https://github.com/acme/zeron/pull/7", false).await.unwrap());
+        assert!(!github.merged("https://github.com/acme/zeron/pull/7", false).await.unwrap());
+        assert_eq!(runner.requests().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn one_rate_limit_latch_stops_badge_board_and_forge() {
+        let runner = FakeProcessRunner::with_responses([command_failure("API rate limit exceeded")]);
+        let github = GitHubCli::with_runner(runner.clone());
+        let board = github.clone();
+        let resolver = ChangeRequestResolver::with_github(github.clone());
+        let forge = GitHubForge::with_github(github.clone());
+
+        // The board discovers the rate limit and trips the shared latch.
+        assert_eq!(
+            board
+                .list_page(
+                    "acme/zeron",
+                    zeron_proto::ChangeRequestFilter::All,
+                    None,
+                    true,
+                    false,
+                )
+                .await
+                .unwrap_err(),
+            ChangeRequestError::RateLimited
+        );
+        assert_eq!(runner.requests().len(), 1);
+
+        // Badge paths and every direct read fail fast without spawning gh.
+        let badge_source = source("feature/status", "acme", Some("main"));
+        assert_eq!(
+            resolver.resolve_github_source(&badge_source).await.unwrap_err(),
+            ChangeRequestError::RateLimited
+        );
+        assert!(github.signals_for(&badge_source, PR).await.is_none());
+        assert_eq!(github.default_branch(&badge_source).await, None);
+        assert_eq!(
+            github
+                .merged("https://github.com/acme/zeron/pull/7", true)
+                .await
+                .unwrap_err(),
+            ChangeRequestError::RateLimited
+        );
+        assert_eq!(
+            github
+                .post_comment("https://github.com/acme/zeron/pull/7", "hello")
+                .await
+                .unwrap_err(),
+            ChangeRequestError::RateLimited
+        );
+        assert_eq!(
+            github
+                .post_review_comment(
+                    "https://github.com/acme/zeron/pull/7",
+                    &line("src/a.rs", 1, "RIGHT", &"a".repeat(40)),
+                    "hello",
+                )
+                .await
+                .unwrap_err(),
+            ChangeRequestError::RateLimited
+        );
+        assert_eq!(
+            github
+                .reply_to_thread(PR, "PRRT_kwDO1", "hello")
+                .await
+                .unwrap_err(),
+            ChangeRequestError::RateLimited
+        );
+        let failure = forge
+            .publish(PublishRequest {
+                step: zeron_proto::workflow::PublishStep::Review,
+                cwd: None,
+                run_id: "run-1".into(),
+                workflow: "development".into(),
+                stage: "review".into(),
+                visit: 1,
+                title: String::new(),
+                body: "Review body".into(),
+                references: Vec::new(),
+                pull_request: Some(PR.into()),
+            })
+            .await
+            .expect_err("a forge write must fail fast while GitHub is rate limited");
+        assert!(failure.reason().contains("rate limit"), "{failure}");
+        assert_eq!(
+            runner.requests().len(),
+            1,
+            "no path bypassed the shared latch to run gh"
+        );
     }
 
     #[tokio::test]

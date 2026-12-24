@@ -1014,6 +1014,7 @@ impl Client {
             id,
             device_id,
             title: new.title.filter(|t| !t.trim().is_empty()),
+            summary: None,
             archived: false,
             cwd: Some(cwd),
             branch: new.branch,
@@ -1077,6 +1078,16 @@ impl Client {
     /// (`ForkSideChat`, answered by the source's host, which copies the
     /// conversation). A side chat forks as a sibling, under the same parent.
     pub async fn fork_side_chat(&self, source_id: &str) -> Result<String> {
+        self.fork_side_chat_at(source_id, None).await
+    }
+
+    /// Fork `source_id` at an optional boundary entry (defaulting to its
+    /// latest completed reply).
+    pub async fn fork_side_chat_at(
+        &self,
+        source_id: &str,
+        boundary_entry_id: Option<&str>,
+    ) -> Result<String> {
         let source = self
             .inner
             .workspace
@@ -1084,17 +1095,17 @@ impl Client {
             .ok_or_else(|| ClientError::NotFound(source_id.to_owned()))?;
         let parent = source.parent_chat_id.clone().unwrap_or_else(|| source.id.clone());
         let chat_id = crate::new_id();
+        let mut params = serde_json::json!({
+            "chatId": chat_id,
+            "sourceChatId": source.id,
+            "parentChatId": parent,
+        });
+        if let Some(boundary) = boundary_entry_id.filter(|id| !id.trim().is_empty()) {
+            params["boundaryEntryId"] = serde_json::Value::String(boundary.to_owned());
+        }
         let reply = self
             .inner
-            .host_rpc(
-                &source.device_id,
-                zeron_rpc::methods::FORK_SIDE_CHAT,
-                serde_json::json!({
-                    "chatId": chat_id,
-                    "sourceChatId": source.id,
-                    "parentChatId": parent,
-                }),
-            )
+            .host_rpc(&source.device_id, zeron_rpc::methods::FORK_SIDE_CHAT, params)
             .await?;
         // The host writes the fork's row; it reaches this device through
         // registry sync on its own time. Hold the reply's copy now so the
@@ -1682,9 +1693,10 @@ impl Client {
 
     // ── push notifications ────────────────────────────────────────────────
 
-    /// Ask for session notifications on this device: its APNs `token` (hex),
-    /// the APNs `environment` it came from ("production" | "sandbox"), and
-    /// which kinds to send. Re-register whenever any of them changes.
+    /// Ask for session notifications on this device: its push `token` (APNs
+    /// hex on iOS, an FCM token on Android), the APNs `environment` it came
+    /// from ("production" | "sandbox"; ignored for Android), and which kinds
+    /// to send. Re-register whenever any of them changes.
     pub async fn register_push_target(
         &self,
         token: &str,
@@ -1703,6 +1715,7 @@ impl Client {
         let body = serde_json::json!({
             "token": token,
             "environment": environment,
+            "platform": self.inner.config.platform,
             "prefs": { "done": prefs.done, "input": prefs.input, "failed": prefs.failed },
         });
         let response = crate::auth::http()

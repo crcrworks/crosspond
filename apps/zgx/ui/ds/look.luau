@@ -1,8 +1,9 @@
--- The accent Crosspond is drawn in: the theme's own, or one of Crosspond's presets
--- (crates/theme AccentPreset), each the theme's (`zeron.accents`, lighter
--- on dark, deeper on light, as AccentPreset::color has them). One setting
--- for the whole app, kept across launches, as the material is
--- (ds/material); a window takes it through `theme` (`look.theme()`).
+-- The accent Crosspond is drawn in: Crosspond's own preset (the default),
+-- the theme's own, or one of the other presets (crates/theme AccentPreset),
+-- each the theme's (`zeron.accents`, lighter on dark, deeper on light, as
+-- AccentPreset::color has them). One setting for the whole app, kept across
+-- launches, as the material is (ds/material); a window takes it through
+-- `theme` (`look.theme()`).
 
 local material = require("@self/material")
 local locale = require("@self/locale")
@@ -25,10 +26,11 @@ local function accent(value: string, preset: boolean?): Accent
 	}) :: any
 end
 
--- In Crosspond's order: the theme's own, then the presets.
+-- In Crosspond's order: its own first (what a window wears until another is
+-- chosen), then the theme's own and the presets.
 M.ACCENTS = {
-	accent("default"),
 	accent("zeron", true),
+	accent("default"),
 	accent("orange", true),
 	accent("amber", true),
 	accent("green", true),
@@ -37,8 +39,10 @@ M.ACCENTS = {
 	accent("pink", true),
 } :: { Accent }
 
-M.accent = ui.persist("accent", "default")
+M.accent = ui.persist("accent", "zeron")
 
+-- An accent by its value; one this build doesn't know (a value kept by a
+-- later one, say) reads as Crosspond's own, the default.
 function M.find(value: string): Accent
 	for _, a in M.ACCENTS do
 		if a.value == value then
