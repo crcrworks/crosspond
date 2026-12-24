@@ -76,13 +76,20 @@ fn auto_enabled(id: HarnessId) -> bool {
     id != HarnessId::Mock
 }
 
+/// Harnesses that stay off until the person turns them on in Settings →
+/// Providers. Gemini Decision is an API-backed decision model rather than a
+/// conversational CLI agent, so detection alone must not enable it.
+fn opt_in(id: HarnessId) -> bool {
+    id == HarnessId::GeminiDecision
+}
+
 /// A descriptor's effective enabled flag. `None` — a catalog from an engine
 /// predating the setting — falls back to detection, the same rule new devices
 /// start from (see [`HarnessRegistry::enabled_set`]).
 pub fn descriptor_enabled(descriptor: &HarnessDescriptor) -> bool {
-    descriptor
-        .enabled
-        .unwrap_or_else(|| descriptor.installed && auto_enabled(descriptor.id))
+    descriptor.enabled.unwrap_or_else(|| {
+        descriptor.installed && auto_enabled(descriptor.id) && !opt_in(descriptor.id)
+    })
 }
 
 fn describe(harness: &dyn Harness) -> HarnessDescriptor {
@@ -109,6 +116,8 @@ struct HarnessPrefsFile {
     /// so the file only records "no" — an agent installed later turns itself
     /// on without a trip to Settings.
     disabled: Vec<HarnessId>,
+    /// The user's explicit opt-ins, for the harnesses [`opt_in`] keeps off.
+    opted_in: Vec<HarnessId>,
     titles: TitleSettings,
     /// The device-wide Decision Model (Settings → Bot): the binding every bot's
     /// workflow judged stages run, when the person sets one. Absent leaves each
@@ -697,10 +706,20 @@ impl HarnessRegistry {
         // takes `slots` then `order`, so holding `order` across a probe (which
         // takes `slots`) would invert the lock order.
         let registered: Vec<HarnessId> = self.order().iter().copied().collect();
-        let disabled = self.prefs().disabled.clone();
+        let (disabled, opted_in) = {
+            let prefs = self.prefs();
+            (prefs.disabled.clone(), prefs.opted_in.clone())
+        };
         registered
             .into_iter()
-            .filter(|id| auto_enabled(*id) && !disabled.contains(id) && self.installed_for(*id))
+            .filter(|id| {
+                let chosen = if opt_in(*id) {
+                    opted_in.contains(id)
+                } else {
+                    !disabled.contains(id)
+                };
+                auto_enabled(*id) && chosen && self.installed_for(*id)
+            })
             .collect()
     }
 
@@ -734,14 +753,23 @@ impl HarnessRegistry {
         match (on, enabled.contains(&id)) {
             (true, false) => {
                 let mut prefs = self.prefs();
-                prefs.disabled.retain(|h| *h != id);
+                if opt_in(id) {
+                    prefs.opted_in.push(id);
+                } else {
+                    prefs.disabled.retain(|h| *h != id);
+                }
             }
             (false, true) => {
-                if enabled.len() == 1 {
+                let conversational = enabled.iter().filter(|h| !opt_in(**h)).count();
+                if !opt_in(id) && conversational == 1 {
                     return Err("cannot disable the last enabled harness".into());
                 }
                 let mut prefs = self.prefs();
-                prefs.disabled.push(id);
+                if opt_in(id) {
+                    prefs.opted_in.retain(|h| *h != id);
+                } else {
+                    prefs.disabled.push(id);
+                }
             }
             _ => return Ok(()),
         }
@@ -1889,6 +1917,48 @@ mod tests {
             .expect("mock slot");
         assert!(mock.installed);
         assert_eq!(mock.enabled, Some(false));
+    }
+
+    /// Gemini Decision is an API-backed decision model, not a CLI agent. It is
+    /// off by default and only turns on when the person explicitly opts in.
+    #[test]
+    fn gemini_decision_is_opt_in_and_remembers_explicit_enablement() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = default_registry();
+        registry.load_prefs(dir.path());
+        let descriptor = registry
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == HarnessId::GeminiDecision)
+            .expect("gemini decision slot");
+        assert!(descriptor.installed);
+        assert_eq!(descriptor.enabled, Some(false));
+        assert!(!registry.enabled_set().contains(&HarnessId::GeminiDecision));
+        let legacy_catalog = HarnessDescriptor {
+            enabled: None,
+            ..descriptor.clone()
+        };
+        assert!(!descriptor_enabled(&legacy_catalog));
+
+        registry
+            .set_enabled(HarnessId::GeminiDecision, true)
+            .unwrap();
+        assert!(registry.enabled_set().contains(&HarnessId::GeminiDecision));
+
+        let reloaded = default_registry();
+        reloaded.load_prefs(dir.path());
+        assert!(reloaded.enabled_set().contains(&HarnessId::GeminiDecision));
+        let enabled = reloaded
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == HarnessId::GeminiDecision)
+            .expect("gemini decision slot");
+        assert_eq!(enabled.enabled, Some(true));
+
+        reloaded
+            .set_enabled(HarnessId::GeminiDecision, false)
+            .unwrap();
+        assert!(!reloaded.enabled_set().contains(&HarnessId::GeminiDecision));
     }
 
     /// A prefs file from the fixed-default era is an allow-list: everything
