@@ -532,9 +532,14 @@ end
 local function right_edge(app: any, scope: string): number
 	local edge = 0
 	for line in app:tree(scope):gmatch("[^\n]+") do
-		local x, w = line:match(" (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x[%d%.]+")
-		if x then
-			edge = math.max(edge, (tonumber(x) :: number) + (tonumber(w) :: number))
+		-- (The workflow graph is a clipped, pannable canvas: its nodes live in
+		-- graph coordinates and may extend past the pane under the viewport's
+		-- clip, so they are not the card's own layout reaching past the edge.)
+		if not line:find("task-graph-node", 1, true) and not line:find("panel-bot-info-task-graph-world", 1, true) then
+			local x, w = line:match(" (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x[%d%.]+")
+			if x then
+				edge = math.max(edge, (tonumber(x) :: number) + (tonumber(w) :: number))
+			end
 		end
 	end
 	return edge
