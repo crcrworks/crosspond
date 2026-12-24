@@ -2610,6 +2610,61 @@ impl RegistryDoc {
         Ok(seeded)
     }
 
+    /// Move the read-only `Development` recipe onto the editable **Default**
+    /// preset, once (issue #1081): the engine's seeded row takes the new id and
+    /// name, and everything it declared — its workflow role bindings, a model
+    /// or a tool profile a later version gives it — comes across unchanged, so
+    /// a workspace sees one default recipe rather than two.
+    ///
+    /// A `Development` row the engine did not seed (a person's own id) is left
+    /// alone: it is theirs, and the migration only retires the bundled one. A
+    /// workspace that already has a `default` row is not touched again; the
+    /// marker the seed path leaves is enough, so this needs no marker of its
+    /// own (the row cannot be deleted through the API).
+    ///
+    /// Returns whether a row moved.
+    pub fn migrate_development_preset_to_default(&mut self) -> Result<bool, DocError> {
+        if self
+            .overlay_row_or_tombstone(KIND_PRESETS, zeron_proto::DEFAULT_PRESET_ID)
+            .is_some()
+        {
+            return Ok(false);
+        }
+        let retired = zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID;
+        let Some(row) = self.overlay_row_or_tombstone(KIND_PRESETS, retired) else {
+            return Ok(false);
+        };
+        if row.deleted {
+            return Ok(false);
+        }
+        let Some(old) = row_to::<crate::workspace::RawPreset>(&row).map(zeron_proto::Preset::from)
+        else {
+            return Ok(false);
+        };
+        if !old.bundled {
+            return Ok(false);
+        }
+        let created_at = old.created_at;
+        let migrated = zeron_proto::Preset {
+            id: zeron_proto::DEFAULT_PRESET_ID.to_string(),
+            name: "Default".to_string(),
+            description: Some(
+                "The Default recipe: what every new bot starts with. Implement with the implementer subbot and review with the reviewer subbot."
+                    .to_string(),
+            ),
+            backend: old.backend,
+            threads: old.threads,
+            tool_profile: old.tool_profile,
+            roles: old.roles,
+            bundled: true,
+            created_at,
+            updated_at: old.updated_at,
+        };
+        self.upsert_preset(&migrated)?;
+        self.delete_preset(retired)?;
+        Ok(true)
+    }
+
     // ── subbots ─────────────────────────────────────────────────────────────
 
     /// Create or replace a subbot's row (ADR 0046). Its *content* is not here:

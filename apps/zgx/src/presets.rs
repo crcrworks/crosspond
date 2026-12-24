@@ -14,9 +14,10 @@
 //!   presets.apply { preset, bot }         `{ bot, presetId, changes, hasChanges }`
 //!
 //! The engine owns every rule: which items a preset declares, the previewed
-//! difference, refusal of a bundled preset's edit/delete, model validation and
-//! the "only declared items change" apply rule. This host only translates the
-//! page's spelling of ids and fields to the RPC's.
+//! difference, the refusal to delete the Default preset (it is what every new
+//! bot starts from), model validation and the "only declared items change"
+//! apply rule. This host only translates the page's spelling of ids and fields
+//! to the RPC's.
 
 use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Value};

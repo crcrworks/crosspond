@@ -14,8 +14,11 @@
 //!   bot. Creating a new bot can apply a preset in the same breath because
 //!   there is nothing to collide with — all declared items are applied.
 //!
-//! The engine-bundled Development preset is seeded into the registry at
-//! workspace open. It is immutable; `DuplicatePreset` makes an editable copy.
+//! The engine-seeded **Default** preset is what every new bot is born from
+//! (issue #1081): a create that names no preset applies it, and a workspace's
+//! row is the recipe a person edits here — it is not duplicated to be changed
+//! and it cannot be deleted. `DuplicatePreset` still makes an independent copy
+//! for a second recipe.
 
 use chrono::Utc;
 use serde::Deserialize;
@@ -94,7 +97,10 @@ impl EngineRpc {
     }
 
     pub(super) fn resolve_preset(&self, named: &str) -> Result<Preset, RpcError> {
-        let rows = self.preset_rows()?;
+        // (The Default preset stands in for a workspace that has not seeded its
+        // row yet — a profile written before #1081 — so applying or duplicating
+        // it by name always answers.)
+        let rows = self.listed_presets(self.preset_rows()?);
         recipes::resolve(&rows, named).cloned().map_err(failed)
     }
 
@@ -119,7 +125,7 @@ impl EngineRpc {
     /// subbot that exists is canonicalized to its id; the legacy `worker`
     /// alias is the bot itself (no identity); a name nothing answers yet is
     /// kept as written so a recipe can name a subbot before it is created
-    /// (which is how the bundled Development preset names `implementer` and
+    /// (which is how the retired Development recipe named `implementer` and
     /// `reviewer`). A subbot that belongs to someone else, is retired, or
     /// fits several is refused by name before anything is written.
     fn resolve_preset_role_subbot(
@@ -265,11 +271,11 @@ impl EngineRpc {
         Ok(changes)
     }
 
-    /// `ListPresets {}` → `{presets}`: every preset row (bundled first, then by
-    /// name). Read-only and the same for every caller.
+    /// `ListPresets {}` → `{presets}`: every preset row (the Default recipe
+    /// first, then by name). Read-only and the same for every caller.
     pub(super) fn list_presets(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let _: serde_json::Map<String, Value> = super::parse_params(params)?;
-        let presets = self.preset_rows()?;
+        let presets = self.listed_presets(self.preset_rows()?);
         RpcReply::value(&json!({ "presets": presets }))
     }
 
@@ -355,7 +361,9 @@ impl EngineRpc {
     /// `UpdatePreset {presetId, name?, description?, clearDescription?,
     /// backend?, clearBackend?, threads?, clearThreads?, roles?}` → the preset
     /// row. Omitted fields keep what the preset has; clear flags undeclare an
-    /// item. A bundled preset is refused: duplicate it to edit.
+    /// item. The Default preset is edited in place (issue #1081): it is what a
+    /// new bot is born from, so a person changes the recipe rather than
+    /// duplicating it.
     pub(super) async fn update_preset(
         &self,
         params: serde_json::Value,
@@ -387,13 +395,14 @@ impl EngineRpc {
             roles: Option<Vec<PresetRoleBinding>>,
         }
         let p: Params = super::parse_params(params)?;
-        let mut preset = self.resolve_preset(&p.preset_id)?;
-        if preset.bundled {
-            return Err(RpcError::Failed(format!(
-                "preset {} ships with Crosspond and cannot be edited: duplicate it and edit the copy",
-                preset.name
-            )));
-        }
+        let mut preset = match p
+            .preset_id
+            .trim()
+            .eq_ignore_ascii_case(zeron_proto::DEFAULT_PRESET_ID)
+        {
+            true => self.default_preset()?,
+            false => self.resolve_preset(&p.preset_id)?,
+        };
         if p.description.is_some() && p.clear_description {
             return Err(RpcError::BadParams(
                 "description and clearDescription say two things: write one, or take it away"
@@ -484,8 +493,9 @@ impl EngineRpc {
     }
 
     /// `DuplicatePreset {presetId, name?, newPresetId?}` → the new editable
-    /// preset row, carrying the source's declared items. The bundled preset is
-    /// copied this way to be edited.
+    /// preset row, carrying the source's declared items. The Default preset is
+    /// copied this way for a second recipe; editing Default itself needs no
+    /// copy (issue #1081).
     pub(super) fn duplicate_preset(
         &self,
         params: serde_json::Value,
@@ -554,7 +564,9 @@ impl EngineRpc {
         RpcReply::value(&saved)
     }
 
-    /// `DeletePreset {presetId}` → `{deleted}`. A bundled preset is refused.
+    /// `DeletePreset {presetId}` → `{deleted}`. The Default preset is refused:
+    /// it is what a new bot is born from, so it is edited rather than removed
+    /// (issue #1081).
     pub(super) fn delete_preset(
         &self,
         params: serde_json::Value,
@@ -566,13 +578,15 @@ impl EngineRpc {
             preset_id: String,
         }
         let p: Params = super::parse_params(params)?;
-        let preset = self.resolve_preset(&p.preset_id)?;
-        if preset.bundled {
-            return Err(RpcError::Failed(format!(
-                "preset {} ships with Crosspond and cannot be deleted",
-                preset.name
-            )));
+        if p.preset_id
+            .trim()
+            .eq_ignore_ascii_case(zeron_proto::DEFAULT_PRESET_ID)
+        {
+            return Err(RpcError::Failed(
+                "the Default preset is what every new bot starts from and cannot be deleted: edit it instead".into(),
+            ));
         }
+        let preset = self.resolve_preset(&p.preset_id)?;
         let deleted = self.workspace.delete_preset(&preset.id).map_err(failed)?;
         RpcReply::value(&json!({
             "deleted": deleted,
@@ -693,14 +707,44 @@ impl EngineRpc {
         }))
     }
 
-    /// Resolve an optional preset named by a create call, if any.
+    /// Resolve an optional preset named by a create call: the one named, or the
+    /// Default preset when the caller names none (issue #1081).
     pub(super) fn preset_for_create(
         &self,
         named: Option<&str>,
-    ) -> Result<Option<Preset>, RpcError> {
+    ) -> Result<Preset, RpcError> {
         match named.map(str::trim).filter(|named| !named.is_empty()) {
-            Some(named) => self.resolve_preset(named).map(Some),
-            None => Ok(None),
+            Some(named) => self.resolve_preset(named),
+            // No preset named: the **Default** preset is what a new bot is born
+            // from (issue #1081). A workspace that has no `default` row yet (a
+            // profile written before the engine seeded one) gets the engine's
+            // own copy, so a bot is never born from nothing.
+            None => self.default_preset(),
         }
+    }
+
+    /// The Default preset: this workspace's row when it has one (the person's
+    /// edits are the recipe), else the engine's own copy as it ships.
+    pub(super) fn default_preset(&self) -> Result<Preset, RpcError> {
+        if let Some(preset) = self
+            .workspace
+            .preset(zeron_proto::DEFAULT_PRESET_ID)
+            .map_err(failed)?
+        {
+            return Ok(preset);
+        }
+        Ok(zeron_proto::default_preset(Utc::now()))
+    }
+
+    /// The Default preset as a listing names it: the row, or the engine's copy
+    /// for a workspace that has not seeded one.
+    fn listed_presets(&self, mut presets: Vec<Preset>) -> Vec<Preset> {
+        if !presets
+            .iter()
+            .any(|preset| preset.id == zeron_proto::DEFAULT_PRESET_ID)
+        {
+            presets.insert(0, zeron_proto::default_preset(Utc::now()));
+        }
+        presets
     }
 }

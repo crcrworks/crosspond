@@ -5225,13 +5225,30 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
     let mut doc = RegistryDoc::new("device-a");
     assert_eq!(doc.seed_bundled_presets().unwrap(), 1);
     assert_eq!(doc.seed_bundled_presets().unwrap(), 0, "seeding is idempotent");
-    let development = doc
-        .preset(zeron_proto::DEVELOPMENT_PRESET_ID)
+    let default = doc
+        .preset(zeron_proto::DEFAULT_PRESET_ID)
         .unwrap()
-        .expect("bundled Development preset");
-    assert!(development.bundled);
-    assert_eq!(development.roles.len(), 2);
-    assert!(doc.read_presets().unwrap().iter().any(|p| p.id == "development"));
+        .expect("the Default preset");
+    assert_eq!(default.name, "Default");
+    assert!(default.bundled, "it is the engine's own recipe");
+    // The shipped recipe declares nothing: a new bot starts as it did before
+    // there was a preset, and the person declares what every new bot inherits
+    // (issue #1081).
+    assert!(default.roles.is_empty(), "{default:?}");
+    assert!(!default.declares_anything(), "{default:?}");
+    assert!(
+        doc.read_presets()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == "default")
+    );
+    assert!(
+        !doc.read_presets()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID),
+        "the retired Development row is not seeded beside Default"
+    );
 
     let custom = zeron_proto::Preset {
         id: "custom".into(),
@@ -5266,4 +5283,83 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
         1,
         "only the bundled preset remains"
     );
+}
+
+/// Issue #1081: a workspace seeded before the rename carries the bundled
+/// `Development` row. One open moves it onto `default`, keeping everything it
+/// declared — its workflow role bindings among them — and leaves a person's own
+/// `development` row alone.
+#[test]
+fn the_bundled_development_preset_moves_onto_default_once() {
+    let mut doc = RegistryDoc::new("device-a");
+    // The row as an older engine seeded it, with a person's edits on it (a
+    // role bound elsewhere, a model pinned): the migration carries all of it.
+    let retired = zeron_proto::Preset {
+        id: zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID.into(),
+        name: "Development".into(),
+        description: Some("The Development recipe".into()),
+        backend: Some(zeron_proto::BotBinding {
+            harness: zeron_proto::HarnessId::Mock,
+            model: Some("mock-1".into()),
+            reasoning: None,
+        }),
+        threads: None,
+        tool_profile: None,
+        roles: vec![zeron_proto::PresetRoleBinding {
+            role: "reviewer".into(),
+            subbot_id: Some("critic".into()),
+            model: None,
+        }],
+        bundled: true,
+        created_at: DateTime::<Utc>::from_timestamp_millis(1_700_000_000_000).unwrap(),
+        updated_at: None,
+    };
+    doc.upsert_preset(&retired).unwrap();
+
+    assert!(doc.migrate_development_preset_to_default().unwrap(), "moved");
+    let moved = doc
+        .preset(zeron_proto::DEFAULT_PRESET_ID)
+        .unwrap()
+        .expect("the Default preset");
+    assert_eq!(moved.name, "Default");
+    assert!(moved.bundled);
+    assert_eq!(moved.backend, retired.backend, "a declared model comes across");
+    assert_eq!(moved.roles, retired.roles, "and the role bindings");
+    assert_eq!(
+        doc.preset(zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID).unwrap(),
+        None,
+        "the retired row is gone, so one recipe stands, not two"
+    );
+
+    // Idempotent: a second open moves nothing and re-adds nothing.
+    assert!(!doc.migrate_development_preset_to_default().unwrap());
+    assert_eq!(doc.seed_bundled_presets().unwrap(), 0);
+    assert_eq!(doc.read_presets().unwrap().len(), 1, "one Default");
+
+    // A `development` row that is a person's own (not the engine's) is left
+    // exactly as it is.
+    let mut own = RegistryDoc::new("device-b");
+    let personal = zeron_proto::Preset {
+        id: zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID.into(),
+        name: "My development".into(),
+        description: None,
+        backend: None,
+        threads: None,
+        tool_profile: None,
+        roles: vec![zeron_proto::PresetRoleBinding {
+            role: "implementer".into(),
+            subbot_id: Some("mine".into()),
+            model: None,
+        }],
+        bundled: false,
+        created_at: DateTime::<Utc>::from_timestamp_millis(1_700_000_000_000).unwrap(),
+        updated_at: None,
+    };
+    own.upsert_preset(&personal).unwrap();
+    assert!(!own.migrate_development_preset_to_default().unwrap());
+    assert_eq!(
+        own.preset(zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID).unwrap(),
+        Some(personal)
+    );
+    assert_eq!(own.preset(zeron_proto::DEFAULT_PRESET_ID).unwrap(), None);
 }

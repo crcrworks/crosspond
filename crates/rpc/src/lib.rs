@@ -404,25 +404,28 @@ pub mod methods {
     /// `its subbot` (never an account layer). A role bound to a subbot that bot
     /// cannot run answers `resolvedError` instead of failing the whole listing.
     pub const LIST_ROLE_BINDINGS: &str = "ListRoleBindings";
-    /// `ListPresets {}` → `{presets}`: every saved preset recipe, bundled
-    /// first then by name (issue #640). Read-only.
+    /// `ListPresets {}` → `{presets}`: every saved preset recipe, the
+    /// engine-seeded Default first then by name (issues #640 and #1081).
+    /// Read-only.
     pub const LIST_PRESETS: &str = "ListPresets";
     /// `CreatePreset {presetId?, name, description?, backend?, threads?,
     /// toolProfile?, roles?}` → the preset row. A preset declares only the items it names:
     /// the bot's main model (`backend`), its `threads` setting, and workflow
     /// role bindings (`roles`: `{role, subbotId?, model?}`). `presetId` is
-    /// derived from the name when omitted. The Development preset ships with
-    /// the engine as a bundled, immutable recipe.
+    /// derived from the name when omitted. The Default preset ships with the
+    /// engine and is what a bot born from no named preset uses.
     pub const CREATE_PRESET: &str = "CreatePreset";
     /// `UpdatePreset {presetId, name?, description?, clearDescription?,
     /// backend?, clearBackend?, threads?, clearThreads?, roles?}` → the preset
-    /// row, each field applied only when named; clear flags undeclare an
-    /// item. Refused on a bundled preset — duplicate it and edit the copy.
+    /// row, each field applied only when named; clear flags undeclare an item.
+    /// The Default preset is edited in place (issue #1081) — it is the recipe a
+    /// new bot follows, so changing it is the point.
     pub const UPDATE_PRESET: &str = "UpdatePreset";
     /// `DuplicatePreset {presetId, name?, newPresetId?}` → the new editable
     /// preset row carrying the source's declared items.
     pub const DUPLICATE_PRESET: &str = "DuplicatePreset";
-    /// `DeletePreset {presetId}` → `{deleted}`. A bundled preset is refused.
+    /// `DeletePreset {presetId}` → `{deleted}`. The Default preset is refused:
+    /// it is what every new bot starts from.
     pub const DELETE_PRESET: &str = "DeletePreset";
     /// `PreviewPresetApply {presetId, botId}` → `{presetId, botId, changes,
     /// hasChanges}`: the structured difference applying the preset to the bot

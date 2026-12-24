@@ -1854,28 +1854,6 @@
       "title": "机器人",
       "description": "每个机器人是谁，以及它最终运行的设置。展开一行即可在此编辑该机器人——使用与侧栏详情相同的卡片。",
       "terms": "机器人 智能体 模型 线程 设置",
-      "defaults": {
-        "title": "默认值",
-        "terms": "默认 回退 机器人 模型 未固定时",
-        "description": "整个设备的一项初始值：新建机器人时复制给它。之后再改，已有机器人保持不变。",
-        "bot": "新机器人默认模型",
-        "bot_description": "没有自己模型的新机器人从它开始。每个机器人拥有自己的最终设置；之后要改，请应用预设或编辑该机器人。",
-        "bot_none": "Agent 默认",
-        "bot_failed": "机器人默认值未能更改"
-      },
-      "common": {
-        "title": "所有机器人共用",
-        "terms": "共用 共通 所有 机器人 决策 标题 模型 workflow titles",
-        "description": "本设备上所有机器人共用同一个值。只有在这里未设置时，机器人原有的单独设置才继续生效；在这里选择后会替换所有机器人的设置。",
-        "decision_model": "决策模型",
-        "decision_model_description": "每个机器人的评审 workflow 阶段作判断时使用的模型。未设置时，各阶段使用自己的 decision role 或 reviewer 回退。",
-        "decision_model_none": "Reviewer 回退",
-        "decision_model_failed": "决策模型没有改变",
-        "title_model": "标题模型",
-        "title_model_description": "每个机器人自动生成聊天标题时使用的 harness 和模型。未设置时，标题跟随本设备的线程命名设置，再使用聊天自己的 agent 和所选模型。",
-        "title_model_none": "设备设置",
-        "title_model_failed": "标题模型没有改变"
-      },
       "table": {
         "title": "所有机器人",
         "description": "每个机器人拥有自己的对话模型、线程模型和 workflow 角色绑定。展开一行查看与机器人侧栏共享的完整详情卡片。",
@@ -3044,12 +3022,12 @@
     },
     "presets": {
       "title": "预设",
-      "description": "组合配方：把机器人的主模型、线程设置和 workflow 角色绑定打成一包。应用只是把配方复制到机器人；它不是持续生效的链接。",
-      "terms": "预设 配方 模板 应用 复制 development",
+      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link. The Default recipe is what every new bot starts with.",
+      "terms": "preset presets recipe recipes apply duplicate default",
       "ownership": "预设是初始配方。应用时只复制它声明的项目；之后机器人拥有自己的设置。",
       "list": {
         "title": "预设",
-        "description": "保存的配方。内置的 Development 预设只读；复制一份即可编辑自己的。",
+        "description": "Saved recipes. The Default preset is what a new bot starts from and is edited right here; Duplicate saves a copy for another kind of bot.",
         "terms": "列表 预设 复制 应用",
         "empty": "还没有预设。"
       },
@@ -3083,7 +3061,7 @@
         "role_model": "角色模型",
         "role_model_none": "未声明",
         "save": "保存更改",
-        "save_description": "保存这个预设。内置预设保持只读；复制一份再编辑。",
+        "save_description": "Saves this preset. Changing the Default preset changes what new bots start with; existing bots keep their own settings.",
         "saved": "已保存 {name}",
         "save_failed": "预设未能保存"
       },
@@ -3108,6 +3086,37 @@
       "not_declared": "未声明",
       "select_bot": "选择一个机器人，先预览变更再应用。",
       "preview_loading": "正在读取变更…"
+    },
+    "models": {
+      "title": "Models",
+      "description": "The models every bot on this device shares, and the preset recipes a new bot is born from.",
+      "terms": "models default preset presets title decision model bot default",
+      "shared": {
+        "title": "For every bot",
+        "terms": "common shared all bots decision title model bot default workflow titles",
+        "description": "One value for the whole app. A new bot starts from these, and every bot's judged stages and automatic titles use them.",
+        "bot_default": "New bot default model",
+        "bot_default_description": "What a new bot with no model of its own starts with. The Default preset below carries this and any other declared item into every new bot.",
+        "bot_default_none": "Agent default",
+        "bot_default_failed": "The bot default wasn't changed",
+        "decision_model": "Decision Model",
+        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
+        "decision_model_none": "Reviewer fallback",
+        "decision_model_failed": "The decision model wasn't changed",
+        "title_model": "Title Model",
+        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "title_model_none": "Device setting",
+        "title_model_failed": "The title model wasn't changed"
+      },
+      "presets": {
+        "title": "Presets",
+        "terms": "presets recipes list default duplicate apply",
+        "description": "Saved recipes for how a bot is configured. A new bot is born from the Default preset; any other preset is applied to a bot.",
+        "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
+        "default_badge": "Default",
+        "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
+        "empty": "No presets yet."
+      }
     }
   },
   "common": {
@@ -3556,6 +3565,14 @@
       "check_again": "重新检查",
       "signed_out": "在此电脑上找到 {n} 个智能体，但尚未登录其中任何一个。",
       "off": "全部 {n} 个智能体均已关闭。"
+    },
+    "preset": {
+      "title": "Default preset",
+      "body": "What every new bot starts with. Choose the model a new bot runs here; change it any time in Settings → Models.",
+      "model": "New bot model",
+      "model_description": "The conversation model the Default preset sets on each new bot. Leave it unset and a new bot follows its agent's own default.",
+      "model_none": "Agent default",
+      "save_failed": "The Default preset wasn't changed"
     }
   },
   "intro": {

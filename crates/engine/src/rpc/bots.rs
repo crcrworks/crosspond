@@ -276,11 +276,15 @@ impl EngineRpc {
                 p.bot_id
             )));
         }
-        // A preset selected at birth applies every item it declares: there is
-        // no existing bot to collide with (issue #640). Its backend wins over
-        // the base binding when it declares one; the device's shared default is
-        // the initial value an unpinned new binding receives (issue #641), and
-        // is copied into the row rather than left as a live layer.
+        // The preset selected at birth applies every item it declares: there is
+        // no existing bot to collide with (issue #640). A create that names no
+        // preset is born from the **Default** preset (issue #1081), so the
+        // recipe a person edits is the one every new bot follows; a call naming
+        // another preset uses that one and leaves Default out of it. The
+        // preset's backend wins over the base binding when it declares one; the
+        // device's shared default is the initial value an unpinned new binding
+        // receives (issue #641), and is copied into the row rather than left as
+        // a live layer.
         let selected = self.preset_for_create(p.preset.as_deref())?;
         let clean = |mut binding: BotBinding| {
             binding.model = binding
@@ -290,8 +294,8 @@ impl EngineRpc {
             binding
         };
         let declared = selected
+            .backend
             .as_ref()
-            .and_then(|preset| preset.backend.as_ref())
             .cloned()
             .or_else(|| p.backend.clone())
             .map(clean);
@@ -313,20 +317,15 @@ impl EngineRpc {
             binding,
             p.conversation_chat_id.clone(),
         );
-        if let Some(preset) = selected.as_ref() {
-            if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
-                bot.threads = threads;
-            }
-            if let Some(tool_profile) = preset.tool_profile.as_ref() {
-                bot.tool_profile = tool_profile.clone();
-            }
+        if let Some(threads) = self.initial_bot_threads(selected.threads.clone()) {
+            bot.threads = threads;
+        }
+        if let Some(tool_profile) = selected.tool_profile.as_ref() {
+            bot.tool_profile = tool_profile.clone();
         }
         // Check every binding and resolve every role before making the home or
         // writing the row, so a refused preset leaves nothing half-made.
-        let prepared = match selected.as_ref() {
-            Some(preset) => Some(self.prepare_preset_for_new_bot(preset, &bot).await?),
-            None => None,
-        };
+        let prepared = self.prepare_preset_for_new_bot(&selected, &bot).await?;
         let store = self.bot_store();
         let home = store.ensure_home(&p.bot_id).map_err(failed)?;
         bot.home = Some(home.to_string_lossy().into_owned());
@@ -337,9 +336,7 @@ impl EngineRpc {
         self.workspace
             .copy_account_role_bindings_to_bot(&bot.id)
             .map_err(failed)?;
-        if let Some(prepared) = prepared.as_ref() {
-            self.apply_preset_roles(&bot.id, &prepared.roles)?;
-        }
+        self.apply_preset_roles(&bot.id, &prepared.roles)?;
         if let Some(chat_id) = p.conversation_chat_id.as_deref() {
             self.attach_conversation(chat_id, &bot)?;
         }

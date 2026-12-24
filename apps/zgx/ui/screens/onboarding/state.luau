@@ -5,14 +5,14 @@
 -- Setup is this computer's (ADR 0083): its look, GitHub for Cloud when the
 -- engine offers Cloud, and the agents it runs.
 
-export type Step = "appearance" | "github" | "providers" | "done"
+export type Step = "appearance" | "github" | "providers" | "preset" | "done"
 export type Appearance = "system" | "dark" | "light"
 
 local M = {}
 
--- The way through, in order: the look, GitHub for Cloud, the agents, and
--- the ending.
-M.ORDER = { "appearance", "github", "providers", "done" } :: { Step }
+-- The way through, in order: the look, GitHub for Cloud, the agents, the
+-- Default preset a new bot is born from, and the ending.
+M.ORDER = { "appearance", "github", "providers", "preset", "done" } :: { Step }
 
 -- Someone who already had Crosspond, first in this interface: the intro,
 -- then the look and on.
@@ -28,6 +28,7 @@ M.PAGES = {
 	appearance = "device",
 	github = "device",
 	providers = "device",
+	preset = "device",
 } :: { [string]: Scope }
 -- Pages that announce something (a release's what's new): finishing setup
 -- marks them all done, so a fresh install never meets news of what it's

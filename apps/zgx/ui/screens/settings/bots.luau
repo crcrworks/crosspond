@@ -6,10 +6,13 @@
 -- as an explicit bulk action; per-bot role bindings live in that shared detail,
 -- not as an account-wide section here (issue #641 moved them onto each bot).
 --
--- The device's shared bot default (issue #85) stays as the initial value a new
--- bot copies at creation; the device's thread limits (issue #406) remain the
--- default under each bot's own. Workflow templates and role names are in
--- Settings → Workflow; recipes are in Settings → Preset.
+-- The app-wide models (the shared bot default a new bot copies at birth, the
+-- Decision Model, the Title Model) belong to no bot and live at the top of
+-- Settings → Models (issue #1081); they used to stand here, duplicated. A bot's
+-- own overrides (its model, its workflows, its roles) stay in its detail card.
+-- The device's thread limits (issue #406) remain the default under each bot's
+-- own. Workflow templates and role names are in Settings → Workflow; recipes
+-- are in Settings → Models.
 --
 -- A bot's model is picked from this device's catalog (`chat.catalog`, what its
 -- harnesses offer), as the composer's picker is; a pick of another agent's model
@@ -19,7 +22,6 @@
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
-local models = require("@account/models")
 local limits = require("@account/limits")
 local chat_store = require("@app/screens/chat/store")
 local BotInfo = require("@app/screens/panel/bot_info")
@@ -42,8 +44,6 @@ M.ID = "bots"
 M.TITLE = "Bot"
 
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
-	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
-	{ key = "common", title = ui.t("settings.bots.common.title"), terms = ui.t("settings.bots.common.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
 	{ key = "limits", title = ui.t("settings.bots.limits.title"), terms = ui.t("settings.bots.limits.terms") },
 })
@@ -438,142 +438,6 @@ local function trail(): Node
 	}
 end
 
--- One device-wide model setting, in the composer's own picker (ds.ModelSetting):
--- its stored binding, a pick written through `write`, and a clear (nil) that
--- returns the setting to its fallback. A refused pick is said out loud and the
--- picker goes back to what is stored, so it only ever shows a value the engine
--- kept.
-local function device_model_picker(opts: {
-	id: string,
-	label: any,
-	none: any,
-	failed: any,
-	binding: () -> models.Binding?,
-	load: () -> (),
-	write: (models.Binding?) -> any,
-	allowStandard: boolean?,
-	allowDecision: boolean?,
-}): Node
-	local function refused(revert: (() -> ())?)
-		return function(err: any)
-			toast.show {
-				title = opts.failed:get(),
-				body = said(err),
-				tone = "danger",
-			}
-			if revert then
-				revert()
-			end
-			opts.load()
-		end
-	end
-	local function pick(value: string, effort: string?, revert: (() -> ())?)
-		if value == "" then
-			opts.write(nil):after(function()
-				opts.load()
-			end, refused(revert))
-			return
-		end
-		local m = catalog_model(value, nil)
-		if m == nil then
-			return
-		end
-		opts.write({ harness = m.harness or "", model = declared(m.harness, value), reasoning = effort }):after(function()
-			opts.load()
-		end, refused(revert))
-	end
-	return ds.ModelSetting {
-		id = opts.id,
-		model = function(): string
-			return wired(opts.binding())
-		end,
-		effort = function(): string?
-			return level_of(opts.binding())
-		end,
-		none = opts.none,
-		label = opts.label,
-		harnesses = function(): { ds.Harness }
-			return harnesses(nil)
-		end,
-		models = function(): { ds.Model }
-			return catalog_models(nil)
-		end,
-		loading = function(): boolean
-			return catalog_loading(nil)
-		end,
-		allowStandard = opts.allowStandard,
-		allowDecision = opts.allowDecision,
-		on_write = pick,
-		on_clear = function(revert: (() -> ())?)
-			pick("", nil, revert)
-		end,
-	}
-end
-
--- The device's shared **bot default** (issue #85): the binding a bot whose
--- own binding pins no model runs in its conversation — above the agent's own
--- default, under a bot's pinned model. The engine resolves it on every turn,
--- so a pick here reaches every unpinned bot from its next turn with nothing
--- written and no restart. "Agent default" clears it, and the agent's own
--- default decides again.
-local function bot_default_picker(): Node
-	return device_model_picker {
-		id = "settings-bots-default-bot",
-		label = ui.t("settings.bots.defaults.bot"),
-		none = ui.t("settings.bots.defaults.bot_none"),
-		failed = ui.t("settings.bots.defaults.bot_failed"),
-		binding = function(): models.Binding?
-			return models.bot_default:get()
-		end,
-		load = models.load_default,
-		write = models.set_bot_default,
-		allowStandard = true,
-		allowDecision = false,
-	}
-end
-
--- The device-wide common Decision Model (Settings → Bot): one model every
--- bot's judged workflow stages decide with. Unset, each bot's legacy per-bot
--- value (if a row still carries one) and then the stage's decision role or
--- reviewer fallback decide.
-local function decision_model_picker(): Node
-	return device_model_picker {
-		id = "settings-bots-decision-model",
-		label = ui.t("settings.bots.common.decision_model"),
-		none = ui.t("settings.bots.common.decision_model_none"),
-		failed = ui.t("settings.bots.common.decision_model_failed"),
-		binding = function(): models.Binding?
-			return models.decision_model:get()
-		end,
-		load = models.load_decision_model,
-		write = models.set_decision_model,
-		-- Both kinds: standard conversational models keep working in the
-		-- Decision Model picker alongside typed Decision models.
-		allowStandard = true,
-		allowDecision = true,
-	}
-end
-
--- The device-wide common Title Model (Settings → Bot): one harness/model every
--- bot's automatic chat titles use. Unset, each bot's legacy per-bot value (if a
--- row still carries one), then the device's Thread naming setting and Auto
--- decide.
-local function title_model_picker(): Node
-	return device_model_picker {
-		id = "settings-bots-title-model",
-		label = ui.t("settings.bots.common.title_model"),
-		none = ui.t("settings.bots.common.title_model_none"),
-		failed = ui.t("settings.bots.common.title_model_failed"),
-		binding = function(): models.Binding?
-			return models.title_model:get()
-		end,
-		load = models.load_title_model,
-		write = models.set_title_model,
-		allowStandard = true,
-		allowDecision = false,
-	}
-end
-
 -- This device's thread limits for bots (issue #406): the tier under each bot's
 -- own overrides. A stepper left at a range's end still writes a number — there
 -- is no "unlimited", because the caps exist so a bot that delegates has a
@@ -662,54 +526,12 @@ function M.view(): Node
 			pcall(chat_store.load_catalog)
 		end
 	end)
-	-- The shared bot default and the common Decision/Title Model are their own
-	-- settings, read once while the page is up and again after a pick.
-	ui.effect(function()
-		pcall(models.load_default)
-		pcall(models.load_decision_model)
-		pcall(models.load_title_model)
-	end)
+	-- The app-wide models (the shared bot default, the Decision Model, the
+	-- Title Model) live at the top of Settings → Models (issue #1081); this page
+	-- is each bot's own settings, with its overrides inside its detail card.
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
 		description = ui.t("settings.bots.description"),
-		-- The device-wide default, above every per-bot row: the obvious place to
-		-- say what "not pinned" means (issue #85). One card, apart from the bots
-		-- table, because it is not one bot's setting.
-		ds.Settings.Section {
-			title = ui.t("settings.bots.defaults.title"),
-			description = ui.t("settings.bots.defaults.description"),
-			search.anchor(
-				"defaults",
-				ds.Settings.Group {
-					ds.Settings.Row {
-						label = ui.t("settings.bots.defaults.bot"),
-						description = ui.t("settings.bots.defaults.bot_description"),
-						control = bot_default_picker(),
-					},
-				}
-			),
-		},
-		-- The two models shared by every bot on this device: one card, apart
-		-- from the bots table, because neither is one bot's setting.
-		ds.Settings.Section {
-			title = ui.t("settings.bots.common.title"),
-			description = ui.t("settings.bots.common.description"),
-			search.anchor(
-				"common",
-				ds.Settings.Group {
-					ds.Settings.Row {
-						label = ui.t("settings.bots.common.decision_model"),
-						description = ui.t("settings.bots.common.decision_model_description"),
-						control = decision_model_picker(),
-					},
-					ds.Settings.Row {
-						label = ui.t("settings.bots.common.title_model"),
-						description = ui.t("settings.bots.common.title_model_description"),
-						control = title_model_picker(),
-					},
-				}
-			),
-		},
 		ds.Settings.Section {
 			title = ui.t("settings.bots.table.title"),
 			description = ui.t("settings.bots.table.description"),

@@ -150,9 +150,10 @@ the rest of this file is what a person may ask you about while they do.
 - **Preset recipes** (`list_presets`, `create_preset`, `configure_preset`,
   `duplicate_preset`, `delete_preset`, `preview_preset_apply`, `apply_preset`):
   a preset bundles a bot's main model, threads setting and workflow role binds.
-  The bundled Development preset ships with Crosspond and is edited by
-  duplicating it first. Applying overwrites only what the preset declares —
-  show `preview_preset_apply`'s difference to the person before `apply_preset`.
+  The **Default** preset ships with Crosspond, is what every new bot is born
+  from, and is edited directly (not duplicated first). Applying overwrites only
+  what the preset declares — show `preview_preset_apply`'s difference to the
+  person before `apply_preset`.
 - **Make a bot's subbots** (`create_subbot`, `configure_subbot`,
   `get_subbot`, `list_subbots`, `list_role_bindings`, `set_role_binding`): a
   workflow role that must not be the bot itself — a reviewer with its own

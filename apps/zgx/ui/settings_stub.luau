@@ -143,13 +143,14 @@ local function hosts_copy(): any
 	return d
 end
 
--- Settings → Preset's rows: the bundled Development recipe (read-only) and
--- one editable recipe (issue #687), with a previewed apply to a chosen bot.
+-- Settings → Models → Presets' rows (issue #1081): the engine-seeded Default
+-- recipe (editable in place, never deleted) and one saved recipe, with a
+-- previewed apply to a chosen bot.
 local preset_rows: { any } = {
 	{
-		id = "development",
-		name = "Development",
-		description = "The Development recipe: implement with the implementer subbot and review with the reviewer subbot.",
+		id = "default",
+		name = "Default",
+		description = "The Default recipe: what every new bot starts with.",
 		roles = {
 			{ role = "implementer", subbotId = "implementer" },
 			{ role = "reviewer", subbotId = "reviewer" },
@@ -551,9 +552,9 @@ local answers: { [string]: (arg: any) -> any } = {
 			},
 		})
 	end,
-	-- Settings → Preset (issues #642 and #687): the bundled Development recipe
-	-- and one editable copy, with a previewed apply to a chosen bot. Writes
-	-- mutate this list so the page reads back what was saved.
+	-- Settings → Models → Presets (issues #642, #687 and #1081): the engine's
+	-- Default recipe and one saved copy, with a previewed apply to a chosen bot.
+	-- Writes mutate this list so the page reads back what was saved.
 	["presets.list"] = function()
 		return settled({ presets = preset_rows })
 	end,
@@ -581,7 +582,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		local bot = if type(arg) == "table" then arg.bot else nil
 		return settled({
 			presetId = preset,
-			presetName = "Development",
+			presetName = "Default",
 			botId = bot,
 			hasChanges = true,
 			changes = {
@@ -605,9 +606,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		if row == nil then
 			return settled(nil, "no such preset")
 		end
-		if row.bundled then
-			return settled(nil, "bundled presets cannot be edited: duplicate it")
-		end
+		-- (The Default preset is edited in place since issue #1081.)
 		if type(arg.name) == "string" and arg.name ~= "" then
 			row.name = arg.name
 		end
@@ -647,7 +646,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		local name = if type(arg) == "table" and type(arg.name) == "string" and arg.name ~= ""
 			then arg.name
-			else if source then `{source.name} copy` else "Development copy"
+			else if source then `{source.name} copy` else "Default copy"
 		local copy = {
 			id = id,
 			name = name,
@@ -662,6 +661,9 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["presets.delete"] = function(arg: any)
 		local id = if type(arg) == "table" then arg.preset else nil
+		if id == "default" then
+			return settled(nil, "the Default preset cannot be deleted: edit it instead")
+		end
 		for i, row in preset_rows do
 			if row.id == id then
 				table.remove(preset_rows, i)

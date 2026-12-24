@@ -124,14 +124,15 @@ test("each heading shows once, its pages under it, ahead of Archived", function(
 	expect(headings).to_be(1)
 	local _, personal_headings = tree:gsub('"Personal"', "")
 	expect(personal_headings).to_be(1)
-	-- Bots & Models stands first, over Providers, Bot, Subbot, Workflow and
-	-- Preset, ahead of Personal (issue #690).
+	-- Bots & Models stands first, over Providers, Models, Bot, Subbot and
+	-- Workflow, ahead of Personal (issues #690 and #1081: the Preset page is
+	-- Models now and stands above Bot).
 	expect(at("Bots & Models") < at("Providers")).to_be(true)
-	expect(at("Providers") < at("Bot")).to_be(true)
+	expect(at("Providers") < at("Models")).to_be(true)
+	expect(at("Models") < at("Bot")).to_be(true)
 	expect(at("Bot") < at("Subbot")).to_be(true)
 	expect(at("Subbot") < at("Workflow")).to_be(true)
-	expect(at("Workflow") < at("Preset")).to_be(true)
-	expect(at("Preset") < at("Personal")).to_be(true)
+	expect(at("Workflow") < at("Personal")).to_be(true)
 	expect(at("Personal") < at("General")).to_be(true)
 	expect(at("General") < at("Devices")).to_be(true)
 	expect(at("Providers") < at("Crosspond")).to_be(true)
