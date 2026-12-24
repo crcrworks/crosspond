@@ -418,7 +418,7 @@ function M.title(tab: any): string
 end
 
 function M.icon(_tab: any): string
-	return "side-chat"
+	return "status-underway"
 end
 
 -- A side chat's project: where its composer has it before its first message,
