@@ -40,11 +40,20 @@ permissions:
   contents: read
 
 jobs:
-  # Apple silicon only, as the old app's build.
+  # Apple silicon only, as the old app's build. The registered self-hosted
+  # runner is the TestFlight Mac: it has the iOS toolchain, and unlike a hosted
+  # runner its home, keychain search list, toolchains and caches outlive a job,
+  # so the steps below guard them explicitly.
   macos:
     if: contains(inputs.platforms, 'macos')
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64, crosspond-ios]
     timeout-minutes: 120
+    # Release, beta and the weekly cache seed all use this one Mac: serialize
+    # the job so they cannot share a workspace, cache directory, keychain
+    # search list or toolchain update at once. Never cancel a running build.
+    concurrency:
+      group: zgx-build-macos
+      cancel-in-progress: false
     environment: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/beta-v')) && 'apple-release' || '' }}
     env:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -55,8 +64,56 @@ jobs:
       ZGX_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # This runner's workspace is reused: remove ignored files from an
+          # earlier run (target/, apps/zgx/target, package output, .zig-cache)
+          # before restoring caches.
+          clean: true
+      - name: self-hosted Mac tool paths
+        run: |
+          set -euo pipefail
+          # The runner service may not inherit the login shell's Homebrew or
+          # rustup PATH. Add the usual locations for later steps; the Rust step
+          # below prepends the active toolchain's own bin so a Homebrew
+          # cargo/rustc cannot shadow rust-toolchain.toml (docs/BUILD.md).
+          for dir in /usr/local/bin /opt/homebrew/bin "$HOME/.cargo/bin"; do
+            if [ -d "$dir" ]; then
+              echo "$dir" >>"$GITHUB_PATH"
+            fi
+          done
       - name: rust toolchain (rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          set -euo pipefail
+          # A long-lived runner may carry an old `stable`, and RUSTUP_TOOLCHAIN
+          # would override rust-toolchain.toml (docs/BUILD.md).
+          unset RUSTUP_TOOLCHAIN
+          command -v rustup >/dev/null 2>&1 || {
+            echo "rustup is not installed on this self-hosted runner" >&2; exit 1; }
+          rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
+          rustup update stable --no-self-update
+          rustup component add rustfmt clippy
+          # build-helper.sh links with rust-lld for this target.
+          rustup target add aarch64-unknown-linux-musl
+          active="$(rustup show active-toolchain | awk '{print $1}')"
+          case "$active" in
+            stable-*apple-darwin) ;;
+            *) echo "unexpected Rust toolchain '$active' (rust-toolchain.toml wants stable)" >&2; exit 1 ;;
+          esac
+          toolchain_bin="$(dirname "$(rustup which rustc)")"
+          echo "$toolchain_bin" >>"$GITHUB_PATH"
+          echo "RUST_TOOLCHAIN_BIN=$toolchain_bin" >>"$GITHUB_ENV"
+          "$toolchain_bin/rustc" --version
+          "$toolchain_bin/cargo" --version
+      - name: clear runner-local Zig/Ghostty caches and workspace build residue
+        run: |
+          set -euo pipefail
+          # actions/cache does not empty an existing path on restore, and on
+          # this persistent Mac these directories outlive a job. Start clean so
+          # a cache miss cannot reuse an earlier checkout's build and a later
+          # save cannot persist it under a new key.
+          rm -rf "$HOME/Library/Caches/zig" "$HOME/Library/Caches/zgx-ghostty" \
+                 .zig-cache target apps/zgx/target \
+                 target/package-zgx crates/desktop/helper/dist
       # Zig's global cache, saved explicitly below: setup-zig's own cache
       # target is the workspace's `.zig-cache`, which this build never uses
       # (zgx-ghostty-sys builds Ghostty inside the cache dir below, so its
@@ -72,6 +129,31 @@ jobs:
         with:
           version: 0.16.0
           use-cache: false
+      - name: verify the runner's toolchain and macOS build tools
+        run: |
+          set -euo pipefail
+          [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || {
+            echo "this job needs an Apple silicon macOS runner" >&2; exit 1; }
+          cargo_bin="$(command -v cargo || true)"
+          case "$cargo_bin" in
+            "$RUST_TOOLCHAIN_BIN"/*) ;;
+            *) echo "cargo resolves to '$cargo_bin', not the toolchain at $RUST_TOOLCHAIN_BIN" >&2; exit 1 ;;
+          esac
+          rustc --version
+          cargo --version
+          # A keg-only Homebrew Zig or a stale ZIG variable must not shadow the
+          # 0.16.0 zgx-ghostty-sys requires.
+          zig_bin="$(command -v zig || true)"
+          [ -n "$zig_bin" ] || { echo "zig is not on PATH after setup-zig" >&2; exit 1; }
+          zig_version="$("$zig_bin" version)"
+          [ "$zig_version" = "0.16.0" ] || {
+            echo "zig at $zig_bin is $zig_version; zgx-ghostty-sys needs 0.16.0" >&2; exit 1; }
+          echo "ZIG=$zig_bin" >>"$GITHUB_ENV"
+          for tool in xcrun codesign security openssl plutil sips iconutil \
+                      tiffutil hdiutil ditto spctl cmake pkg-config python3; do
+            command -v "$tool" >/dev/null 2>&1 || {
+              echo "missing required macOS build tool: $tool" >&2; exit 1; }
+          done
       - id: zgx-ghostty-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -86,6 +168,8 @@ jobs:
             apps/zgx -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
+          # Never restore/save ~/.cargo/bin over the installed rustup shims.
+          cache-bin: false
       - name: the engine, from this commit
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
@@ -97,8 +181,23 @@ jobs:
       - name: import Developer ID certificate
         if: env.MACOS_CERT_P12 != ''
         run: |
-          keychain="$RUNNER_TEMP/release.keychain-db"
-          pass="$(openssl rand -hex 16)"
+          set -euo pipefail
+          # Self-hosted runner: save the user's existing keychain search list,
+          # put this run's temporary keychain in front of it, and keep the
+          # original list/password in RUNNER_TEMP (not in the environment or
+          # log) for the cleanup step, which always restores the list and
+          # deletes the temporary keychain.
+          original_list="$RUNNER_TEMP/keychains-original.list"
+          security list-keychains -d user >"$original_list"
+          keychain="$RUNNER_TEMP/release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.keychain-db"
+          pass="$(openssl rand -hex 32)"
+          pass_file="$RUNNER_TEMP/release-keychain.pass"
+          (umask 077 && printf '%s' "$pass" >"$pass_file")
+          {
+            echo "RELEASE_KEYCHAIN_PATH=$keychain"
+            echo "RELEASE_KEYCHAIN_PASS_FILE=$pass_file"
+            echo "RELEASE_KEYCHAINS_ORIGINAL=$original_list"
+          } >>"$GITHUB_ENV"
           security create-keychain -p "$pass" "$keychain"
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$pass" "$keychain"
@@ -108,17 +207,37 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple: \
             -s -k "$pass" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" login.keychain-db
+          original=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line#\"}"
+            line="${line%\"}"
+            [ -n "$line" ] && original+=("$line")
+          done <"$original_list"
+          if [ "${#original[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "$keychain" "${original[@]}"
+          else
+            security list-keychains -d user -s "$keychain"
+          fi
           identity="$(security find-identity -v -p codesigning "$keychain" \
-            | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
-          [ -n "$identity" ] || { echo "p12 contains no Developer ID Application identity"; exit 1; }
-          echo "CODESIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+            | sed -n 's/^[[:space:]]*[0-9][0-9]*)[[:space:]]*\([0-9A-Fa-f]\{40\}\) "\(Developer ID Application: [^"]*\)".*/\1 \2/p' \
+            | head -1)"
+          [ -n "$identity" ] || { echo "p12 contains no Developer ID Application identity" >&2; exit 1; }
+          # The certificate hash makes codesign use this p12's identity even if
+          # the runner's login keychain has a same-named certificate.
+          echo "CODESIGN_IDENTITY=${identity%% *}" >>"$GITHUB_ENV"
       - name: notary credentials
         if: env.AC_API_KEY_P8 != ''
         run: |
-          printf '%s' "$AC_API_KEY_P8" >"$RUNNER_TEMP/ac_api_key.p8"
+          set -euo pipefail
+          # notarytool/stapler need the Mac's Xcode: fail before signing if it
+          # is missing, not halfway through a release package.
+          xcrun --find notarytool >/dev/null
+          xcrun --find stapler >/dev/null
+          key="$RUNNER_TEMP/ac_api_key.p8"
+          (umask 077 && printf '%s' "$AC_API_KEY_P8" >"$key")
           {
-            echo "NOTARY_KEY_PATH=$RUNNER_TEMP/ac_api_key.p8"
+            echo "NOTARY_KEY_PATH=$key"
             echo "NOTARY_KEY_ID=$AC_API_KEY_ID"
             echo "NOTARY_ISSUER_ID=$AC_API_ISSUER_ID"
           } >>"$GITHUB_ENV"
@@ -127,6 +246,17 @@ jobs:
         # The guest binary a package carries (issue #412): static musl arm64,
         # installed by the engine at boot from beside itself.
         run: scripts/desktop/build-helper.sh
+      - name: dmgbuild in a run-scoped Python environment
+        run: |
+          set -euo pipefail
+          # package-zgx-macos.sh installs dmgbuild with `pip --user` when it is
+          # missing. On a reused self-hosted Mac that either fails on a Homebrew
+          # Python (PEP 668) or writes into the runner account's site-packages.
+          # A venv under RUNNER_TEMP has python3 and dmgbuild for this run only.
+          venv="$RUNNER_TEMP/zgx-dmgbuild"
+          python3 -I -m venv "$venv"
+          "$venv/bin/python" -m pip install --quiet --disable-pip-version-check dmgbuild
+          echo "$venv/bin" >>"$GITHUB_PATH"
       - name: package dmg
         # The cold GUI compile alone outgrew 20 minutes in the v0.3.22 run
         # (run 50445311606) before codesign/notarization even started; the
@@ -135,7 +265,11 @@ jobs:
         timeout-minutes: 60
         env:
           CARGO_FLAGS: --locked
-        run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
+        run: |
+          # Never let a persistent workspace's earlier package files match the
+          # upload glob or mix with this version's artifact.
+          rm -rf target/package-zgx
+          ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
       # After the compile that fills them, and even when it (or signing)
       # failed: a failed run must leave a cache the next run can restore.
       # Main only, like the rust caches above — a tag-scoped entry restores
@@ -190,6 +324,42 @@ jobs:
             target/package-zgx/*.dmg
             target/package-zgx/*.tar.gz
           if-no-files-found: error
+      - name: clean up the self-hosted runner
+        if: always()
+        run: |
+          set -uo pipefail
+          # Always restore the user's keychain search list and delete the
+          # run's temporary keychain, even after a failed or cancelled build.
+          if [ -n "${RELEASE_KEYCHAIN_PATH:-}" ]; then
+            original=()
+            if [ -n "${RELEASE_KEYCHAINS_ORIGINAL:-}" ] && [ -f "$RELEASE_KEYCHAINS_ORIGINAL" ]; then
+              while IFS= read -r line; do
+                line="${line#"${line%%[![:space:]]*}"}"
+                line="${line#\"}"
+                line="${line%\"}"
+                [ -n "$line" ] && original+=("$line")
+              done <"$RELEASE_KEYCHAINS_ORIGINAL"
+            fi
+            if [ "${#original[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${original[@]}" || \
+                echo "::warning::could not restore the user keychain search list" >&2
+            else
+              security list-keychains -d user -s || \
+                echo "::warning::could not clear the temporary keychain search list" >&2
+            fi
+            if [ -n "${RELEASE_KEYCHAIN_PASS_FILE:-}" ] && [ -f "$RELEASE_KEYCHAIN_PASS_FILE" ]; then
+              security unlock-keychain -p "$(cat "$RELEASE_KEYCHAIN_PASS_FILE")" \
+                "$RELEASE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+            fi
+            security delete-keychain "$RELEASE_KEYCHAIN_PATH" >/dev/null 2>&1 ||
+              rm -f "$RELEASE_KEYCHAIN_PATH"
+          fi
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/ac_api_key.p8"
+          for path in "${RELEASE_KEYCHAIN_PASS_FILE:-}" "${RELEASE_KEYCHAINS_ORIGINAL:-}"; do
+            [ -n "$path" ] && rm -f "$path"
+          done
+          rm -rf "$RUNNER_TEMP/zgx-dmgbuild" .zig-cache \
+                 target/package-zgx crates/desktop/helper/dist crates/desktop/helper/target
 
   linux:
     if: contains(inputs.platforms, 'linux')
