@@ -53,14 +53,16 @@ test("forks appear as left and right lanes around the root with chips", function
 	expect(right[1] > root[1]).to_be(true)
 	expect(left[1] < root[1]).to_be(true)
 	-- Each branch lane starts at its fork-point message's vertical height
-	-- (the row's top is 16 above the message's content, as a turn opens).
+	-- (the row's top is 16 above a bot card's content, as a turn opens; a
+	-- person's message carries its time header above its words, so its
+	-- words sit 44 below the row's top).
 	local x1 = box(app, "#x1")
 	local x2 = box(app, '~"Hi! What shall we work on?"')
 	expect(x1).never.to_be_nil()
 	expect(x2).never.to_be_nil()
 	assert(x1 and x2)
 	local d1 = (x1[2] - 16) - right[2]
-	local d2 = (x2[2] - 16) - left[2]
+	local d2 = (x2[2] - 44) - left[2]
 	expect(d1 >= 0 and d1 <= 8).to_be(true)
 	expect(d2 >= 0 and d2 <= 8).to_be(true)
 	-- Peeking lanes show their own messages, and the fork seam.
