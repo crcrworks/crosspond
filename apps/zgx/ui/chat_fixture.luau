@@ -2660,6 +2660,106 @@ sessions_stub.mark_unread = function(id: string, message: string)
 	end
 end
 
+-- Forked lanes on this fixture: the child rows the sessions store lists, the
+-- lane transcripts watched beside the open chat, and the fork call itself.
+local LANE_MESSAGES: { [string]: { any } } = {}
+local lanes_mod = require("@app/screens/chat/lanes") :: any
+lanes_mod.watch = function(slot: string, id: string?, _frozen: boolean?, _chat: string?)
+	local view = lanes_mod.view(slot)
+	if id then
+		view.messages:set((LANE_MESSAGES[id] or { { id = `{id}-m`, role = "assistant", text = `This is {id}`, at = "9:15 AM" } }) :: any)
+		local s = table.clone(META[id] or { title = id })
+		s.id = id
+		s.state = if META[id] then "ready" else "ready"
+		view.session:set(s)
+	else
+		view.messages:set({})
+		view.session:set(nil)
+	end
+end
+sessions_stub.fork = function(source: string, _parent: string?, id: string?, boundary: string?): any
+	note(`fork:{source}:{id or ""}:{boundary or ""}`)
+	local now = table.clone(sessions.now:peek() :: any)
+	local children = table.clone(now.children or {})
+	local root = source
+	for _, rows in children do
+		for _, c in rows do
+			if c.id == source and c.parent then
+				root = c.parent
+			end
+		end
+	end
+	local list = table.clone(children[root] or {})
+	table.insert(list, 1, {
+		id = id or "fork-new",
+		parent = root,
+		title = `Fork of {source}`,
+		device = "mac",
+		created = os.time(),
+		updated = os.time(),
+		fork_point = boundary or "x2",
+		unread = 1,
+		status = "working",
+	})
+	children[root] = list
+	now.children = children
+	sessions.now:set(now)
+	if id then
+		LANE_MESSAGES[id] = {
+			{ id = `{id}-fork`, role = "fork", source_chat_id = source, source_title = "Short chat", fork_point_entry_id = boundary or "x2", fork = { chat = source, title = "Short chat", entry = boundary or "x2" } },
+			{ id = `{id}-hello`, role = "assistant", text = `Fork {id} says hello`, at = "9:20 AM" },
+		}
+	end
+	return settled(id)
+end
+ui.command {
+	id = "forks_setup",
+	title = "s2 has two forked lanes",
+	run = function()
+		local now = table.clone(sessions.now:peek() :: any)
+		local children = table.clone(now.children or {})
+		children.s2 = {
+			{ id = "f1", parent = "s2", title = "Fork one", device = "mac", created = 100, updated = 200, unread = 2, status = "working", fork_point = "x1" },
+			{ id = "f2", parent = "s2", title = "Fork two", device = "mac", created = 200, updated = 210, unread = 0, status = "done" },
+		}
+		now.children = children
+		sessions.now:set(now)
+		LANE_MESSAGES.f1 = {
+			{ id = "f1-fork", role = "fork", source_chat_id = "s2", source_title = "Short chat", fork_point_entry_id = "x1", fork = { chat = "s2", title = "Short chat", entry = "x1" } },
+			{ id = "f1-hello", role = "assistant", text = "Fork one says hello", at = "9:10 AM" },
+		}
+		LANE_MESSAGES.f2 = {
+			{ id = "f2-fork", role = "fork", source_chat_id = "s2", source_title = "Short chat", fork_point_entry_id = "x2", fork = { chat = "s2", title = "Short chat", entry = "x2" } },
+			{ id = "f2-hello", role = "assistant", text = "Fork two says hello", at = "9:11 AM" },
+		}
+		META.f1 = { title = "Fork one", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
+		META.f2 = { title = "Fork two", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
+		TRANSCRIPTS.f1 = LANE_MESSAGES.f1
+		TRANSCRIPTS.f2 = LANE_MESSAGES.f2
+	end,
+}
+ui.command {
+	id = "forks_unread",
+	title = "Fork one has unread messages",
+	run = function()
+		local now = table.clone(sessions.now:peek() :: any)
+		local children = table.clone(now.children or {})
+		local rows = table.clone(children.s2 or {})
+		for i, c in rows do
+			if c.id == "f1" then
+				local next = table.clone(c)
+				next.unread = 4
+				next.status = "input"
+				rows[i] = next
+			end
+		end
+		children.s2 = rows
+		now.children = children
+		sessions.now:set(now)
+		ui.shared("chat.asks", {} :: { [string]: string }):set({ f1 = "approval" })
+	end,
+}
+
 -- Where the shell is, moved as the sidebar would.
 -- A session whose config has no model (made elsewhere, with none set).
 ui.command {

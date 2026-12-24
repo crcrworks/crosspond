@@ -6882,6 +6882,37 @@ fn message_in_with(
                     ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ]));
             }
+            // The fork seam: where this conversation was copied from another's
+            // prefix. The transcript draws a quiet divider, and the lane view
+            // reads the fork point to branch from the source message.
+            if let Some(part) = entry["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["kind"].as_str() == Some("fork"))
+            {
+                let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+                let chat = part["sourceChatId"].as_str().unwrap_or_default();
+                let title = part["sourceTitle"].as_str().unwrap_or_default();
+                let point = part["forkPointEntryId"].as_str().unwrap_or_default();
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("fork")),
+                    ("text", Value::from("")),
+                    ("source_chat_id", Value::from(chat)),
+                    ("source_title", Value::from(title)),
+                    ("fork_point_entry_id", Value::from(point)),
+                    (
+                        "fork",
+                        Value::record([
+                            ("chat", Value::from(chat)),
+                            ("title", Value::from(title)),
+                            ("entry", Value::from(point)),
+                        ]),
+                    ),
+                    ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+                ]));
+            }
             let part = entry["parts"]
                 .as_array()
                 .into_iter()

@@ -822,7 +822,9 @@
       },
       "mark_unread": "Mark unread",
       "message_actions": "Message actions",
-      "unread_separator": "Unread"
+      "unread_separator": "Unread",
+      "fork": "Fork",
+      "forked": "Forked from {from}"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -3814,6 +3816,14 @@
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
       "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
+    },
+    "forks": {
+      "fork": "Fork",
+      "conversation": "Conversation",
+      "unread": "{n, plural, one {# unread} other {# unread}}",
+      "needs_you": "Needs you",
+      "working": "Working",
+      "failed": "Failed"
     }
   },
   "panel": {
