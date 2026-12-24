@@ -102,8 +102,9 @@ ADMIT_PREFIX = "admit"
 UNRESERVED_JOBS = ("plan",)  # jobs that run before admission and are not in reservations
 RESERVATION = re.compile(r"\b(linux|windows|macos)=(\d+)\b")
 # The largest reservation plan.py makes: every suite, on main (checked by test_ci_admit.py).
-# Two macOS jobs: macOS native and the iOS simulator. The zgx suite's macOS job
-# went with issue #460.
+# Two macOS jobs: macOS native and the iOS simulator. Both run on the dedicated
+# self-hosted Mac now, whose labels still contain macOS, so runner_of() counts
+# them under the macos reservation. The zgx suite's macOS job went with #460.
 MAX_RESERVATION = {"linux": 11, "windows": 3, "macos": 2}
 # How long an admitted run's not-yet-created jobs stay reserved. Its suites' jobs
 # are created as soon as admit finishes; LATE_JOBS (the `CI result` job, and

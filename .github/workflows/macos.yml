@@ -30,25 +30,113 @@ env:
   # Cargo.toml) instead of --release: a cold build is several times cheaper. No debug info is needed.
   CARGO_PROFILE_DEV_DEBUG: 0
 
-# Every macOS job starts with `rustup update stable`: runner images are not uniform (one image may ship
-# rustc 1.98.0 and another 1.98.1) and rust-cache keys include the rustc version, so a job that lands
-# on an older image would otherwise miss the cache that `main` seeded.
+# macos-native and ios-tests run on the dedicated self-hosted Apple silicon Mac
+# (`crosspond-mac-testflight`, labels below), shared with TestFlight and the
+# zgx macOS build. This repository is public, so the `crosspond-ios` label is a
+# trust boundary: only testflight.yml, zgx-build.yml and this workflow may
+# reference it (test_ci_workflows.py enforces that), and macos.yml stays
+# workflow_call-only, called by ci.yml. The host keeps its home, caches,
+# workspace and tools between jobs: every job starts from a clean workspace,
+# confines Cargo state to the workspace, pins rust-toolchain.toml over the
+# host's tools, and serializes its jobs without cancelling a running one.
 jobs:
   # Updater, preview, CoreText and `zeron` command-line tests. Everything is compiled once (one cargo
   # invocation, so dependencies are built once) and then run.
   macos-native:
     if: inputs.native
-    runs-on: macos-latest
+    # Dedicated self-hosted Apple silicon Mac (`crosspond-mac-testflight`,
+    # labels below). The repository is public, so the label is a trust
+    # boundary: only ci.yml calls this reusable workflow, which has no direct
+    # triggers of its own, and only this workflow, TestFlight and zgx-build may
+    # reference the label (test_ci_workflows.py enforces that).
+    runs-on: [self-hosted, macOS, ARM64, crosspond-ios]
+    # The self-hosted Mac runs one job at a time, and a running test job must
+    # never be cancelled by a retry or another run of the same ref: queue
+    # instead. (The runner also serializes TestFlight and zgx builds with us.)
+    concurrency:
+      group: macos-native-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
     # A cold cache (first run, eviction, toolchain bump) takes about 32 minutes; warm is about 10.
     timeout-minutes: 45
+    env:
+      # The self-hosted Mac keeps its home directory between jobs. Keep Cargo's
+      # registry/git cache inside this job's workspace and remove it at the end
+      # or on the next job's start, rather than reading or writing the machine's
+      # ~/.cargo: Swatinem/rust-cache derives all of its restore, clean and save
+      # paths from CARGO_HOME.
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Rust toolchain
+      - name: clean self-hosted workspace residue
         run: |
-          rustup update stable --no-self-update
-          rustup show active-toolchain || rustup toolchain install
+          # A self-hosted workspace and temp directory survive between jobs:
+          # start from a clean tree and remove any cache, bin wrapper or
+          # artifact a previous/killed job left behind.
+          git clean -ffdx
+          rm -rf "$CARGO_HOME" "$GITHUB_WORKSPACE/.cache" \
+            "$RUNNER_TEMP/nextest.tar.gz" "$RUNNER_TEMP/nextest-bin"
+          mkdir -p "$CARGO_HOME" "$GITHUB_WORKSPACE/.cache/bin"
+      - name: rust toolchain (rust-toolchain.toml)
+        run: |
+          set -euo pipefail
+          # A self-hosted Mac can carry a Homebrew rustc/cargo or a stray
+          # RUSTUP_TOOLCHAIN; rust-toolchain.toml's toolchain must win. Put a
+          # run-scoped bin dir with the exact rustup/cargo/rustc first on PATH
+          # for every later step, so Homebrew cannot shadow them.
+          unset RUSTUP_TOOLCHAIN
+          rustup_bin="$(command -v rustup || true)"
+          if [ -z "$rustup_bin" ]; then
+            for dir in "$HOME/.cargo/bin" /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$dir/rustup" ]; then rustup_bin="$dir/rustup"; break; fi
+            done
+          fi
+          [ -n "$rustup_bin" ] || { echo "rustup is required on the self-hosted Mac" >&2; exit 1; }
+          "$rustup_bin" show active-toolchain || "$rustup_bin" toolchain install
+          toolchain="$("$rustup_bin" show active-toolchain | awk '{print $1}')"
+          cargo_bin="$(dirname "$("$rustup_bin" which --toolchain "$toolchain" cargo)")"
+          bin="$GITHUB_WORKSPACE/.cache/bin"
+          mkdir -p "$bin"
+          ln -sf "$rustup_bin" "$bin/rustup"
+          ln -sf "$cargo_bin/cargo" "$bin/cargo"
+          ln -sf "$cargo_bin/rustc" "$bin/rustc"
+          echo "$bin" >>"$GITHUB_PATH"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+          # A launchd-run self-hosted Mac often lacks Homebrew's bin dirs on
+          # PATH; add them last so cmake/pkg-config are found while the pinned
+          # Rust bin stays first.
+          path="$bin:$cargo_bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
+          echo "PATH=$path" >>"$GITHUB_ENV"
+          export PATH="$path"
+          rustc --version
+          cargo --version
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          test "$host" = aarch64-apple-darwin || {
+            echo "expected an aarch64-apple-darwin Rust toolchain, got $host" >&2; exit 1; }
+      - name: self-hosted Mac preflight
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64 || {
+            echo "the macOS tests need an Apple silicon (arm64) runner" >&2; exit 1; }
+          sw_vers
+          xcode-select -p >/dev/null 2>&1 || {
+            echo "Xcode Command Line Tools are required on the self-hosted Mac" >&2; exit 1; }
+          for tool in cmake pkg-config python3 openssl security plutil tiffutil ditto git; do
+            command -v "$tool" >/dev/null || {
+              echo "$tool is required on the self-hosted Mac" >&2; exit 1; }
+          done
+          xcrun --find clang >/dev/null
+          xcrun --find codesign >/dev/null
+          rustc --version
+          cargo --version
+          cmake --version
+          pkg-config --version
+          python3 --version
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          # Never cache or clean CARGO_HOME/bin (the runner's Rust binaries live
+          # in the host's ~/.cargo/bin); only the workspace CARGO_HOME's
+          # registry/git and the target dir are restored and saved.
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Install cargo-nextest
@@ -56,15 +144,16 @@ jobs:
           # Pinned release, verified against a checksum.
           version=0.9.146
           sha256=39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$RUNNER_TEMP/nextest.tar.gz" \
+          archive="$RUNNER_TEMP/nextest.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$archive" \
             "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-universal-apple-darwin.tar.gz"
-          echo "$sha256  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
-          # macOS 26 runners ship rustup from the system package manager, so
-          # ~/.cargo/bin no longer exists. A run-scoped bin dir on PATH also
-          # keeps the verified binary out of the rust-cache'd ~/.cargo.
-          bin="$RUNNER_TEMP/nextest-bin"
+          echo "$sha256  $archive" | shasum -a 256 -c -
+          # A run-scoped bin dir on PATH keeps the verified binary out of the
+          # workspace CARGO_HOME and the host's ~/.cargo/bin.
+          bin="$GITHUB_WORKSPACE/.cache/bin"
           mkdir -p "$bin"
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$bin" cargo-nextest
+          tar -xzf "$archive" -C "$bin" cargo-nextest
+          rm -f "$archive"
           echo "$bin" >> "$GITHUB_PATH"
       # The `zeron` binaries (`-p zeron --bins`) are compiled with the tests.
       - name: Build tests and the binaries
@@ -88,6 +177,21 @@ jobs:
         with:
           path: rust-toolchain.toml
           key: ${{ inputs.pass-key }}-macos-native
+      - name: clean up temporary caches and workspace
+        if: always()
+        run: |
+          set -eo pipefail
+          # Keep the rust target dir and workspace CARGO_HOME until
+          # Swatinem/rust-cache's post step saves them on main; remove the bin
+          # wrappers and temp files now. The next job also cleans workspace
+          # targets and CARGO_HOME at startup.
+          rm -rf "$GITHUB_WORKSPACE/.cache/bin" \
+            "$RUNNER_TEMP/nextest.tar.gz" "$RUNNER_TEMP/nextest-bin"
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            # Non-main runs do not save rust-cache in its post step: leave no
+            # target or cargo registry residue on the self-hosted runner.
+            rm -rf "$CARGO_HOME" "$GITHUB_WORKSPACE/target"
+          fi
 
   # The iOS checks that do not need Apple tooling run on Linux: Rust mobile core tests, and "the
   # committed Swift bindings are current" (the UniFFI metadata is identical for any target, so the
@@ -137,15 +241,101 @@ jobs:
   # VM and slow every other step down by minutes. xcodebuild boots it when needed.
   ios-tests:
     if: ${{ inputs.ios && !contains(fromJSON(inputs.skip), 'ios-tests') }}
-    runs-on: macos-latest
+    # Dedicated self-hosted Apple silicon Mac (`crosspond-mac-testflight`,
+    # labels below), shared with TestFlight, zgx-build and macos-native. The
+    # repository is public, so the label is a trust boundary (see macos-native).
+    runs-on: [self-hosted, macOS, ARM64, crosspond-ios]
+    # Queue while a self-hosted job of the same ref is running; never cancel it.
+    concurrency:
+      group: ios-tests-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
     timeout-minutes: 30
+    env:
+      # Keep Cargo's cache and registry state inside the workspace, as in
+      # macos-native; the host's ~/.cargo must stay untouched.
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Select an available iPhone simulator
+      - name: clean self-hosted workspace residue
         run: |
-          # The app targets iOS 26: use the newest Xcode 26 and the newest iOS runtime installed.
+          # A self-hosted workspace and temp directory survive between jobs:
+          # start from a clean tree and remove any cache, bin wrapper or
+          # artifact a previous/killed job left behind.
+          git clean -ffdx
+          rm -rf "$CARGO_HOME" "$GITHUB_WORKSPACE/.cache" \
+            "$RUNNER_TEMP/ios-tests.xcresult"
+          mkdir -p "$CARGO_HOME" "$GITHUB_WORKSPACE/.cache/bin"
+      - name: rust toolchain (rust-toolchain.toml) + iOS simulator target
+        run: |
+          set -euo pipefail
+          # A self-hosted Mac can carry a Homebrew rustc/cargo or a stray
+          # RUSTUP_TOOLCHAIN; rust-toolchain.toml's toolchain must win. Put a
+          # run-scoped bin dir with the exact rustup/cargo/rustc first on PATH
+          # for every later step, so Homebrew cannot shadow them.
+          unset RUSTUP_TOOLCHAIN
+          rustup_bin="$(command -v rustup || true)"
+          if [ -z "$rustup_bin" ]; then
+            for dir in "$HOME/.cargo/bin" /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$dir/rustup" ]; then rustup_bin="$dir/rustup"; break; fi
+            done
+          fi
+          [ -n "$rustup_bin" ] || { echo "rustup is required on the self-hosted Mac" >&2; exit 1; }
+          "$rustup_bin" show active-toolchain || "$rustup_bin" toolchain install
+          toolchain="$("$rustup_bin" show active-toolchain | awk '{print $1}')"
+          cargo_bin="$(dirname "$("$rustup_bin" which --toolchain "$toolchain" cargo)")"
+          "$rustup_bin" target add --toolchain "$toolchain" aarch64-apple-ios-sim
+          bin="$GITHUB_WORKSPACE/.cache/bin"
+          mkdir -p "$bin"
+          ln -sf "$rustup_bin" "$bin/rustup"
+          ln -sf "$cargo_bin/cargo" "$bin/cargo"
+          ln -sf "$cargo_bin/rustc" "$bin/rustc"
+          echo "$bin" >>"$GITHUB_PATH"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+          # A launchd-run self-hosted Mac often lacks Homebrew's bin dirs on
+          # PATH; add them last so cmake/pkg-config are found while the pinned
+          # Rust bin stays first.
+          path="$bin:$cargo_bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
+          echo "PATH=$path" >>"$GITHUB_ENV"
+          export PATH="$path"
+          rustc --version
+          cargo --version
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          test "$host" = aarch64-apple-darwin || {
+            echo "expected an aarch64-apple-darwin Rust toolchain, got $host" >&2; exit 1; }
+      - name: self-hosted Mac preflight
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64 || {
+            echo "the iOS simulator tests need an Apple silicon (arm64) runner" >&2; exit 1; }
+          sw_vers
+          xcode-select -p >/dev/null 2>&1 || {
+            echo "Xcode is required on the self-hosted Mac" >&2; exit 1; }
+          for tool in python3 git; do
+            command -v "$tool" >/dev/null || {
+              echo "$tool is required on the self-hosted Mac" >&2; exit 1; }
+          done
+          xcrun --find clang >/dev/null
+          xcodebuild -version
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -qx aarch64-apple-ios-sim
+      - name: Select Xcode and an available iPhone simulator
+        run: |
+          # The app targets iOS 26: use the newest Xcode 26 installed, else the
+          # newest full Xcode under /Applications (the self-hosted Mac carries
+          # Xcode 27.1+ for TestFlight). Select it for this run via
+          # DEVELOPER_DIR rather than `xcode-select -s`: the globally selected
+          # Xcode is shared with TestFlight, and on the self-hosted Mac
+          # switching it would prompt for a password nobody can type.
           xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$xcode" ]; then echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"; fi
+          if [ -z "$xcode" ]; then
+            xcode=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "$xcode" ]; then
+            echo "No Xcode installation found under /Applications." >&2
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           python3 - <<'PYTHON'
           import json, os, subprocess
           devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))["devices"]
@@ -158,13 +348,9 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as env:
               env.write("IOS_SIMULATOR_ID=" + iphones[0]["udid"] + "\n")
           PYTHON
-      - name: Rust toolchain + iOS simulator target
-        run: |
-          rustup update stable --no-self-update
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       # The dev profile (workspace crates unoptimized, dependencies at opt-level 2): the
@@ -185,6 +371,7 @@ jobs:
         run: |
           xcodebuild -project Zeron.xcodeproj -scheme Zeron \
             -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.cache/ios-derived" \
             -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult" \
             -only-testing:ZeronTests CODE_SIGNING_ALLOWED=NO test
       - name: Upload iOS test results
@@ -200,3 +387,19 @@ jobs:
         with:
           path: rust-toolchain.toml
           key: ${{ inputs.pass-key }}-ios-tests
+      - name: clean up temporary caches and workspace
+        if: always()
+        run: |
+          set -eo pipefail
+          # Keep the rust target dir and workspace CARGO_HOME until
+          # Swatinem/rust-cache's post step saves them on main; remove the bin
+          # wrappers, derived data and test result now. The next job also cleans
+          # workspace targets and CARGO_HOME at startup.
+          rm -rf "$GITHUB_WORKSPACE/.cache/bin" \
+            "$GITHUB_WORKSPACE/.cache/ios-derived" \
+            "$RUNNER_TEMP/ios-tests.xcresult"
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            # Non-main runs do not save rust-cache in its post step: leave no
+            # target or cargo registry residue on the self-hosted runner.
+            rm -rf "$CARGO_HOME" "$GITHUB_WORKSPACE/target"
+          fi

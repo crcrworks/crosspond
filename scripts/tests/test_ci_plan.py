@@ -198,15 +198,21 @@ class WorkflowConsistencyTests(unittest.TestCase):
             runners = []
             for job in jobs:
                 runs_on = spec["jobs"][job]["runs-on"]
-                if "matrix.os" in runs_on:
+                if isinstance(runs_on, str) and "matrix.os" in runs_on:
                     default = spec.get("on", spec.get(True))["workflow_call"]["inputs"]["native-oses"]["default"]
                     labels = [(f"{job}-{os}", os) for os in json.loads(default)]
                 else:
                     labels = [(job, runs_on)]
                 for marker, label in labels:
-                    runner = "windows" if "windows" in label else "macos" if "macos" in label else "linux"
+                    # Self-hosted runners declare a label list
+                    # ([self-hosted, macOS, ARM64, crosspond-ios]); classify it
+                    # the same way admit.py's runner_of() classifies job labels.
+                    raw = label if isinstance(label, list) else [label]
+                    text_labels = " ".join(raw).lower()
+                    runner = "windows" if "windows" in text_labels else "macos" if "macos" in text_labels else "linux"
                     runners.append((marker, runner))
-                    recorded = marker if "matrix.os" not in runs_on else f"{job}-${{{{ matrix.os }}}}"
+                    recorded = marker if not (isinstance(runs_on, str) and "matrix.os" in runs_on) \
+                        else f"{job}-${{{{ matrix.os }}}}"
                     self.assertIn(f"key: ${{{{ inputs.pass-key }}}}-{recorded}", text, (suite, marker))
             self.assertEqual(sorted(runners), sorted(plan.SUITE_JOBS[suite]), suite)
 
