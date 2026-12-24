@@ -671,7 +671,7 @@ impl EngineRpc {
     }
 
     /// `SetBotToolProfile {botId, profile?, categories?}` (or a whole
-    /// `toolProfile` object) → the bot row: which optional zeron MCP tool
+    /// `toolProfile` object) → the bot row: which optional Crosspond MCP tool
     /// categories this bot is offered (issue #659). `profile: "default"`
     /// returns to the core-only surface and clears existing categories;
     /// `profile: "full"` enables every optional category. `categories` alone
@@ -705,7 +705,7 @@ impl EngineRpc {
         let explicit_profile = match p.profile.as_deref() {
             Some(word) => Some(zeron_proto::ZeronToolProfile::parse(word).ok_or_else(|| {
                 RpcError::BadParams(format!(
-                    "bot {}: {word:?} is not a zeron tool profile (default or full)",
+                    "bot {}: {word:?} is not a Crosspond tool profile (default or full)",
                     bot.id
                 ))
             })?),
@@ -718,7 +718,7 @@ impl EngineRpc {
                     let category =
                         zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
                             RpcError::BadParams(format!(
-                                "bot {}: {word:?} is not a zeron tool category (plugins, templates or themes)",
+                                "bot {}: {word:?} is not a Crosspond tool category (plugins, templates or themes)",
                                 bot.id
                             ))
                         })?;

@@ -38,7 +38,8 @@ const LATEST_PROTOCOL: &str = "2025-06-18";
 /// its style in `show_visual`.
 const INSTRUCTIONS: &str = "\
 Crosspond runs coding agents in chats, each on a device and optionally in a project there. \
-These tools find devices, projects, harnesses, models and chats; create chats to delegate \
+Crosspond is a separate repository from `zeronsh/zeron`, and its built-in MCP server is named \
+`crosspond`. These tools find devices, projects, harnesses, models and chats; create chats to delegate \
 work to, on any connected provider (not only your own); and message, wait on, read and \
 answer them, on any of the person's devices. `run_command` runs shell commands on any online \
 device as your own shell tool does here. Chats are named by id, unique id prefix, or exact \
@@ -382,7 +383,7 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": true } },
                     "serverInfo": {
-                        "name": "zeron",
+                        "name": "crosspond",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "instructions": instructions(tools.waits_on_background(), tools.side_chats_only(), tools.delegation(), tools.harness(), tools.bot_conversation()),

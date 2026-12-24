@@ -114,10 +114,10 @@ pub(super) struct ConfigureBotCapabilitiesArgs {
     /// MCP server ids (`list_mcp_servers`). Omitted: leave the server set
     /// alone. An empty list detaches every one.
     mcp_servers: Option<Vec<String>>,
-    /// Optional zeron tool profile: `default`, `full`, or a whole
+    /// Optional Crosspond tool profile: `default`, `full`, or a whole
     /// `{profile?, categories?}` object (issue #659). Omitted: leave it alone.
     tool_profile: Option<ToolProfileArg>,
-    /// Optional zeron tool categories, written whole (`plugins`, `templates`,
+    /// Optional Crosspond tool categories, written whole (`plugins`, `templates`,
     /// `themes`). Omitted: leave the category list alone; empty clears it.
     tool_categories: Option<Vec<String>>,
     /// False leaves the device-wide skill list and MCP server snapshot out of
@@ -278,7 +278,7 @@ pub(super) struct CreatePresetArgs {
     backend: Option<zeron_proto::BotBinding>,
     /// The bot's Threads setting this recipe declares. Omit to leave it alone.
     threads: Option<zeron_proto::BotThreads>,
-    /// The optional zeron tool categories this recipe enables (issue #659).
+    /// The optional Crosspond tool categories this recipe enables (issue #659).
     tool_profile: Option<zeron_proto::BotToolProfile>,
     /// Workflow roles this recipe declares: `{role, subbotId?, model?}`.
     #[serde(default)]
@@ -557,7 +557,7 @@ impl Tools {
                 ToolProfileArg::Name(word) => {
                     let parsed = zeron_proto::ZeronToolProfile::parse(word)
                         .ok_or_else(|| anyhow::anyhow!(
-                            "`{word}` is not a zeron tool profile: use `default` or `full`"
+                            "`{word}` is not a Crosspond tool profile: use `default` or `full`"
                         ))?;
                     profile_params.insert("profile".into(), json!(parsed.as_str()));
                 }
@@ -582,7 +582,7 @@ impl Tools {
             for word in categories {
                 let parsed = zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
                     anyhow::anyhow!(
-                        "`{word}` is not a zeron tool category: use plugins, templates or themes"
+                        "`{word}` is not a Crosspond tool category: use plugins, templates or themes"
                     )
                 })?;
                 words.push(parsed.as_str().to_owned());
@@ -623,7 +623,7 @@ impl Tools {
                 .await
                 .map_err(|error| match error {
                     zeron_rpc::RpcError::UnknownMethod(_) => anyhow::anyhow!(
-                        "This device's running Crosspond is too old to filter a bot's zeron tools: update Crosspond and restart it"
+                        "This device's running Crosspond is too old to filter a bot's Crosspond tools: update Crosspond and restart it"
                     ),
                     other => anyhow::anyhow!("{other}"),
                 })?;
