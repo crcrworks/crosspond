@@ -18,7 +18,9 @@ The fixture is `bot_pane_fixture.luau`; the development task has the real
   whole layered graph into the pane instead of clipping or cramming it.
 - `after-invoice.png`: the smaller 7-stage ship route at 100%, centered on
   `review`, showing the highlighted current/future transitions and a compact
-  loop between `review` and `fix`.
+  loop between `review` and `fix`. The canvas is as tall as its rows need
+  (a single-stage fallback hides the toolbar, since there is nothing to pan
+  or zoom).
 
 The canvas supports drag/scroll panning, pinch or Cmd/Ctrl+scroll zooming,
 node dragging in graph coordinates, and the zoom in/out, Fit and Reset toolbar

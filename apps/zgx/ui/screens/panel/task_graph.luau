@@ -31,9 +31,8 @@ local NODE_W = 156
 local NODE_H = 30
 local ROW_GAP = 12
 local COL_GAP = 72
-local PAD = 26
+local PAD = 12
 local DEFAULT_W = 280
-local MIN_H = 190
 local MAX_H = 480
 local MIN_SCALE = 0.12
 local MAX_SCALE = 2.5
@@ -427,7 +426,7 @@ local function build_layout(
 		world_w = world_w,
 		world_h = world_h,
 		content_h = content_h,
-		view_h = math.clamp(content_h, MIN_H, MAX_H),
+		view_h = math.min(content_h, MAX_H),
 		max_layer = max_layer,
 	}
 end
@@ -1025,7 +1024,9 @@ local function graph(now: any): Node
 		id = "panel-bot-info-task-graph",
 		w_full = true,
 		gap = "$space.1",
-		ui.row { w_full = true, justify = "end", controls },
+		-- A single-stage fallback has nothing to pan or zoom; keeping its canvas
+		-- the height of its one node leaves room for the rest of the task detail.
+		if #stages > 1 then ui.row { w_full = true, justify = "end", controls } else nil,
 		viewport,
 	}
 end

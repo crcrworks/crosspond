@@ -80,7 +80,7 @@ test("a workflow graph's node moves by drag in graph coordinates and keeps its p
 	local app = mount("bot_pane_fixture.luau")
 	open_task(app, "Fix the invoice import")
 	local bx, by, bw, bh = bounds(app, "#panel-bot-info-task-graph-node-fix")
-	app:drag("#panel-bot-info-task-graph-node-fix", "#panel-bot-info-task-graph-viewport")
+	app:drag("#panel-bot-info-task-graph-node-fix", "#panel-bot-info-task-graph-zoom-out")
 	app:frames(30)
 	local ax, ay = bounds(app, "#panel-bot-info-task-graph-node-fix")
 	expect(math.abs(ax - bx) > 8 or math.abs(ay - by) > 8).to_be(true)
@@ -95,7 +95,7 @@ test("a workflow graph's node moves by drag in graph coordinates and keeps its p
 	expect(app:has(".task-graph-node--current.task-graph-node--review")).to_be(true)
 	-- Dragging the current node does not take its current mark away either.
 	local rx, ry = bounds(app, "#panel-bot-info-task-graph-node-review")
-	app:drag("#panel-bot-info-task-graph-node-review", "#panel-bot-info-task-graph-viewport")
+	app:drag("#panel-bot-info-task-graph-node-review", "#panel-bot-info-task-graph-zoom-out")
 	app:frames(30)
 	local arx, ary = bounds(app, "#panel-bot-info-task-graph-node-review")
 	expect(math.abs(arx - rx) > 8 or math.abs(ary - ry) > 8).to_be(true)
