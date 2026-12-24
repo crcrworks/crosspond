@@ -1714,6 +1714,64 @@ mod tests {
     }
 
     #[test]
+    fn restarted_engine_thread_counts_get_a_short_last_known_grace_then_clear() {
+        let now = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let state = |age_secs: i64, status: &str, running: u32, child_status: &str| -> WorkspaceState {
+            let at = (now - chrono::Duration::seconds(age_secs)).to_rfc3339();
+            serde_json::from_value(serde_json::json!({
+                "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+                "spaces": [],
+                "chats": [
+                    {"id": "chat-1", "deviceId": "mac", "title": "Work", "archived": false,
+                     "createdAt": "2026-12-15T00:00:00Z"},
+                    {"id": "side-1", "deviceId": "mac", "title": "Side", "archived": false,
+                     "createdAt": "2026-12-15T00:00:00Z", "parentChatId": "chat-1"}
+                ],
+                "sessions": [
+                    {"chatId": "chat-1", "deviceId": "mac", "status": status,
+                     "startedAt": at, "updatedAt": at, "runningSubagents": running},
+                    {"chatId": "side-1", "deviceId": "mac", "status": child_status,
+                     "startedAt": at, "updatedAt": at, "runningSubagents": 0}
+                ]
+            }))
+            .unwrap()
+        };
+        let derive = |state: &WorkspaceState| {
+            super::derive(
+                state,
+                None,
+                &DeriveContext {
+                    self_device_id: "phone",
+                    now,
+                    presence: &HashMap::new(),
+                    change_requests: &[],
+                    send_states: &HashMap::new(),
+                    synced: true,
+                    previous: None,
+                },
+            )
+        };
+        // Past the 45s live gate (an engine restart stopped the heartbeat):
+        // the last-known count stays visible for a short grace.
+        let snapshot = derive(&state(90, "working", 2, "working"));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.running_subagents, 2);
+        assert_eq!(row.working_side_chats, 1);
+        assert_eq!(row.running_subagents + row.working_side_chats, 3);
+        // The grace is bounded: a thread that died with its engine cannot
+        // stay counted forever.
+        let snapshot = derive(&state(10 * 60, "working", 2, "working"));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.running_subagents, 0);
+        assert_eq!(row.working_side_chats, 0);
+        // A thread that actually ended does not count.
+        let snapshot = derive(&state(1, "idle", 0, "idle"));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.running_subagents, 0);
+        assert_eq!(row.working_side_chats, 0);
+    }
+
+    #[test]
     fn send_mode_is_the_bot_over_the_device_over_the_default() {
         let state: WorkspaceState = serde_json::from_value(serde_json::json!({
             "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
