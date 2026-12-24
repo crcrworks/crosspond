@@ -13090,3 +13090,49 @@ async fn a_decision_binding_naming_no_model_decides_with_the_frozen_default() {
     assert!(requests[0]["model"].is_null(), "{:?}", requests[0]);
     assert_eq!(requests[0]["key"], "AIza-gemini-0001");
 }
+
+/// A report's local image references reach the pull request body the engine
+/// hands the forge, from the durable deliverable file rather than a summary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publish_pr_body_carries_the_reports_local_image_references() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "criteria": ["the report images appear on the pull request"],
+            }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "implement");
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the before/after evidence",
+            "content": "Not applicable - no UI surface changed.\n\n![Before](shots/before.png)\n",
+        }),
+    )
+    .await;
+    let pull = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::PullRequest)
+        .expect("the pull request");
+    assert!(pull.body.contains("### Report images"), "{}", pull.body);
+    assert!(
+        pull.body.contains("![Before](shots/before.png)"),
+        "{}",
+        pull.body
+    );
+}

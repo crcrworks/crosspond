@@ -18,7 +18,7 @@
 //! composers here build the text it posts, so the same words can be checked
 //! without a forge.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -437,6 +437,92 @@ pub fn pull_request_text(
     (title, body)
 }
 
+/// The local image references (`![alt](path)`) in a report, in the order they
+/// appear. Only the Markdown image form counts: a plain link or an HTML tag is
+/// not an attachment the report asked the pull request to embed.
+pub fn markdown_image_references(text: &str) -> Vec<(String, String)> {
+    let mut images = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("![") {
+        rest = &rest[start + 2..];
+        let Some(close) = rest.find(']') else {
+            break;
+        };
+        let alt = rest[..close].trim().to_string();
+        let after = &rest[close + 1..];
+        if !after.starts_with('(') {
+            rest = after;
+            continue;
+        }
+        let inner = &after[1..];
+        let mut depth = 1usize;
+        let mut end = None;
+        for (index, ch) in inner.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(index);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            break;
+        };
+        let target_text = inner[..end].trim();
+        let target = if let Some(angle) = target_text.strip_prefix('<') {
+            angle
+                .split_once('>')
+                .map(|(target, _)| target.trim())
+                .unwrap_or(target_text)
+        } else {
+            target_text.split_whitespace().next().unwrap_or_default()
+        };
+        if !target.is_empty() {
+            images.push((alt, target.to_string()));
+        }
+        rest = &inner[end + 1..];
+    }
+    images
+}
+
+/// The Markdown section carrying the images the current stage's reports
+/// reference, read from their durable artifact files. Empty when no report
+/// references an image, so a pull request with no images keeps the body it had.
+pub fn report_images_section(
+    run: &WorkflowRun,
+    template: &WorkflowTemplate,
+    stage: &str,
+    artifact_root: &Path,
+) -> String {
+    let mut entries = Vec::new();
+    for name in template.produces(stage) {
+        let Some(artifact) = run.owed_artifact(stage, &name) else {
+            continue;
+        };
+        let Ok(content) = std::fs::read_to_string(artifact_root.join(&artifact.file)) else {
+            continue;
+        };
+        for (alt, target) in markdown_image_references(&content) {
+            if !entries.contains(&(alt.clone(), target.clone())) {
+                entries.push((alt, target));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut section = String::from("\n### Report images\n\n");
+    for (alt, target) in entries {
+        section.push_str(&format!("![{alt}]({target})\n"));
+    }
+    section
+}
+
 /// The issue a run's `publish-issue` files (issue #362): its title and body,
 /// composed from the run's own record as the pull request's is.
 ///
@@ -610,7 +696,9 @@ mod tests {
 
     use super::*;
     use crate::workflows::development_template;
-    use zeron_proto::workflow::{PublicationStep, PublishStep, WorkflowPublication};
+    use zeron_proto::workflow::{
+        PublicationStep, PublishStep, WorkflowArtifact, WorkflowPublication,
+    };
 
     fn issue_row(number: u64) -> WorkflowPublication {
         WorkflowPublication {
@@ -800,6 +888,71 @@ mod tests {
             policy.durable_delay(Some(Duration::from_secs(600)), 1, Duration::from_secs(600)),
             None,
             "a window outside the deadline fails fast"
+        );
+    }
+
+    /// Report image references are extracted from the Markdown image form,
+    /// including angle-bracket paths with spaces and optional titles, in order.
+    #[test]
+    fn report_image_references_are_read_from_markdown() {
+        let text = "![Before](./shots/before.png)\n\
+                    ![After](<shots/after one.png> \"after\")\n\
+                    [not an image](other.png)\n\
+                    ![Remote](https://example.com/remote.png)\n";
+        assert_eq!(
+            markdown_image_references(text),
+            vec![
+                ("Before".to_string(), "./shots/before.png".to_string()),
+                ("After".to_string(), "shots/after one.png".to_string()),
+                (
+                    "Remote".to_string(),
+                    "https://example.com/remote.png".to_string()
+                ),
+            ]
+        );
+    }
+
+    /// The pull request body carries the image references from the stage's
+    /// report file, and nothing is added when the report has no images or no
+    /// report was written.
+    #[test]
+    fn the_report_images_section_reads_the_current_stages_report() {
+        let root = tempfile::tempdir().unwrap();
+        let run = started_run(&["show the before and after"], None);
+        let template = development_template();
+        assert_eq!(
+            report_images_section(&run, &template, "implement", root.path()),
+            ""
+        );
+
+        let mut run = run;
+        let file = "workflow-1/implement-v1-implementation-report.md".to_string();
+        let full = root.path().join(&file);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(
+            &full,
+            "Intro\n\n![Before](shots/before.png)\n![After](shots/after.png)\n\
+             ![Before again](shots/before.png)\n",
+        )
+        .unwrap();
+        run.artifacts.push(WorkflowArtifact {
+            name: "implementation-report".into(),
+            stage: "implement".into(),
+            visit: 1,
+            summary: "the report".into(),
+            file,
+            bytes: 0,
+            author: "ada".into(),
+            at: chrono::Utc::now(),
+        });
+        let section = report_images_section(&run, &template, "implement", root.path());
+        assert!(section.contains("### Report images"), "{section}");
+        assert!(section.contains("![Before](shots/before.png)"), "{section}");
+        assert!(section.contains("![After](shots/after.png)"), "{section}");
+        assert_eq!(
+            section.matches("![Before]").count(),
+            1,
+            "duplicate references are kept once: {section}"
         );
     }
 }

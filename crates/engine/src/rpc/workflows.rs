@@ -5388,8 +5388,16 @@ impl EngineRpc {
                 })
             }
             PublishStep::PullRequest => {
-                let (title, body) =
+                let (title, mut body) =
                     crate::workflow_publish::pull_request_text(run, template, &run.stage);
+                if let Some(store) = self.doc_host.workflows() {
+                    body.push_str(&crate::workflow_publish::report_images_section(
+                        run,
+                        template,
+                        &run.stage,
+                        &store.artifact_root(),
+                    ));
+                }
                 Ok(PublishRequest {
                     step,
                     cwd,
