@@ -2616,6 +2616,40 @@ impl DocHost {
         }
     }
 
+    /// Cancel every still-pending workflow request tied to a run when the task
+    /// that walked it is closed (issue #1041): the ledger row becomes
+    /// `Cancelled` with no answers and keeps its `requiresHuman` guard, its
+    /// transcript card is stamped resolved, and a live resolver is released.
+    pub fn cancel_workflow_input_requests(&self, run_id: &str, actor: zeron_proto::InputActor) {
+        let Some(ledger) = self.input_ledger() else {
+            return;
+        };
+        let now = now_ms();
+        let Ok(rows) = ledger.list(None, true, now) else {
+            return;
+        };
+        let sessions = self.sessions();
+        for row in rows {
+            let same_run = row.run_id.as_deref() == Some(run_id)
+                || row
+                    .metadata
+                    .consumer
+                    .as_ref()
+                    .and_then(|c| c.get("workflowRunId"))
+                    .and_then(|v| v.as_str())
+                    == Some(run_id);
+            if !same_run {
+                continue;
+            }
+            if ledger.cancel(&row.id, actor.clone(), now).is_ok() {
+                let _ = self.resolve_input_part(&row.chat_id, &row.id, &[]);
+                if let Some(sessions) = sessions.as_ref() {
+                    let _ = sessions.cancel_pending_input(&row.chat_id, &row.id);
+                }
+            }
+        }
+    }
+
     /// Hand a resolved workflow approval card to the RPC service's person
     /// verdict path. The verdict word is `advance`/`loopBack`/`escalate`.
     async fn consume_input_request(

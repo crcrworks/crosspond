@@ -1568,8 +1568,9 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     // A task walks the workflow in the thread it starts: the run's chat is
     // that thread, a child of the conversation — so the reviewer it opens is
     // a thread of a thread.
-    let started = route_started(&rig, rig
-        .rpc(
+    let started = route_started(
+        &rig,
+        rig.rpc(
             methods::START_TASK,
             json!({
                 "botId": "ada",
@@ -1580,7 +1581,10 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
             }),
         )
         .await
-        .expect("startTask"), "feature").await;
+        .expect("startTask"),
+        "feature",
+    )
+    .await;
     let task_id = started["task"]["taskId"]
         .as_str()
         .expect("a task")
@@ -9672,6 +9676,179 @@ async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
         row.answered_by.as_ref().map(|a| a.kind.as_str()),
         Some("human")
     );
+}
+
+/// Issue #1041: closing a task clears the wait its workflow run left on the
+/// person — the run keeps its history and position, its attention goes, and
+/// the pending workflow card is cancelled with the task so a later answer can
+/// never move the closed run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_task_closes_its_runs_attention_and_pending_workflow_cards() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    for (status, expected) in [
+        ("cancelled", zeron_proto::TaskStatus::Cancelled),
+        ("done", zeron_proto::TaskStatus::Done),
+    ] {
+        let started = route_started(
+            &rig,
+            rig.rpc(
+                methods::START_TASK,
+                json!({
+                    "botId": "ada",
+                    "title": format!("Fix the parser ({status})"),
+                    "brief": "make the parser refuse an unknown stage",
+                    "workflow": "development",
+                    "criteria": ["the parser rejects an unknown stage"],
+                }),
+            )
+            .await
+            .expect("startTask"),
+            "feature",
+        )
+        .await;
+        let task_id = started["task"]["taskId"]
+            .as_str()
+            .expect("an id")
+            .to_string();
+        let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+        let worker_chat = started["thread"]["childChatId"]
+            .as_str()
+            .expect("the task's thread")
+            .to_string();
+        let worker = rig.tools_as(&worker_chat, None);
+        call(
+            &worker,
+            "workflow_artifact",
+            json!({
+                "name": "implementation-report",
+                "summary": "the parser change",
+                "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+            }),
+        )
+        .await;
+        let run = rig.store().get(&run_id).expect("the run");
+        let review_chat = run
+            .threads
+            .iter()
+            .find(|thread| thread.role == "reviewer")
+            .map(|thread| thread.chat_id.clone())
+            .expect("the engine opened the reviewer's thread");
+        let review = review_tools(&rig, &review_chat, &run_id);
+        call(
+            &review,
+            "workflow_verdict",
+            json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+        )
+        .await;
+        call(
+            &worker,
+            "workflow_artifact",
+            json!({ "name": "merge-proposal", "content": "merge the change" }),
+        )
+        .await;
+        call(
+            &review,
+            "workflow_verdict",
+            json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+        )
+        .await;
+
+        let waiting = rig.store().get(&run_id).expect("the run");
+        assert_eq!(waiting.stage, "merge-proposal", "the confirm gate waits");
+        assert!(
+            waiting.attention.as_ref().is_some_and(|row| row.for_person),
+            "the person's confirm wait is recorded as attention: {waiting:?}"
+        );
+        assert_eq!(
+            rig.tasks().get(&task_id).expect("the task").status,
+            zeron_proto::TaskStatus::WaitingUser,
+        );
+        let history_len = waiting.history.len();
+
+        let card = rig
+            .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": chat }))
+            .await
+            .expect("list cards")["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                r["kind"] == "workflow_confirm"
+                    && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str()
+            })
+            .cloned()
+            .expect("a workflow_confirm card");
+        assert_eq!(card["status"], "pending", "{card}");
+        assert_eq!(card["requiresHuman"], true, "{card}");
+        let card_id = card["id"].as_str().expect("request id").to_string();
+        let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+        let question_id = card["questions"][0]["id"]
+            .as_str()
+            .expect("question id")
+            .to_string();
+
+        rig.rpc(
+            methods::SET_TASK_STATUS,
+            json!({ "task": task_id, "status": status }),
+        )
+        .await
+        .expect("close the task");
+        assert_eq!(
+            rig.tasks().get(&task_id).expect("the task").status,
+            expected,
+        );
+
+        let after = rig.store().get(&run_id).expect("the run");
+        assert_eq!(after.stage, "merge-proposal", "the run keeps its position");
+        assert_eq!(
+            after.history.len(),
+            history_len,
+            "the run keeps its history"
+        );
+        assert!(
+            after.attention.is_none(),
+            "{status} closes the person's wait: {after:?}"
+        );
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let row = rig
+            .core
+            .doc_host
+            .input_ledger()
+            .unwrap()
+            .get(&card_id, now)
+            .unwrap()
+            .expect("the card row");
+        assert_eq!(
+            row.status,
+            zeron_proto::InputRequestStatus::Cancelled,
+            "the pending workflow card closes with the task"
+        );
+        assert_eq!(row.requires_human, true, "the row still requires a person");
+
+        // A late answer to the closed card is refused and moves nothing.
+        let refused = rig
+            .rpc(
+                methods::RESPOND_INPUT,
+                json!({
+                    "chatId": card_chat,
+                    "requestId": card_id,
+                    "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+                }),
+            )
+            .await;
+        let refused_now = rig.store().get(&run_id).expect("the run");
+        assert_eq!(
+            refused_now.stage, "merge-proposal",
+            "a closed task's card cannot move the run (answer: {refused:?})"
+        );
+        assert_eq!(
+            rig.tasks().get(&task_id).expect("the task").status,
+            expected
+        );
+    }
 }
 
 /// Issue #784: a path's `mergeMode` overrides the template's in end-to-end

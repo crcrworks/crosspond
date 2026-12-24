@@ -5363,6 +5363,24 @@ impl WorkflowStore {
         })
     }
 
+    /// Drop the exception a run left on a stage without moving or rewinding it
+    /// (issue #1041): closing the task that walks the run ends a wait the task
+    /// can no longer own, while the stage and history stay exactly as they are.
+    pub fn clear_attention(&self, id: &str, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            if run.attention.take().is_some() {
+                run.updated_at = now;
+            }
+            Ok(run.clone())
+        })
+    }
+
     /// Link the person-wait row to the generic approval card that carries
     /// the decision (issue #745), so the sidebar's attention and the ledger
     /// name the same request rather than keeping two independent truths.
@@ -9450,6 +9468,32 @@ transitions:
                 .note_attention("workflow-nope", "review", reason, true, now)
                 .is_err()
         );
+    }
+
+    /// Issue #1041: closing a task clears the run's attention in place without
+    /// moving the run or losing its history.
+    #[test]
+    fn clearing_attention_keeps_the_runs_stage_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        let noted = store
+            .note_attention(&run.id, &run.stage, "the person decides", true, now)
+            .unwrap();
+        assert!(noted.attention.is_some());
+        let history = noted.history.clone();
+
+        let cleared = store.clear_attention(&run.id, now).unwrap();
+        assert!(cleared.attention.is_none(), "{cleared:?}");
+        assert_eq!(cleared.stage, noted.stage, "the run stays where it was");
+        assert_eq!(cleared.history, history, "the history is kept");
+        let reopened = WorkflowStore::open(dir.path()).get(&run.id).unwrap();
+        assert!(reopened.attention.is_none(), "the clear is on disk");
+        assert_eq!(reopened.history, history);
+        assert_eq!(reopened.stage, noted.stage);
+        assert!(store.clear_attention("workflow-nope", now).is_err());
     }
 
     #[test]

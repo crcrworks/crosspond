@@ -11,6 +11,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local Tasks = require("@account/tasks")
 local direct = require("@account/direct_hosts")
 local project_calls = require("@account/projects")
 -- The project editor (screens/shell/project_editor, its emoji picker and
@@ -341,18 +342,36 @@ local function asked_under(c: sessions.Chat, asked: { [string]: string }): strin
 	if next(asked) == nil then
 		return nil
 	end
-	local found: string? = nil
-	for _, child in sessions.descendants(c.id) do
-		local ask = asked[child.id]
-		if child.child_kind == "subagent" and ask then
-			if ask == "approval" then
-				return "approval"
-			elseif c.status == nil or c.status == "done" or c.status == "waiting" then
-				found = "input"
+	local closed = Tasks.closed_threads()
+	local children = (sessions.now:get().children or {}) :: { [string]: { sessions.Child } }
+	local seen: { [string]: boolean } = { [c.id] = true }
+	local function walk(id: string, blocked: boolean): string?
+		local found: string? = nil
+		for _, child in children[id] or {} do
+			if not seen[child.id] then
+				seen[child.id] = true
+				local hidden = blocked or closed[child.id] == true
+				if not hidden then
+					local ask = asked[child.id]
+					if child.child_kind == "subagent" and ask then
+						if ask == "approval" then
+							return "approval"
+						elseif c.status == nil or c.status == "done" or c.status == "waiting" then
+							found = "input"
+						end
+					end
+				end
+				local below = walk(child.id, hidden)
+				if below == "approval" then
+					return "approval"
+				elseif below ~= nil and found == nil then
+					found = below
+				end
 			end
 		end
+		return found
 	end
-	return found
+	return walk(c.id, closed[c.id] == true)
 end
 
 -- Which sessions show, as a plugin allowed to change how the sidebar shows
