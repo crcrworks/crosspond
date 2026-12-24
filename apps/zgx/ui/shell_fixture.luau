@@ -221,8 +221,9 @@ files_api.search = function(): any
 end
 local chat_store = store :: any
 for name, f in chat_store do
-	-- (A sent prompt's id is the store's own: its row is keyed by it.)
-	if type(f) == "function" and name ~= "new_id" then
+	-- (A sent prompt's id is the store's own: its row is keyed by it; the
+	-- catalog lookups read the fixture's catalog, not a host's.)
+	if type(f) == "function" and name ~= "new_id" and name ~= "catalog_key" and name ~= "catalog_for" and name ~= "catalog_device" then
 		chat_store[name] = function() end
 	end
 end

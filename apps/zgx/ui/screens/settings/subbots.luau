@@ -51,16 +51,16 @@ local function bot_name(id: string?): string
 	return id
 end
 
-local function harnesses(): { ds.Harness }
-	return chat_store.catalog:get().harnesses or {}
+local function harnesses(device: string?): { ds.Harness }
+	return chat_store.catalog_for(device).harnesses or {}
 end
 
-local function catalog_models(): { ds.Model }
-	return chat_store.catalog:get().models or {}
+local function catalog_models(device: string?): { ds.Model }
+	return chat_store.catalog_for(device).models or {}
 end
 
-local function catalog_loading(): boolean
-	return chat_store.catalog:get().state ~= "ready"
+local function catalog_loading(device: string?): boolean
+	return chat_store.catalog_for(device).state ~= "ready"
 end
 
 -- A model's value in the picker's spelling is "<agent>/<id>"; a binding keeps
@@ -76,8 +76,8 @@ local function declared(harness: string?, value: string?): string?
 	return value
 end
 
-local function catalog_model(value: string): any
-	for _, m in chat_store.catalog:get().models or {} do
+local function catalog_model(value: string, device: string?): any
+	for _, m in chat_store.catalog_for(device).models or {} do
 		if m.value == value then
 			return m
 		end
@@ -99,11 +99,11 @@ end
 -- The picker's value read back as a subbot's model: the agent comes with the
 -- model, and an effort the picked model does not declare is let go rather than
 -- refused by the engine.
-local function model_of_pick(value: string, effort: string?, fallback: string?): subbots.Model
+local function model_of_pick(value: string, effort: string?, fallback: string?, device: string?): subbots.Model
 	if value == "" then
 		return { inherit = true }
 	end
-	local m = catalog_model(value)
+	local m = catalog_model(value, device)
 	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
 	local reasoning: string? = nil
 	for _, level in (if m then m.efforts else nil) or {} do
@@ -451,13 +451,20 @@ local function subbot_rows(s: subbots.Subbot): Node
 									end,
 									none = inherited,
 									label = ui.t("settings.subbots.model.label"),
-									harnesses = harnesses,
-									models = catalog_models,
-									loading = catalog_loading,
+									harnesses = function(): { ds.Harness }
+										return harnesses(live:get().device)
+									end,
+									models = function(): { ds.Model }
+										return catalog_models(live:get().device)
+									end,
+									loading = function(): boolean
+										return catalog_loading(live:get().device)
+									end,
 									on_write = function(value: string, effort: string?, revert: () -> ())
+										local now = live:peek()
 										write(
 											subbots.configure(s.id, {
-												model = model_of_pick(value, effort, live:peek().model.harness),
+												model = model_of_pick(value, effort, now.model.harness, now.device),
 											}),
 											ui.t("settings.subbots.model.failed"):get(),
 											revert
@@ -566,9 +573,15 @@ local function add_form(): Node
 						end,
 						none = ui.t("settings.subbots.model.inherited_shared"),
 						label = ui.t("settings.subbots.model.label"),
-						harnesses = harnesses,
-						models = catalog_models,
-						loading = catalog_loading,
+						harnesses = function(): { ds.Harness }
+							return harnesses(nil)
+						end,
+						models = function(): { ds.Model }
+							return catalog_models(nil)
+						end,
+						loading = function(): boolean
+							return catalog_loading(nil)
+						end,
 						on_write = function(value: string, effort: string?, _revert: () -> ())
 							new_model:set(value)
 							new_effort:set(effort)
@@ -613,7 +626,7 @@ function M.add()
 		description = new_description:get(),
 		scope = if new_scope:get() == "bot" then "own" else "shared",
 		bot = if new_scope:get() == "bot" then new_owner:get() else nil,
-		model = if pick == "" then { inherit = true } else model_of_pick(pick, new_effort:get(), nil),
+		model = if pick == "" then { inherit = true } else model_of_pick(pick, new_effort:get(), nil, nil),
 	})
 	made:after(function()
 		adding:set(false)
@@ -631,6 +644,10 @@ end
 
 function M.view(): Node
 	ui.effect(function()
+		for _, subbot in subbots.now:get().rows do
+			chat_store.catalog_device(subbot.device)
+		end
+		chat_store.catalog_device(nil)
 		if chat_store.catalog:get().state == "looking" then
 			pcall(chat_store.load_catalog)
 		end

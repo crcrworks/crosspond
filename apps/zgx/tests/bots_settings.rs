@@ -1231,3 +1231,77 @@ fn a_bot_with_development_off_says_so_and_turns_it_on() {
     assert_eq!(wrote[0]["enabled"], "true");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
+
+/// A bot living on another device picks its model from that device's
+/// catalog, not the local machine's (and the local bot keeps its own).
+#[test]
+fn a_remote_bots_model_picker_reads_that_devices_catalog() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_remote_catalog"),
+        "no command test.bots_settings_remote_catalog"
+    );
+    app.frames(20);
+    app.click("#settings-bots-model-Kite");
+    app.frames(20);
+    if app.find("#settings-bots-model-Kite >> .folded").is_some() {
+        app.click("#settings-bots-model-Kite >> .folded");
+        app.frames(20);
+    }
+    app.click("#settings-bots-model-Kite >> role:tab \"Claude Code\"");
+    app.frames(10);
+    assert!(
+        app.find("#settings-bots-model-Kite >> role:option ~\"Mini Opus\"")
+            .is_some(),
+        "Kite's picker did not offer its device's catalog: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-model-Kite >> role:option ~\"Mini Only\"")
+            .is_some(),
+        "Kite's picker missed the second remote model: {}",
+        app.tree()
+    );
+    pick(&mut app, "#settings-bots-model-Kite", "Claude Code", "Mini Opus");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 1),
+        "the remote model pick was not written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Kite");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "mini-opus");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The shared bot detail card's picker also reads the bot's own device
+/// catalog when settings opens a bot that lives on another device.
+#[test]
+fn a_remote_bots_detail_picker_reads_that_devices_catalog() {
+    let (mut app, _calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_remote_catalog"),
+        "no command test.bots_settings_remote_catalog"
+    );
+    app.frames(20);
+    app.click("#settings-bots-toggle-Kite");
+    app.frames(30);
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
+    app.click("#panel-bot-info-model >> role:button");
+    app.frames(20);
+    if app.find("#panel-bot-info-model >> .folded").is_some() {
+        app.click("#panel-bot-info-model >> .folded");
+        app.frames(20);
+    }
+    app.click("#panel-bot-info-model >> role:tab \"Claude Code\"");
+    app.frames(10);
+    assert!(
+        app.find("#panel-bot-info-model >> role:option ~\"Mini Opus\"")
+            .is_some(),
+        "Kite's detail picker did not offer its device's catalog: {}",
+        app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}

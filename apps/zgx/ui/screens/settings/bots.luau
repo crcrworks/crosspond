@@ -80,18 +80,18 @@ local function wired(binding: any): string
 end
 
 -- The composer's picker (ds.ModelSetting, the same picker the chat composer
--- wears) reads this device's catalog: its agents and their models, followed as
--- they come and change.
-local function harnesses(): { ds.Harness }
-	return chat_store.catalog:get().harnesses or {}
+-- wears) reads the catalog of the device the row runs on: its agents and
+-- their models, followed as they come and change.
+local function harnesses(device: string?): { ds.Harness }
+	return chat_store.catalog_for(device).harnesses or {}
 end
 
-local function catalog_models(): { ds.Model }
-	return chat_store.catalog:get().models or {}
+local function catalog_models(device: string?): { ds.Model }
+	return chat_store.catalog_for(device).models or {}
 end
 
-local function catalog_loading(): boolean
-	return chat_store.catalog:get().state ~= "ready"
+local function catalog_loading(device: string?): boolean
+	return chat_store.catalog_for(device).state ~= "ready"
 end
 
 -- The effort a binding keeps of its model: only a level the model declares (a
@@ -103,9 +103,10 @@ local function level_of(binding: any): string?
 	return binding.reasoning
 end
 
--- What an agent's model declares, looked up by the picker's value.
-local function catalog_model(value: string): any
-	for _, m in chat_store.catalog:get().models or {} do
+-- What an agent's model declares, looked up by the picker's value on that
+-- bot's device.
+local function catalog_model(value: string, device: string?): any
+	for _, m in chat_store.catalog_for(device).models or {} do
 		if m.value == value then
 			return m
 		end
@@ -157,7 +158,7 @@ local function pick(id: string, value: string, effort: string?, revert: (() -> (
 	local model: string? = nil
 	local reasoning: string? = nil
 	if value ~= "" then
-		local m = catalog_model(value)
+		local m = catalog_model(value, bot.device)
 		harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or harness
 		model = declared(harness, value)
 		-- (The effort is kept only where the chosen model declares it: a level
@@ -214,6 +215,10 @@ local function model_picker(id: string): Node
 		local bot = bot_of(id)
 		return if bot then bot.backend else nil
 	end
+	local function device(): string?
+		local bot = bot_of(id)
+		return if bot then bot.device else nil
+	end
 	return ds.ModelSetting {
 		id = `settings-bots-model-{id}`,
 		model = function(): string
@@ -224,9 +229,15 @@ local function model_picker(id: string): Node
 		end,
 		none = ui.t("settings.bots.model.none"),
 		label = ui.t("settings.bots.model.label"),
-		harnesses = harnesses,
-		models = catalog_models,
-		loading = catalog_loading,
+		harnesses = function(): { ds.Harness }
+			return harnesses(device())
+		end,
+		models = function(): { ds.Model }
+			return catalog_models(device())
+		end,
+		loading = function(): boolean
+			return catalog_loading(device())
+		end,
 		allowStandard = true,
 		allowDecision = false,
 		on_write = function(value: string, effort: string?, revert: () -> ())
@@ -316,6 +327,23 @@ end
 
 -- The section's own trail: every bot's box, how many are chosen, and the
 -- model a choice sets on all of them at once.
+-- The device of the selected bots, when they share one (else this device).
+local function selected_device(): string?
+	local picked = selected:get()
+	local only: string? = nil
+	for _, b in sessions.bots:get() do
+		if picked[b.id] then
+			local d = b.device or ""
+			if only == nil then
+				only = d
+			elseif only ~= d then
+				return nil
+			end
+		end
+	end
+	return only
+end
+
 local function trail(): Node
 	local n = ui.computed(count_selected)
 	return ui.row {
@@ -363,9 +391,15 @@ local function trail(): Node
 			-- row's is, not as the chip says what a pick does.)
 			clear_label = ui.t("settings.bots.model.none"),
 			label = ui.t("settings.bots.model.for_selected"),
-			harnesses = harnesses,
-			models = catalog_models,
-			loading = catalog_loading,
+			harnesses = function(): { ds.Harness }
+				return harnesses(selected_device())
+			end,
+			models = function(): { ds.Model }
+				return catalog_models(selected_device())
+			end,
+			loading = function(): boolean
+				return catalog_loading(selected_device())
+			end,
 			allowStandard = true,
 			allowDecision = false,
 			reset = bulk_at,
@@ -440,7 +474,7 @@ local function device_model_picker(opts: {
 			end, refused(revert))
 			return
 		end
-		local m = catalog_model(value)
+		local m = catalog_model(value, nil)
 		if m == nil then
 			return
 		end
@@ -458,9 +492,15 @@ local function device_model_picker(opts: {
 		end,
 		none = opts.none,
 		label = opts.label,
-		harnesses = harnesses,
-		models = catalog_models,
-		loading = catalog_loading,
+		harnesses = function(): { ds.Harness }
+			return harnesses(nil)
+		end,
+		models = function(): { ds.Model }
+			return catalog_models(nil)
+		end,
+		loading = function(): boolean
+			return catalog_loading(nil)
+		end,
 		allowStandard = opts.allowStandard,
 		allowDecision = opts.allowDecision,
 		on_write = pick,
@@ -611,9 +651,13 @@ local function nothing(): Node
 end
 
 function M.view(): Node
-	-- This device's models are the picker's, read once while the page is up (as
-	-- the composer reads them).
+	-- Each bot's device catalog is its row picker's: looked at while the page
+	-- is up, and this device's for the device-wide defaults.
 	ui.effect(function()
+		for _, bot in sessions.bots:get() do
+			chat_store.catalog_device(bot.device)
+		end
+		chat_store.catalog_device(nil)
 		if chat_store.catalog:get().state == "looking" then
 			pcall(chat_store.load_catalog)
 		end

@@ -3045,3 +3045,41 @@ async fn a_paired_viewer_drives_a_desktop_hosted_by_its_paired_host() {
     viewer.shutdown().await;
     host.shutdown().await;
 }
+
+/// A direct-paired client (the phones) lists the paired host's harnesses and
+/// model catalog — not its own built-in fallback — when the model picker asks
+/// for the host's device id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_client_lists_the_paired_hosts_harnesses_and_models() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let runtime = assemble_host(host_dir.path()).await;
+    let host_device = runtime.core().device_id.clone();
+    let server = runtime.direct_server().expect("direct listener runs");
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    let phone_dir = tempfile::tempdir().unwrap();
+    let (config, credentials) =
+        ClientConfig::from_pairing(&pairing, phone_dir.path()).expect("pairing parses");
+    let client = Client::new(config, credentials, Arc::new(NullListener)).expect("client starts");
+    wait_for(
+        || client.workspace().device(&host_device).is_some(),
+        "the host device row on the paired phone",
+    )
+    .await;
+
+    let harnesses = client.list_harnesses(&host_device).await;
+    let ids: Vec<&str> = harnesses.iter().map(|h| h.id.as_str()).collect();
+    assert!(
+        ids.contains(&"opencode") && ids.contains(&"cursor"),
+        "the phone listed its local fallback instead of the host's catalog: {ids:?}"
+    );
+
+    let models = client.list_models(&host_device, "mock").await;
+    let model_ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert!(
+        model_ids.contains(&"mock-1"),
+        "the phone listed its local fallback models instead of the host's: {model_ids:?}"
+    );
+    client.shutdown();
+    runtime.shutdown().await;
+}
