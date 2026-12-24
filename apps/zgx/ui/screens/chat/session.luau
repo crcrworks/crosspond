@@ -97,6 +97,86 @@ local SKELETON_AFTER = 400
 -- How many session pages have been made, naming each one's own state.
 local made = 0
 
+-- A new bot chat before its first message: the bot's own face and name,
+-- centred over the empty transcript (mock A, no description or chips). Only
+-- a bot's own conversation still empty — never a plain chat, a thread, a
+-- chat still loading, or one with messages (its transcript shows instead).
+local function empty_bot(): string?
+	local s = store.session:get()
+	if not s or s.state ~= "ready" then
+		return nil
+	end
+	local bot = s.bot
+	if not bot or bot == "" or s.bot_thread == true then
+		return nil
+	end
+	if store.messages:len() > 0 then
+		return nil
+	end
+	return bot
+end
+
+-- The bot's name as its row has it now (the id when no row is here yet).
+local function bot_name(id: string): string
+	for _, list in { sessions.bots:get(), sessions.archived_bots:get() } do
+		for _, b in list do
+			if b.id == id then
+				return b.name
+			end
+		end
+	end
+	return id
+end
+
+-- A new bot chat's face and name, stacked at the page's centre.
+local function new_bot_lockup(bot_id: string): Node
+	return ui.column {
+		id = "chat-bot-empty",
+		absolute = true,
+		left = 0,
+		right = 0,
+		top = 0,
+		bottom = 0,
+		items = "center",
+		justify = "center",
+		-- (Decoration over an empty transcript: the pointer and drops reach
+		-- the page under it.)
+		pointer_events = "none",
+		ui.column {
+			items = "center",
+			gap = "$space.4",
+			ui.div {
+				id = "chat-bot-empty-avatar",
+				w = 48,
+				h = 48,
+				shrink = 0,
+				ds.Avatar {
+					-- (The bot's id, as every bot face is seeded: the name is
+					-- its label, never its colour.)
+					seed = bot_id,
+					size = 48,
+					label = function(): string
+						return bot_name(bot_id)
+					end,
+				},
+			},
+			ui.text {
+				id = "chat-bot-empty-name",
+				function(): string
+					return bot_name(bot_id)
+				end,
+				align = "center",
+				text_size = "$font.size.xl",
+				line_height = "$font.line.xl",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+				max_w = 360,
+				wrap = true,
+			},
+		},
+	}
+end
+
 local function loading(): Node
 	return ui.column {
 		id = "chat-session-loading",
@@ -524,6 +604,9 @@ local function Session(id: Id?): Node
 						find = Find.marks(),
 					},
 					Find.Bar(),
+					-- (A bot chat with nothing said yet: its face and name in the
+					-- empty transcript's middle.)
+					ui.presence(empty_bot, new_bot_lockup),
 				},
 			}
 			end
