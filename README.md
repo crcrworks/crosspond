@@ -11,7 +11,7 @@
 - **Visible thinking.** Reasoning streams alongside tool calls in each reply and folds away afterward, so you can follow *why* an agent acted, not just its answer.
 - **Parallel by default.** Run chats side by side in split panes, launch side chats in batches, delegate background threads across providers or paired devices, and fan out workflow stages.
 - **The right model for every job.** Pick the agent, model, and reasoning effort per chat. Switch providers between turns, pin models on bots and presets, or route workflow steps to a dedicated decision model.
-- **Split, tidy context.** Every chat, side chat, and delegated thread keeps its own context window. A live context ring, foldable activity, todo lists, `/compact`, and message queueing keep long sessions manageable.
+- **Split, tidy context.** Every chat, side chat, and delegated thread keeps its own context window.
 
 ## Desktop app
 

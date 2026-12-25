@@ -11,7 +11,7 @@
 - **Thinking visible.** El razonamiento aparece en streaming junto a las llamadas a herramientas y se pliega después, para ver *por qué* actuó el agente y no solo su respuesta.
 - **Paralelo por defecto.** Abre varios chats en paneles divididos, lanza chats laterales en lote, delega hilos en segundo plano a otros proveedores o dispositivos emparejados y despliega etapas de flujo en paralelo.
 - **El modelo adecuado para cada tarea.** Elige agente, modelo y nivel de razonamiento por chat. Cambia de proveedor entre turnos, fija modelos en bots y presets o usa un modelo de decisión dedicado en los flujos de trabajo.
-- **Contexto separado y ordenado.** Cada chat, chat lateral e hilo delegado mantiene su propia ventana de contexto. Un anillo de contexto en vivo, actividad plegable, listas de tareas, `/compact` y cola de mensajes mantienen en orden las sesiones largas.
+- **Contexto separado y ordenado.** Cada chat, chat lateral e hilo delegado mantiene su propia ventana de contexto.
 
 ## App de escritorio
 
