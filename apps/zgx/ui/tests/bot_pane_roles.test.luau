@@ -53,7 +53,10 @@ test("a bot's role picker resets both subbot and direct model to inherit", funct
 	app:click('#panel-bot-info-role-model-reviewer >> role:button')
 	app:frames(20)
 	expect(app:has('#panel-bot-info-role-model-reviewer >> role:tab "Subbot"')).to_be(true)
-	app:click('#panel-bot-info-role-model-reviewer >> role:option "The bot itself"')
+	-- Only the footer's `× The bot itself` reset row: no duplicate list row.
+	expect(app:has('#panel-bot-info-role-model-reviewer >> role:option "The bot itself"')).to_be(false)
+	expect(app:has('#panel-bot-info-role-model-reviewer >> role:button "The bot itself"')).to_be(true)
+	app:click('#panel-bot-info-role-model-reviewer >> role:button "The bot itself"')
 	app:frames(20)
 	expect(calls(app)).to_contain("role:role=reviewer:bot=Ada:clearSubbot=true:clearModel=true")
 	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the threads model → claude-code/fusion")

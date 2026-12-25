@@ -22,6 +22,8 @@ local MODELS: { ModelPicker.Model } = {
 
 local HARNESSES: { any } = {
 	{ id = "mock", label = "Mock", mark = "openai" },
+	{ id = "claude-code", label = "Claude Code", mark = "claude" },
+	{ id = "acp.factory-droid", label = "Factory Droid", mark = "acp.factory-droid" },
 }
 
 local DECISION_HARNESSES: { any } = {
@@ -31,25 +33,28 @@ local DECISION_HARNESSES: { any } = {
 
 local SUBBOTS: { ModelPicker.Subbot } = {
 	{ id = "s1", name = "reviewer", description = "Reviews a diff.", model = "Follows Ada's model" },
-	{ id = "s2", name = "implementer", description = "Builds things.", model = "claude-code/sonnet-5" },
+	{ id = "s2", name = "implementer", description = "Builds things.", model = "claude-code/sonnet-5", harness = "claude-code" },
+	{ id = "s3", name = "writer", description = "Writes the docs.", model = "acp.factory-droid/droid-auto", harness = "acp.factory-droid" },
 }
 
 local calls = ui.state("subbot_calls", {} :: { string })
 local function note(entry: string)
 	calls:push(entry)
 end
+local subbot_model = ui.state("subbot_model", "" :: string?)
+local subbot_effort = ui.state("subbot_effort", nil :: string?)
+local subbot_id = ui.state("subbot_id", nil :: string?)
 
 return ui.row {
 	p = "$space.4",
 	ui.div {
 		id = "subbot-picker",
 		ModelPicker {
-			model = ui.state("subbot_model", "" :: string?),
-			effort = ui.state("subbot_effort", nil :: string?),
-			subbot = ui.state("subbot_id", nil :: string?),
+			model = subbot_model,
+			effort = subbot_effort,
+			subbot = subbot_id,
 			subbots = SUBBOTS,
 			allowSubbot = true,
-			subbot_default = "The bot itself",
 			harnesses = HARNESSES,
 			models = MODELS,
 			panel_width = 300,
@@ -62,6 +67,18 @@ return ui.row {
 			on_subbot_pick = function(id: string?)
 				note(`subbot:{tostring(id)}`)
 			end,
+			clear = {
+				label = "The bot itself",
+				id = "subbot-clear",
+				on_click = function()
+					ui.batch(function()
+						subbot_model:set(nil)
+						subbot_effort:set(nil)
+						subbot_id:set(nil)
+					end)
+					note("subbot:nil")
+				end,
+			},
 		},
 	},
 	ui.div {

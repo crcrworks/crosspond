@@ -409,6 +409,7 @@ local function preset_subbot_options(current: string?): { ModelPicker.Subbot }
 			name = s.name,
 			description = subbots.hint(s),
 			model = subbots.describe(s),
+			harness = if s.model.inherit then nil else s.model.harness,
 		})
 	end
 	if current and not known then
@@ -454,7 +455,6 @@ local RoleEditRow = ui.component(function(props: {
 					return preset_subbot_options(props.subbot())
 				end,
 				allowSubbot = true,
-				subbot_default = ui.t("settings.presets.edit.role_undeclared"),
 				none = ui.t("settings.presets.edit.role_undeclared"),
 				clear_label = ui.t("settings.presets.edit.role_undeclared"),
 				label = ui.t("settings.presets.edit.role_model"),

@@ -62,9 +62,9 @@ export type Model = {
 	default: boolean?,
 }
 -- A subbot a workflow role may choose in the opt-in Subbot tab: its name,
--- what it is for, and the model it effectively runs (its own, or the bot's it
--- follows).
-export type Subbot = { id: string, name: string, description: string?, model: string? }
+-- what it is for, the model it effectively runs (its own, or the bot's it
+-- follows), and that model's harness when known (whose mark the row wears).
+export type Subbot = { id: string, name: string, description: string?, model: string?, harness: string? }
 -- An account of an agent: how much of its plan it has used (what the ring
 -- and the row say; nil: nothing reported), its windows said in words (or why
 -- not), whether it's the one in use, and whether it can be moved to.
@@ -115,8 +115,6 @@ export type Props = {
 	subbot: State<string?>?,
 	-- The subbots the Subbot tab lists, followed as they change.
 	subbots: { Subbot } | State<{ Subbot }> | () -> { Subbot }?,
-	-- What the Subbot tab's reset row says ("The bot itself").
-	subbot_default: string | Message?,
 	-- A subbot picked (nil: the default / the bot itself), after the picker's
 	-- own model and effort were cleared.
 	on_subbot_pick: ((id: string?) -> ())?,
@@ -203,11 +201,6 @@ local STARRED = "*starred"
 -- collide with a model value `<agent>/<model>`).
 local SUBBOT = "*subbot"
 local SUBBOT_PREFIX = "subbot:"
-
--- Its words: a locale's, read where they show, or a plain string's.
-local function words(v: string | Message): string
-	return if type(v) == "string" then v else v:get()
-end
 
 -- What a tab with no models says: why, when the host knows why (an agent
 -- configured here but signed out, or whose command isn't installed: its tab
@@ -493,12 +486,7 @@ return ui.component(function(props: Props): Node
 			})
 		end
 		if subbot_enabled() then
-			local default_label = if props.subbot_default then props.subbot_default else locale.t("ds.model_picker.bot_itself")
-			table.insert(out, {
-				value = SUBBOT_PREFIX,
-				label = words(default_label),
-				icon = "bot",
-			})
+			local listed = by_id:get()
 			for _, s in subbot_rows() do
 				local description: string? = nil
 				if s.description and s.description ~= "" and s.model and s.model ~= "" then
@@ -508,10 +496,33 @@ return ui.component(function(props: Props): Node
 				elseif s.model and s.model ~= "" then
 					description = s.model
 				end
+				-- The effective model's harness, named by the caller or read
+				-- from a model value (`<agent>/<model>`); its mark is the icon
+				-- the model's own rows wear. Nothing resolvable keeps the
+				-- robot.
+				local harness = if s.harness and s.harness ~= "" then s.harness else nil
+				if harness == nil and s.model and s.model ~= "" then
+					local m = listed[s.model]
+					if m then
+						harness = m.harness
+					else
+						local prefix = string.match(s.model, "^([^/]+)/.")
+						if prefix and by_agent[prefix] then
+							harness = prefix
+						end
+					end
+				end
+				local agent = if harness then by_agent[harness] else nil
+				local mark = if agent then agent.mark else nil
+				local svg = if agent then agent.icon else nil
+				local resolved = mark ~= nil or (svg ~= nil and svg ~= "")
 				table.insert(out, {
 					value = SUBBOT_PREFIX .. s.id,
 					label = s.name,
-					icon = "bot",
+					mark = mark,
+					svg = svg,
+					svg_seed = harness,
+					icon = if resolved then nil else "bot",
 					description = description,
 				})
 			end

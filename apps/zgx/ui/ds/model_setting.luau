@@ -74,8 +74,6 @@ export type Props = {
 	subbot: (() -> string?)?,
 	-- The subbots the Subbot tab lists (ModelPicker's rows).
 	subbots: (() -> { ModelPicker.Subbot })?,
-	-- What the default / reset row says ("The bot itself").
-	subbot_default: string | Message?,
 	-- A subbot picked (nil: default / the bot itself). A pick clears the
 	-- direct model and effort; the surface writes it (usually clearing the
 	-- role's model override too).
@@ -223,7 +221,6 @@ return ui.component(function(props: Props): Node
 		effort = level,
 		subbot = chosen_sub,
 		subbots = if subbot_allowed() then (props.subbots or (function(): { ModelPicker.Subbot } return {} end)) else nil,
-		subbot_default = props.subbot_default or props.none,
 		harnesses = props.harnesses,
 		models = props.models,
 		allowStandard = props.allowStandard,
