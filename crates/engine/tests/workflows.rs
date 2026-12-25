@@ -12995,13 +12995,16 @@ transitions:
 /// saves it: the device's own `agent-accounts/gemini-decision/<slot>.json`, at
 /// 0600, selected for its provider.
 fn write_decision_key(rig: &Rig, account_key: &str, provider: &str, key: &str) -> String {
+    use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
-    // The slot id is a digest of the account key; any 16 lowercase hex works.
-    let slot = account_key
-        .rsplit(':')
-        .next()
-        .unwrap_or(account_key)
-        .to_string();
+    let digest = Sha256::digest(format!("gemini-decision:{account_key}").as_bytes());
+    let slot: String = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        .chars()
+        .take(16)
+        .collect();
     let dir = rig
         .root
         .join("agent-accounts")
@@ -13029,6 +13032,102 @@ fn write_decision_key(rig: &Rig, account_key: &str, provider: &str, key: &str) -
     map.insert(provider.to_string(), account_key.to_string());
     std::fs::write(&active, serde_json::to_vec(&map).unwrap()).unwrap();
     slot
+}
+
+/// `ListModels` for the Decision Model offers only providers whose API key this
+/// device has saved: no key lists nothing, Gemini's key alone lists Gemini's
+/// model (never Jev's), adding Jev's lists both, removing each key through the
+/// Settings RPC drops that provider's model, and a legacy
+/// `gemini-decision-active` selection keeps Gemini's model listed without
+/// rewriting either selection file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn decision_model_list_offers_only_providers_with_a_saved_key() {
+    let rig = Rig::new();
+    rig.core
+        .registry
+        .register(Arc::new(zeron_harness::decision::DecisionHarness::new()));
+    let list = || async {
+        rig.rpc(
+            methods::LIST_MODELS,
+            json!({ "harness": "gemini-decision" }),
+        )
+        .await
+        .expect("ListModels")
+    };
+    let ids = |models: &Value| -> Vec<String> {
+        models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| model["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let models = list().await;
+    assert!(
+        ids(&models).is_empty(),
+        "with no key saved, no decision model is offered: {models}"
+    );
+    let gemini = write_decision_key(
+        &rig,
+        "gemini:key:aaaaaaaaaaaaaaaa",
+        "gemini",
+        "AIza-gemini-0001",
+    );
+    let models = list().await;
+    assert_eq!(ids(&models), ["gemini-decision-2"], "{models}");
+    assert_eq!(models[0]["label"], "Gemini Decision 2");
+    let jev = write_decision_key(
+        &rig,
+        "jev:key:bbbbbbbbbbbbbbbb",
+        "jev",
+        "apikey_jev_0002",
+    );
+    let models = list().await;
+    assert_eq!(
+        ids(&models),
+        ["gemini-decision-2", "jev-latest"],
+        "{models}"
+    );
+    // Removing Gemini's key through the settings RPC drops Gemini's row and
+    // leaves Jev's.
+    rig.rpc(
+        methods::FORGET_AGENT_ACCOUNT,
+        json!({ "harness": "gemini-decision", "accountId": gemini }),
+    )
+    .await
+    .expect("forget Gemini's key");
+    let models = list().await;
+    assert_eq!(ids(&models), ["jev-latest"], "{models}");
+    // Removing Jev's key leaves an empty list.
+    rig.rpc(
+        methods::FORGET_AGENT_ACCOUNT,
+        json!({ "harness": "gemini-decision", "accountId": jev }),
+    )
+    .await
+    .expect("forget Jev's key");
+    let models = list().await;
+    assert!(ids(&models).is_empty(), "no keys left: {models}");
+    // The legacy single-selection file still keeps Gemini's model listed.
+    write_decision_key(
+        &rig,
+        "gemini:key:cccccccccccccccc",
+        "gemini",
+        "AIza-gemini-0003",
+    );
+    let active = rig
+        .root
+        .join("agent-accounts")
+        .join("decision-model-active.json");
+    std::fs::remove_file(&active).expect("drop the JSON selection");
+    let legacy = rig
+        .root
+        .join("agent-accounts")
+        .join("gemini-decision-active");
+    std::fs::write(&legacy, "gemini:key:cccccccccccccccc\n").unwrap();
+    let models = list().await;
+    assert_eq!(ids(&models), ["gemini-decision-2"], "{models}");
+    assert!(legacy.exists(), "a read does not rewrite the legacy file");
+    assert!(!active.exists(), "a read does not write the JSON selection");
 }
 
 /// A `jev-latest` binding decides with the Jev key and never Gemini's, and its
