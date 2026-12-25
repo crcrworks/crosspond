@@ -1,7 +1,8 @@
--- Fork lanes for a real-engine-shaped fork: the copied prefix, then the fork
--- seam, with no new reply on the fork yet. Regression checks for the lane
--- visibility, full-width peeking/overflow and fork-point framing on typical
--- and wide windows.
+-- Fork lanes for a real-engine-shaped fork: copied prefix, then the fork
+-- seam, then optionally new fork messages. Regression checks for the fixed
+-- compact lane gap, hiding the copied prefix in the fork lane, and the
+-- branch connector pointing at the first new message or the input area, on
+-- typical and wide windows.
 
 local FIXTURE = "forks_lanes_capture_fixture.luau"
 
@@ -18,11 +19,11 @@ local function box(app: any, target: string): { number }?
 	return nil
 end
 
-local function open(which: string, w: number, h: number): any
+local function open(setup: string, which: string, w: number, h: number): any
 	local app = mount(FIXTURE)
 	app:resize(w, h)
 	app:frames(20)
-	app:command("forks_lanes.setup")
+	app:command(setup)
 	app:frames(10)
 	app:command("forks_lanes.open_root")
 	app:frames(40)
@@ -33,87 +34,117 @@ local function open(which: string, w: number, h: number): any
 	return app
 end
 
-test("a seam-only fork lane beside the active root renders at full chat width and overflows the viewport", function()
+test("an empty fork lane sits a fixed compact gap away, hides the copied prefix and points its arrow at the input", function()
+	local width_seen: number? = nil
+	local gap_seen: number? = nil
 	for _, size in { { 1240, 800 }, { 1800, 1000 } } do
-		local app = open("root", size[1], size[2])
+		local app = open("forks_lanes.setup", "root", size[1], size[2])
 		local view = box(app, "#fork-lanes")
 		local root = box(app, "#fork-lane-a2")
 		local fork = box(app, "#fork-lane-fa")
-		local active_t = box(app, "#fork-lane-a2 >> #transcript")
-		local peek_t = box(app, "#fork-transcript-fa")
 		local active_msg = box(app, '#fork-lane-a2 >> ~"Sure — fork any message you like. Ask me if you need anything else."')
-		local peek_msg = box(app, '#fork-lane-fa >> ~"Sure — fork any message you like. Ask me if you need anything else."')
 		expect(view).never.to_be_nil()
 		expect(root).never.to_be_nil()
 		expect(fork).never.to_be_nil()
-		expect(active_t).never.to_be_nil()
-		expect(peek_t).never.to_be_nil()
 		expect(active_msg).never.to_be_nil()
-		expect(peek_msg).never.to_be_nil()
-		assert(view and root and fork and active_t and peek_t and active_msg and peek_msg)
-		local right = view[1] + view[3]
-		-- The peeking lane keeps the active lane's full width and its
-		-- transcript's readable width, not the 200px peek slice.
-		expect(fork[3]).to_be(root[3])
-		expect(peek_t[3]).to_be(active_t[3])
-		expect(peek_msg[3]).to_be(active_msg[3])
-		expect(peek_msg[4]).to_be(active_msg[4])
-		-- It sits tightly beside the active lane and continues well past the
-		-- viewport's right edge.
-		expect(fork[1] >= root[1] + root[3] - 1).to_be(true)
-		expect(fork[1] - (root[1] + root[3]) <= 8).to_be(true)
-		expect(peek_t[1] + peek_t[3] > right + 200).to_be(true)
-		-- Its copied conversation is readable in the visible slice.
-		expect(app:has('#fork-lane-fa >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(true)
-		expect(peek_msg[1] < right).to_be(true)
-		expect(right - peek_msg[1] >= 150).to_be(true)
+		assert(view and root and fork and active_msg)
+		local gap = fork[1] - (root[1] + root[3])
+		-- Both lane columns have the same fixed width at every viewport, and
+		-- sit the same compact fixed distance apart.
+		expect(root[3]).to_be(fork[3])
+		expect(gap >= 0 and gap <= 8).to_be(true)
+		if width_seen then
+			expect(root[3]).to_be(width_seen)
+			expect(gap).to_be(gap_seen)
+		else
+			width_seen = root[3]
+			gap_seen = gap
+		end
+		-- The copied message is on the source lane only, never duplicated in
+		-- the fork lane.
+		expect(app:has('#fork-lane-a2 >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(true)
+		expect(app:has('#fork-lane-fa >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(false)
+		expect(app:has("#fork-lane-fa >> #m2")).to_be(false)
+		-- The connector arrow points to the composer/input area for a fresh
+		-- empty fork.
+		expect(app:has("#fork-connector-fa")).to_be(true)
+		expect(app:has(".fork-connector-to-input")).to_be(true)
+		expect(app:has(".fork-connector-to-message")).to_be(false)
 		expect(app:error()).to_be(nil)
 	end
 end)
 
-test("an open fork's source lane peeks left at full width and continues offscreen", function()
+test("a populated fork lane shows only new messages and its arrow points at the first new message", function()
+	local width_seen: number? = nil
+	local gap_seen: number? = nil
+	local content_gap_seen: number? = nil
 	for _, size in { { 1240, 800 }, { 1800, 1000 } } do
-		local app = open("fork", size[1], size[2])
+		local app = open("forks_lanes.setup_populated", "root", size[1], size[2])
 		local view = box(app, "#fork-lanes")
-		local source = box(app, "#fork-lane-a2")
-		local active = box(app, "#fork-lane-fa")
-		local source_t = box(app, "#fork-transcript-a2")
-		local active_t = box(app, "#fork-lane-fa >> #transcript")
+		local root = box(app, "#fork-lane-a2")
+		local fork = box(app, "#fork-lane-fa")
 		local source_card = box(app, "#fork-lane-a2 >> #m1")
-		local active_card = box(app, "#fork-lane-fa >> #m1")
-		local source_msg = box(app, '#fork-lane-a2 >> ~"Sure — fork any message you like. Ask me if you need anything else."')
-		local active_msg = box(app, '#fork-lane-fa >> ~"Sure — fork any message you like. Ask me if you need anything else."')
+		local new_card = box(app, "#fork-lane-fa >> #fa-new-user")
 		expect(view).never.to_be_nil()
-		expect(source).never.to_be_nil()
-		expect(active).never.to_be_nil()
-		expect(source_t).never.to_be_nil()
-		expect(active_t).never.to_be_nil()
+		expect(root).never.to_be_nil()
+		expect(fork).never.to_be_nil()
 		expect(source_card).never.to_be_nil()
-		expect(active_card).never.to_be_nil()
-		expect(source_msg).never.to_be_nil()
-		expect(active_msg).never.to_be_nil()
-		assert(view and source and active and source_t and active_t and source_card and active_card and source_msg and active_msg)
-		local left = view[1]
-		-- The source lane peeks tightly at the left beside the active fork.
-		expect(source[1] < active[1]).to_be(true)
-		expect(active[1] >= source[1] + source[3] - 1).to_be(true)
-		expect(active[1] - (source[1] + source[3]) <= 8).to_be(true)
-		-- It renders at the active lane's full width and readable message
-		-- width instead of squeezing into the 200px slice.
-		expect(source[3]).to_be(active[3])
-		expect(source_t[3]).to_be(active_t[3])
-		expect(source_msg[3]).to_be(active_msg[3])
-		expect(source_msg[4]).to_be(active_msg[4])
-		expect(source_card[3]).to_be(active_card[3])
-		-- Its transcript/card continue offscreen to the left while crossing
-		-- into the visible slice (clipped by the viewport, not reflowed).
-		expect(source_t[1] < left - 200).to_be(true)
-		expect(source_card[1] < left).to_be(true)
-		expect(source_card[1] + source_card[3] > left).to_be(true)
-		expect(source_card[1] + source_card[3] <= source[1] + source[3] + 1).to_be(true)
-		expect(source_msg[1] < left).to_be(true)
-		expect(source_msg[1] + source_msg[3] > left).to_be(true)
+		expect(new_card).never.to_be_nil()
+		assert(view and root and fork and source_card and new_card)
+		local gap = fork[1] - (root[1] + root[3])
+		expect(root[3]).to_be(fork[3])
+		expect(gap >= 0 and gap <= 8).to_be(true)
+		if width_seen then
+			expect(root[3]).to_be(width_seen)
+			expect(gap).to_be(gap_seen)
+		else
+			width_seen = root[3]
+			gap_seen = gap
+		end
+		-- The visual columns sit close together, not stretched apart by a
+		-- wide window: the message-column gap is constant and compact.
+		local content_gap = new_card[1] - (source_card[1] + source_card[3])
+		expect(content_gap > 0 and content_gap <= 48).to_be(true)
+		if content_gap_seen then
+			expect(content_gap).to_be(content_gap_seen)
+		else
+			content_gap_seen = content_gap
+		end
+		-- Copied prefix messages stay on the source lane; the fork lane shows
+		-- only what was added after its seam.
 		expect(app:has("#fork-lane-a2 >> #m1")).to_be(true)
+		expect(app:has('#fork-lane-a2 >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(true)
+		expect(app:has("#fork-lane-fa >> #m1")).to_be(false)
+		expect(app:has('#fork-lane-fa >> ~"Let\'s test chat forks"')).to_be(false)
+		expect(app:has('#fork-lane-fa >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(false)
+		expect(app:has("#fork-lane-fa >> .message-fork-seam")).to_be(false)
+		expect(app:has('#fork-lane-fa >> ~"Follow up on the fork"')).to_be(true)
+		expect(app:has('#fork-lane-fa >> ~"This new reply lives only in the fork branch."')).to_be(true)
+		-- The connector arrow points at the first new message.
+		expect(app:has("#fork-connector-fa")).to_be(true)
+		expect(app:has(".fork-connector-to-message")).to_be(true)
+		expect(app:has(".fork-connector-to-input")).to_be(false)
 		expect(app:error()).to_be(nil)
 	end
+end)
+
+test("opening a populated fork keeps the source peek and hides the copied prefix in the active fork lane", function()
+	local app = open("forks_lanes.setup_populated", "fork", 1240, 800)
+	local source = box(app, "#fork-lane-a2")
+	local active = box(app, "#fork-lane-fa")
+	expect(source).never.to_be_nil()
+	expect(active).never.to_be_nil()
+	assert(source and active)
+	expect(source[1] < active[1]).to_be(true)
+	-- The left source lane still shows the whole source conversation.
+	expect(app:has("#fork-lane-a2 >> #m1")).to_be(true)
+	expect(app:has('#fork-lane-a2 >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(true)
+	-- The active fork lane renders only its own new messages.
+	expect(app:has("#fork-lane-fa >> #m1")).to_be(false)
+	expect(app:has('#fork-lane-fa >> ~"Let\'s test chat forks"')).to_be(false)
+	expect(app:has('#fork-lane-fa >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(false)
+	expect(app:has("#fork-lane-fa >> .message-fork-seam")).to_be(false)
+	expect(app:has('#fork-lane-fa >> ~"Follow up on the fork"')).to_be(true)
+	expect(app:has(".fork-connector-to-message")).to_be(true)
+	expect(app:error()).to_be(nil)
 end)

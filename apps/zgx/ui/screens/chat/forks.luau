@@ -17,6 +17,8 @@ local sessions = require("@account/sessions")
 local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
 local lanes = require("@app/screens/chat/lanes")
+local shared = require("@app/screens/chat/shared")
+local Dock = require("@app/screens/chat/dock")
 local Icon = require("@ds/icon")
 local locale = require("@ds/locale")
 
@@ -32,9 +34,14 @@ local PEEK = 200
 local GAP = 8
 local PEEK_SIDE = 8
 local PROSE_EXTRA = 24
+-- The lane's own column width: the conversation's prose measure plus its
+-- side inset, so two lanes stay a compact GAP apart on any window width
+-- instead of stretching apart as the window grows.
+local LANE_SIDE = 20
+local CONNECTOR_INSET = 32
 
 local row_positions = ui.shared("chat_forks.row_positions", {} :: { [string]: { [string]: { y: number, h: number } } })
-local seams = ui.shared("chat_forks.seams", {} :: { [string]: { fork: boolean, entry: string?, title: string? } })
+local seams = ui.shared("chat_forks.seams", {} :: { [string]: { fork: boolean, entry: string?, title: string?, first_new: string?, first_new_role: string?, first_new_text: string? } })
 local asks = ui.shared("chat.asks", {} :: { [string]: string })
 
 -- Remember where a message's row lies inside its transcript's viewport, so
@@ -56,13 +63,22 @@ function M.note_row(session: string?, id: string, y: number, h: number)
 	row_positions:set(next_all)
 end
 
-function M.row_y(session: string?, id: string?): number?
+function M.row_pos(session: string?, id: string?): { y: number, h: number }?
 	if not session or not id or id == "" then
 		return nil
 	end
 	local mine = row_positions:get()[session]
-	local row = if mine then mine[id] else nil
+	return if mine then mine[id] else nil
+end
+
+function M.row_y(session: string?, id: string?): number?
+	local row = M.row_pos(session, id)
 	return if row then row.y else nil
+end
+
+function M.row_h(session: string?, id: string?): number?
+	local row = M.row_pos(session, id)
+	return if row then row.h else nil
 end
 
 -- A lane candidate is any direct child that is a conversation (not a
@@ -331,48 +347,83 @@ local function lane_chip(lane: any): Node
 	}
 end
 
--- A fork's peeked transcript: from the fork point down. A real fork document
--- is the copied prefix up to the boundary followed by the seam entry, so
--- include the boundary message just above the seam (when the seam names it):
--- a fork with no reply yet still has the message it forked from to show, and
--- the peek starts at the fork point. Fixtures with seam-first lists keep just
--- the seam and its messages.
-local function peek_messages(list: { any }): { any }
-	local seam_at: number? = nil
-	local point: string? = nil
+-- A fork's displayed messages: only what was added after its fork seam.
+-- The copied prefix above the seam (and the seam itself) stays in the
+-- session for the agent, but the source lane already shows it; the fork
+-- lane renders just its own new messages.
+function M.display_messages(list: { any }): { any }
+	local start = 1
 	for i, m in list do
 		if m.role == "fork" then
-			seam_at = i
-			local p = m.fork_point_entry_id or (type(m.fork) == "table" and m.fork.entry) or nil
-			if type(p) == "string" and p ~= "" then
-				point = p
-			end
+			start = i + 1
 			break
-		end
-	end
-	local start = 1
-	if seam_at then
-		start = seam_at
-		local prev = if seam_at > 1 then list[seam_at - 1] else nil
-		if prev and (point == nil or prev.id == point) then
-			start = seam_at - 1
 		end
 	end
 	local out: { any } = {}
 	for i = start, #list do
-		table.insert(out, list[i])
+		local m = list[i]
+		if m.role ~= "fork" then
+			table.insert(out, m)
+		end
 	end
 	return out
 end
 
--- A peeking lane's own transcript (the messages from its fork seam down).
+local function first_after_seam(list: { any }): any?
+	local start = 1
+	for i, m in list do
+		if m.role == "fork" then
+			start = i + 1
+			break
+		end
+	end
+	for i = start, #list do
+		local m = list[i]
+		if m.role ~= "fork" and type(m.id) == "string" and m.id ~= "" then
+			return m
+		end
+	end
+	return nil
+end
+
+local function rounded_elbow(x1: number, y1: number, x2: number, y2: number, radius: number): any
+	local path = ui.path():move(x1, y1)
+	local dx, dy = x2 - x1, y2 - y1
+	local r = math.min(radius, math.abs(dx) * 0.45, math.abs(dy) * 0.45)
+	if r <= 0.5 then
+		return path:line(x2, y1):line(x2, y2)
+	end
+	local hx = if dx >= 0 then x2 - r else x2 + r
+	local down = if dy >= 0 then 1 else -1
+	return path:line(hx, y1):quad(x2, y1, x2, y1 + down * r):line(x2, y2)
+end
+
+local function arrow_head(c: any, x: number, y: number, ux: number, uy: number, color: string, size: number)
+	local len = math.sqrt(ux * ux + uy * uy)
+	if len < 0.001 then
+		return
+	end
+	local nx, ny = ux / len, uy / len
+	local px, py = -ny, nx
+	local bx, by = x - nx * size, y - ny * size
+	c:fill(
+		ui.path()
+			:move(x, y)
+			:line(bx + px * (size / 2), by + py * (size / 2))
+			:line(bx - px * (size / 2), by - py * (size / 2))
+			:close(),
+		color
+	)
+end
+
+-- A peeking lane's own transcript (the messages added after its fork seam).
 local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }): Node
 	local lane = props.lane
 	local view = lanes.view(watcher_slot(lane.id))
 	local offset = ui.use_state(0)
 	local shown = ui.use_state({} :: { any })
 	ui.effect(function()
-		shown:set(peek_messages(view.messages:get()))
+		shown:set(M.display_messages(view.messages:get()))
 	end)
 	local entering = ui.use_state(nil :: string?)
 	return ui.div {
@@ -389,18 +440,6 @@ local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }):
 		on_click = function()
 			props.on_open()
 		end,
-		-- The elbow from the parent lane toward this one at the fork point.
-		ui.div {
-			class = "fork-branch",
-			absolute = true,
-			top = 0,
-			left = if (lane.display_side or lane.side) == "right" then ui.raw(-8, "the gap between lanes") else nil,
-			right = if (lane.display_side or lane.side) == "left" then ui.raw(-8, "the gap between lanes") else nil,
-			w = 8,
-			h = 1,
-			bg = "$border.strong",
-			pointer_events = "none",
-		},
 		ui.column {
 			w = lane.w,
 			h = lane.h,
@@ -551,7 +590,7 @@ local function LayoutView(props: {
 	-- lane views are shared states of their own).
 	ui.effect(function()
 		local a = active:get()
-		local next: { [string]: { fork: boolean, entry: string?, title: string? } } = {}
+		local next: { [string]: { fork: boolean, entry: string?, title: string?, first_new: string?, first_new_role: string?, first_new_text: string? } } = {}
 		for _, c in base:get().children do
 			if c.id == a or not conversational(c) then
 				continue
@@ -567,7 +606,15 @@ local function LayoutView(props: {
 						entry = nil
 					end
 					local title = m.source_title or (m.fork and m.fork.title) or nil
-					next[c.id] = { fork = true, entry = entry, title = title }
+					local first = first_after_seam(list)
+					next[c.id] = {
+						fork = true,
+						entry = entry,
+						title = title,
+						first_new = if first then first.id else nil,
+						first_new_role = if first then first.role else nil,
+						first_new_text = if first and type(first.text) == "string" then first.text else nil,
+					}
 					break
 				end
 			end
@@ -576,7 +623,8 @@ local function LayoutView(props: {
 		local changed = false
 		for id, v in next do
 			local old = before[id]
-			if not old or old.fork ~= v.fork or old.entry ~= v.entry or old.title ~= v.title then
+			if not old or old.fork ~= v.fork or old.entry ~= v.entry or old.title ~= v.title
+				or old.first_new ~= v.first_new or old.first_new_role ~= v.first_new_role or old.first_new_text ~= v.first_new_text then
 				changed = true
 				break
 			end
@@ -630,8 +678,15 @@ local function LayoutView(props: {
 				continue
 			end
 			local point: string? = nil
+			local first_new: string? = nil
+			local first_new_role: string? = nil
+			local first_new_text: string? = nil
 			if c.id == a then
 				point = fork_of(c, active_msgs, branches)
+				local first = first_after_seam(active_msgs)
+				first_new = if first then first.id else nil
+				first_new_role = if first then first.role else nil
+				first_new_text = if first and type(first.text) == "string" then first.text else nil
 				if point == nil then
 					local seam = seam_map[c.id]
 					if seam and seam.fork then
@@ -648,10 +703,21 @@ local function LayoutView(props: {
 				elseif seam and seam.fork then
 					point = seam.entry or ""
 				end
+				if seam and seam.fork then
+					first_new = seam.first_new
+					first_new_role = seam.first_new_role
+					first_new_text = seam.first_new_text
+				end
 			end
 			if point ~= nil then
 				seen_forks[c.id] = true
-				table.insert(forks, { row = c, point = point })
+				table.insert(forks, {
+					row = c,
+					point = point,
+					first_new = first_new,
+					first_new_role = first_new_role,
+					first_new_text = first_new_text,
+				})
 			end
 		end
 		-- Recognise the active chat as a fork if its own transcript says so,
@@ -660,8 +726,15 @@ local function LayoutView(props: {
 			local point = fork_of({ id = a }, active_msgs, { [a] = branches[a] })
 			if point ~= nil then
 				local row = fam.by_id[a] or { id = a, title = locale.s("chat.forks.fork") }
+				local first = first_after_seam(active_msgs)
 				seen_forks[a] = true
-				table.insert(forks, { row = row, point = point })
+				table.insert(forks, {
+					row = row,
+					point = point,
+					first_new = if first then first.id else nil,
+					first_new_role = if first then first.role else nil,
+					first_new_text = if first and type(first.text) == "string" then first.text else nil,
+				})
 			end
 		end
 		-- Keep only real child conversations of the root; the active fork is
@@ -689,6 +762,9 @@ local function LayoutView(props: {
 				is_root = false,
 				side = "left",
 				fork_point = f.point,
+				first_new = f.first_new,
+				first_new_role = f.first_new_role,
+				first_new_text = f.first_new_text,
 				branch_y = root_row_y(f.point),
 			})
 		end
@@ -699,6 +775,9 @@ local function LayoutView(props: {
 			is_root = true,
 			side = "center",
 			fork_point = nil,
+			first_new = nil,
+			first_new_role = nil,
+			first_new_text = nil,
 			branch_y = 0,
 		})
 		for _, f in right do
@@ -709,6 +788,9 @@ local function LayoutView(props: {
 				is_root = false,
 				side = "right",
 				fork_point = f.point,
+				first_new = f.first_new,
+				first_new_role = f.first_new_role,
+				first_new_text = f.first_new_text,
 				branch_y = root_row_y(f.point),
 			})
 		end
@@ -723,14 +805,14 @@ local function LayoutView(props: {
 		end
 		-- Room each side is only kept for a lane that is actually there: a
 		-- fork alone on one side leaves the active chat the other side's
-		-- width, and the peeking lane shows PEEK of its conversation.
+		-- width, and the peeking lane shows PEEK of its conversation. The
+		-- lane column itself stays at the conversation's prose width so the
+		-- gap between adjacent lanes is the same compact distance at every
+		-- window width (or shrinks to fit a narrow window, keeping the peek).
 		local sides = (if active_idx > 1 then 1 else 0) + (if active_idx < #ordered then 1 else 0)
-		local col_w = math.max(360, w - (PEEK + GAP) * sides)
-		-- The peeked lane renders its transcript at the active chat's prose
-		-- measure inside the full lane width; align its cards toward the
-		-- visible 200px slice so the conversation continues offscreen instead
-		-- of being squeezed into the slice.
 		local prose = prefs.conversation_width:get() + PROSE_EXTRA
+		local lane_max = prose + 2 * LANE_SIDE
+		local col_w = math.max(360, math.min(lane_max, w - (PEEK + GAP) * sides))
 		local card_margin = PEEK_SIDE + math.max(0, (col_w - 2 * PEEK_SIDE - prose) / 2)
 		for i, lane in ordered do
 			lane.index = i
@@ -765,6 +847,105 @@ local function LayoutView(props: {
 		end
 		return if idx > 1 then PEEK else 0, if idx < #list then PEEK else 0
 	end
+
+	local function row_width_of(list: { any }): number
+		if #list == 0 then
+			return width_now()
+		end
+		local left, right = pads_of(list)
+		return #list * list[1].w + (#list - 1) * GAP + left + right
+	end
+
+	local function lane_top(lane: any): number
+		if lane.active or lane.is_root then
+			return 0
+		end
+		return if lane.branch_y and lane.branch_y > 0 then lane.branch_y else 0
+	end
+
+	-- The branch arrows, in the horizontal row's own coordinates: from beside
+	-- the fork-point message on the source lane, across the gap, then down
+	-- to the fork's first new message (or the composer when it has none yet).
+	local connectors = ui.computed(function(): { any }
+		local list = lanes_out:get()
+		if #list <= 1 then
+			return {}
+		end
+		local left_pad = pads_of(list)
+		local function x_of(lane: any): number
+			return left_pad + (lane.index - 1) * (lane.w + GAP)
+		end
+		local root_lane: any = nil
+		for _, lane in list do
+			if lane.is_root then
+				root_lane = lane
+			end
+		end
+		local body_h = math.max(0, view_height:get())
+		local dock_h = math.max(0, shared.dock_h:get())
+		local prose = prefs.conversation_width:get() + PROSE_EXTRA
+		local active_idx = 1
+		for i, lane in list do
+			if lane.active then
+				active_idx = i
+			end
+		end
+		local scroll_at = if active_idx <= 1 then 0 else (active_idx - 1) * (list[1].w + GAP) - GAP
+		local vis_left = scroll_at
+		local vis_right = scroll_at + width_now()
+		local function content_bounds(lane: any): (number, number)
+			local side = if lane.active then LANE_SIDE else PEEK_SIDE
+			local inner = x_of(lane) + (if lane.active then 0 else (lane.peek_x or 0))
+			local avail = math.max(0, lane.w - 2 * side)
+			local width = math.min(prose, avail)
+			local extra = math.max(0, (avail - width) / 2)
+			return inner + side + extra, width
+		end
+		local out: { any } = {}
+		for _, lane in list do
+			if not lane.is_root then
+				local source = root_lane or list[1]
+				local source_x = x_of(source)
+				local lane_x = x_of(lane)
+				local dir = if lane_x + lane.w * 0.5 >= source_x + source.w * 0.5 then 1 else -1
+				local source_top = lane_top(source)
+				local point_row = M.row_pos(source.id, lane.fork_point)
+				local point_y = if point_row then point_row.y else (lane.branch_y or 0)
+				local point_h = if point_row then point_row.h else 48
+				local sy = source_top + point_y + math.min(40, math.max(16, point_h * 0.4))
+				local sx = if dir > 0 then source_x + source.w - 10 else source_x + 10
+				local first = lane.first_new
+				local to_input = first == nil or first == ""
+				local card_left, card_w = content_bounds(lane)
+				local dx = if dir > 0 then card_left + CONNECTOR_INSET else card_left + card_w - CONNECTOR_INSET
+				if not to_input and lane.first_new_role == "user" then
+					local text = lane.first_new_text or ""
+					local bubble = math.min(card_w, math.max(120, #text * 9 + 32))
+					dx = card_left + card_w - bubble + 20
+				end
+				dx = math.max(vis_left + 24, math.min(dx, vis_right - 24))
+				local dy = 0
+				if to_input then
+					dy = math.min(body_h - 12, math.max(sy + 32, body_h - Dock.GAP - dock_h - 2))
+				else
+					local row = M.row_pos(lane.id, first)
+					local row_y = if row then row.y else 0
+					local row_h = if row then row.h else 48
+					local lane_t = lane_top(lane)
+					local target_top = lane_t + row_y
+					if sy > target_top + 10 then
+						sy = target_top + 10
+					end
+					dy = target_top + math.min(30, math.max(14, row_h * 0.35))
+					if dy < sy + 8 then
+						dy = math.min(sy + 8, target_top + math.max(8, row_h))
+					end
+				end
+				table.insert(out, { id = lane.id, sx = sx, sy = sy, dx = dx, dy = dy, to_input = to_input })
+			end
+		end
+		return out
+	end)
 
 	-- Only show the lane layout when there is at least one fork (otherwise
 	-- the chat page stays exactly as it was).
@@ -984,13 +1165,9 @@ local function LayoutView(props: {
 			end
 		end,
 		ui.row {
+			relative = true,
 			w = function(): number
-				local list = lanes_out:get()
-				if #list == 0 then
-					return width_now()
-				end
-				local left, right = pads_of(list)
-				return #list * list[1].w + (#list - 1) * GAP + left + right
+				return row_width_of(lanes_out:get())
 			end,
 			on_resize = function(size: { w: number, h: number })
 				local w = math.floor(size.w)
@@ -1026,6 +1203,44 @@ local function LayoutView(props: {
 				return lane_node(lane)
 			end, { key = function(lane: any): string
 				return lane.id
+			end }),
+			ui.each(connectors, function(con: any): Node
+				return ui.canvas {
+					id = `fork-connector-{con.id}`,
+					class = if con.to_input
+						then "fork-connector fork-branch fork-connector-to-input"
+						else "fork-connector fork-branch fork-connector-to-message",
+					absolute = true,
+					left = 0,
+					top = 0,
+					w = function(): number
+						return row_width_of(lanes_out:get())
+					end,
+					h = function(): number
+						return math.max(1, view_height:get())
+					end,
+					pointer_events = "none",
+					draw = function(c: any)
+						local cur: any = nil
+						for _, item in connectors:get() do
+							if item.id == con.id then
+								cur = item
+								break
+							end
+						end
+						if not cur then
+							return
+						end
+						local color = "$text.tertiary"
+						local size = 7
+						local down = if cur.dy >= cur.sy then 1 else -1
+						local tip_y = cur.dy - down * size * 0.7
+						c:stroke(rounded_elbow(cur.sx, cur.sy, cur.dx, tip_y, 12), color, 1.25, { cap = "round" })
+						arrow_head(c, cur.dx, cur.dy, 0, down, color, size)
+					end,
+				}
+			end, { key = function(con: any): string
+				return con.id
 			end }),
 		},
 	}

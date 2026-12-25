@@ -321,6 +321,11 @@ local function Session(id: Id?): Node
 	local session = ui.computed(function(): string?
 		return which()
 	end)
+	-- The transcript's rows: a fork's copied prefix stays in the session for
+	-- the agent, but only its own new messages show in its lane.
+	local visible_messages = ui.computed(function(): any
+		return Forks.display_messages(store.messages:get())
+	end)
 	-- Files carried over the page (the transcript, under the composer)
 	-- attach to the composer, as a drop on it does.
 	local zone = shared.drop_zone("session")
@@ -441,7 +446,7 @@ local function Session(id: Id?): Node
 						end,
 						side = 20,
 						fade_lead = 12,
-						messages = store.messages,
+						messages = visible_messages,
 						offset = offset,
 						-- Made again (a reload, a template saved), it comes
 						-- back where it was.

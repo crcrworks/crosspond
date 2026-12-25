@@ -35,7 +35,7 @@ local function clone_messages(list: { any }): { any }
 	return out
 end
 
-local function seed(messages: { any }, fork_title: string)
+local function seed(messages: { any }, fork_title: string, extra: { any }?)
 	local chats = table.clone(ui.shared("fixture.chats", {} :: any):peek() or {})
 	chats.a2 = {
 		session = {
@@ -46,6 +46,9 @@ local function seed(messages: { any }, fork_title: string)
 	}
 	local fork_messages = clone_messages(messages)
 	table.insert(fork_messages, SEAM)
+	for _, m in extra or {} do
+		table.insert(fork_messages, table.clone(m))
+	end
 	chats.fa = {
 		session = {
 			id = "fa", state = "ready", title = fork_title, project = "atlas",
@@ -92,6 +95,36 @@ ui.command {
 	title = "Fixture: Write the docs with a longer seam-only fork reply beside it",
 	run = function()
 		seed(LONG_MESSAGES, "了解、いつでもどうぞ")
+	end,
+}
+
+local FORK_NEW = {
+	{
+		id = "fa-new-user",
+		role = "user",
+		text = "Follow up on the fork",
+		at = "11:42 AM",
+		copy = "Follow up on the fork",
+		ms = NOW * 1000 + 120000,
+	},
+	{
+		id = "fa-new-reply",
+		role = "assistant",
+		text = "This new reply lives only in the fork branch.",
+		model = "Opus",
+		at = "11:42 AM",
+		copy = "This new reply lives only in the fork branch.",
+		ms = NOW * 1000 + 180000,
+		answers = "fa-new-user",
+		blocks = { { id = "fa-new-reply:t", kind = "text", text = "This new reply lives only in the fork branch." } },
+	},
+}
+
+ui.command {
+	id = "forks_lanes.setup_populated",
+	title = "Fixture: Write the docs with a fork that has new messages after the seam",
+	run = function()
+		seed(MESSAGES, "Follow up on the fork", FORK_NEW)
 	end,
 }
 
