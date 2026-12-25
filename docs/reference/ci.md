@@ -1,7 +1,9 @@
 # CI
 
-Pull requests, `main` and the merge queue all go through one workflow,
-[`ci.yml`](../../.github/workflows/ci.yml). It runs these jobs in order:
+Self and bot work integrates on `main` directly, without a pull request; the
+GitHub pull request path stays for external contributors. Both
+paths use one workflow, [`ci.yml`](../../.github/workflows/ci.yml). It runs
+these jobs in order:
 
 1. **plan** ([`scripts/ci/plan.py`](../../scripts/ci/plan.py)) lists the
    changed files and picks the suites the change needs. It drops the jobs that
@@ -14,12 +16,87 @@ Pull requests, `main` and the merge queue all go through one workflow,
    `windows.yml`, `macos.yml` (macOS and iOS), `voice-tests.yml`,
    `android.yml`, `preview-tests.yml`, `linux-installer.yml` and
    `cursor-compatibility.yml`.
-4. **CI result** passes when no suite failed or was cancelled. This is the
-   check to require in the ruleset and the merge queue.
+4. **CI result** passes when no suite failed or was cancelled. External pull
+   requests use it as their pre-merge check; on a direct `main` push it is
+   the post-merge signal.
+
+## Direct `main` integration (self + bots, no pull request)
+
+The normal path for the owner and bots is:
+
+```
+worktree -> local checks -> separate review thread -> scripts/ci/land.py -> ff-only push to main
+```
+
+No pull request, no GitHub merge queue, and no pre-merge all-suite CI wait is
+part of this path. [`scripts/ci/land.py`](../../scripts/ci/land.py) is the
+lightweight local merge queue:
+
+- a lock in the repository's git common directory serializes worktrees on the
+  machine, so parallel bots do not rebase and push over each other;
+- it fetches `origin/main`, rebases the branch onto it, and runs the
+  `--check` commands on the rebased tree (repeatable; a failure restores the
+  branch and leaves the remote untouched);
+- it pushes with a plain, never-forced `git push <remote> HEAD:main`. If
+  another machine landed first, the rejected push is retried from a fresh
+  fetch and rebase.
+
+```sh
+# In the worktree, after the review thread approved the change:
+python3 scripts/ci/land.py --check 'python3 -m unittest discover -s scripts/tests -p "test_ci_*.py"'
+```
+
+CI for a direct push is **post-merge and asynchronous**:
+
+- `push` to `main` runs the full tier for the files that changed (see the
+  table below), including the platform suites and the self-hosted Mac jobs
+  when the change selects them.
+- A newer push to `main` cancels the previous main run (CI concurrency), so
+  superseded trees do not keep runners.
+- Admission puts a post-merge `main` push ahead of ordinary pull request runs
+  (behind locked runs), so a regression is found and reverted before PR
+  queues drain.
+- A red `main` is reverted immediately rather than fixed forward while it
+  stays broken:
+
+  ```sh
+  git revert --no-edit <bad-commit>
+  git push origin HEAD:main   # or run scripts/ci/land.py from a clean worktree
+  ```
+
+Local verification is targeted to the change (the same suite paths
+`scripts/ci/plan.py` selects; for a CI-only change, the CI tests above). The
+full and platform suites deliberately do not gate the landing.
+
+## External pull requests
+
+GitHub pull requests remain the intake for external contributors:
+
+- A pull request runs the fast tier (`ci:full` label or `CI_PR_TIER=full`
+  runs everything) and a reviewed merge uses the green `CI result`.
+- A same-repository pull request branch required write access, so its runs
+  may use the self-hosted Mac; fork pull requests and the merge queue skip
+  those jobs, and fork passes reuse only `main`'s recorded passes.
+- The GitHub merge queue is not required for the direct path. It can stay
+  enabled for external pull requests; a `merge_group` run tests everything
+  selected, reuses nothing, and still skips the self-hosted Mac jobs.
+
+## Release and TestFlight verification
+
+Heavier verification is focused where it protects what ships:
+
+- `release.yml` publishes a `v*` tag only after `cursor-compatibility.yml`
+  runs its Rust core test half (`rust-tests: true`) and every platform build
+  succeeds; the internal TestFlight upload is called after publish.
+- `testflight.yml` has no pull-request trigger. It uploads on a `v*` tag via
+  `release.yml` or a manual dispatch from `main`, always on the dedicated
+  self-hosted Mac and inside the `apple-release` environment.
+- Nightly and weekly workflows keep the slow, soak and uncovered checks
+  running outside the landing path.
 
 ## Which suites run
 
-| | Pull request (fast tier) | `main`, merge queue, manual run (full tier) |
+| | External pull request (fast tier) | `main` push, merge queue, manual run (full tier) |
 |---|---|---|
 | ZGX desktop app (`zgx-linux`) | `apps/zgx` or crates it/plugin host builds changed | when their files change |
 | Linux core, Cursor, edge, installer | when their files change | when their files change |
@@ -34,11 +111,13 @@ Pull requests, `main` and the merge queue all go through one workflow,
 dedicated self-hosted Apple silicon Mac (`crosspond-mac-testflight`;
 `self-hosted`, `macOS`, `ARM64`, `crosspond-ios`), shared with TestFlight and
 the zgx macOS build. Because the repository is public that label is a trust
-boundary: those jobs run only on a `main` push, the nightly schedule, a
-maintainer dispatch and same-repository pull requests; fork pull requests and
-the merge queue skip them (the simulator job is added to the plan's `skip`
-list) and `ios-core` still runs on Linux. Admission budgets one macOS runner
-for the host.
+boundary: those jobs run only on a `main` push (including the direct
+post-merge push), the nightly schedule, a maintainer dispatch and
+same-repository pull requests; fork pull requests and the merge queue skip
+them (the simulator job is added to the plan's `skip` list) and `ios-core`
+still runs on Linux. Admission budgets one macOS runner for the host. Keep
+the guard when changing triggers: only trusted events/refs may reference the
+label, and `scripts/tests/test_ci_workflows.py` checks it.
 
 The `iOS core` paths come from the Cargo graph: every crate `zeron-mobile`
 depends on. The `zgx` suite runs `scripts/ci/test-zgx.sh rust` (Rust host unit
@@ -155,8 +234,8 @@ Which recorded passes count:
 |---|---|
 | Pull request from a branch of this repository | its own earlier runs, and `main` |
 | Pull request from a fork | `main` only (its own too with `CI_FORK_REUSE=own`) |
-| `main` | `main` only |
-| Merge queue (the last gate before `main`), `ci:full` label, manual run | nothing |
+| `main` (post-merge direct push) | `main` only |
+| Merge queue (external PRs, if enabled), `ci:full` label, manual run | nothing |
 
 Reuse fails closed:
 
@@ -172,8 +251,8 @@ workflow saves the pass entry for the fingerprint of a later, clean-looking
 commit would let that commit's suites be skipped. No other ref ever sees those
 entries, but until the merge queue (which reuses nothing) is the required gate,
 a green `CI result` on the pull request is what a reviewer goes by. So forks
-reuse only `main`'s passes; set `CI_FORK_REUSE=own` once the merge queue is
-required.
+reuse only `main`'s passes; leave `CI_FORK_REUSE` unset while external pull
+requests are the intake and the merge queue is not the required gate.
 
 Changing what goes into a fingerprint (`SUITE_INPUTS`, `COMMON`,
 `SUITE_PACKAGES` in `reuse.py`) changes every fingerprint once, so the next run
@@ -214,6 +293,10 @@ token that pull requests from forks get:
 Adding a label needs the triage role or above, so GitHub decides who can use
 these. A fork's author can't label their own pull request.
 
+- **Post-merge `main` push**: runs from `push` to `main` go ahead of ordinary
+  pull request runs (after locked runs, before `ci:priority`). Main is
+  already integrated; finding a regression fast is what makes immediate
+  revert possible.
 - **`ci:priority`**: the pull request's runs go to the front of the queue,
   behind any locked pull request. Nobody behind them may take runners they
   wait for, so the next runners to free up go to them. Running jobs are never
@@ -253,7 +336,7 @@ Repository variables:
 | `CI_ADMISSION` | on | `off` starts every run at once |
 | `CI_PR_TIER` | fast | `full` runs everything on pull requests |
 | `CI_LOCK_HOURS` | 6 | How long a `ci:lock` label holds runners |
-| `CI_FORK_REUSE` | (unset) | `own`: fork pull requests also reuse their own earlier passes. Set it once the merge queue is required |
+| `CI_FORK_REUSE` | (unset) | `own`: fork pull requests also reuse their own earlier passes. Only safe once the merge queue is required |
 
 A pull request can edit its own copy of `ci.yml`, so the reservation other runs
 read from its admit job is not trusted:
@@ -273,9 +356,9 @@ still take a free runner first.
 
 ### No deadlocks
 
-Every wait points the same way: locked runs (oldest lock first), then
-`ci:priority`, then first come first served. So no two runs can wait for each
-other.
+Every wait points the same way: locked runs (oldest lock first), post-merge
+main pushes, then `ci:priority`, then first come first served. So no two runs
+can wait for each other.
 
 - A waiting run's `admit` job holds a runner until the run is admitted. A run
   counts those runners only for the runs ahead of it, not behind it.
@@ -315,6 +398,61 @@ admission:
   left. The quota is shared with every workflow (releases, the Cursor SDK
   update, CI emergency).
 
+## GitHub repository settings (manual)
+
+These are repository settings, not files in this checkout; apply them once in
+GitHub and review them when the integration policy changes. At the time this
+was written `main` was unprotected (no rulesets) and only `ZGX_BETA_ENABLED`
+was set as an Actions variable, so the rules below still need to be applied.
+
+### Branch ruleset for `main`
+
+Create a ruleset targeting `main` (Settings -> Rules -> Rulesets):
+
+- **Allow direct updates**: do not require a pull request for the owner/bot
+  direct path. If a "Require a pull request before merging" rule is kept for
+  external changes, add the owner account and the bot's GitHub actor/App as
+  ruleset bypass actors so `scripts/ci/land.py`'s ff-only push still lands.
+- **Block force pushes and deletions** (non-fast-forward and deletion rules)
+  and enable **Require linear history**, so a push to `main` is always a
+  fast-forward and can be reverted commit by commit.
+- **Required status checks**: do not require `CI result` on `main` pushes -
+  CI is post-merge on the direct path and a pending check would block the
+  landing that triggers it. External pull requests should be merged only
+  after their `CI result` is green (the owner can enforce this at merge time,
+  or a separate ruleset with bypass actors can require it for PR merges).
+- **Merge queue**: not required. Leave it disabled (or enable it only for
+  external PRs); the direct path is the local lock + rebase + ff-only push.
+- **Code Owners review**: keep `.github/CODEOWNERS` review for external pull
+  requests; direct owner/bot landings are not pull requests.
+
+### Self-hosted Mac runner and environments
+
+- The runner `crosspond-mac-testflight` (labels `self-hosted`, `macOS`,
+  `ARM64`, `crosspond-ios`) must be in a runner group restricted to this
+  repository, not shared with other repositories or forks. Keep the
+  `crosspond-ios` label referenced only by `testflight.yml`, `zgx-build.yml`
+  and `macos.yml` (`scripts/tests/test_ci_workflows.py` enforces this).
+- In Settings -> Actions -> General, require approval for workflows from
+  fork pull requests / outside collaborators, so a fork cannot edit a
+  workflow to reach a self-hosted label even before the event/ref guards.
+- Environments: `apple-release` admits only `main` and `v*` tags (plus
+  `beta-v*` if `zgx-beta.yml` is enabled); `android-release`, `cloudflare`,
+  `google-play` and `vault-production` admit only `main`; add required
+  reviewers where deployments need a human gate.
+- Keep workflow permissions read-only by default (`permissions: contents:
+  read` in `ci.yml`); write permissions stay scoped to the jobs that need
+  them (Android publish, release publish, emergency).
+
+### Repository variables and labels
+
+- `CI_PR_TIER` unset (fast) unless every external PR should run the full tier.
+- `CI_BUDGET_MACOS=1` matches the single self-hosted Mac.
+- Leave `CI_FORK_REUSE` unset: fork pull requests reuse only `main`'s passes,
+  since the merge queue is not the required gate for the direct path.
+- Labels `ci:full`, `ci:priority`, `ci:lock` are optional operator controls;
+  adding labels needs the triage role or above.
+
 ## Caches
 
 The repository has 10 GB of Actions cache. When it is full, GitHub evicts the
@@ -327,4 +465,11 @@ jobs, macOS native, iOS core and simulator, and Android.
 
 ```sh
 python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'
+```
+
+To land the current worktree on `main` without a pull request, after local
+checks and the review thread:
+
+```sh
+python3 scripts/ci/land.py --check '<your local check command>'
 ```

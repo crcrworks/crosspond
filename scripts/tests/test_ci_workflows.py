@@ -66,6 +66,10 @@ def spec(name):
     return yaml_module().safe_load((WORKFLOWS / name).read_text())
 
 
+def files(*paths, patch=""):
+    return [{"filename": p, "patch": patch} for p in paths]
+
+
 def jobs(name):
     return spec(name)["jobs"]
 
@@ -428,6 +432,69 @@ class UiParallelTests(unittest.TestCase):
         self.assertRegex(parallel, r'"app",\n?\s*(?:help=|\n)?')
         self.assertIn('"--zgx"', parallel)
         self.assertRegex(parallel, r'"-j", "--jobs"')
+
+
+class PostMergeIntegrationTests(unittest.TestCase):
+    """Issue #1146: direct ff-only main push is the internal path.
+
+    External pull requests keep the fast pre-merge gate; main pushes run CI
+    asynchronously after landing and supersede their own older runs. Release
+    verification still gates publishing, and the trusted-only self-hosted Mac
+    guards stay in place (MacosSelfHostedTests / TestFlightRunnerTests above).
+    """
+
+    def _eval_condition(self, condition, event_name, ref):
+        expr = condition
+        expr = expr.replace("github.event_name", repr(event_name))
+        expr = expr.replace("github.ref", repr(ref))
+        expr = expr.replace("&&", " and ").replace("||", " or ")
+        return eval(expr, {"__builtins__": {}}, {})
+
+    def test_ci_has_both_integration_entry_points(self):
+        triggers = spec("ci.yml").get("on", spec("ci.yml").get(True))
+        self.assertIn("pull_request", triggers)
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertIn("merge_group", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("schedule", triggers)
+
+    def test_a_new_main_push_cancels_the_superseded_main_run(self):
+        condition = spec("ci.yml")["concurrency"]["cancel-in-progress"]
+        if not isinstance(condition, str):
+            self.fail(f"unexpected concurrency expression: {condition!r}")
+        text = condition[len("${{"):-len("}}")].strip() if condition.startswith("${{") else condition
+        cases = [
+            ("pull_request", "refs/pull/1/merge", True),
+            ("push", "refs/heads/main", True),
+            ("push", "refs/heads/feature", False),
+            ("schedule", "refs/heads/main", False),
+            ("workflow_dispatch", "refs/heads/main", False),
+        ]
+        for event_name, ref, expected in cases:
+            with self.subTest(event_name=event_name, ref=ref):
+                self.assertIs(self._eval_condition(text, event_name, ref), expected)
+
+    def test_main_push_ci_is_post_merge_full_tier(self):
+        # The push trigger is on main and plan.py gives push runs the full tier;
+        # the PR path keeps the fast tier.
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        self.assertIn("push:\n    branches: [main]", ci)
+        self.assertIn("scripts/ci/land.py", ci)
+        self.assertTrue(plan.plan(files("crates/mcp/src/server.rs", patch="+let x = 1;"), "full")["windows"])
+        self.assertFalse(plan.plan(files("crates/mcp/src/server.rs", patch="+let x = 1;"), "fast")["windows"])
+
+    def test_release_verifies_rust_core_before_publishing(self):
+        release = spec("release.yml")["jobs"]
+        self.assertEqual(release["cursor-compatibility"]["uses"], "./.github/workflows/cursor-compatibility.yml")
+        self.assertEqual(release["cursor-compatibility"]["with"], {"rust-tests": True})
+        self.assertIn("cursor-compatibility", release["publish"]["needs"])
+        self.assertIn("zgx", release["publish"]["needs"])
+
+    def test_self_hosted_trust_guard_keeps_untrusted_events_out(self):
+        # The post-merge main push is trusted; fork PRs and the merge queue are not.
+        self.assertTrue(plan.self_hosted_runners_admitted("push", "refs/heads/main"))
+        self.assertFalse(plan.self_hosted_runners_admitted("pull_request", "refs/pull/1/merge", fork=True))
+        self.assertFalse(plan.self_hosted_runners_admitted("merge_group", "refs/heads/gh-readonly-queue/main/1"))
 
 
 class TestFlightWorkflowTests(unittest.TestCase):

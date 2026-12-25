@@ -2,6 +2,19 @@ name: CI
 
 # The one entry point for pull request, main and merge queue checks.
 #
+# Two integration paths (issue #1146):
+#   - Self and bot work lands on main directly, without a pull request:
+#     scripts/ci/land.py rebases the worktree branch and pushes it ff-only
+#     under a local lock. This workflow runs AFTER that push (post-merge,
+#     asynchronous); a red main is reverted immediately (docs/reference/ci.md).
+#     A new main push cancels the previous main run, and admission gives a
+#     main push priority over ordinary pull requests so post-merge feedback
+#     arrives before PR queues.
+#   - External contributors open a pull request. Its fast-tier check runs
+#     before merge and is the pre-merge gate for that path. A same-repository
+#     pull request (whose branch needed write access) may use the self-hosted
+#     Mac; fork pull requests and the merge queue skip it.
+#
 #   plan    which suites this change needs, and the runners they will use
 #           (scripts/ci/plan.py). A suite, or a single Windows or voice job,
 #           that already passed on the same inputs is skipped
@@ -31,7 +44,7 @@ name: CI
 #   CI_DEBOUNCE_SECONDS  wait for further pushes to a pull request first (60)
 #   CI_LOCK_HOURS        how long a ci:lock label holds runners (6)
 #   CI_FORK_REUSE        own: fork pull requests also reuse their own earlier passes
-#                        (safe once the merge queue, which reuses nothing, is required)
+#                        (safe only if the merge queue, which reuses nothing, is required)
 #
 # Labels (adding one needs the triage role): ci:full (every suite, nothing
 # reused), ci:priority (front of the admission queue), ci:lock (a full run's
@@ -53,14 +66,17 @@ permissions:
 
 concurrency:
   # A new push to a pull request cancels its previous run, admitted or still
-  # waiting, which releases everything that run held.
+  # waiting, which releases everything that run held. A new post-merge push
+  # to main cancels the previous main run too: only the current main matters,
+  # and the superseded run's runners go to the latest tree.
   group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Runs the planner, admission and local-merge-queue tests (scripts/tests/test_ci_*.py).
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
