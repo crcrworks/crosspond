@@ -441,7 +441,7 @@ fn a_reload_keeps_the_project_editor_open() {
 #[test]
 fn a_reload_of_setup_moves_and_fetches_nothing() {
     let mut failed = Vec::new();
-    for step in ["appearance", "github", "providers", "done"] {
+    for step in ["appearance", "github", "providers", "preset", "done"] {
         if let Err(e) = std::panic::catch_unwind(|| reload_changes_nothing("onboarding", step)) {
             failed.push(e.downcast_ref::<String>().cloned().unwrap_or_default());
         }

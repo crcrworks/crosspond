@@ -44,16 +44,18 @@ const ACTIONS: &[&str] = &[
     "key",
     "click",
     "screenshot",
+    "exec",
+    "reset",
 ];
 
-const DESCRIPTION: &str = "A Linux GUI machine for this task (or this thread when it has no task), started on first use (`start`) and kept for the task, so a login survives review; the first start on a device also fetches smolvm once. Operate it through the accessibility tree, not pixels: `tree` lists roles, names, values, bounds and states; `find` gets one element by role or nameContains; `activate`, `set_text`, `set_value`, `focus` and `scroll` act on its id and return it afterwards. `run` runs a shell command **inside** the machine; `key` sends a key or chord (e.g. `Return`, `ctrl+l`); `click` at x/y is the last resort. Call `screenshot` only when the look is the question: a PNG of the host framebuffer, cropped to `element` if named. `status` and `stop` do what they say; idle machines stop themselves and a closed task's goes with it. The machine is a micro VM and sees no file of yours except explicitly named mounts (`worktree` is /workspace rw); `start` can choose a `recipe` and named `mounts`.";
+const DESCRIPTION: &str = "A Linux VM for a bot's work: by default the bot's own persistent VM (`isolation`: `bot`; survives stop with its data and VPN config), or `isolation`: `isolated` for a disposable task/chat VM. `profile`: `headless` (default for `exec`, no display) or `desktop` (GUI, operated through the a11y tree: `tree`, `find`, `activate`, `set_text`, `set_value`, `focus`, `scroll`; `screenshot` only when the look is the question). `run` runs a shell command inside; `exec` runs a non-interactive command and returns stdout, stderr and exit code (`cwd`, `stdin` optional); `reset` deletes a persistent disk. `key` and `click` are last resorts for the GUI. `status` and `stop` do what they say; stopping keeps a persistent disk, idle machines stop themselves and a disposable VM is deleted. Headless VMs refuse display actions. Only explicitly named host mounts (`worktree` is /workspace rw) are visible; `/cache` is public-only. `start` can choose `recipe` and named `mounts`.";
 
 const INPUT_SCHEMA: &str = r#"{
   "type": "object",
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["start","status","stop","run","tree","find","activate","set_value","set_text","focus","scroll","key","click","screenshot"]
+      "enum": ["start","status","stop","run","exec","reset","tree","find","activate","set_value","set_text","focus","scroll","key","click","screenshot"]
     },
     "owner": { "type": "string", "description": "A task id or a chat id, to act on a machine other than this chat's own (rarely needed: the default is this chat's task, or this chat)." },
     "role": { "type": "string", "description": "`tree`/`find`: an AT-SPI role to keep, e.g. \"push button\", \"entry\", \"link\", \"frame\"." },
@@ -70,8 +72,12 @@ const INPUT_SCHEMA: &str = r#"{
     "y": { "type": "integer", "description": "`click`: screen y." },
     "element": { "type": "string", "description": "`screenshot`: an element id to crop the image to." },
     "maxSide": { "type": "integer", "description": "`screenshot`: the longest side of the image in pixels (default 1280)." },
-    "command": { "type": "string", "description": "`run`: a shell command **inside** the machine, e.g. starting a browser or reading a log." },
-    "timeoutSecs": { "type": "integer", "description": "`run`: how long it may take (default 60, at most 600)." },
+    "command": { "type": "string", "description": "`run`/`exec`: a shell command **inside** the machine." },
+    "timeoutSecs": { "type": "integer", "description": "`run`/`exec`: how long it may take (default 60, at most 600)." },
+    "isolation": { "type": "string", "enum": ["bot","isolated"], "description": "`start`/`exec`: `bot` persistent per-bot VM, or `isolated` disposable task/chat VM." },
+    "profile": { "type": "string", "enum": ["headless","desktop"], "description": "`start`: headless (no display) or desktop (GUI)." },
+    "cwd": { "type": "string", "description": "`exec`: working directory inside the guest." },
+    "stdin": { "type": "string", "description": "`exec`: text piped to the command's stdin." },
     "worktree": { "type": "string", "description": "`start`: folder to share rw at /workspace (legacy `worktree` mount)." },
     "recipe": { "type": "string", "description": "`start`: named environment recipe (`base`, `rust-dev`, or a recipe from desktop.json `recipes`)." },
     "mounts": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "host": { "type": "string" }, "guest": { "type": "string" }, "mode": { "type": "string", "enum": ["ro", "rw"] } }, "required": ["name", "guest"] }, "description": "`start`: named mounts; omit host for machine-local scratch." }
@@ -112,6 +118,10 @@ pub(super) struct DesktopArgs {
     mounts: Option<Vec<Value>>,
     command: Option<String>,
     timeout_secs: Option<u64>,
+    isolation: Option<String>,
+    profile: Option<String>,
+    cwd: Option<String>,
+    stdin: Option<String>,
 }
 
 impl Tools {
@@ -149,6 +159,16 @@ impl Tools {
         }
         if let Some(mounts) = args.mounts.as_ref().filter(|m| !m.is_empty()) {
             params["mounts"] = json!(mounts);
+        }
+        for (key, value) in [
+            ("isolation", args.isolation.as_deref()),
+            ("profile", args.profile.as_deref()),
+            ("cwd", args.cwd.as_deref()),
+            ("stdin", args.stdin.as_deref()),
+        ] {
+            if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                params[key] = json!(value);
+            }
         }
         match action.as_str() {
             "tree" => {
@@ -203,12 +223,12 @@ impl Tools {
             "key" | "click" => {
                 params["request"] = input_request(&action, &args)?;
             }
-            "run" => {
+            "run" | "exec" => {
                 anyhow::ensure!(
                     args.command
                         .as_deref()
                         .is_some_and(|c| !c.trim().is_empty()),
-                    "`run` needs a `command`"
+                    "`{action}` needs a `command`"
                 );
                 params["command"] = json!(args.command);
                 params["timeoutSecs"] = json!(args.timeout_secs);
@@ -344,11 +364,13 @@ mod tests {
         }
     }
 
-    const DESKTOP_DESCRIPTION_MENTIONS_ACTIONS: [&str; 14] = [
+    const DESKTOP_DESCRIPTION_MENTIONS_ACTIONS: [&str; 16] = [
         "start",
         "status",
         "stop",
         "run",
+        "exec",
+        "reset",
         "tree",
         "find",
         "activate",

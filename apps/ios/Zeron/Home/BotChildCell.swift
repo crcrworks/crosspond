@@ -10,7 +10,7 @@ import UIKit
 ///
 ///   [AT]  Atlas  @atlas ··················· +
 ///    │    [bubble] Audit #141 の残り ········· Working
-///    └    [3]      Changelog draft ·········· [⧉ 2] 5m
+///    └    [3]      Changelog draft ·········· [⧉ 2]
 ///
 /// Laid out by hand like `BotCell` and `SessionCell` (fixed height, no Auto
 /// Layout solving), so a bot's tree costs the same to scroll as the chats
@@ -84,14 +84,15 @@ final class BotChildCell: UICollectionViewListCell {
         return attrs
     }
 
-    /// The corner's word, tone and glyph: what it is doing, or — idle — when
-    /// it last moved. An offline host's chat claims nothing but `Offline`.
-    static func corner(_ vm: BotChildRowVM) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind) {
+    /// The corner's word, tone and glyph: what it is doing; an idle chat has
+    /// no corner (its relative time is gone, issue #1019). An offline host's
+    /// chat claims nothing but `Offline`.
+    static func corner(_ vm: BotChildRowVM) -> (word: String?, color: UIColor, glyph: StatusGlyph.Kind) {
         switch vm.state {
         case .working: return ("Working", StatusTone.working, .spinner)
         case .needsInput: return ("Input", StatusTone.input, .dot(StatusTone.input))
         case .failed: return ("Failed", StatusTone.failed, .dot(StatusTone.failed))
-        case .idle: return (vm.timeLabel, StatusTone.time, .none)
+        case .idle: return (nil, StatusTone.time, .none)
         case .offline: return ("Offline", Palette.tertiary, .none)
         }
     }
@@ -114,6 +115,7 @@ final class BotChildCell: UICollectionViewListCell {
 
         let corner = Self.corner(vm)
         state.text = corner.word
+        state.isHidden = corner.word == nil
         state.textColor = corner.color
         state.font = Fonts.ui(.sansMedium, TypeScale.size(11.5))
         switch vm.state {
@@ -179,19 +181,20 @@ final class BotChildCell: UICollectionViewListCell {
         }
 
         // The trailing edge on the row's one line: running threads, then the
-        // corner's state/time at the far right.
+        // corner's state at the far right (idle rows have none).
         let stateH = (16 * k).rounded()
-        let stateWidth = ceil(state.sizeThatFits(CGSize(width: 160, height: stateH)).width)
+        let stateWidth = state.isHidden ? 0 : ceil(state.sizeThatFits(CGSize(width: 160, height: stateH)).width)
         let glyphSide = glyph.isHidden ? 0 : (12 * k).rounded()
         let topWidth = stateWidth + glyphSide + (glyph.isHidden ? 0 : 5)
         let topX = b.width - right - topWidth
         if glyph.isHidden {
-            state.frame = CGRect(x: topX, y: ((b.height - state.font.lineHeight) / 2).rounded(), width: stateWidth, height: stateH)
+            state.frame = state.isHidden ? .zero : CGRect(x: topX, y: ((b.height - state.font.lineHeight) / 2).rounded(), width: stateWidth, height: stateH)
         } else {
             glyph.frame = CGRect(x: topX, y: ((b.height - glyphSide) / 2).rounded(), width: glyphSide, height: glyphSide)
             state.frame = CGRect(x: glyph.frame.maxX + 5, y: ((b.height - state.font.lineHeight) / 2).rounded(), width: stateWidth, height: stateH)
         }
-        var trailingLeft = topX
+        let hasCorner = !state.isHidden || !glyph.isHidden
+        var trailingLeft = hasCorner ? topX : b.width - right
         if !subagentsPill.isHidden {
             let w = ceil(subagentsPill.intrinsicContentSize.width)
             let gap = (6 * k).rounded()
@@ -203,7 +206,8 @@ final class BotChildCell: UICollectionViewListCell {
             )
             trailingLeft = subagentsPill.frame.minX
         }
-        let textRight = trailingLeft - (10 * k).rounded()
+        let hasTrailing = hasCorner || !subagentsPill.isHidden
+        let textRight = hasTrailing ? trailingLeft - (10 * k).rounded() : b.width - right
         title.frame = CGRect(x: labelX, y: top, width: max(0, textRight - labelX), height: titleH)
     }
 }
@@ -255,7 +259,9 @@ final class BotBadgeView: UIView {
 }
 
 /// "＋ 2 more" at the foot of a bot's branch: one line, the folded chats named
-/// quietly at its right. Tapping it opens that bot's branch only.
+/// quietly at its right. Tapping it opens that bot's branch only. Open, the
+/// same row reads "Show less" (issue #835; Desktop's pager says `show_less`
+/// where its branch is opened whole) and tapping it folds the branch back.
 final class BotMoreCell: UICollectionViewListCell {
     static var height: CGFloat { (30 * TypeScale.factor).rounded() }
 
@@ -302,6 +308,21 @@ final class BotMoreCell: UICollectionViewListCell {
         }
         accessibilityLabel = "\(count) more chats: \(titles)"
         accessibilityIdentifier = "bot-more-\(botId)"
+        accessibilityTraits = .button
+    }
+
+    /// The expanded branch's foot row: Desktop's "Show less" pager.
+    func configureShowLess(botId: String) {
+        label.text = "Show less"
+        detail.text = ""
+        label.font = Fonts.ui(.sansMedium, TypeScale.size(13))
+        detail.font = Fonts.ui(.sans, TypeScale.size(12))
+        if shown?.count != 0 || shown?.detail != "" {
+            shown = (count: 0, detail: "")
+            setNeedsLayout()
+        }
+        accessibilityLabel = "Show less"
+        accessibilityIdentifier = "bot-less-\(botId)"
         accessibilityTraits = .button
     }
 

@@ -262,12 +262,25 @@ pub enum DelegatingKind {
 /// The Crosspond tool `call` is, and its arguments.
 fn zeron_tool(call: &crate::ToolCall) -> Option<(&str, Option<&serde_json::Value>)> {
     match call {
-        crate::ToolCall::Mcp { server, tool, input } if server == "zeron" => Some((tool, input.as_ref())),
+        crate::ToolCall::Mcp { server, tool, input }
+            if server == "crosspond" || server == "zeron" =>
+        {
+            Some((tool, input.as_ref()))
+        }
         // (Drivers that don't split an MCP tool's name.)
-        crate::ToolCall::Unknown { name, input } => ["mcp__zeron__", "zeron__", "zeron.", "zeron/"]
-            .iter()
-            .find_map(|prefix| name.strip_prefix(prefix))
-            .map(|tool| (tool, input.as_ref())),
+        crate::ToolCall::Unknown { name, input } => [
+            "mcp__crosspond__",
+            "crosspond__",
+            "crosspond.",
+            "crosspond/",
+            "mcp__zeron__",
+            "zeron__",
+            "zeron.",
+            "zeron/",
+        ]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .map(|tool| (tool, input.as_ref())),
         _ => None,
     }
 }

@@ -14,7 +14,7 @@ struct BotActivityTrayModel: Equatable {
     init(tasks: [TaskSummary] = [], threads: [BotThreadSummary] = [], openThreads: [BotThreadSummary] = [], online: Bool = true, loaded: Bool = false) {
         self.tasks = tasks
         self.threads = threads
-        self.openThreads = openThreads
+        self.openThreads = BotThreadFilter.loose(openThreads, tasks: tasks)
         self.online = online
         self.loaded = loaded
     }

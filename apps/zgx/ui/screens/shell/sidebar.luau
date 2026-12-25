@@ -11,6 +11,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local Tasks = require("@account/tasks")
 local direct = require("@account/direct_hosts")
 local project_calls = require("@account/projects")
 -- The project editor (screens/shell/project_editor, its emoji picker and
@@ -37,6 +38,7 @@ local ds_session_row = require("@ds/session_row")
 -- sidebar's chats goes the way the rows stand, issue #479.)
 local ds_bot_row = require("@ds/bot_row")
 local activity = require("@app/screens/shell/activity")
+local Updates = require("@app/screens/shell/updates")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -95,6 +97,9 @@ local shared = {
 	-- The groups showing all their sessions ("Show N more"), and the bots
 	-- showing all their chats: until the app quits (a reload keeps them).
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
+	-- The bots whose chats are folded away whole, by bot id (issue #1086):
+	-- separate from `expanded`'s "Show N more" count, until the app quits.
+	collapsed = ui.state("shell_sidebar_bot_collapsed", {} :: { [string]: boolean }),
 	-- The project the list is narrowed to (nil: all of them), while the
 	-- filter shows.
 	project = ui.persist("shell_sidebar_project", nil :: string?),
@@ -340,18 +345,36 @@ local function asked_under(c: sessions.Chat, asked: { [string]: string }): strin
 	if next(asked) == nil then
 		return nil
 	end
-	local found: string? = nil
-	for _, child in sessions.descendants(c.id) do
-		local ask = asked[child.id]
-		if child.child_kind == "subagent" and ask then
-			if ask == "approval" then
-				return "approval"
-			elseif c.status == nil or c.status == "done" or c.status == "waiting" then
-				found = "input"
+	local closed = Tasks.closed_threads()
+	local children = (sessions.now:get().children or {}) :: { [string]: { sessions.Child } }
+	local seen: { [string]: boolean } = { [c.id] = true }
+	local function walk(id: string, blocked: boolean): string?
+		local found: string? = nil
+		for _, child in children[id] or {} do
+			if not seen[child.id] then
+				seen[child.id] = true
+				local hidden = blocked or closed[child.id] == true
+				if not hidden then
+					local ask = asked[child.id]
+					if child.child_kind == "subagent" and ask then
+						if ask == "approval" then
+							return "approval"
+						elseif c.status == nil or c.status == "done" or c.status == "waiting" then
+							found = "input"
+						end
+					end
+				end
+				local below = walk(child.id, hidden)
+				if below == "approval" then
+					return "approval"
+				elseif below ~= nil and found == nil then
+					found = below
+				end
 			end
 		end
+		return found
 	end
-	return found
+	return walk(c.id, closed[c.id] == true)
 end
 
 -- Which sessions show, as a plugin allowed to change how the sidebar shows
@@ -515,8 +538,9 @@ end)
 --
 -- Every such chat is the bot's row's, so the lists of chats leave them out
 -- (`bot_chats` below): one bot, its chats under it. A chat with nothing said
--- in it yet takes no row until its first message (issue #672); it still
--- exists, and the bot's `+` returns to it.
+-- in it yet takes no row until its first message (issue #672) — unless a bot
+-- opened it (`created_by_chat`, issue #894), which the person must be able
+-- to find; it still exists either way, and the bot's `+` returns to it.
 local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
 	local asked = asks:get()
@@ -606,9 +630,11 @@ local bots = ui.computed(function(): { any }
 				rank = if act then activity.rank(c, on_shelf) else nil,
 				-- (Nothing said in it yet — the host reads it off the chat row's
 				-- `lastMessageAt` — so the row can be one the bot's `+` opens
-				-- instead of making another, issue #212. Empty chats take no row
-				-- in the sidebar until their first message (issue #672).)
+				-- instead of making another, issue #212. A person's empty chats
+				-- take no row in the sidebar until their first message (#672);
+				-- a bot-opened one does (issue #894).)
 				empty = c.empty == true,
+				created_by_chat = c.created_by_chat,
 			}
 		end
 		-- (Its chats: every one it has that the person talks to it in — a
@@ -628,10 +654,12 @@ local bots = ui.computed(function(): { any }
 			local theirs = (c.bot == b.id and c.bot_kind == "chat")
 				or (c.bot_kind == nil and c.id == b.conversation)
 			local on_device = b.device == nil or b.device == "" or c.device == b.device
-			-- (An empty chat is hidden from the sidebar until its first message
-			-- (issue #672), while still existing for the bot's `+` to reuse —
-			-- `empty_chat` reads `sessions.now` directly, not this row.)
-			if theirs and on_device and c.empty ~= true and not seen[c.id] then
+			-- (A person's empty chat is hidden from the sidebar until its first
+			-- message (issue #672), while still existing for the bot's `+` to
+			-- reuse — `empty_chat` reads `sessions.now` directly, not this
+			-- row. A bot-opened empty chat (`created_by_chat`, issue #894) is
+			-- shown: the bot said it opened it, so it must be findable.)
+			if theirs and on_device and (c.empty ~= true or c.created_by_chat ~= nil) and not seen[c.id] then
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end
@@ -1099,7 +1127,16 @@ local function foot_notes(): Node
 		ui.div {
 			w_full = true,
 			mt = function(): any
-				return if notice_h:get() > 0 then "$zeron.list.gap" else 0
+				return if notice_h:get() > 0 and Updates.card_shown() then "$zeron.list.gap" else 0
+			end,
+			boundary.screen(boundary.named("shell.boundary.screen.update_card"), "@app/screens/shell/updates", function(updates): Node
+				return updates.Card()
+			end, { pass = true }),
+		},
+		ui.div {
+			w_full = true,
+			mt = function(): any
+				return if notice_h:get() > 0 or Updates.card_shown() then "$zeron.list.gap" else 0
 			end,
 			star(),
 		},
@@ -1349,9 +1386,6 @@ M.order = ui.state("shell_sidebar_order", {} :: { string })
 -- row the person can see is a row the keys reach — the bots' own rows are
 -- not among them: a click on one opens its Dashboard, not a chat.
 M.chats = ui.state("shell_sidebar_chats", {} :: { string })
--- (Whether the bots' section is open. The sidebar's own title toggles it, so
--- it is kept here, as its folds are, and read back by the step above.)
-M.bots_open = ui.state("shell_sidebar_bots_open", true)
 -- (Which sidebar tab — Bots or Chats — is chosen, for this window (a reload
 -- keeps it); nil until the person picks one, so it opens on Bots while there
 -- are bots and the tab bar is there, else on Chats. Issue #748.)
@@ -1362,10 +1396,11 @@ ui.effect(function()
 	local bots = bots:get()
 	local list = M.order:get()
 	local open = shared.expanded:get()
+	local closed = shared.collapsed:get()
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
-	if M.bots_open:get() then
-		for _, b in bots do
+	for _, b in bots do
+		if closed[b.id] ~= true then
 			local whole = open[ds_bot_row.more_key(b.id)] == true
 			for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
 				if not seen[c.id] then
@@ -2271,9 +2306,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 		bots = if props.island
 			then nil
 			else bots :: any,
-		-- (Its section's fold, kept here so the step above knows whether its
-		-- rows are the person's to reach.)
-		bots_open = if props.island then nil else M.bots_open,
 		tab = if props.island then nil else M.tab,
 		-- (A bot row dragged among the bots, issue #697: the new order goes to
 		-- the shared places preference (issue #798) and keeps a local mirror.
@@ -2327,12 +2359,19 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.show(function(): boolean
+				-- (Nothing to say while neither the project filter nor a narrowed
+				-- list shows: an empty notice still opened a gap under New chat.)
+				return shared.details.project_filter:get() or narrow:get() ~= nil
+			end, function(): Node
+				return ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() }
+			end),
 		tip = if props.island then nil else foot_notes(),
 		-- (The rail has no list to scroll, and its own folds.)
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,
 		expanded = if props.island then nil else shared.expanded,
+		bot_collapsed = if props.island then nil else shared.collapsed,
 		order =if props.island then nil else M.order,
 		jump_hints = if props.island
 			then nil

@@ -397,7 +397,12 @@ pub fn call_from(arg: &Value) -> BrowserCall {
         timeout_ms: number("timeoutMs").map(|n| n.max(0.) as u64),
         text_as: text("textAs"),
         max_side: number("maxSide").map(|n| n.max(0.) as u32),
+        scope: text("scope"),
+        role: text("role"),
+        name_contains: text("nameContains"),
         include_snapshot: arg.field("includeSnapshot").map(Value::truthy),
+        goal: text("goal"),
+        max_steps: number("maxSteps").map(|n| n.max(0.) as u32),
     }
 }
 
@@ -584,6 +589,9 @@ mod tests {
             ("text", Value::from("cats")),
             ("clear", Value::from(false)),
             ("timeoutMs", Value::from(2500.0)),
+            ("scope", Value::from("main")),
+            ("role", Value::from("button")),
+            ("nameContains", Value::from("Save")),
             ("includeSnapshot", Value::from(true)),
         ]));
         assert_eq!(call.verb(), "fill");
@@ -591,6 +599,9 @@ mod tests {
         assert_eq!(call.text.as_deref(), Some("cats"));
         assert_eq!(call.clear, Some(false));
         assert_eq!(call.wait_ms(), 2500);
+        assert_eq!(call.scope.as_deref(), Some("main"));
+        assert_eq!(call.role.as_deref(), Some("button"));
+        assert_eq!(call.name_contains.as_deref(), Some("Save"));
         assert_eq!(call.include_snapshot, Some(true));
     }
 

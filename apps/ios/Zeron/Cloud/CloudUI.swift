@@ -82,8 +82,8 @@ enum CloudUI {
         UIImage(named: "github-mark")?.withRenderingMode(.alwaysTemplate)
     }
 
-    static var zeronMark: UIImage? {
-        UIImage(named: "zeron-logo")?.withRenderingMode(.alwaysTemplate)
+    static var crosspondIcon: UIImage? {
+        UIImage(named: "crosspond-icon")
     }
 
     static func symbol(_ name: String, _ size: CGFloat = 17, weight: UIImage.SymbolWeight = .medium) -> UIImage? {

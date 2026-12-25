@@ -23,6 +23,7 @@ local Button = require("@self/button")
 local IconButton = require("@self/icon_button").IconButton
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
+local Tile = require("@self/tile")
 local AgentMark = require("@self/agent_mark")
 local Avatar = require("@self/avatar")
 local Badge = require("@self/badge").Badge
@@ -183,18 +184,35 @@ function M.disc(inside: Node, tone: string?): Node
 end
 
 -- What the card knows of a provider an API key is for, by the agent's own
--- id for the provider: its mark (one set, one ink) and the shape its keys start
--- with (the field's placeholder).
-local KEY_PROVIDERS: { [string]: { mark: string, shape: string } } = {
+-- id for the provider: its mark (one set, one ink, where Crosspond bundles the
+-- vendor's) and the shape its keys start with (the field's placeholder).
+-- `mark` is optional: a provider with no bundled mark (TypeSafe AI's Jev) draws
+-- its initial tile instead — no invented vendor marks, and the initial tile is
+-- the design system's established fallback (ds/agent_mark's `initial`).
+local KEY_PROVIDERS: { [string]: { mark: string?, shape: string } } = {
 	anthropic = { mark = "provider-anthropic", shape = "sk-ant-…" },
 	openai = { mark = "provider-openai", shape = "sk-…" },
 	["openai-api"] = { mark = "provider-openai", shape = "sk-…" },
 	openrouter = { mark = "provider-openrouter", shape = "sk-or-…" },
 	google = { mark = "provider-gemini", shape = "AIza…" },
 	gemini = { mark = "provider-gemini", shape = "AIza…" },
+	jev = { shape = "apikey_…" },
 	xai = { mark = "provider-xai", shape = "xai-…" },
 	deepseek = { mark = "provider-deepseek", shape = "sk-…" },
 }
+
+-- A key row's face: its provider's mark when Crosspond bundles one, else the
+-- provider's initial tile (the same fallback ds/agent_mark uses).
+local function provider_face(provider: string, name: string): Node
+	local known = KEY_PROVIDERS[provider]
+	if not known then
+		return Icon { name = "keyboard", size = 16 }
+	end
+	if known.mark then
+		return Mark { name = known.mark :: any, size = 16, bare = true }
+	end
+	return Tile { label = name, size = 16 }
+end
 
 -- What a card's page does with it (setup's step and Settings share the
 -- card): `settings`, whether the agent's settings open from it (Settings
@@ -425,7 +443,11 @@ end)
 -- the one in use marked, its two meters and its actions at the end. Every
 -- account row has the same shape; what Codex banks for one is the row
 -- after it. Read from its row's state, so it changes in place.
-local function account(c: CardProps, row: State<Account>, group: { read_only: boolean?, rename: ((a: Account) -> ())? }?): Node
+local function account(
+	c: CardProps,
+	row: State<Account>,
+	group: { read_only: boolean?, rename: ((a: Account) -> ())?, name: string? }?
+): Node
 	-- (Its limits just started over: the data has its windows at 0 until a
 	-- probe says more.)
 	local function reset(): boolean
@@ -483,11 +505,7 @@ local function account(c: CardProps, row: State<Account>, group: { read_only: bo
 		-- (The face is the address's: a new one only if the address changes.
 		-- An API key has no face: its provider's mark, in the add rows' well.)
 		lead = if row:peek().key == true
-			then M.disc(
-				if KEY_PROVIDERS[row:peek().provider or ""]
-					then Mark { name = KEY_PROVIDERS[row:peek().provider or ""].mark :: any, size = 16, bare = true }
-					else Icon { name = "keyboard", size = 16 }
-			)
+			then M.disc(provider_face(row:peek().provider or "", if group and group.name then group.name else ""))
 			else ui.presence(email, function(e: string): Node
 				return Avatar { seed = e, size = 32, label = locale.t("ds.provider_card.account") }
 			end),
@@ -1134,6 +1152,8 @@ local function key_dialog(c: CardProps, open: State<boolean>, choice: State<stri
 		local function options(): { any }
 			local out = {}
 			for _, g in keyed() do
+				-- (A provider with no bundled mark keeps its text label and
+				-- draws no glyph: no invented vendor marks.)
 				local known = KEY_PROVIDERS[g.id]
 				table.insert(out, { value = g.id, label = g.key or g.name, mark = if known then known.mark else nil })
 			end
@@ -1408,6 +1428,7 @@ local function grouped(c: CardProps, kind: () -> string): Node
 				for _, a in g.accounts do
 					local one = table.clone(a) :: any
 					one.read_only = g.read_only == true
+					one.group = g.name
 					table.insert(out, one)
 				end
 			end
@@ -1443,7 +1464,12 @@ local function grouped(c: CardProps, kind: () -> string): Node
 					w_full = true,
 					id = `account-row-{a.id or key(a)}`,
 					rule(),
-					account(c, row, { read_only = (a :: any).read_only == true, rename = if c.on_rename then rename else nil }),
+					account(c, row, {
+						read_only = (a :: any).read_only == true,
+						rename = if c.on_rename then rename else nil,
+						-- The group's name, for a provider's initial tile.
+						name = (a :: any).group,
+					}),
 				}
 			end, { key = key }),
 			ui.each(logins, function(_g: AccountGroup, _i: number, row: State<AccountGroup>): Node
@@ -1515,7 +1541,7 @@ function M.Card(c: CardProps): Node
 		return ui.column {
 			w_full = true,
 			rule(),
-			account(c, row),
+			account(c, row, { name = provider.name }),
 			-- (None banked: no row, unless how the last went is still said.)
 			ui.show(function()
 				local a = row:get()

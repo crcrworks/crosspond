@@ -328,6 +328,9 @@ struct Shared {
     pending: VecDeque<PendingPush>,
     /// Last hello/probe view of the server log (checkpoint-policy inputs).
     server: Option<wire::StateHeader>,
+    /// A live `state` frame announcing a checkpoint this client must account
+    /// for without dropping the socket.
+    checkpoint_notice: Option<(wire::StateHeader, Vec<u8>)>,
     /// Set by a transient (`quota`) rejection: re-push at this instant
     /// instead of waiting for the next enqueue/probe/reconnect.
     retry_at: Option<tokio::time::Instant>,
@@ -1333,6 +1336,7 @@ impl Actor {
             let mut shared = lock(&self.shared);
             shared.replaying_gap = false;
             shared.rows_req_outstanding = false;
+            shared.checkpoint_notice = None;
         }
         self.flags.failed_dials.store(0, Relaxed);
         self.flags.socketless.store(false, Relaxed);
@@ -1643,6 +1647,24 @@ impl Actor {
             return SessionEnd::Reconnect;
         }
         loop {
+            let notice = lock(&self.shared).checkpoint_notice.take();
+            if let Some((state, frontier)) = notice {
+                if let Err(end) = self
+                    .apply_checkpoint_notice(
+                        &mut pipe,
+                        &mut relay_out,
+                        &mut refresh_in_flight,
+                        state,
+                        frontier,
+                    )
+                    .await
+                {
+                    return end;
+                }
+                if !self.maybe_repair_gap(&mut pipe, &mut gap_repairs).await {
+                    return SessionEnd::Reconnect;
+                }
+            }
             // Serialize wake reads with gap repair. An older ROWS_DONE must
             // never acknowledge a newer wake, even when wakes coalesce.
             let (refresh, waiting_on_gap) = {
@@ -2161,6 +2183,175 @@ impl Actor {
         *lock(&self.offline_task) = Some(task);
     }
 
+    /// The server announced a checkpoint on the live socket (`state` frame).
+    /// Account for it without dropping the connection: fetch/import the
+    /// checkpoint when this doc lacks it, then backfill rows above it on the
+    /// same socket.
+    async fn apply_checkpoint_notice(
+        &mut self,
+        pipe: &mut BinPipe,
+        relay_out: &mut Option<mpsc::Receiver<Vec<u8>>>,
+        refresh_in_flight: &mut Option<(u64, tokio::time::Instant)>,
+        state: wire::StateHeader,
+        frontier: Vec<u8>,
+    ) -> Result<(), SessionEnd> {
+        if state.checkpoint_size == 0 {
+            return Ok(());
+        }
+        let (cursor, repair, repair_generation) = {
+            let shared = lock(&self.shared);
+            (
+                shared.cursor,
+                shared.needs_checkpoint,
+                shared.causal_gap_generation,
+            )
+        };
+        let contained = !repair && self.sink.contains_frontier(&frontier);
+        let deferred = !contained && !repair && self.sink.relay_defer_checkpoint();
+        {
+            let mut shared = lock(&self.shared);
+            shared.checkpoint_deferred = deferred;
+            shared.room_frontier = frontier.clone();
+        }
+        if deferred {
+            return Ok(());
+        }
+        let plan = plan_catch_up(cursor, &state, contained);
+        let after = match plan {
+            CatchUpPlan::RowsOnly { after } | CatchUpPlan::CheckpointThenRows { after } => after,
+        };
+        if contained && after == cursor && cursor >= state.head_seq {
+            return Ok(());
+        }
+        if matches!(plan, CatchUpPlan::RowsOnly { .. }) {
+            lock(&self.shared).cursor = after;
+            if after < cursor {
+                self.sink.reset_cursor(after);
+            } else if after > cursor {
+                self.sink.advance_cursor(after);
+            }
+        }
+        let rows_req = wire::encode(
+            frame_type::ROWS_REQ,
+            &wire::RowsReqHeader {
+                after,
+                exclude_own: self.resumed && !repair,
+            },
+            &[],
+        );
+        if pipe.tx.send(rows_req).await.is_err() {
+            return Err(SessionEnd::Reconnect);
+        }
+        {
+            let mut shared = lock(&self.shared);
+            shared.rows_req_outstanding = true;
+            shared.replaying_gap = true;
+        }
+        if let CatchUpPlan::CheckpointThenRows { .. } = plan {
+            tracing::info!(
+                checkpoint_seq = state.checkpoint_seq,
+                checkpoint_size = state.checkpoint_size,
+                "chat2: checkpoint update notified in-band; fetching on the same socket"
+            );
+            let fetch = fetch_once(
+                self.checkpoint_gate.clone(),
+                self.fetcher.clone(),
+                self.sink.clone(),
+                frontier.clone(),
+                repair,
+            );
+            tokio::pin!(fetch);
+            let deadline = tokio::time::sleep(CHECKPOINT_FETCH_DEADLINE);
+            tokio::pin!(deadline);
+            let mut buffered: Vec<wire::WireFrame> = Vec::new();
+            let (gate, bytes) = loop {
+                tokio::select! {
+                    fetched = &mut fetch => match fetched {
+                        Ok(fetched) => break fetched,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "chat2: checkpoint fetch failed");
+                            return Err(SessionEnd::Reconnect);
+                        }
+                    },
+                    _ = &mut deadline => {
+                        tracing::warn!("chat2: checkpoint fetch timed out; redialing");
+                        return Err(SessionEnd::Reconnect);
+                    }
+                    _ = self.shutdown.changed() => return Err(SessionEnd::Stop),
+                    out = recv_relay(relay_out) => match out {
+                        Some(frame) => {
+                            log_relay_out(&frame, "checkpoint");
+                            if pipe.tx.send(frame).await.is_err() {
+                                return Err(SessionEnd::Reconnect);
+                            }
+                        }
+                        None => *relay_out = None,
+                    },
+                    inbound = pipe.rx.recv() => match inbound {
+                        Some(raw) => match wire::decode(&raw) {
+                            Some(frame) => buffered.push(frame),
+                            None => {
+                                tracing::warn!("chat2: unparseable frame during checkpoint fetch");
+                                return Err(SessionEnd::Reconnect);
+                            }
+                        },
+                        None => return Err(SessionEnd::Reconnect),
+                    }
+                }
+            };
+            let imported = bytes.is_some();
+            if let Some(bytes) = bytes
+                && let Err(err) = self.sink.apply_checkpoint(&bytes, state.checkpoint_seq)
+            {
+                tracing::warn!(error = %err, "chat2: checkpoint import failed");
+                return Err(SessionEnd::Reconnect);
+            }
+            drop(gate);
+            if after < cursor {
+                self.sink.reset_cursor(after);
+            } else if !imported && after > cursor {
+                self.sink.advance_cursor(after);
+            }
+            {
+                let mut shared = lock(&self.shared);
+                shared.cursor = after;
+                if shared.causal_gap_generation == repair_generation {
+                    shared.needs_checkpoint = false;
+                }
+                if self.relay.is_some() {
+                    shared.parked_checkpoint_tried = true;
+                }
+                shared.checkpoint_deferred = false;
+            }
+            let _ = self.events.send(ChatEvent::Applied);
+            for frame in buffered {
+                let refreshed_head = if frame.kind == frame_type::ROWS_DONE {
+                    serde_json::from_value::<wire::RowsDoneHeader>(frame.header.clone()).ok()
+                } else {
+                    None
+                };
+                if !self.handle_frame_with_replay(frame, true) {
+                    return Err(SessionEnd::Reconnect);
+                }
+                if let Some(done) = refreshed_head
+                    && let Some((ticket, _)) = refresh_in_flight.take()
+                {
+                    let mut shared = lock(&self.shared);
+                    if (shared.cursor >= done.head_seq || shared.relay_parked)
+                        && !shared.needs_checkpoint
+                        && !shared.gap_repair
+                    {
+                        shared.refresh_completed = shared.refresh_completed.max(ticket);
+                    } else if shared.cursor < done.head_seq {
+                        shared.gap_repair = true;
+                        shared.row_gap_generation = shared.row_gap_generation.wrapping_add(1);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// If a row/ack gap was flagged, request a backfill from the honest
     /// cursor. Bounded per session: a gap the server can't fill (should be
     /// impossible below the checkpoint floor) forces a redial, whose full
@@ -2362,9 +2553,12 @@ impl Actor {
                 }
             }
             frame_type::STATE => {
-                // Late duplicate of a hello answer — refresh the server view.
+                // A hello answer's late duplicate, or an in-band notification
+                // that the room's checkpoint changed on this live socket.
                 if let Ok(state) = serde_json::from_value::<wire::StateHeader>(frame.header) {
-                    lock(&self.shared).server = Some(state);
+                    let mut shared = lock(&self.shared);
+                    shared.server = Some(state.clone());
+                    shared.checkpoint_notice = Some((state, frame.payload));
                 }
             }
             frame_type::ERROR => {

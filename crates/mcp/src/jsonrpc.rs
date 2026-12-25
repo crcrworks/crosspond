@@ -38,7 +38,8 @@ const LATEST_PROTOCOL: &str = "2025-06-18";
 /// its style in `show_visual`.
 const INSTRUCTIONS: &str = "\
 Crosspond runs coding agents in chats, each on a device and optionally in a project there. \
-These tools find devices, projects, harnesses, models and chats; create chats to delegate \
+Crosspond is a separate repository from `zeronsh/zeron`, and its built-in MCP server is named \
+`crosspond`. These tools find devices, projects, harnesses, models and chats; create chats to delegate \
 work to, on any connected provider (not only your own); and message, wait on, read and \
 answer them, on any of the person's devices. `run_command` runs shell commands on any online \
 device as your own shell tool does here. Chats are named by id, unique id prefix, or exact \
@@ -85,11 +86,11 @@ Your own subagent tools are turned off in Crosspond's settings: where you would 
 subagent, delegate through Crosspond chats instead, with `create_chats` (or `create_chat`).";
 
 /// [`SIDE_CHATS_ONLY`] for a bot's own conversation, where `create_chat` is
-/// refused for an implicit child: a bot's work is a thread, so its result is
+/// refused for an implicit child: heavy work is a thread, so its result is
 /// queued (issue #570).
 const SIDE_CHATS_ONLY_BOT: &str = "\n\n\
-Your own subagent tools are turned off in Crosspond's settings: where you would start a \
-subagent, start a thread instead, with `create_thread` (or `start_task` when the work is one \
+Your own subagent tools are turned off in Crosspond's settings: for heavy work you would \
+delegate, start a thread instead, with `create_thread` (or `start_task` when the work is one \
 task to see through). A child chat made here reports nothing.";
 
 /// Appended to [`INSTRUCTIONS`] where the runtime keeps its own delegation
@@ -103,7 +104,7 @@ runtime suggests its own tool.";
 /// What a bot's own conversation uses instead: the tools only it is offered
 /// (`CREATE_THREAD`, `START_TASK`).
 const START_A_THREAD: &str =
-    "Start a thread with `create_thread` (or `start_task` when the work is one task to see through)";
+    "For work that belongs in a thread, use `create_thread` (or `start_task` when the work is one task to see through)";
 
 /// What every other run uses instead: a thread and a collaboration run are
 /// offered no `create_thread` of their own, so the chat they work in delegates
@@ -382,7 +383,7 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": true } },
                     "serverInfo": {
-                        "name": "zeron",
+                        "name": "crosspond",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "instructions": instructions(tools.waits_on_background(), tools.side_chats_only(), tools.delegation(), tools.harness(), tools.bot_conversation()),

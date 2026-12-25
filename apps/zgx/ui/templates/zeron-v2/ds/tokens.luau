@@ -50,6 +50,16 @@ function M.setup()
 			-- Crosspond's transcript draws its tools): the text's own ink, faint
 			-- (Crosspond's hairline at 12%), so it reads in both themes.
 			tree = "alpha({text.primary}, 0.12)",
+			-- A bot's tree gutter while its fold band is rested on (issue #1086):
+			-- the line only a breath firmer than `tree` (not the secondary text
+			-- ink, which shouted across the 21-point gutter) and the band a
+			-- whisper of ink, so the wide hit area reads without lighting up
+			-- beside the chat rows.
+			tree_fold = {
+				ink = "alpha({text.primary}, 0.20)",
+				hover = "alpha({text.primary}, 0.03)",
+				pressed = "alpha({text.primary}, 0.06)",
+			},
 			-- The open session's title in the window's top strip: the text's
 			-- own ink a little under full (Crosspond's at 85%), so it reads as the
 			-- window's, not as the page's heading.

@@ -30,12 +30,12 @@
 //! The parent bot stays the ceiling. A subbot's skills and MCP servers are
 //! intersected with the acting bot's ([`Subbot::skills_for`],
 //! [`Subbot::mcp_servers_for`]) so a shared subbot can never reach past the bot
-//! it runs for, and a read-only subbot's (or a read-only bot's thread) runs are
+//! it runs for, and a bot whose threads are configured read-only has every run
 //! clamped to `SandboxLevel::ReadOnly` at every dispatch
 //! (`DocHost::harness_for_turn`), so the capability is enforced rather than
 //! described.
 
-use zeron_proto::{Bot, BotBinding, Subbot, WORKER_ID_SEPARATOR, WORKER_NAME};
+use zeron_proto::{Bot, BotBinding, REVIEWER_ROLE, Subbot, WORKER_ID_SEPARATOR, WORKER_NAME};
 
 use crate::EngineError;
 use crate::bots::BotStore;
@@ -303,6 +303,52 @@ pub fn resolve_role(
     })
 }
 
+/// Resolve the role that decides a judged stage: the stage's declared
+/// `decisionRole`, or the reviewer role when the stage names none (issue #810
+/// follow-up). A decision role with a binding for this bot runs through that
+/// binding — its model is the dedicated decision model, and its subbot (or the
+/// bot itself) is the deciding identity. A decision role with **no** binding
+/// falls back to the reviewer role, so declaring the role in a template before
+/// binding it, or clearing its binding later, never silently swaps the judge
+/// for the bot's own model; the existing reviewer → bot (legacy `worker`)
+/// resolution is the fallback. A binding that exists but cannot run is
+/// refused by name by [`resolve_role`], never replaced by that fallback.
+///
+/// Returns the role that answered beside its resolution, so a caller can log
+/// which role's binding supplied the model.
+pub fn resolve_decision_role(
+    rows: &[Subbot],
+    bindings: &[zeron_proto::RoleBinding],
+    bot: &Bot,
+    role: &str,
+) -> Result<(String, RoleResolution), EngineError> {
+    let declared = role.trim();
+    let declared = if declared.is_empty() {
+        REVIEWER_ROLE
+    } else {
+        declared
+    };
+    if declared.eq_ignore_ascii_case(REVIEWER_ROLE) {
+        return Ok((
+            REVIEWER_ROLE.to_string(),
+            resolve_role(rows, bindings, bot, REVIEWER_ROLE, None)?,
+        ));
+    }
+    let bound = bindings
+        .iter()
+        .any(|binding| binding.overrides(&bot.id) && binding.answers(declared));
+    if bound {
+        return Ok((
+            declared.to_string(),
+            resolve_role(rows, bindings, bot, declared, None)?,
+        ));
+    }
+    Ok((
+        REVIEWER_ROLE.to_string(),
+        resolve_role(rows, bindings, bot, REVIEWER_ROLE, None)?,
+    ))
+}
+
 /// The subbot a workflow role runs as (ADR 0046 §5, issues #241, #310, #365,
 /// #387 and #641): this bot's binding only, resolved as a named subbot is —
 /// refused by name when the bound row is gone, another bot's, retired, or
@@ -383,10 +429,10 @@ pub fn actor_binding(
     }
 }
 
-/// Whether the resolved actor's runs are clamped read-only: a subbot's own
-/// flag, or the bot's thread setting when the bot itself acts.
-pub fn actor_read_only(subbot: Option<&Subbot>, bot: &Bot) -> bool {
-    subbot.map_or(bot.threads.read_only, |subbot| subbot.read_only)
+/// Whether the resolved actor's runs are clamped read-only: the bot's thread
+/// setting, whichever identity (the bot itself or a named subbot) acts.
+pub fn actor_read_only(_subbot: Option<&Subbot>, bot: &Bot) -> bool {
+    bot.threads.read_only
 }
 
 /// The folder a run of this subbot works in when it works in no project: its
@@ -427,8 +473,11 @@ pub fn effective_bot(subbot: Option<&Subbot>, bot: &Bot) -> Result<Bot, EngineEr
         // how a mid-turn send reaches it (issue #428).
         thread_limits: bot.thread_limits,
         threads: bot.threads.clone(),
+        decision_model: bot.decision_model.clone(),
+        title_model: bot.title_model.clone(),
         send_mode: bot.send_mode,
         tool_profile: bot.tool_profile.clone(),
+        development_workflow: bot.development_workflow,
         // A subbot binds no roles of its own: roles are the parent bot's
         // (ADR 0046 §5), and a run of a subbot is already the actor.
         created_at: subbot.created_at,
@@ -500,8 +549,11 @@ mod tests {
             mcp_servers: vec!["github".into()],
             thread_limits: Default::default(),
             threads: Default::default(),
+            decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            development_workflow: true,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -521,7 +573,6 @@ mod tests {
             memory: zeron_proto::SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -700,7 +751,7 @@ mod tests {
             inherit_parent: false,
             binding: Some(model("thread-model")),
         };
-        legacy_worker.read_only = true;
+        let legacy_read_only = true;
         let default = model("device-default");
 
         // Before migration: the old resolution ignored the worker's row as an
@@ -713,7 +764,7 @@ mod tests {
             .cloned()
             .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
             .unwrap();
-        let old_read_only = legacy_worker.read_only;
+        let old_read_only = legacy_read_only;
 
         // Migration moves the row's model/readOnly to the bot's threads setting.
         old_bot.threads = BotThreads {
@@ -722,7 +773,7 @@ mod tests {
             } else {
                 legacy_worker.model.binding.clone()
             },
-            read_only: legacy_worker.read_only,
+            read_only: legacy_read_only,
         };
 
         // After migration: no subbot acts; the bot itself does, with its
@@ -743,7 +794,6 @@ mod tests {
         // following the bot's backend through the shared default.
         let mut inheriting = legacy_worker.clone();
         inheriting.model = SubbotModel::default();
-        inheriting.read_only = false;
         let mut per_bot = bot();
         per_bot.threads = BotThreads {
             model: if inheriting.model.inherit_parent {
@@ -751,7 +801,7 @@ mod tests {
             } else {
                 inheriting.model.binding.clone()
             },
-            read_only: inheriting.read_only,
+            read_only: false,
         };
         assert_eq!(
             bot_threads_binding(&per_bot, Some(&default)),
@@ -794,8 +844,33 @@ mod tests {
             inherit_parent: false,
             binding: Some(model("mock-narrow")),
         };
-        legacy_worker.read_only = true;
-        doc.upsert_subbot(&legacy_worker).unwrap();
+        // A stored row from before the capability flag was removed: its raw
+        // `readOnly` is what the one-time worker migration carries onto the bot.
+        let mut worker_fields = BTreeMap::new();
+        worker_fields.insert("id".to_string(), serde_json::json!("ada:worker"));
+        worker_fields.insert("name".to_string(), serde_json::json!("worker"));
+        worker_fields.insert("scope".to_string(), serde_json::json!("own"));
+        worker_fields.insert("ownerBotId".to_string(), serde_json::json!("ada"));
+        worker_fields.insert("deviceId".to_string(), serde_json::json!("dev-a"));
+        worker_fields.insert(
+            "model".to_string(),
+            serde_json::to_value(&legacy_worker.model).unwrap(),
+        );
+        worker_fields.insert("memory".to_string(), serde_json::json!("off"));
+        worker_fields.insert("skills".to_string(), serde_json::json!([]));
+        worker_fields.insert("mcpServers".to_string(), serde_json::json!([]));
+        worker_fields.insert("readOnly".to_string(), serde_json::json!(true));
+        worker_fields.insert("createdAt".to_string(), serde_json::json!(1_000));
+        let worker_row = RegistryRow {
+            kind: "subbots".into(),
+            id: "ada:worker".into(),
+            seq: 0,
+            deleted: false,
+            del_hlc: None,
+            fields: worker_fields,
+            clocks: BTreeMap::new(),
+        };
+        let _ = doc.apply_rows(2, vec![worker_row]);
 
         // Before migration: the old resolution treated the worker row as the
         // bot itself and took its model and read-only flag from the row.
@@ -806,7 +881,7 @@ mod tests {
             .cloned()
             .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
             .unwrap();
-        let old_read_only = legacy_worker.read_only;
+        let old_read_only = true;
 
         assert_eq!(doc.migrate_worker_subbots(), 1);
         assert_eq!(doc.migrate_worker_subbots(), 0, "idempotent");
@@ -955,6 +1030,59 @@ mod tests {
         assert_eq!(configured.binding.model.as_deref(), Some("thread-model"));
         assert_eq!(configured.layer, "thread model");
         assert!(configured.subbot.is_none());
+    }
+
+    #[test]
+    fn a_decision_role_uses_its_binding_or_falls_back_to_the_reviewer() {
+        let ada = bot();
+        let rows = vec![subbot("judge", "decision", SubbotScope::Own, Some("ada"))];
+        let mut bindings = vec![
+            zeron_proto::RoleBinding {
+                role: "reviewer".into(),
+                subbot_id: String::new(),
+                bot_id: Some("ada".into()),
+                model: Some(model("review-model")),
+            },
+            zeron_proto::RoleBinding {
+                role: "decision".into(),
+                subbot_id: "judge".into(),
+                bot_id: Some("ada".into()),
+                model: Some(model("decision-model")),
+            },
+        ];
+        let (answered, resolved) =
+            resolve_decision_role(&rows, &bindings, &ada, "decision").unwrap();
+        assert_eq!(answered, "decision");
+        assert_eq!(resolved.subbot.as_ref().unwrap().id, "judge");
+        assert_eq!(resolved.binding.model.as_deref(), Some("decision-model"));
+
+        // No binding for the declared decision role: the reviewer binding
+        // answers, exactly as it did before the role existed.
+        bindings.pop();
+        let (answered, resolved) =
+            resolve_decision_role(&rows, &bindings, &ada, "decision").unwrap();
+        assert_eq!(answered, "reviewer");
+        assert_eq!(resolved.binding.model.as_deref(), Some("review-model"));
+
+        // A binding that exists but cannot run is refused by name, never
+        // silently treated as unbound and swapped for the reviewer.
+        bindings.push(zeron_proto::RoleBinding {
+            role: "decision".into(),
+            subbot_id: "missing".into(),
+            bot_id: Some("ada".into()),
+            model: None,
+        });
+        let error = resolve_decision_role(&rows, &bindings, &ada, "decision")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("decision") && error.contains("missing"), "{error}");
+
+        // Omitting the role entirely is the reviewer role, as before.
+        bindings.pop();
+        let (answered, resolved) =
+            resolve_decision_role(&rows, &bindings, &ada, "").unwrap();
+        assert_eq!(answered, "reviewer");
+        assert_eq!(resolved.binding.model.as_deref(), Some("review-model"));
     }
 
     #[test]

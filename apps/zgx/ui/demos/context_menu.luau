@@ -46,7 +46,7 @@ local function said(text: string): () -> ()
 	end
 end
 
--- A session's menu, as Zeron's sidebar has it (shell.rs's chat menu), and
+-- A session's menu, as Crosspond's sidebar has it (shell.rs's chat menu), and
 -- more: what it would copy, where it would move it, and the keys for each.
 local function session_menu(s: Session): { Entry }
 	local is_pinned = pinned:peek()[s.id] == true

@@ -308,6 +308,7 @@ pub fn apply(
             }
         }
         models.push(Model {
+            kind: Default::default(),
             default: false,
             id: hosted.id.clone(),
             label: hosted.label.clone().unwrap_or_else(|| hosted.id.clone()),

@@ -13,7 +13,9 @@ local RollText = require("@self/roll_text")
 local status = require("@self/status")
 local locale = require("@self/locale")
 
-export type Props = { since: number | () -> number, seed: number?, sending: (() -> boolean)? }
+-- `compact`: a line for a message's own header band (its time/action row),
+-- the height of the small text there, while a turn is still working.
+export type Props = { since: number | () -> number, seed: number?, sending: (() -> boolean)?, compact: boolean? }
 
 -- Crosspond's words (transcript.rs, `FLAVOUR_WORDS`, their keys), each held
 -- this long.
@@ -64,13 +66,15 @@ return ui.component(function(props: Props): Node
 	local function seconds(): number
 		return math.max(0, math.floor(now:get() - since()))
 	end
+	local compact = props.compact == true
+	local text_size = if compact then "$font.size.xs" else "$font.size.md"
 	return ui.row {
-		h = 26,
-		gap = "$space.2",
+		h = if compact then 16 else 26,
+		gap = if compact then "$space.1" else "$space.2",
 		items = "center",
 		selectable = false,
 		label = locale.t("ds.working.label"),
-		status.StatusIcon { kind = "working", size = 16 },
+		status.StatusIcon { kind = "working", size = if compact then 14 else 16 },
 		RollText {
 			function(): string
 				if sending() then
@@ -79,7 +83,7 @@ return ui.component(function(props: Props): Node
 				local word = WORDS[(seed + seconds() // ROTATE) % #WORDS + 1]
 				return locale.s("ds.working.word", { word = locale.s(word) })
 			end,
-			text_size = "$font.size.md",
+			text_size = text_size,
 			color = "$text.secondary",
 		},
 		ui.text {
@@ -87,7 +91,7 @@ return ui.component(function(props: Props): Node
 				return if sending() then "" else status.elapsed(seconds())
 			end,
 			tabular = true,
-			text_size = "$font.size.md",
+			text_size = text_size,
 			color = "$text.tertiary",
 		},
 	}

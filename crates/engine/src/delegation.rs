@@ -806,9 +806,22 @@ impl Supervisor {
         due
     }
 
-    fn deliver(&self, parent: &str, kind: WakeKind, tasks: Vec<DelegatedTask>, held: Vec<DelegatedTask>) {
+    fn deliver(&self, parent: &str, kind: WakeKind, mut tasks: Vec<DelegatedTask>, held: Vec<DelegatedTask>) {
         lock(&self.tasks.inner.waking).insert(parent.to_owned());
         let message_id = format!("delegated-{}", uuid::Uuid::new_v4());
+        if kind == WakeKind::Results {
+            for task in &mut tasks {
+                if let Some(result) = task.result.as_deref() {
+                    task.result = Some(crate::reply_images::rewrite_result_images(
+                        &self.doc_host,
+                        &self.workspace,
+                        &task.child_chat_id,
+                        parent,
+                        result,
+                    ));
+                }
+            }
+        }
         let told: HashSet<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
         let open: Vec<&DelegatedTask> = held
             .iter()
