@@ -829,9 +829,6 @@ local function LayoutView(props: {
 			lane.w = col_w
 			lane.ask = ask_map[lane.id]
 			local offset_y = if lane.branch_y and lane.branch_y > 0 then lane.branch_y else 0
-			if lane.active then
-				offset_y = 0
-			end
 			lane.h = math.max(0, body_h - offset_y)
 			lane.display_side = if i < active_idx then "left" elseif i > active_idx then "right" else "center"
 			-- Keep the visible 200px slice at the edge beside the active lane:
@@ -865,8 +862,27 @@ local function LayoutView(props: {
 		return #list * list[1].w + (#list - 1) * GAP + left + right
 	end
 
+	-- Where a lane's left edge sits at offset 0, and so the offset that puts
+	-- lane `idx` at its place in the view: the first lane opens at the left
+	-- edge, any other one past a peeking lane and the gap after it. The view
+	-- can only go as far as its content allows, so the target is clamped to
+	-- the reachable limit: a target beyond it is not a user scroll.
+	local function offset_for(lanes_list: { any }, idx: number): number
+		local first = lanes_list[1]
+		local w = first and first.w or width_now()
+		if idx <= 1 then
+			return 0
+		end
+		return (idx - 1) * (w + GAP) - GAP
+	end
+
+	local function lane_offset(lanes_list: { any }, idx: number): number
+		local max_offset = math.max(0, row_width_of(lanes_list) - width_now())
+		return math.max(0, math.min(offset_for(lanes_list, idx), max_offset))
+	end
+
 	local function lane_top(lane: any): number
-		if lane.active or lane.is_root then
+		if lane.is_root then
 			return 0
 		end
 		return if lane.branch_y and lane.branch_y > 0 then lane.branch_y else 0
@@ -899,7 +915,7 @@ local function LayoutView(props: {
 				active_idx = i
 			end
 		end
-		local scroll_at = if active_idx <= 1 then 0 else (active_idx - 1) * (list[1].w + GAP) - GAP
+		local scroll_at = lane_offset(list, active_idx)
 		local vis_left = scroll_at
 		local vis_right = scroll_at + width_now()
 		local function content_bounds(lane: any): (number, number)
@@ -929,7 +945,7 @@ local function LayoutView(props: {
 				local dx = if dir > 0 then card_left + CONNECTOR_INSET else card_left + card_w - CONNECTOR_INSET
 				if not to_input and lane.first_new_role == "user" then
 					local text = lane.first_new_text or ""
-					local bubble = math.min(card_w, math.max(120, #text * 9 + 32))
+					local bubble = math.min(card_w, math.max(44, #text * 9 + 32))
 					dx = card_left + card_w - bubble + 20
 				end
 				dx = math.max(vis_left + 24, math.min(dx, vis_right - 24))
@@ -942,9 +958,6 @@ local function LayoutView(props: {
 					local row_h = if row then row.h else 48
 					local lane_t = lane_top(lane)
 					local target_top = lane_t + row_y
-					if sy > target_top + 10 then
-						sy = target_top + 10
-					end
 					dy = target_top + math.min(30, math.max(14, row_h * 0.35))
 					if dy < sy + 8 then
 						dy = math.min(sy + 8, target_top + math.max(8, row_h))
@@ -997,20 +1010,8 @@ local function LayoutView(props: {
 	-- its way the offset's changes are not the person's scrolling.)
 	local centering: number? = nil
 
-	-- Where a lane's left edge sits at offset 0, and so the offset that puts
-	-- lane `idx` at its place in the view: the first lane opens at the
-	-- left edge, any other one past a peeking lane and the gap after it.
-	local function offset_for(lanes_list: { any }, idx: number): number
-		local first = lanes_list[1]
-		local w = first and first.w or width_now()
-		if idx <= 1 then
-			return 0
-		end
-		return (idx - 1) * (w + GAP) - GAP
-	end
-
 	local function center_on(lanes_list: { any }, idx: number)
-		expected_offset = offset_for(lanes_list, idx)
+		expected_offset = lane_offset(lanes_list, idx)
 		centering = expected_offset
 		if math.abs(scroll_offset:peek() - expected_offset) >= 0.5 then
 			scroll_offset:set(expected_offset)
@@ -1033,7 +1034,7 @@ local function LayoutView(props: {
 				break
 			end
 		end
-		local key = `{list[idx].id}:{#list}:{list[1].w}:{laid}`
+		local key = `{list[idx].id}:{#list}:{list[1].w}:{laid}:{width_now()}`
 		if key == last_center then
 			return
 		end
@@ -1087,7 +1088,7 @@ local function LayoutView(props: {
 			local target: any = nil
 			local best = math.huge
 			for i, lane in list_now do
-				local distance = math.abs(offset_for(list_now, i) - at_now)
+				local distance = math.abs(lane_offset(list_now, i) - at_now)
 				if distance < best then
 					target, best = lane, distance
 				end
@@ -1108,6 +1109,7 @@ local function LayoutView(props: {
 				min_h = 0,
 				shrink = 0,
 				relative = true,
+				mt = if lane.branch_y and lane.branch_y > 0 then ui.raw(math.floor(lane.branch_y), "the fork point's height in the root lane") else 0,
 				props.center(),
 			}
 		end
