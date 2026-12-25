@@ -122,6 +122,8 @@ mod palette_focus_tests;
 #[cfg(test)]
 mod sidebar_selection_tests;
 #[cfg(test)]
+mod bot_tree_tests;
+#[cfg(test)]
 mod popups_tests;
 #[cfg(test)]
 mod placement_tests;
