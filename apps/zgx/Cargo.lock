@@ -8097,6 +8097,7 @@ dependencies = [
  "zeron-plugin-guard",
  "zeron-preview-label",
  "zeron-proto",
+ "zeron-sync",
  "zeron-theme",
  "zeron-update",
  "zeron-visual",
