@@ -413,7 +413,6 @@ local function subbot_rows(s: subbots.Subbot): Node
 		},
 		ds.Settings.Row {
 			label = ui.t("settings.subbots.model.label"),
-			description = ui.t("settings.subbots.model.description"),
 			stacked = true,
 			control = ui.div {
 				id = `settings-subbots-model-{s.id}`,
@@ -447,7 +446,6 @@ local function subbot_rows(s: subbots.Subbot): Node
 		},
 		ds.Settings.Row {
 			label = ui.t("settings.subbots.memory.label"),
-			description = ui.t("settings.subbots.memory.description"),
 			control = memory_picker(s.id, s),
 		},
 		ds.Settings.Row {
@@ -474,7 +472,6 @@ end
 local function add_form(): Node
 	return ds.Settings.Row {
 		label = ui.t("settings.subbots.add.title"),
-		description = ui.t("settings.subbots.add.description"),
 		stacked = true,
 		control = ui.column {
 			w_full = true,

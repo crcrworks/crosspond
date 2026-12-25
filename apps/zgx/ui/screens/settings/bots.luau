@@ -341,8 +341,8 @@ local function trail(): Node
 			function(): string
 				local count = n:get()
 				return if count == 0
-					then ui.t("settings.bots.table.hint"):get()
-					else ui.t("settings.bots.bulk_apply", { n = count }):get()
+					then ""
+					else ui.t("settings.bots.selected", { n = count }):get()
 			end,
 			shrink = 0,
 			text_size = "$font.size.sm",
@@ -472,7 +472,7 @@ local LimitRows = ui.component(function(): Node
 	-- A row's own number: what the person chose here, or the built-in default
 	-- when they chose nothing (the stepper has no empty state, and a default
 	-- it cannot show is a default nobody can keep).
-	local function row(key: string, id: string, label: string, description: string): Node
+	local function row(key: string, id: string, label: string): Node
 		local range = (limits.range :: any)[key]
 		local value = ui.use_state(range.default)
 		local seen = ui.use_state("")
@@ -487,7 +487,6 @@ local LimitRows = ui.component(function(): Node
 		end)
 		return ds.Settings.Row {
 			label = label,
-			description = description,
 			control = ui.div {
 				id = id,
 				w = 132,
@@ -518,14 +517,12 @@ local LimitRows = ui.component(function(): Node
 		row(
 			"openPerBot",
 			"settings-bots-limits-open",
-			ui.t("settings.bots.limits.open_per_bot"):get(),
-			ui.t("settings.bots.limits.open_per_bot_description"):get()
+			ui.t("settings.bots.limits.open_per_bot"):get()
 		),
 		row(
 			"maxPerTask",
 			"settings-bots-limits-max-task",
-			ui.t("settings.bots.limits.max_per_task"):get(),
-			ui.t("settings.bots.limits.max_per_task_description"):get()
+			ui.t("settings.bots.limits.max_per_task"):get()
 		),
 	}
 end)
@@ -550,7 +547,6 @@ function M.view(): Node
 	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
-		description = ui.t("settings.bots.description"),
 		-- The device-wide default, above every per-bot row: the obvious place to
 		-- say what "not pinned" means (issue #85). One card, apart from the bots
 		-- table, because it is not one bot's setting.
@@ -562,7 +558,6 @@ function M.view(): Node
 				ds.Settings.Group {
 					ds.Settings.Row {
 						label = ui.t("settings.bots.defaults.bot"),
-						description = ui.t("settings.bots.defaults.bot_description"),
 						control = bot_default_picker(),
 					},
 				}
@@ -570,7 +565,6 @@ function M.view(): Node
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.bots.table.title"),
-			description = ui.t("settings.bots.table.description"),
 			trail = trail(),
 			search.anchor(
 				"bots",

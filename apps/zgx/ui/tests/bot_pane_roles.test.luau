@@ -25,11 +25,16 @@ test("a bot's workflow roles show the model each resolves to, and which layer an
 	app:click("#panel-bot-info-group-model")
 	app:frames(30)
 	expect(app:has("#panel-bot-info-model-part-roles")).to_be(true)
-	-- The threads model, said with its layer: no subbot means the bot itself.
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
+	-- The threads model, shown as a resolution chain: no subbot means the bot
+	-- itself.
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Threads model")
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("Own")
 	expect(app:tree("#panel-bot-info-role-subbot-implementer")).to_contain("The bot itself")
-	-- The reviewer runs its own subbot's model, said with that layer.
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the subbot's own model → claude-code/sonnet-5")
+	-- The reviewer runs its own subbot's model, with the bot's Own badge.
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Subbot's own model")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("claude-code/sonnet-5")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Own")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -52,7 +57,9 @@ test("a bot's roles have no model picker; subbot binding alone is changed here",
 	app:click('#panel-bot-info-role-subbot-reviewer >> role:menuitem "The bot itself"')
 	app:frames(20)
 	expect(calls(app)).to_contain("role:role=reviewer:bot=Ada:clearSubbot=true")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the threads model → claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Threads model")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("Own")
 	expect(app:error()).to_be(nil)
 end)
 
