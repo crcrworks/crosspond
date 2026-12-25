@@ -40,7 +40,7 @@ local PROSE_EXTRA = 24
 local ROW_TOP_GAP = 16
 
 local row_positions = ui.shared("chat_forks.row_positions", {} :: { [string]: { [string]: { y: number, h: number, card_y: number?, card_h: number? } } })
-local seams = ui.shared("chat_forks.seams", {} :: { [string]: { fork: boolean, entry: string?, title: string?, first_new: string?, first_new_role: string?, first_new_text: string? } })
+local seams = ui.shared("chat_forks.seams", {} :: { [string]: { fork: boolean, source: string?, entry: string?, title: string?, first_new: string?, first_new_role: string?, first_new_text: string? } })
 local asks = ui.shared("chat.asks", {} :: { [string]: string })
 
 -- Remember where a message's row and inner card lie inside its transcript's
@@ -98,22 +98,61 @@ local function conversational(child: any): boolean
 	return child.child_kind ~= "subagent" and child.child_kind ~= "collaboration"
 end
 
--- The lane's fork point, as its own row or seam says: a fork point recorded
--- on the row (fixtures / newer hosts), a just-made branch, or the fork seam
--- at the start of its transcript.
-local function fork_of(child: any, messages: { any }?, branches: any): string?
-	local from_message: string? = nil
-	local has_seam = false
-	for _, m in messages or {} do
+-- A fork transcript copies its source's prefix, which can itself contain
+-- ancestor fork seams, and then appends the fork's own seam. The lane's
+-- source, fork point, and first new message therefore come from the *last*
+-- seam in the list, not the first copied one.
+local function last_seam_index(list: { any }?): number?
+	local seam: number? = nil
+	for i, m in list or {} do
 		if m.role == "fork" then
-			has_seam = true
-			local point = m.fork_point_entry_id or (type(m.fork) == "table" and m.fork.entry) or nil
-			if type(point) == "string" and point ~= "" then
-				from_message = point
-			end
+			seam = i
 		end
 	end
-	local marker: string? = nil
+	return seam
+end
+
+local function seam_record(list: { any }?): any?
+	local seam = last_seam_index(list)
+	if not seam then
+		return nil
+	end
+	local m = (list :: any)[seam]
+	local source = m.source_chat_id
+	if type(source) ~= "string" or source == "" then
+		source = if type(m.fork) == "table" then m.fork.chat else nil
+	end
+	if type(source) ~= "string" or source == "" then
+		source = nil
+	end
+	local entry = m.fork_point_entry_id or (type(m.fork) == "table" and m.fork.entry) or nil
+	if type(entry) ~= "string" or entry == "" then
+		entry = nil
+	end
+	local title = m.source_title or (type(m.fork) == "table" and m.fork.title) or nil
+	if type(title) ~= "string" or title == "" then
+		title = nil
+	end
+	local first: any = nil
+	for i = seam + 1, #(list :: any) do
+		local row = (list :: any)[i]
+		if row.role ~= "fork" and type(row.id) == "string" and row.id ~= "" then
+			first = row
+			break
+		end
+	end
+	return {
+		fork = true,
+		source = source,
+		entry = entry,
+		title = title,
+		first_new = if first then first.id else nil,
+		first_new_role = if first then first.role else nil,
+		first_new_text = if first and type(first.text) == "string" then first.text else nil,
+	}
+end
+
+local function row_fork_point(child: any): string?
 	for _, v in {
 		child.fork_point_entry_id,
 		child.fork_point,
@@ -121,28 +160,23 @@ local function fork_of(child: any, messages: { any }?, branches: any): string?
 		if type(child.fork) == "table" then child.fork.entry else nil,
 	} do
 		if type(v) == "string" and v ~= "" then
-			marker = v
-			break
+			return v
 		end
-	end
-	if marker ~= nil then
-		return marker
-	end
-	if from_message ~= nil then
-		return from_message
-	end
-	local branch = branches[child.id]
-	if branch and type(branch.boundary) == "string" and branch.boundary ~= "" then
-		return branch.boundary
-	end
-	if has_seam or (type(child.fork) == "table") or child.fork == true or child.child_kind == "fork" or branch ~= nil then
-		return ""
 	end
 	return nil
 end
 
-local function watcher_slot(id: string): string
-	return `fork:{id}`
+local function row_fork_source(child: any): string?
+	for _, v in {
+		child.source_chat_id,
+		child.sourceChatId,
+		if type(child.fork) == "table" then child.fork.chat else nil,
+	} do
+		if type(v) == "string" and v ~= "" then
+			return v
+		end
+	end
+	return nil
 end
 
 -- Whether a child row already says it is a fork (a recorded fork point, a
@@ -155,13 +189,58 @@ local function fork_hint(child: any, branches: any): boolean
 	if type(child.fork) == "table" then
 		return true
 	end
-	for _, key in { "fork_point", "fork_point_entry_id", "forkPointEntryId" } do
-		local v = child[key]
-		if type(v) == "string" and v ~= "" then
-			return true
-		end
+	if row_fork_point(child) ~= nil or row_fork_source(child) ~= nil then
+		return true
 	end
 	return false
+end
+
+-- Canonical fork metadata for a lane, used by both the active transcript and
+-- the watched lanes so the same fork never changes identity with the view.
+local function fork_record(child: any, messages: { any }?, branch: any, watched: any): any?
+	local rec = seam_record(messages)
+	if rec == nil and watched and watched.fork then
+		rec = watched
+	end
+	local marker = row_fork_point(child)
+	local branch_point = if branch and type(branch.boundary) == "string" and branch.boundary ~= "" then branch.boundary else nil
+	local hint = rec ~= nil or branch ~= nil or fork_hint(child, {})
+	local point = marker
+	if point == nil and rec and rec.entry ~= nil then
+		point = rec.entry
+	end
+	if point == nil and branch_point ~= nil then
+		point = branch_point
+	end
+	if point == nil and hint then
+		point = ""
+	end
+	if point == nil then
+		return nil
+	end
+	local source = if rec then rec.source else nil
+	if (source == nil or source == "") and branch and type(branch.source) == "string" and branch.source ~= "" then
+		source = branch.source
+	end
+	if source == nil or source == "" then
+		source = row_fork_source(child)
+	end
+	if source == "" then
+		source = nil
+	end
+	return {
+		fork = true,
+		source = source,
+		point = point,
+		title = if rec then rec.title else nil,
+		first_new = if rec then rec.first_new else nil,
+		first_new_role = if rec then rec.first_new_role else nil,
+		first_new_text = if rec then rec.first_new_text else nil,
+	}
+end
+
+local function watcher_slot(id: string): string
+	return `fork:{id}`
 end
 
 local function safe_watch(slot: string, id: string?)
@@ -363,15 +442,7 @@ end
 -- session for the agent, but the source lane already shows it; the fork
 -- lane renders just its own new messages.
 function M.display_messages(list: { any }): { any }
-	local start = 1
-	local seam: number? = nil
-	for i, m in list do
-		if m.role == "fork" then
-			seam = i
-			start = i + 1
-			break
-		end
-	end
+	local seam = last_seam_index(list)
 	-- No seam: the list is already what shows, returned as-is. A copy made
 	-- here would hand the transcript a new list identity on every read
 	-- (issue #1143 follow-up: a bot conversation's send then moved instead
@@ -380,7 +451,7 @@ function M.display_messages(list: { any }): { any }
 		return list
 	end
 	local out: { any } = {}
-	for i = start, #list do
+	for i = seam + 1, #list do
 		local m = list[i]
 		if m.role ~= "fork" then
 			table.insert(out, m)
@@ -390,14 +461,8 @@ function M.display_messages(list: { any }): { any }
 end
 
 local function first_after_seam(list: { any }): any?
-	local start = 1
-	for i, m in list do
-		if m.role == "fork" then
-			start = i + 1
-			break
-		end
-	end
-	for i = start, #list do
+	local seam = last_seam_index(list) or 0
+	for i = seam + 1, #list do
 		local m = list[i]
 		if m.role ~= "fork" and type(m.id) == "string" and m.id ~= "" then
 			return m
@@ -416,6 +481,29 @@ local function rounded_elbow(x1: number, y1: number, x2: number, y2: number, rad
 	local hx = if dx >= 0 then x2 - r else x2 + r
 	local down = if dy >= 0 then 1 else -1
 	return path:line(hx, y1):quad(x2, y1, x2, y1 + down * r):line(x2, y2)
+end
+
+-- A connector whose target is not adjacent to its source leaves the source
+-- edge, rises into the clear strip above the intervening lanes, crosses
+-- there, and drops into the target lane. That keeps a third or nested fork's
+-- arrow from cutting through another lane's cards/transcript.
+local function vertical_rail(x1: number, y1: number, x2: number, y2: number, rail_y: number, radius: number): any
+	local path = ui.path():move(x1, y1)
+	local dx = x2 - x1
+	local dy1 = rail_y - y1
+	local dy2 = y2 - rail_y
+	local r = math.min(radius, math.abs(dx) * 0.45, math.abs(dy1) * 0.45, math.abs(dy2) * 0.45)
+	if r <= 0.5 then
+		return path:line(x1, rail_y):line(x2, rail_y):line(x2, y2)
+	end
+	local dirx = if dx >= 0 then 1 else -1
+	local dir1 = if dy1 >= 0 then 1 else -1
+	local dir2 = if dy2 >= 0 then 1 else -1
+	path = path:line(x1, rail_y - dir1 * r)
+	path = path:quad(x1, rail_y, x1 + dirx * r, rail_y)
+	path = path:line(x2 - dirx * r, rail_y)
+	path = path:quad(x2, rail_y, x2, rail_y + dir2 * r)
+	return path:line(x2, y2)
 end
 
 local function arrow_head(c: any, x: number, y: number, ux: number, uy: number, color: string, size: number)
@@ -617,7 +705,7 @@ local function LayoutView(props: {
 	-- lane views are shared states of their own).
 	ui.effect(function()
 		local a = active:get()
-		local next: { [string]: { fork: boolean, entry: string?, title: string?, first_new: string?, first_new_role: string?, first_new_text: string? } } = {}
+		local next: { [string]: { fork: boolean, source: string?, entry: string?, title: string?, first_new: string?, first_new_role: string?, first_new_text: string? } } = {}
 		for _, c in base:get().children do
 			if c.id == a or not conversational(c) then
 				continue
@@ -626,31 +714,16 @@ local function LayoutView(props: {
 				continue
 			end
 			local list = lanes.view(watcher_slot(c.id)).messages:get()
-			for _, m in list do
-				if m.role == "fork" then
-					local entry = m.fork_point_entry_id or (m.fork and m.fork.entry) or nil
-					if entry == "" then
-						entry = nil
-					end
-					local title = m.source_title or (m.fork and m.fork.title) or nil
-					local first = first_after_seam(list)
-					next[c.id] = {
-						fork = true,
-						entry = entry,
-						title = title,
-						first_new = if first then first.id else nil,
-						first_new_role = if first then first.role else nil,
-						first_new_text = if first and type(first.text) == "string" then first.text else nil,
-					}
-					break
-				end
+			local rec = seam_record(list)
+			if rec then
+				next[c.id] = rec
 			end
 		end
 		local before = seams:peek()
 		local changed = false
 		for id, v in next do
 			local old = before[id]
-			if not old or old.fork ~= v.fork or old.entry ~= v.entry or old.title ~= v.title
+			if not old or old.fork ~= v.fork or old.source ~= v.source or old.entry ~= v.entry or old.title ~= v.title
 				or old.first_new ~= v.first_new or old.first_new_role ~= v.first_new_role or old.first_new_text ~= v.first_new_text then
 				changed = true
 				break
@@ -669,25 +742,6 @@ local function LayoutView(props: {
 		end
 	end)
 
-	-- Where the root's fork-point rows are (reactive: the transcript's effect
-	-- fills this as rows lay out and scroll). A fork lane starts at the
-	-- vertical center of the fork-point card; its transcript viewport still
-	-- starts at the row's top (root_fork_y), keeping the full body height.
-	local function root_fork_y(point: string?): number?
-		local fam = base:get()
-		local row = M.row_pos(fam.root, point)
-		return if row then row.y else nil
-	end
-	local function root_branch_y(point: string?): number?
-		local fam = base:get()
-		local row = M.row_pos(fam.root, point)
-		if not row then
-			return nil
-		end
-		local card_y, card_h = card_span(row)
-		return card_y + card_h / 2
-	end
-
 	local view_width = ui.use_state(900)
 	local view_height = ui.use_state(684)
 	-- The lane row's laid-out width: the centring runs as the row is measured
@@ -697,6 +751,14 @@ local function LayoutView(props: {
 	local function width_now(): number
 		local w = view_width:get()
 		return if w > 0 then w else READY_VIEW
+	end
+
+	local function by_created(a: any, b: any): boolean
+		local ca, cb = a.created or 0, b.created or 0
+		if ca ~= cb then
+			return ca < cb
+		end
+		return a.id < b.id
 	end
 
 	local lanes_out = ui.computed(function(): { any }
@@ -710,105 +772,113 @@ local function LayoutView(props: {
 		-- The chat the window shows (root or a fork): its own transcript
 		-- says where it was forked from.
 		local active_msgs = store.messages:get()
-		local forks: { any } = {}
-		local seen_forks: { [string]: boolean } = {}
+		local candidates: { any } = {}
+		local candidate_by_id: { [string]: any } = {}
+		local seen_candidates: { [string]: boolean } = {}
+		local function add_candidate(c: any, messages: { any }?, watched: any)
+			if not c or not c.id or seen_candidates[c.id] then
+				return
+			end
+			local branch = branches[c.id]
+			local rec = fork_record(c, messages, branch, watched)
+			if rec == nil then
+				return
+			end
+			seen_candidates[c.id] = true
+			local item = {
+				id = c.id,
+				row = c,
+				point = rec.point,
+				source_raw = rec.source,
+				title_source = rec.title,
+				first_new = rec.first_new,
+				first_new_role = rec.first_new_role,
+				first_new_text = rec.first_new_text,
+				created = tonumber(c.created) or 0,
+			}
+			table.insert(candidates, item)
+			candidate_by_id[c.id] = item
+		end
 		for _, c in fam.children do
 			if c.id == fam.root or not conversational(c) then
 				continue
 			end
-			local point: string? = nil
-			local first_new: string? = nil
-			local first_new_role: string? = nil
-			local first_new_text: string? = nil
 			if c.id == a then
-				point = fork_of(c, active_msgs, branches)
-				local first = first_after_seam(active_msgs)
-				first_new = if first then first.id else nil
-				first_new_role = if first then first.role else nil
-				first_new_text = if first and type(first.text) == "string" then first.text else nil
-				if point == nil then
-					local seam = seam_map[c.id]
-					if seam and seam.fork then
-						point = seam.entry or ""
-					end
-				end
+				add_candidate(c, active_msgs, seam_map[c.id])
 			else
-				local seam = seam_map[c.id]
-				if fork_hint(c, branches) then
-					point = fork_of(c, nil, branches)
-					if point == nil or point == "" then
-						point = if seam and seam.fork then (seam.entry or "") else (point or "")
-					end
-				elseif seam and seam.fork then
-					point = seam.entry or ""
-				end
-				if seam and seam.fork then
-					first_new = seam.first_new
-					first_new_role = seam.first_new_role
-					first_new_text = seam.first_new_text
-				end
-			end
-			if point ~= nil then
-				seen_forks[c.id] = true
-				table.insert(forks, {
-					row = c,
-					point = point,
-					first_new = first_new,
-					first_new_role = first_new_role,
-					first_new_text = first_new_text,
-				})
+				add_candidate(c, nil, seam_map[c.id])
 			end
 		end
 		-- Recognise the active chat as a fork if its own transcript says so,
 		-- even when it no longer appears in the root's child list.
-		if a ~= fam.root and not seen_forks[a] then
-			local point = fork_of({ id = a }, active_msgs, { [a] = branches[a] })
-			if point ~= nil then
-				local row = fam.by_id[a] or { id = a, title = locale.s("chat.forks.fork") }
-				local first = first_after_seam(active_msgs)
-				seen_forks[a] = true
-				table.insert(forks, {
-					row = row,
-					point = point,
-					first_new = if first then first.id else nil,
-					first_new_role = if first then first.role else nil,
-					first_new_text = if first and type(first.text) == "string" then first.text else nil,
-				})
-			end
+		if a ~= fam.root and not seen_candidates[a] then
+			local row = fam.by_id[a] or { id = a, title = locale.s("chat.forks.fork") }
+			add_candidate(row, active_msgs, seam_map[a])
 		end
-		-- Keep only real child conversations of the root; the active fork is
-		-- already included above if it is one.
-		local w = width_now()
-		local left, right = {}, {}
-		for i, f in forks do
-			local side = if i % 2 == 1 then "right" else "left"
-			f.side = side
-			if side == "right" then
-				table.insert(right, f)
+		table.sort(candidates, by_created)
+
+		-- Resolve each fork's source within the lane family. The host keeps
+		-- fork rows flat under the root, so the seam's source_chat_id (or the
+		-- just-made branch's source) is what makes a fork a child of another
+		-- fork rather than of the root. Unknown/self sources fall back to root.
+		for _, item in candidates do
+			local raw = item.source_raw
+			if raw and raw ~= "" and raw ~= item.id and candidate_by_id[raw] then
+				item.source_id = raw
 			else
-				table.insert(left, f)
+				item.source_id = fam.root
 			end
 		end
-		-- Left lanes are ordered farthest..nearest the root (alternating by
-		-- creation: the second fork sits left of the first).
-		local ordered: { any } = {}
-		local root_row = fam.by_id[fam.root] or { id = fam.root, title = locale.s("chat.forks.conversation") }
-		for _, f in left do
-			table.insert(ordered, {
-				id = f.row.id,
-				row = f.row,
-				title = lane_title(f.row, locale.s("chat.forks.fork")),
-				is_root = false,
-				side = "left",
-				fork_point = f.point,
-				first_new = f.first_new,
-				first_new_role = f.first_new_role,
-				first_new_text = f.first_new_text,
-				fork_y = root_fork_y(f.point),
-				branch_y = root_branch_y(f.point),
-			})
+		for _, item in candidates do
+			local seen_chain: { [string]: boolean } = {}
+			local cur: any = item
+			while cur and cur.source_id ~= fam.root do
+				if seen_chain[cur.id] then
+					item.source_id = fam.root
+					break
+				end
+				seen_chain[cur.id] = true
+				cur = candidate_by_id[cur.source_id]
+			end
 		end
-		table.insert(ordered, {
+
+		local children_of: { [string]: { any } } = {}
+		local direct: { any } = {}
+		for _, item in candidates do
+			if item.source_id == fam.root then
+				table.insert(direct, item)
+			else
+				local list = children_of[item.source_id]
+				if not list then
+					list = {}
+					children_of[item.source_id] = list
+				end
+				table.insert(list, item)
+			end
+		end
+		for _, list in children_of do
+			table.sort(list, by_created)
+		end
+		table.sort(direct, by_created)
+
+		-- Direct root forks alternate sides by creation order, exactly as
+		-- before. Right-side roots grow outward oldest-first; left-side roots
+		-- are emitted farthest-first, so the newest left fork sits outside the
+		-- older ones instead of between them and the root. A nested fork is
+		-- emitted immediately to the right of its source lane, recursively.
+		local left_direct, right_direct = {}, {}
+		for i, item in direct do
+			local side = if i % 2 == 1 then "right" else "left"
+			item.side = side
+			if side == "right" then
+				table.insert(right_direct, item)
+			else
+				table.insert(left_direct, item)
+			end
+		end
+
+		local root_row = fam.by_id[fam.root] or { id = fam.root, title = locale.s("chat.forks.conversation") }
+		local root_lane: any = {
 			id = fam.root,
 			row = root_row,
 			title = lane_title(root_row, locale.s("chat.forks.conversation")),
@@ -819,22 +889,59 @@ local function LayoutView(props: {
 			first_new_role = nil,
 			first_new_text = nil,
 			branch_y = 0,
-		})
-		for _, f in right do
-			table.insert(ordered, {
-				id = f.row.id,
-				row = f.row,
-				title = lane_title(f.row, locale.s("chat.forks.fork")),
-				is_root = false,
-				side = "right",
-				fork_point = f.point,
-				first_new = f.first_new,
-				first_new_role = f.first_new_role,
-				first_new_text = f.first_new_text,
-				fork_y = root_fork_y(f.point),
-				branch_y = root_branch_y(f.point),
-			})
+			top = 0,
+		}
+
+		local ordered: { any } = {}
+		local emitted: { [string]: boolean } = {}
+		local function emit(item: any)
+			if emitted[item.id] then
+				return
+			end
+			emitted[item.id] = true
+			item.is_root = false
+			item.title = lane_title(item.row, locale.s("chat.forks.fork"))
+			item.fork_point = item.point
+			table.insert(ordered, item)
+			for _, child in children_of[item.id] or {} do
+				emit(child)
+			end
 		end
+		for i = #left_direct, 1, -1 do
+			emit(left_direct[i])
+		end
+		table.insert(ordered, root_lane)
+		for _, item in right_direct do
+			emit(item)
+		end
+
+		-- Fork-point rows are reactive: the transcripts fill row_positions as
+		-- they lay out. Each lane anchors against its own source lane's row
+		-- map and placed top (the root for direct forks, the source fork for a
+		-- nested fork), keeping fork_y/branch_y absolute row coordinates.
+		local lanes_by_id: { [string]: any } = { [fam.root] = root_lane }
+		for _, lane in ordered do
+			lanes_by_id[lane.id] = lane
+		end
+		for _, lane in ordered do
+			if not lane.is_root then
+				local source = lanes_by_id[lane.source_id] or root_lane
+				lane.source = source
+				local source_top = source.top or 0
+				local row = M.row_pos(source.id, lane.fork_point)
+				local rel_fork_y: number? = nil
+				local rel_branch_y: number? = nil
+				if row then
+					rel_fork_y = row.y
+					local card_y, card_h = card_span(row)
+					rel_branch_y = card_y + card_h / 2
+				end
+				lane.fork_y = if rel_fork_y ~= nil then source_top + rel_fork_y else nil
+				lane.branch_y = if rel_branch_y ~= nil then source_top + rel_branch_y else nil
+				lane.top = if lane.branch_y and lane.branch_y > 0 then math.floor(lane.branch_y) else 0
+			end
+		end
+
 		local ask_map = asks:get()
 		local body_h = math.max(0, view_height:get())
 		local active_idx = 1
@@ -849,6 +956,7 @@ local function LayoutView(props: {
 		-- by the page's side room on a narrow window. Adjacent lanes stay one
 		-- compact GAP apart at every window width; the active lane is centered
 		-- in the view, and the equal room at each end peeks the neighbours.
+		local w = width_now()
 		local prose = prefs.conversation_width:get() + PROSE_EXTRA
 		local col_w = math.max(1, math.min(prefs.conversation_width:get(), w - 2 * Dock.SIDES_PX))
 		local card_margin = PEEK_SIDE + math.max(0, (col_w - 2 * PEEK_SIDE - prose) / 2)
@@ -948,7 +1056,9 @@ local function LayoutView(props: {
 			return left_pad + (lane.index - 1) * (lane.w + GAP)
 		end
 		local root_lane: any = nil
+		local by_id: { [string]: any } = {}
 		for _, lane in list do
+			by_id[lane.id] = lane
 			if lane.is_root then
 				root_lane = lane
 			end
@@ -961,22 +1071,22 @@ local function LayoutView(props: {
 		local out: { any } = {}
 		for _, lane in list do
 			if not lane.is_root then
-				local source = root_lane or list[1]
+				local source = if lane.source_id and by_id[lane.source_id] then by_id[lane.source_id] else (root_lane or list[1])
 				local source_x = x_of(source)
 				local lane_x = x_of(lane)
 				local dir = if lane_x + lane.w * 0.5 >= source_x + source.w * 0.5 then 1 else -1
 				local source_top = lane_top(source)
 				local point_row = M.row_pos(source.id, lane.fork_point)
-				local sy = source_top + (lane.branch_y or 0)
+				local sy = lane.branch_y or source_top
 				if point_row then
 					local card_y, card_h = card_span(point_row)
 					sy = source_top + card_y + card_h / 2
 				end
 				local sx = if dir > 0 then source_x + source.w - 10 else source_x + 10
-				-- The source edge the arrow leaves must be on screen.
-				if sx < vis_left + 4 or sx > vis_right - 4 then
-					continue
-				end
+				-- The source edge may be offscreen (a 3rd fork or a nested fork
+				-- opened while its source is two lanes away): keep the connector
+				-- so its visible leg still enters from that source's side, while
+				-- the row's scroll viewport clips the offscreen part.
 				-- The target is the horizontal center of the fork lane: the same
 				-- center as the composer (when active) and as the lane's first new
 				-- message card (when populated). A lane whose center is offscreen
@@ -1010,7 +1120,31 @@ local function LayoutView(props: {
 				if not to_input and dy > lane_t + math.max(0, lane.h) - 4 then
 					continue
 				end
-				table.insert(out, { id = lane.id, sx = sx, sy = sy, dx = dx, dy = dy, to_input = to_input })
+				-- A non-adjacent fork rises above the lanes between source and
+				-- target before crossing; stagger the rail by span so two far
+				-- forks from the same source do not draw over each other.
+				local rail_y: number? = nil
+				local source_idx = source.index or 1
+				local lane_idx = lane.index or 1
+				if math.abs(lane_idx - source_idx) > 1 then
+					local lo = math.min(source_idx, lane_idx) + 1
+					local hi = math.max(source_idx, lane_idx) - 1
+					local min_top: number? = nil
+					for j = lo, hi do
+						local mid = list[j]
+						if mid then
+							local t = lane_top(mid)
+							if min_top == nil or t < min_top then
+								min_top = t
+							end
+						end
+					end
+					if min_top ~= nil and min_top > 12 and sy > min_top - 2 then
+						local span = math.abs(lane_idx - source_idx)
+						rail_y = math.max(2, min_top - 6 - span * 3)
+					end
+				end
+				table.insert(out, { id = lane.id, sx = sx, sy = sy, dx = dx, dy = dy, to_input = to_input, rail_y = rail_y })
 			end
 		end
 		return out
@@ -1296,7 +1430,10 @@ local function LayoutView(props: {
 						local color = "$text.tertiary"
 						local size = 7
 						local tip_y = cur.dy - size * 0.7
-						c:stroke(rounded_elbow(cur.sx, cur.sy, cur.dx, tip_y, 12), color, 1.25, { cap = "round" })
+						local path = if cur.rail_y
+							then vertical_rail(cur.sx, cur.sy, cur.dx, tip_y, cur.rail_y, 12)
+							else rounded_elbow(cur.sx, cur.sy, cur.dx, tip_y, 12)
+						c:stroke(path, color, 1.25, { cap = "round" })
 						arrow_head(c, cur.dx, cur.dy, 0, 1, color, size)
 					end,
 				}
