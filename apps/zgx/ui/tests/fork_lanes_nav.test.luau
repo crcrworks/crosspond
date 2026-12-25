@@ -120,7 +120,7 @@ test("root -> right fork -> send -> root -> left fork stays in each fork lane", 
 	expect(app:error()).to_be(nil)
 end)
 
-test("a populated fork's first new row aligns with the source fork-point row", function()
+test("a populated fork's first new row sits below the source fork-point row with room for its connector", function()
 	local app = mount("forks_lanes_capture_fixture.luau")
 	app:resize(1240, 800)
 	app:frames(20)
@@ -140,6 +140,11 @@ test("a populated fork's first new row aligns with the source fork-point row", f
 	expect(source_point).never.to_be_nil()
 	expect(fork_first).never.to_be_nil()
 	assert(lane and peek and source_point and fork_first)
-	expect(lane[2] + fork_first.y).to_be(peek[2] + source_point.y)
+	-- The lane opens at the fork-point card's top (16px below the row's top),
+	-- and the first new row opens one transcript gap below that, so the arrow
+	-- has a real downward leg instead of collapsing onto the source row.
+	local leg = lane[2] + fork_first.y - (peek[2] + source_point.y)
+	expect(leg >= 12).to_be(true)
+	expect(leg <= 40).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

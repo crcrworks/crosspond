@@ -39,6 +39,14 @@ local PROSE_EXTRA = 24
 -- instead of stretching apart as the window grows.
 local LANE_SIDE = 20
 local CONNECTOR_INSET = 32
+-- Where a fork lane starts relative to its fork-point row: the lane opens at
+-- the fork-point card's top (BRANCH_START) and the arrow leaves its side a
+-- few pixels into the card (BRANCH_ANCHOR). The first new card opens one
+-- transcript gap (ROW_TOP_GAP) below the lane top, so the connector has a
+-- genuine downward leg instead of collapsing onto the source row.
+local BRANCH_START = 16
+local BRANCH_ANCHOR = 20
+local ROW_TOP_GAP = 16
 
 local row_positions = ui.shared("chat_forks.row_positions", {} :: { [string]: { [string]: { y: number, h: number } } })
 local seams = ui.shared("chat_forks.seams", {} :: { [string]: { fork: boolean, entry: string?, title: string?, first_new: string?, first_new_role: string?, first_new_text: string? } })
@@ -445,14 +453,15 @@ local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }):
 		overflow_x = "hidden",
 		overflow_y = "hidden",
 		cursor = "pointer",
-		mt = if lane.branch_y and lane.branch_y > 0 then ui.raw(math.floor(lane.branch_y), "the fork point's height in the root lane") else 0,
+		mt = if lane.branch_y and lane.branch_y > 0 then ui.raw(math.floor(lane.branch_y), "the fork point's branch height in the root lane") else 0,
 		on_click = function()
 			props.on_open()
 		end,
 		ui.column {
 			w = lane.w,
-			h = lane.h,
+			h = lane.content_h,
 			min_h = 0,
+			shrink = 0,
 			relative = true,
 			x = ui.raw(lane.peek_x or 0, "the peeked lane's content toward its visible edge"),
 			T.Transcript {
@@ -509,8 +518,9 @@ local PeekRoot = ui.component(function(props: { lane: any, on_open: () -> () }):
 		end,
 		ui.column {
 			w = lane.w,
-			h = lane.h,
+			h = lane.content_h,
 			min_h = 0,
+			shrink = 0,
 			relative = true,
 			x = ui.raw(lane.peek_x or 0, "the peeked lane's content toward its visible edge"),
 			T.Transcript {
@@ -652,10 +662,17 @@ local function LayoutView(props: {
 	end)
 
 	-- Where the root's fork-point rows are (reactive: the transcript's effect
-	-- fills this as rows lay out and scroll).
-	local function root_row_y(point: string?): number?
+	-- fills this as rows lay out and scroll). A fork lane starts just below
+	-- the point its branch arrow leaves the card, leaving a downward leg to
+	-- the first new row.
+	local function root_fork_y(point: string?): number?
 		local fam = base:get()
-		return M.row_y(fam.root, point)
+		local row = M.row_pos(fam.root, point)
+		return if row then row.y else nil
+	end
+	local function root_branch_y(point: string?): number?
+		local y = root_fork_y(point)
+		return if y then y + BRANCH_START else nil
 	end
 
 	local view_width = ui.use_state(900)
@@ -774,7 +791,8 @@ local function LayoutView(props: {
 				first_new = f.first_new,
 				first_new_role = f.first_new_role,
 				first_new_text = f.first_new_text,
-				branch_y = root_row_y(f.point),
+				fork_y = root_fork_y(f.point),
+				branch_y = root_branch_y(f.point),
 			})
 		end
 		table.insert(ordered, {
@@ -800,7 +818,8 @@ local function LayoutView(props: {
 				first_new = f.first_new,
 				first_new_role = f.first_new_role,
 				first_new_text = f.first_new_text,
-				branch_y = root_row_y(f.point),
+				fork_y = root_fork_y(f.point),
+				branch_y = root_branch_y(f.point),
 			})
 		end
 		local ask_map = asks:get()
@@ -829,7 +848,13 @@ local function LayoutView(props: {
 			lane.w = col_w
 			lane.ask = ask_map[lane.id]
 			local offset_y = if lane.branch_y and lane.branch_y > 0 then lane.branch_y else 0
+			-- The lane opens below the fork point, but its transcript viewport
+			-- keeps the room from the fork-point row's top: the visible foot is
+			-- the same body foot, while the first new row stays at the top of
+			-- its transcript instead of scrolling out of reach.
+			local height_from = if lane.is_root then 0 else (lane.fork_y or offset_y)
 			lane.h = math.max(0, body_h - offset_y)
+			lane.content_h = math.max(0, body_h - height_from)
 			lane.display_side = if i < active_idx then "left" elseif i > active_idx then "right" else "center"
 			-- Keep the visible 200px slice at the edge beside the active lane:
 			-- a right peek shows its cards' left edge and continues right
@@ -885,12 +910,19 @@ local function LayoutView(props: {
 		if lane.is_root then
 			return 0
 		end
-		return if lane.branch_y and lane.branch_y > 0 then lane.branch_y else 0
+		-- The lane is placed with `math.floor(branch_y)` as its top margin;
+		-- read the same snapped value so connector y matches rendered rows.
+		return if lane.branch_y and lane.branch_y > 0 then math.floor(lane.branch_y) else 0
 	end
+
+	local scroll_offset = ui.state("chat_forks_scroll_offset", 0)
 
 	-- The branch arrows, in the horizontal row's own coordinates: from beside
 	-- the fork-point message on the source lane, across the gap, then down
 	-- to the fork's first new message (or the composer when it has none yet).
+	-- Both endpoints are read from the lanes' own rendered geometry, and a
+	-- connector is only drawn while its source anchor and enough of its target
+	-- lane are in the visible row window.
 	local connectors = ui.computed(function(): { any }
 		local list = lanes_out:get()
 		if #list <= 1 then
@@ -909,13 +941,7 @@ local function LayoutView(props: {
 		local body_h = math.max(0, view_height:get())
 		local dock_h = math.max(0, shared.dock_h:get())
 		local prose = prefs.conversation_width:get() + PROSE_EXTRA
-		local active_idx = 1
-		for i, lane in list do
-			if lane.active then
-				active_idx = i
-			end
-		end
-		local scroll_at = lane_offset(list, active_idx)
+		local scroll_at = scroll_offset:get()
 		local vis_left = scroll_at
 		local vis_right = scroll_at + width_now()
 		local function content_bounds(lane: any): (number, number)
@@ -935,33 +961,69 @@ local function LayoutView(props: {
 				local dir = if lane_x + lane.w * 0.5 >= source_x + source.w * 0.5 then 1 else -1
 				local source_top = lane_top(source)
 				local point_row = M.row_pos(source.id, lane.fork_point)
-				local point_y = if point_row then point_row.y else (lane.branch_y or 0)
-				local point_h = if point_row then point_row.h else 48
-				local sy = source_top + point_y + math.min(40, math.max(16, point_h * 0.4))
+				local point_y = if point_row then point_row.y else math.max(0, (lane.branch_y or 0) - BRANCH_START)
+				local sy = source_top + point_y + BRANCH_ANCHOR
 				local sx = if dir > 0 then source_x + source.w - 10 else source_x + 10
+				-- The source edge the arrow leaves must be on screen.
+				if sx < vis_left + 4 or sx > vis_right - 4 then
+					continue
+				end
+				-- Only draw toward a lane with room for the arrowhead, and keep
+				-- the vertical leg inside that visible slice rather than at the
+				-- viewport edge. A narrow peek slice gets a proportionally
+				-- smaller inset so the arrow lands within what is on screen.
+				local lane_left = lane_x
+				local lane_right = lane_x + lane.w
+				local slice_l = math.max(vis_left, lane_left)
+				local slice_r = math.min(vis_right, lane_right)
+				local slice_w = slice_r - slice_l
+				if slice_w < 16 then
+					continue
+				end
+				local inset = math.min(CONNECTOR_INSET, slice_w / 2)
 				local first = lane.first_new
 				local to_input = first == nil or first == ""
 				local card_left, card_w = content_bounds(lane)
-				local dx = if dir > 0 then card_left + CONNECTOR_INSET else card_left + card_w - CONNECTOR_INSET
+				local dx = if dir > 0 then card_left + inset else card_left + card_w - inset
 				if not to_input and lane.first_new_role == "user" then
 					local text = lane.first_new_text or ""
 					local bubble = math.min(card_w, math.max(44, #text * 9 + 32))
 					dx = card_left + card_w - bubble + 20
 				end
-				dx = math.max(vis_left + 24, math.min(dx, vis_right - 24))
+				dx = math.max(slice_l + inset, math.min(dx, slice_r - inset))
+				if to_input then
+					-- The composer is the one docked input over the chat pane,
+					-- centred in the view; an empty fork's arrow only has a real
+					-- destination while its visible slice overlaps that input.
+					local conv_w = math.min(prefs.conversation_width:get(), width_now())
+					local comp_l = scroll_at + math.max(0, (width_now() - conv_w) / 2)
+					local comp_r = scroll_at + math.min(width_now(), (width_now() + conv_w) / 2)
+					if dx < comp_l - 1 or dx > comp_r + 1 then
+						continue
+					end
+				end
+				local lane_t = lane_top(lane)
 				local dy = 0
 				if to_input then
-					dy = math.min(body_h - 12, math.max(sy + 32, body_h - Dock.GAP - dock_h - 2))
+					-- The docked composer is in row coordinates at the foot of
+					-- every lane; its top is the target.
+					dy = if dock_h > 0 then math.max(0, body_h - Dock.GAP - dock_h) else math.max(0, body_h - 12)
 				else
 					local row = M.row_pos(lane.id, first)
 					local row_y = if row then row.y else 0
-					local row_h = if row then row.h else 48
-					local lane_t = lane_top(lane)
-					local target_top = lane_t + row_y
-					dy = target_top + math.min(30, math.max(14, row_h * 0.35))
-					if dy < sy + 8 then
-						dy = math.min(sy + 8, target_top + math.max(8, row_h))
-					end
+					-- The first displayed row opens under the transcript's turn
+					-- gap; stop just at the card's top edge, never inside it.
+					dy = lane_t + row_y + ROW_TOP_GAP - 0.5
+				end
+				-- The route is horizontal then down. If there is no room for a
+				-- downward leg, omit the connector rather than pointing up.
+				if dy < sy + 8 then
+					continue
+				end
+				-- If the target message has scrolled out of its lane, do not
+				-- draw an arrow to a place outside the lane's view.
+				if not to_input and dy > lane_t + math.max(0, lane.h) - 4 then
+					continue
 				end
 				table.insert(out, { id = lane.id, sx = sx, sy = sy, dx = dx, dy = dy, to_input = to_input })
 			end
@@ -1001,7 +1063,6 @@ local function LayoutView(props: {
 		return split:get().active
 	end)
 
-	local scroll_offset = ui.state("chat_forks_scroll_offset", 0)
 	local expected_offset = scroll_offset:peek()
 	local scroll_token = 0
 	-- (The offset the view is being put at, while it is being put there: the
@@ -1109,7 +1170,7 @@ local function LayoutView(props: {
 				min_h = 0,
 				shrink = 0,
 				relative = true,
-				mt = if lane.branch_y and lane.branch_y > 0 then ui.raw(math.floor(lane.branch_y), "the fork point's height in the root lane") else 0,
+				mt = if lane.branch_y and lane.branch_y > 0 then ui.raw(math.floor(lane.branch_y), "the fork point's branch height in the root lane") else 0,
 				props.center(),
 			}
 		end
@@ -1244,10 +1305,9 @@ local function LayoutView(props: {
 						end
 						local color = "$text.tertiary"
 						local size = 7
-						local down = if cur.dy >= cur.sy then 1 else -1
-						local tip_y = cur.dy - down * size * 0.7
+						local tip_y = cur.dy - size * 0.7
 						c:stroke(rounded_elbow(cur.sx, cur.sy, cur.dx, tip_y, 12), color, 1.25, { cap = "round" })
-						arrow_head(c, cur.dx, cur.dy, 0, down, color, size)
+						arrow_head(c, cur.dx, cur.dy, 0, 1, color, size)
 					end,
 				}
 			end, { key = function(con: any): string

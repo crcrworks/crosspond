@@ -52,19 +52,19 @@ test("forks appear as left and right lanes around the root with chips", function
 	assert(root and right and left)
 	expect(right[1] > root[1]).to_be(true)
 	expect(left[1] < root[1]).to_be(true)
-	-- Each branch lane starts at its fork-point message's vertical height
-	-- (the row's top is 16 above a bot card's content, as a turn opens; a
-	-- person's message carries its time header above its words, so its
-	-- words sit 44 below the row's top).
-	local x1 = box(app, "#x1")
-	local x2 = box(app, '~"Hi! What shall we work on?"')
-	expect(x1).never.to_be_nil()
-	expect(x2).never.to_be_nil()
-	assert(x1 and x2)
-	local d1 = (x1[2] - 16) - right[2]
-	local d2 = (x2[2] - 44) - left[2]
-	expect(d1 >= 0 and d1 <= 8).to_be(true)
-	expect(d2 >= 0 and d2 <= 8).to_be(true)
+	-- Each branch lane starts at its fork-point card's top: 16px below the
+	-- fork-point row's top, leaving a downward leg to the first new row.
+	local BRANCH_START = 16
+	local rows = app:state("chat_forks.row_positions") or {}
+	local source_x1 = rows.s2 and rows.s2.x1
+	local source_x2 = rows.s2 and rows.s2.x2
+	expect(source_x1).never.to_be_nil()
+	expect(source_x2).never.to_be_nil()
+	assert(source_x1 and source_x2)
+	local d1 = right[2] - (root[2] + source_x1.y + BRANCH_START)
+	local d2 = left[2] - (root[2] + source_x2.y + BRANCH_START)
+	expect(d1 >= -2 and d1 <= 2).to_be(true)
+	expect(d2 >= -2 and d2 <= 2).to_be(true)
 	-- Peeking lanes show their own messages, and the fork seam.
 	expect(app:has('#fork-lane-f1 >> ~"Fork one says hello"')).to_be(true)
 	expect(app:has('#fork-lane-f2 >> ~"Fork two says hello"')).to_be(true)
