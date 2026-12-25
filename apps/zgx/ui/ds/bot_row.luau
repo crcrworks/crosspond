@@ -251,8 +251,8 @@ export type BranchProps = {
 
 -- Its avatar: the placeholder every bot starts with, a wash drawn from its
 -- id as a person's is.
-function M.avatar(id: string, name: string, size: number?): Node
-	return Avatar { seed = id, size = size or 22, label = name }
+function M.avatar(id: string, name: string, size: number?, node_id: string?): Node
+	return Avatar { seed = id, size = size or 22, label = name, id = node_id }
 end
 
 function M.BotRow(props: Props): Node
@@ -361,23 +361,25 @@ function M.BotRow(props: Props): Node
 			},
 		},
 	}
-	-- (Folded away, an arrow at the row's very left says so and opens the
-	-- chats again (issue #1086); not folded, the row is as it was.)
+	-- (Folded away, a quiet 12-point arrow at the row's very left says so
+	-- and opens the chats again (issue #1086), as the pager's chevron does;
+	-- not folded, the row is as it was.)
 	local before: Node? = nil
 	if props.collapsed and props.on_expand then
 		local closed = props.collapsed
 		local expand = props.on_expand
 		before = ui.show(closed, IconButton.IconButton {
-			icon = "alt-arrow-right",
 			label = function(): string
 				return locale.s("ds.bot_row.expand_chats", { name = bot().name })
 			end,
 			tooltip = false,
 			size = "sm",
+			tone = "quiet",
 			id = `bot-expand-{bot().id}`,
 			on_click = function()
 				(expand :: any)()
 			end,
+			Icon { name = "alt-arrow-right", size = 12 },
 		})
 	end
 	return SessionRow.Frame {
@@ -385,7 +387,7 @@ function M.BotRow(props: Props): Node
 		leads = function(): boolean
 			return true
 		end,
-		lead = M.avatar(bot().id, bot().name),
+		lead = M.avatar(bot().id, bot().name, nil, `bot-avatar-{bot().id}`),
 		before = before,
 		words = words,
 		-- (One line, as an activity row: its name alone, with what trails it
@@ -485,10 +487,11 @@ function M.BotBranch(props: BranchProps): Node
 		collapsed:set(next)
 	end
 	-- (The line follows the pointer across the whole branch, so every row's
-	-- branch draws in the brighter ink while the hit band is rested on.)
+	-- branch draws a breath firmer while the hit band is rested on; quiet,
+	-- as the band's own wash is, so the wide gutter does not shout.)
 	local tree_hover = ui.use_state(false)
 	local function tree_ink(): string
-		return if tree_hover:get() then "$text.secondary" else "$zeron.tree"
+		return if tree_hover:get() then "$zeron.tree_fold.ink" else "$zeron.tree"
 	end
 	local function collapse()
 		tree_hover:set(false)
@@ -937,8 +940,9 @@ function M.BotBranch(props: BranchProps): Node
 			ui.show(paged, more_row),
 			-- (The trunk's hit band (issue #1086): the whole gutter beside the
 			-- chats, not the one-point line itself, so the pointer does not
-			-- have to aim at it. Rested on, the band lights and every branch
-			-- draws in the brighter ink; a click folds all its chats away.)
+			-- have to aim at it. Rested on, the band takes a whisper of ink
+			-- and every branch draws a breath firmer; a click folds all its
+			-- chats away.)
 			ui.show(function(): boolean
 				return #listed() > 0
 			end, ui.div {
@@ -955,8 +959,8 @@ function M.BotBranch(props: BranchProps): Node
 				w = ui.raw(BOT_GUTTER, "the whole gutter around the trunk"),
 				rounded = "$radius.sm",
 				bg = "#00000000",
-				hover = { bg = "$hover" },
-				active = { bg = "$pressed" },
+				hover = { bg = "$zeron.tree_fold.hover" },
+				active = { bg = "$zeron.tree_fold.pressed" },
 				cursor = "pointer",
 				on_hover = function(inside: boolean)
 					tree_hover:set(inside)

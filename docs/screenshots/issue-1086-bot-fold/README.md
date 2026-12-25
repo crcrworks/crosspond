@@ -34,3 +34,27 @@ AUDIT_OUT="$PWD/docs/screenshots/issue-1086-bot-fold" \
 AUDIT_SHOTS='shell@1240x900|!fixture.bot_chats|#shell-sidebar|~after-sidebar,shell@1240x900|!fixture.bot_chats|^#bot-chat-bot-umi-2|#bot-branch-umi|~after-selected,shell@1240x900|!fixture.bot_chats|*#bot-chat-bot-umi-2|#bot-branch-umi|~after-hover,shell@1240x900|!fixture.bot_chats|*#bot-tree-umi|#bot-branch-umi|~after-tree-hover,shell@1240x900|!fixture.bot_chats|^#bot-tree-umi|#bot-branch-umi|~after-collapsed,shell@1240x900|!fixture.bot_chats|^#bot-tree-umi|#shell-sidebar|~after-collapsed-sidebar' \
   cargo test --manifest-path apps/zgx/Cargo.toml --bin zeron-zgx audit_shots -- --ignored --nocapture
 ```
+
+## Follow-up: quiet gutter hover and fold arrow
+
+After the visual review of #1097, the tree-gutter hover was too bright (its
+band and its line both stood out) and the collapsed bot row's arrow read
+taller and firmer than the pager's chevrons. Before/after pairs:
+
+- `shell-before-tree-hover-quiet.png` / `shell-after-tree-hover-quiet.png`:
+  the band takes a 3% ink whisper (it was the shared 5% hover wash, 38→33 RGB
+  on the dark backdrop) and the line only rises from 12% to 20% ink (157→73
+  RGB), instead of jumping to the 60% secondary text ink.
+- `shell-before-collapsed-quiet.png` / `shell-after-collapsed-quiet.png`: the
+  expand arrow is the same quiet 12-point chevron the pager uses (was a
+  14-point secondary-ink glyph), while the bot's avatar stays its 22-point
+  circle before and after folding.
+- `shell-before-collapsed-sidebar-quiet.png` /
+  `shell-after-collapsed-sidebar-quiet.png`: the same collapsed state in the
+  full sidebar.
+
+```sh
+AUDIT_OUT="$PWD/docs/screenshots/issue-1086-bot-fold" \
+AUDIT_SHOTS='shell@1240x900|!fixture.bot_chats|*#bot-tree-umi|#bot-branch-umi|~after-tree-hover-quiet,shell@1240x900|!fixture.bot_chats|^#bot-tree-umi|#bot-branch-umi|~after-collapsed-quiet,shell@1240x900|!fixture.bot_chats|^#bot-tree-umi|#shell-sidebar|~after-collapsed-sidebar-quiet' \
+  cargo test --manifest-path apps/zgx/Cargo.toml --bin zeron-zgx audit_shots -- --ignored --nocapture
+```
