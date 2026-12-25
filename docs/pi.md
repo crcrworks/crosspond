@@ -51,6 +51,13 @@ clamped to a supported lower level. Discovery uses a temporary no-session
 process; model switches do not persist global defaults. Commands and skills
 are discovered in the workspace. Pi controls project-extension trust.
 
+Before a Pi run, Zeron merges cost-effective auto-compaction reserves into
+Pi's `settings.json` (`compaction.modelOverrides`). Pi 1.5.2 defaults to
+`contextWindow - 16,384`, so 1M-window models would not compact until past a
+million tokens; models with a 300k-or-larger window get an absolute trigger
+near 120k tokens instead. Smaller-window models, existing settings, and
+explicit per-model `reserveTokens` are left unchanged.
+
 Steering queues at a model step boundary and starts immediately when idle.
 When no steering mode is configured, Zeron selects Pi's `all` mode, so messages
 queued before the next model call enter that call together. Pi persists this

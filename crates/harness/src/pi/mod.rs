@@ -1,6 +1,7 @@
 //! Native Pi JSONL RPC driver. See PROTOCOL.md for the legacy ACK barrier.
 mod bash_timeout;
 mod catalog;
+mod compaction;
 /// A provider's name as people say it (`openai-codex` → Codex), for every
 /// agent that reaches models through several providers.
 pub(crate) use catalog::provider_name;
@@ -448,6 +449,14 @@ impl PiHarness {
         args.push(BASH_CWD_NOTE.to_owned());
         args.push("--append-system-prompt".to_owned());
         args.push(BACKGROUND_COMMAND_NOTE.to_owned());
+        // Large-window models otherwise compact only near the window edge
+        // (contextWindow - 16,384); merge cost-effective per-model reserves
+        // into Pi's settings before it starts. Best-effort: a missing or
+        // corrupt settings file must not fail the run.
+        let agent_dir = sessions::agent_dir(self.agent_dir.clone());
+        if let Err(error) = compaction::configure(&agent_dir) {
+            tracing::warn!(%error, "Pi compaction settings were left unchanged");
+        }
         let process = self.spawn(
             Path::new(&request.cwd),
             &args,
