@@ -1186,24 +1186,32 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 	local function subbot_options(row: subbots.RoleRow): { ModelPicker.Subbot }
 		local out: { ModelPicker.Subbot } = {}
 		local known = false
+		-- The harness an inheriting subbot runs: the bot's thread model, else
+		-- its own backend (what the engine binds `worker` and inheriting
+		-- subbots with).
+		local bot = live_bot(props.bot)
+		local inherited = if bot and bot.threads and bot.threads.model
+			then bot.threads.model
+			else if bot then bot.backend else nil
 		for _, s in subbots.of_bot(props.bot) do
 			if s.id == row.override_subbot then
 				known = true
 			end
+			local harness = if s.model.inherit
+				then (if inherited then inherited.harness else nil)
+				else s.model.harness
 			table.insert(out, {
 				id = s.id,
 				name = s.name,
 				description = subbots.hint(s),
 				model = subbots.describe(s),
+				harness = harness,
 			})
 		end
 		if row.override_subbot and not known then
 			table.insert(out, { id = row.override_subbot, name = row.override_subbot })
 		end
 		return out
-	end
-	local function default_words(): string
-		return locale.s("panel.bot_info.roles.bot_itself")
 	end
 	local function layer_words(row: subbots.RoleRow): string
 		if row.override_model then
@@ -1275,7 +1283,6 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 							return subbot_options(row)
 						end,
 						allowSubbot = true,
-						subbot_default = default_words(),
 						none = locale.s("panel.bot_info.roles.bot_itself"),
 						clear_label = locale.s("panel.bot_info.roles.bot_itself"),
 						label = locale.s("panel.bot_info.field.model"),

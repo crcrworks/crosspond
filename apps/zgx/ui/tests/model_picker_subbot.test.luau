@@ -30,6 +30,26 @@ test("the Subbot tab is opt-in and lists subbots with their effective model", fu
 	expect(app:tree("#subbot-picker")).to_contain("Follows Ada's model")
 	expect(app:tree("#subbot-picker")).to_contain("claude-code/sonnet-5")
 	expect(app:has('#subbot-picker >> role:option ~"reviewer"')).to_be(true)
+	-- The tab has no `The bot itself` list row: the footer's reset row is the
+	-- only one.
+	expect(app:has('#subbot-picker >> role:option "The bot itself"')).to_be(false)
+	expect(app:has('#subbot-picker >> role:button "The bot itself"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a subbot row wears its effective model's harness mark, or the robot when none resolves", function()
+	local app = mount("picker_subbot_fixture.luau")
+	app:resize(900, 700)
+	open_role(app)
+	app:click('#subbot-picker >> role:tab "Subbot"')
+	settle(app)
+	-- The writer runs Factory Droid (`acp.factory-droid`): its row draws that
+	-- agent's mark, as a model row in the same harness does.
+	expect(app:has('#subbot-picker >> role:option ~"writer" >> .registry-mark-glyph')).to_be(true)
+	-- The reviewer follows a model this fixture cannot resolve to a harness:
+	-- no mark from another agent, the robot instead.
+	expect(app:has('#subbot-picker >> role:option ~"reviewer" >> .registry-mark-glyph')).to_be(false)
+	expect(app:has('#subbot-picker >> role:option ~"implementer" >> .registry-mark-glyph')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -75,7 +95,7 @@ test("picking a direct model clears the subbot, and the default row resets to in
 	open_role(app)
 	app:click('#subbot-picker >> role:tab "Subbot"')
 	settle(app)
-	app:click('#subbot-picker >> role:option "The bot itself"')
+	app:click('#subbot-picker >> role:button "The bot itself"')
 	settle(app)
 	expect(app:state("subbot_id")).to_be(nil)
 	expect(app:state("subbot_model")).to_be_nil()
