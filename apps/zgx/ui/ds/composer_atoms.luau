@@ -10,6 +10,7 @@
 -- explicit user actions (pick, drop, cargo remove, send). Nothing here
 -- reads or copies the draft on ordinary keystrokes.
 
+local AvatarIcon = require("@self/avatar_icon")
 local FileIcon = require("@self/file_icons")
 local Icon = require("@self/icon")
 
@@ -23,6 +24,7 @@ export type ChipData = {
 	mention: number?,
 	icon: string?,
 	file_icon: string?,
+	avatar: string?,
 	dir: boolean?,
 	trigger: string?,
 	value: string?,
@@ -114,7 +116,16 @@ function M.style_of(data: ChipData): { [string]: any }
 	local is_action = data.kind == "command" or data.kind == "skill"
 	local color = if is_action then "$zeron.composer.token.action" else "$text.primary"
 	local icon: { [string]: any }
-	if data.file_icon or data.kind == "file" then
+	if data.avatar and data.avatar ~= "" then
+		icon = {
+			src = "code:" .. AvatarIcon.svg(data.avatar),
+			size = 13,
+			gap = 2,
+			bg = "$zeron.chip.well",
+			radius = 3,
+			pad = 2,
+		}
+	elseif data.file_icon or data.kind == "file" then
 		local fname = data.file_icon or data.label
 		icon = {
 			src = `assets/icons/files/{icon_set()}/{FileIcon.of(fname, data.dir == true)}.svg`,
@@ -169,7 +180,9 @@ function M.chip_preview(data: ChipData?): Node
 	local is_action = d.kind == "command" or d.kind == "skill"
 	local ink = if is_action then "$zeron.composer.token.action" else "$text.primary"
 	local lead: Node
-	if d.file_icon or d.kind == "file" then
+	if d.avatar and d.avatar ~= "" then
+		lead = ui.svg { src = "code:" .. AvatarIcon.svg(d.avatar), w = 13, h = 13, shrink = 0, aria_hidden = true }
+	elseif d.file_icon or d.kind == "file" then
 		lead = FileIcon { name = d.file_icon or d.label, dir = d.dir == true, size = 13 }
 	else
 		lead = Icon {
@@ -245,6 +258,16 @@ function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 				label = item.label,
 				link = item.link,
 				icon = "side-chat",
+				trigger = "@",
+				value = item.value,
+			}
+		elseif item.section == "bots" then
+			local label = if string.sub(token, 1, 1) == "@" then string.sub(token, 2) else item.label
+			data = {
+				kind = "bot",
+				label = label,
+				link = "@" .. item.value,
+				avatar = item.subbot or item.bot,
 				trigger = "@",
 				value = item.value,
 			}

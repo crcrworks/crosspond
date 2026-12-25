@@ -57,9 +57,9 @@ test("the `@` picker's Bots rows draw each bot and subbot's avatar, not the gene
 	local tree = app:tree("#mention-launcher")
 	expect(tree).to_contain('option "@ada"')
 	expect(tree).to_contain('option "@ada:ada-s-reviewer"')
-	expect(app:has('#mention-0 .mention-avatar')).to_be(true)
-	expect(app:has('#mention-1 .mention-avatar')).to_be(true)
-	expect(app:count("#mention-launcher .mention-avatar")).to_be(2)
+	expect(app:has('#mention-1 >> .mention-avatar')).to_be(true)
+	expect(app:has('#mention-2 >> .mention-avatar')).to_be(true)
+	expect(app:count("#mention-launcher >> .mention-avatar")).to_be(2)
 	expect(app:error()).to_be_nil()
 end)
 

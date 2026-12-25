@@ -122,7 +122,6 @@ function M.section(
 			value = b.handle,
 			label = "@" .. b.handle,
 			detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
-			icon = "bot",
 			bot = b.id,
 		})
 		for _, s in subbots_of(b, subbots) do
@@ -133,7 +132,6 @@ function M.section(
 					value = handle,
 					label = "@" .. handle,
 					detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
-					icon = "bot",
 					bot = b.id,
 					subbot = s.id,
 				})
