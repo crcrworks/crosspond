@@ -41,6 +41,9 @@ pub const DECISION_ATTEMPTS: u32 = 2;
 pub const MAX_CHOICE_OPTIONS: usize = 255;
 /// Gemini's question-key shape (`[A-Za-z0-9_-]{1,64}`).
 pub const MAX_KEY_LEN: usize = 64;
+/// How long a click in the loop may wait for its asynchronous navigation/page
+/// settle before the loop re-reads the page for the stall check.
+const CLICK_SETTLE_MS: u64 = 750;
 
 const CHOICE_SCROLL_DOWN: &str = "scroll_down";
 const CHOICE_SCROLL_UP: &str = "scroll_up";
@@ -1049,7 +1052,44 @@ where
         }
         let said = reply.said.clone();
         let changed = reply.changed;
-        let post = if let Some(snapshot) = reply.snapshot {
+        let mut snapshot_hint = reply.snapshot;
+        if label == "click" && changed {
+            // (A click's navigation is asynchronous: let the existing bounded
+            // page-settle wait finish before reading the snapshot the stall
+            // check is judged on.)
+            let settle = BrowserCall {
+                action: "wait".into(),
+                tab: tab.clone(),
+                timeout_ms: Some(CLICK_SETTLE_MS),
+                ..Default::default()
+            };
+            match browser(settle).await {
+                Ok(reply) => {
+                    if reply.tab.is_some() {
+                        latest_tab = reply.tab.clone();
+                    }
+                    if let Some(id) = reply
+                        .tab
+                        .as_ref()
+                        .map(|tab| tab.id.clone())
+                        .filter(|id| !id.is_empty())
+                    {
+                        tab = Some(id);
+                    }
+                }
+                Err(why) => {
+                    return LoopOutcome::escalated(
+                        EscalationReason::BrowserError,
+                        format!("the browser refused `wait` after `{label}` ({choice}): {why}"),
+                        trace,
+                        Some(snapshot),
+                        latest_tab,
+                    );
+                }
+            }
+            snapshot_hint = None;
+        }
+        let post = if let Some(snapshot) = snapshot_hint {
             snapshot
         } else {
             match take_snapshot(&mut browser, tab.clone()).await {
@@ -1328,7 +1368,7 @@ mod tests {
             answers(0.05, "e4_3", Some(0.92)),
             answers(0.95, "wait", None),
         ]));
-        let replies = Arc::new(Mutex::new(vec![first, second]));
+        let clicked = Arc::new(Mutex::new(false));
         let outcome = run(
             "open the next page",
             6,
@@ -1344,28 +1384,45 @@ mod tests {
             },
             move |call| {
                 seen.lock().unwrap().push(call.clone());
-                let replies = replies.clone();
+                let clicked = clicked.clone();
+                let first = first.clone();
+                let second = second.clone();
                 async move {
-                    if call.action == "snapshot" {
-                        let snapshot = replies.lock().unwrap().remove(0);
-                        return Ok(BrowserReply {
-                            action: "snapshot".into(),
-                            tab: Some(TabInfo { id: "tab-1".into(), ..Default::default() }),
-                            snapshot: Some(snapshot),
+                    let tab = Some(TabInfo { id: "tab-1".into(), ..Default::default() });
+                    match call.action.as_str() {
+                        "snapshot" => {
+                            let snapshot = if *clicked.lock().unwrap() {
+                                second.clone()
+                            } else {
+                                first.clone()
+                            };
+                            Ok(BrowserReply {
+                                action: "snapshot".into(),
+                                tab,
+                                snapshot: Some(snapshot),
+                                ..Default::default()
+                            })
+                        }
+                        "click" => {
+                            assert_eq!(call.ref_id.as_deref(), Some("e4@3"), "the raw snapshot ref reaches the door");
+                            *clicked.lock().unwrap() = true;
+                            Ok(BrowserReply {
+                                action: "click".into(),
+                                tab,
+                                said: Some("clicked e4@3".into()),
+                                changed: true,
+                                snapshot: Some(second.clone()),
+                                ..Default::default()
+                            })
+                        }
+                        "wait" => Ok(BrowserReply {
+                            action: "wait".into(),
+                            tab,
+                            said: Some("the page settled".into()),
                             ..Default::default()
-                        });
+                        }),
+                        other => panic!("unexpected browser call {other}: {call:?}"),
                     }
-                    if call.action == "click" {
-                        assert_eq!(call.ref_id.as_deref(), Some("e4@3"), "the raw snapshot ref reaches the door");
-                        return Ok(BrowserReply {
-                            action: "click".into(),
-                            said: Some("clicked e4@3".into()),
-                            changed: true,
-                            snapshot: Some(replies.lock().unwrap().remove(0)),
-                            ..Default::default()
-                        });
-                    }
-                    panic!("unexpected browser call {call:?}");
                 }
             },
         )
@@ -1377,9 +1434,181 @@ mod tests {
         assert_eq!(outcome.trace[0].reference.as_deref(), Some("e4@3"));
         assert_eq!(outcome.trace[0].confidence, Some(0.92));
         let calls = calls.lock().unwrap();
-        assert_eq!(calls[0].action, "snapshot");
-        assert_eq!(calls[1].action, "click");
+        let actions: Vec<&str> = calls.iter().map(|call| call.action.as_str()).collect();
+        assert_eq!(actions, ["snapshot", "click", "wait", "snapshot"]);
         assert_eq!(calls[1].ref_id.as_deref(), Some("e4@3"));
+    }
+
+    #[tokio::test]
+    async fn loop_waits_for_delayed_navigation_after_click_before_declaring_stall() {
+        let origin = Snapshot {
+            url: "https://example.com/".into(),
+            title: Some("Example Domain".into()),
+            text: "Example Domain".into(),
+            ..snapshot(vec![node("e5@3", "link", "Learn more", true)])
+        };
+        let mut destination = change_page(&origin, "IANA example domains");
+        destination.url = "https://www.iana.org/help/example-domains".into();
+        destination.title = Some("Example Domains".into());
+        destination.nodes = vec![node("e1@3", "heading", "Example Domains", true)];
+        let navigated = Arc::new(Mutex::new(false));
+        let calls = Arc::new(Mutex::new(Vec::<BrowserCall>::new()));
+        let seen = calls.clone();
+        let decision_answers = Arc::new(Mutex::new(vec![
+            answers(0.05, "e5_3", Some(0.988)),
+            answers(0.95, "wait", None),
+        ]));
+        let outcome = run(
+            "follow the Learn more link",
+            6,
+            None,
+            move |_, _| {
+                let answers = decision_answers.clone();
+                async move { Ok(answers.lock().unwrap().remove(0)) }
+            },
+            move |call| {
+                seen.lock().unwrap().push(call.clone());
+                let navigated = navigated.clone();
+                let origin = origin.clone();
+                let destination = destination.clone();
+                async move {
+                    let tab = Some(TabInfo {
+                        id: "tab-1".into(),
+                        url: if *navigated.lock().unwrap() {
+                            destination.url.clone()
+                        } else {
+                            origin.url.clone()
+                        },
+                        ..Default::default()
+                    });
+                    match call.action.as_str() {
+                        "snapshot" => {
+                            let snapshot = if *navigated.lock().unwrap() {
+                                destination.clone()
+                            } else {
+                                origin.clone()
+                            };
+                            Ok(BrowserReply {
+                                action: "snapshot".into(),
+                                tab,
+                                snapshot: Some(snapshot),
+                                ..Default::default()
+                            })
+                        }
+                        "click" => {
+                            assert_eq!(call.ref_id.as_deref(), Some("e5@3"));
+                            // The link's navigation is asynchronous: the immediate
+                            // snapshot is still the origin page.
+                            Ok(BrowserReply {
+                                action: "click".into(),
+                                tab,
+                                said: Some("clicked e5@3".into()),
+                                changed: true,
+                                snapshot: call
+                                    .include_snapshot
+                                    .unwrap_or(false)
+                                    .then(|| origin.clone()),
+                                ..Default::default()
+                            })
+                        }
+                        "wait" => {
+                            *navigated.lock().unwrap() = true;
+                            Ok(BrowserReply {
+                                action: "wait".into(),
+                                tab: Some(TabInfo {
+                                    id: "tab-1".into(),
+                                    url: destination.url.clone(),
+                                    ..Default::default()
+                                }),
+                                said: Some("the page settled".into()),
+                                snapshot: call
+                                    .include_snapshot
+                                    .unwrap_or(false)
+                                    .then(|| destination.clone()),
+                                ..Default::default()
+                            })
+                        }
+                        other => panic!("unexpected browser action {other}: {call:?}"),
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(outcome.status, LoopStatus::Complete, "{outcome:?}");
+        assert!(outcome.reason.is_none(), "{outcome:?}");
+        assert_eq!(outcome.trace.len(), 1, "{outcome:?}");
+        assert_eq!(
+            outcome.snapshot.as_ref().map(|snapshot| snapshot.url.as_str()),
+            Some("https://www.iana.org/help/example-domains"),
+            "{outcome:?}",
+        );
+        let calls = calls.lock().unwrap();
+        let actions: Vec<&str> = calls.iter().map(|call| call.action.as_str()).collect();
+        assert!(actions.contains(&"wait"), "the loop waited for navigation: {actions:?}");
+        let waited = calls.iter().find(|call| call.action == "wait").unwrap();
+        assert!(
+            waited.timeout_ms.unwrap_or(1_000) <= 2_000,
+            "the settle wait stays brief: {waited:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn loop_escalates_promptly_on_genuine_stall_with_bounded_wait() {
+        let snap = snapshot(vec![node("e1@3", "button", "Next", true)]);
+        let calls = Arc::new(Mutex::new(Vec::<BrowserCall>::new()));
+        let seen = calls.clone();
+        let started = std::time::Instant::now();
+        let outcome = run(
+            "go",
+            6,
+            None,
+            move |_, _| async move { Ok(answers(0.05, "e1_3", Some(0.9))) },
+            {
+                let snap = snap.clone();
+                move |call| {
+                    seen.lock().unwrap().push(call.clone());
+                    let snap = snap.clone();
+                    async move {
+                        let tab = Some(TabInfo { id: "tab-1".into(), ..Default::default() });
+                        if call.action == "wait" {
+                            let wait = call.timeout_ms.unwrap_or(1_000);
+                            tokio::time::sleep(Duration::from_millis(wait)).await;
+                            return Ok(BrowserReply {
+                                action: "wait".into(),
+                                tab,
+                                said: Some(format!("waited {wait} ms, and it did not come")),
+                                ..Default::default()
+                            });
+                        }
+                        Ok(BrowserReply {
+                            action: call.verb(),
+                            tab,
+                            said: Some("did nothing".into()),
+                            changed: call.action == "click",
+                            snapshot: Some(snap.clone()),
+                            ..Default::default()
+                        })
+                    }
+                }
+            },
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert_eq!(outcome.reason, Some(EscalationReason::Stalled), "{outcome:?}");
+        assert_eq!(outcome.trace.len(), 1, "{outcome:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a genuine stall waited too long: {elapsed:?}"
+        );
+        let calls = calls.lock().unwrap();
+        let waited = calls
+            .iter()
+            .find(|call| call.action == "wait")
+            .expect("the click was followed by a settle wait");
+        assert!(
+            waited.timeout_ms.unwrap_or(1_000) <= 2_000,
+            "the settle wait stays bounded: {waited:?}"
+        );
     }
 
     #[tokio::test]
