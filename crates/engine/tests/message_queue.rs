@@ -104,6 +104,9 @@ impl Harness for HeldHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        // Subscribe before recording the prompt: a test that waits for the
+        // prompt to land and then finishes the turn must find a receiver.
+        let finish = self.finish.subscribe();
         self.prompts.lock().unwrap().push(request.prompt.clone());
         self.requests.lock().unwrap().push(request.clone());
         let answer = self.asks.then(|| {
@@ -121,7 +124,6 @@ impl Harness for HeldHarness {
                 ..Default::default()
             }])
         });
-        let finish = self.finish.subscribe();
         let steering = controls.steering;
         let prompts = self.prompts.clone();
         let gate = self.mailbox_gate.lock().unwrap().take();
