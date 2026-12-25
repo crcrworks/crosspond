@@ -98,7 +98,7 @@ use sha2::{Digest, Sha256};
 use zeron_proto::{
     AgentAccount, AgentAccountWarning, AgentAccountsSnapshot, AgentAuthKind, AgentLoginMode,
     AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, CodexResetCredit,
-    CodexResetCredits, CodexResetOutcome, HarnessId,
+    CodexResetCredits, CodexResetOutcome, HarnessId, Model,
 };
 
 use crate::repos::home_dir;
@@ -4077,6 +4077,23 @@ impl AgentAccounts {
     pub fn decision_api_key_for(&self, model: &str) -> Option<String> {
         let provider = zeron_proto::decision::decision_provider_for(model)?;
         self.decision_api_key(provider.id)
+    }
+
+    /// The models a picker or model list offers for `harness`: a Decision
+    /// Model provider's rows appear only while that provider has a saved API
+    /// key on this device (Settings → Providers → Decision Model). Every
+    /// other harness's catalog passes through unchanged.
+    pub fn models_for_listing(&self, harness: HarnessId, models: Vec<Model>) -> Vec<Model> {
+        if harness != HarnessId::DecisionModel {
+            return models;
+        }
+        models
+            .into_iter()
+            .filter(|model| {
+                zeron_proto::decision::decision_provider_for(&model.id)
+                    .is_some_and(|provider| self.decision_api_key(provider.id).is_some())
+            })
+            .collect()
     }
 
     /// The Decision Model's active key for `provider`, folded from the legacy
