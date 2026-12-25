@@ -3,8 +3,8 @@
 --
 -- **Conversation** is what the bot's own chat runs. **Threads** is what a thread
 -- that names no workflow role runs (the row the `worker` holds). **Workflow
--- roles** is what each role runs for this bot: its own subbot and model binding,
--- or the layer below when unset (the threads model or the acting subbot's own).
+-- roles** is what each role runs for this bot: its subbot or direct model
+-- binding, and the model that role resolves to.
 -- The bot's detail card is the shared component Settings → Bot opens too.
 --
 -- On ui/bot_pane_fixture.luau (a bot's conversation and its pane).
@@ -29,17 +29,18 @@ test("a bot's Model section has conversation, threads and workflow roles, each a
 	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
 	expect(app:has("#panel-bot-info-worker-model")).to_be(true)
 	-- And the workflow roles (issue #387), each with one picker (subbot tab or
-	-- direct model) and the resolved line saying the model and layer that
-	-- answered.
+	-- direct model) and only the plain resolved model below it.
 	expect(app:has("#panel-bot-info-model-part-roles")).to_be(true)
 	expect(app:has("#panel-bot-info-role-implementer")).to_be(true)
 	expect(app:has("#panel-bot-info-role-model-implementer")).to_be(true)
 	expect(app:has("#panel-bot-info-role-model-reviewer")).to_be(true)
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Threads model")
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("Threads model")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("→")
 	-- The reviewer runs its own subbot's model, with the bot's Own badge.
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Subbot's own model")
 	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("claude-code/sonnet-5")
+	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("Subbot's own model")
+	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("→")
 	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Own")
 	-- No thread-default row, no purpose labels: a thread's model is its
 	-- subbot's configuration, not a setting of the bot's.

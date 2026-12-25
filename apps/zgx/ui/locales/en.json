@@ -4234,17 +4234,10 @@
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
-        "override": "Bot override",
-        "account": "The overall setting",
-        "thread_model": "Threads model",
-        "unset": "Threads model",
         "default": "The bot itself",
         "empty": "No workflow names a role yet, so there is nothing to set here.",
         "failed": "That role wasn't changed for this bot",
-        "unresolved": "Not resolved yet",
-        "its_subbot": "Subbot's own model",
-        "own": "Own",
-        "agent_default": "Agent default"
+        "own": "Own"
       },
       "workflows": {
         "note": "Workflows this bot can attach to a task. Turning Development off hides it from this bot's template list and task starts; the files stay in its home, so turning it back on restores them.",

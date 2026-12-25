@@ -6,10 +6,10 @@
 -- direct model for the bot itself (with reasoning), and the reset row clears
 -- both to inherit the layer below.
 --
--- A row this bot sets is its own to change; one it leaves unset names the layer
--- that answered (the threads model or the subbot's own model). Selecting a
--- subbot clears any direct model override; selecting a direct model clears the
--- subbot identity.
+-- A row this bot sets is its own to change; below the picker it shows only the
+-- plain resolved model (never a source layer or arrow). Selecting a subbot
+-- clears any direct model override; selecting a direct model clears the subbot
+-- identity.
 --
 -- On ui/bot_pane_fixture.luau: `implementer` names no subbot or model (threads
 -- model Fusion) and `reviewer` is Ada's own (subbot s11, its own model Sonnet 5).
@@ -27,20 +27,25 @@ local function open_model_group(app: any)
 	app:frames(30)
 end
 
-test("a bot's workflow roles show the model each resolves to, and which layer answered", function()
+test("a bot's workflow roles show the model each resolves to", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(460, 1500)
 	open_model_group(app)
 	expect(app:has("#panel-bot-info-model-part-roles")).to_be(true)
-	-- The threads model, said with its layer: no subbot means the bot itself.
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Threads model")
+	-- The threads model, plain: no subbot means the bot itself.
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("Threads model")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("→")
 	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("Own")
 	expect(app:tree("#panel-bot-info-role-model-implementer")).to_contain("The bot itself")
-	-- The reviewer runs its own subbot's model, said with that layer.
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Subbot's own model")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("claude-code/sonnet-5")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Own")
+	-- The reviewer runs its own subbot's model: the picker already names it, so
+	-- it appears once (no source label, arrow, or repeated model below).
+	local reviewer = app:tree("#panel-bot-info-role-reviewer")
+	expect(reviewer).to_contain("claude-code/sonnet-5")
+	expect(select(2, string.gsub(reviewer, "claude%-code/sonnet%-5", ""))).to_be(1)
+	expect(reviewer).never.to_contain("Subbot's own model")
+	expect(reviewer).never.to_contain("→")
+	expect(reviewer).to_contain("Own")
 	expect(app:tree("#panel-bot-info-role-model-reviewer")).to_contain("Ada's reviewer")
 	expect(app:error()).to_be(nil)
 end)
@@ -63,8 +68,9 @@ test("a bot's role picker resets both subbot and direct model to inherit", funct
 	app:click('#panel-bot-info-role-model-reviewer >> role:button "The bot itself"')
 	app:frames(20)
 	expect(calls(app)).to_contain("role:role=reviewer:bot=Ada:clearSubbot=true:clearModel=true")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Threads model")
 	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("Threads model")
+	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("→")
 	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("Own")
 	expect(app:error()).to_be(nil)
 end)
@@ -93,8 +99,9 @@ test("a bot's role subbot is the same item, and overriding it writes only that b
 	-- The subbot's own model answers: any stale direct model override is cleared
 	-- in the same write.
 	expect(calls(app)).to_contain("role:role=implementer:bot=Ada:subbot=s11:clearModel=true")
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Subbot's own model")
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("claude-code/sonnet-5")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("Subbot's own model")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("→")
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Own")
 	expect(app:error()).to_be(nil)
 end)
@@ -114,7 +121,9 @@ test("a bot's role direct model clears the subbot and offers its reasoning", fun
 	app:frames(20)
 	-- The direct model runs as the bot itself: clearSubbot in the same write.
 	expect(calls(app)).to_contain("role:role=reviewer:bot=Ada:harness=claude-code:model=opus-4.5:clearSubbot=true")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Bot override")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Opus 4.5")
+	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("Bot override")
+	expect(app:tree("#panel-bot-info-role-reviewer")).never.to_contain("→")
 	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Own")
 	-- The direct model's reasoning slider is available (the subbot is gone).
 	app:click('#panel-bot-info-role-model-reviewer >> role:button')
@@ -148,8 +157,9 @@ test("switching a role from a direct model to a subbot clears the stale override
 	app:click('#panel-bot-info-role-model-implementer >> role:button')
 	app:frames(20)
 	expect(app:has('#panel-bot-info-role-model-implementer >> ~"REASONING"')).to_be(false)
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Subbot's own model")
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("claude-code/sonnet-5")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("Subbot's own model")
+	expect(app:tree("#panel-bot-info-role-implementer")).never.to_contain("→")
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Own")
 	expect(app:error()).to_be(nil)
 end)

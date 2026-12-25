@@ -1092,13 +1092,13 @@ local function role_model_of_pick(value: string, effort: string?, fallback: stri
 	return { harness = harness, model = declared_id(harness, value), reasoning = reasoning }
 end
 
--- What a bot's workflow roles run, in the same words the account's page uses
--- (issue #387): one row per role the templates name, and a single picker per
--- role choosing either a named subbot (in the Subbot tab) or a direct model
--- binding (with reasoning), or resetting to the layer below. A subbot carries
--- its own model configuration; a direct model runs as the bot itself with that
--- model and reasoning. The two are mutually exclusive on the role binding, and
--- the resolved line under the picker says what a run uses.
+-- What a bot's workflow roles run (issue #387): one row per role the templates
+-- name, and a single picker per role choosing either a named subbot (in the
+-- Subbot tab) or a direct model binding (with reasoning), or resetting to the
+-- layer below. A subbot carries its own model configuration; a direct model
+-- runs as the bot itself with that model and reasoning. The two are mutually
+-- exclusive on the role binding; under the picker, only the resolved model is
+-- shown when the picker itself does not already name it.
 local BotRoles = ui.component(function(props: { bot: string }): Node
 	local rows = ui.computed(function(): { subbots.RoleRow }
 		return subbots.bot_roles(props.bot)
@@ -1171,37 +1171,28 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 		end
 		return out
 	end
-	local function resolution(row: subbots.RoleRow): Node
-		local r = row.resolved
-		if r == nil and row.override_model == nil then
-			-- (No resolution to read — a role this device could not resolve yet.)
-			return badge.Badge {
-				locale.s("panel.bot_info.roles.unresolved"),
-				tone = "neutral",
-				size = "sm",
-				shape = "pill",
-			}
-		end
-		local layer = if r ~= nil and r.layer == "its subbot"
-			then locale.s("panel.bot_info.roles.its_subbot")
-			elseif row.override_model ~= nil or (r ~= nil and r.layer == "bot override")
-				then locale.s("panel.bot_info.roles.override")
-				else locale.s("panel.bot_info.roles.thread_model")
+	local function resolution(row: subbots.RoleRow): Node?
 		local model = subbots.resolved_model(row)
-		if model == "" and row.override_model ~= nil and row.override_model.model ~= nil then
-			local harness = row.override_model.harness or ""
-			model = if harness == "" then row.override_model.model else `{harness}/{row.override_model.model}`
+		if model == "" then
+			return nil
 		end
-		return ui.row {
+		-- A direct model binding is the picker's own value, and a named subbot's
+		-- model is already shown beside its name: do not repeat what the Select
+		-- already names. Only the "The bot itself" picker leaves the resolved
+		-- model for the line below.
+		if row.override_model ~= nil and row.override_model.model ~= nil then
+			return nil
+		end
+		local subbot = if row.override_subbot then subbots.get(row.override_subbot) else nil
+		if subbot ~= nil and string.find(subbots.describe(subbot), model, 1, true) ~= nil then
+			return nil
+		end
+		return ui.text {
+			model,
 			w_full = true,
-			gap = "$space.1",
-			items = "center",
-			flex_wrap = true,
-			badge.Badge { layer, tone = "neutral", size = "sm", shape = "pill" },
-			ui.text { "→", text_size = SUB, color = "$text.tertiary" },
-			if model ~= ""
-				then badge.Badge { model, tone = "accent", size = "sm", shape = "pill", mono = true }
-				else badge.Badge { locale.s("panel.bot_info.roles.agent_default"), tone = "neutral", size = "sm", shape = "pill" },
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
 		}
 	end
 	return ui.column {

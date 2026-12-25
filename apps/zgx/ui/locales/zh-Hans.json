@@ -4264,17 +4264,10 @@
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
-        "override": "机器人覆盖",
-        "account": "整体设置",
-        "thread_model": "线程模型",
-        "unset": "线程模型",
         "default": "机器人自己",
         "empty": "还没有 workflow 声明角色，所以这里没有可设的。",
         "failed": "这个机器人的角色没有改成",
-        "unresolved": "尚未解析",
-        "its_subbot": "子机器人自己的模型",
-        "own": "自有",
-        "agent_default": "代理默认"
+        "own": "自有"
       },
       "workflows": {
         "note": "这个机器人可以附加到任务的工作流。关闭 Development 后，它不会再出现在这个机器人的模板列表和任务启动里；文件仍保留在主目录，重新打开即可恢复。",
