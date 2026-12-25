@@ -64,9 +64,11 @@ export type Props = {
 	-- message box. (A prompt with no words has no bubble to hold it; its
 	-- caller draws the reference beside the row.)
 	reply: Node?,
-	-- When it was sent, shown above the bubble at its right (Crosspond's
-	-- caption). Nil when the host had no clock.
+	-- When it was sent, shown above the bubble at its right on hover
+	-- (Crosspond's caption). Nil when the host had no clock.
 	time: (() -> string?)?,
+	-- Whether the message is under the pointer: its time shows only then.
+	hovered: (() -> boolean)?,
 	-- What the message carries at its foot, inside the bubble under its words
 	-- (the threads its turn started, issue #234): part of the message's own
 	-- box, so the record of what was handed out stays with what asked for it.
@@ -369,9 +371,10 @@ return ui.component(function(props: Props): Node
 		-- empty bottom lane.
 		ui.row {
 			w_full = true,
+			h = 16,
 			justify = "end",
 			ui.show(function(): boolean
-				return time() ~= nil
+				return time() ~= nil and (props.hovered == nil or props.hovered())
 			end, ui.text {
 				function(): string
 					return time() or ""

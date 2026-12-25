@@ -690,29 +690,35 @@ test("a message that wasn't delivered can be deleted instead of sent again", fun
 	expect(app:has('~"Not delivered"')).to_be(false)
 end)
 
-test("a message's time sits in its header above the words, with no bottom Copy button", function()
+test("a message's time sits in its header on hover, above the words, with no bottom Copy button", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s6")
 	app:scroll("#transcript", -3000)
 	settle(app)
-	-- No model or mark over the replies, but the time is in the card's header
-	-- at rest, above its words — and no Copy icon on the message.
+	-- No model or mark over the replies, no time at rest, and no Copy icon on
+	-- the message.
 	expect(app:has('~"GPT-5.5"')).to_be(false)
 	expect(app:has('role:button "Copy message"')).to_be(false)
+	expect(app:has('"Sep 8, 1:43 PM"')).to_be(false)
 	local tree = app:tree("#transcript")
 	local paint = y_in(tree, '"Paint is second')
-	local reply_stamp = y_in(tree, '"Sep 8, 1:43 PM"')
-	expect(reply_stamp ~= nil and paint ~= nil and reply_stamp < paint).to_be(true)
-	-- Hovering adds no Copy button and moves nothing.
+	-- Hovering shows the time in the header, adds no Copy button, and moves
+	-- nothing.
 	app:hover('~"Paint is second"')
 	settle(app)
 	expect(app:has('role:button "Copy message"')).to_be(false)
 	expect(app:has(".message-actions")).to_be(true)
 	expect(y_in(app:tree("#transcript"), '"Paint is second')).to_be(paint)
-	-- A person's message carries its time above its bubble too.
-	local prompt = y_in(tree, '"Carry on from here')
-	local prompt_stamp = y_in(tree, '"Sep 8, 1:42 PM"')
+	local reply_stamp = y_in(app:tree("#transcript"), '"Sep 8, 1:43 PM"')
+	expect(reply_stamp ~= nil and paint ~= nil and reply_stamp < paint).to_be(true)
+	-- A person's message carries its time above its bubble too, on hover.
+	expect(app:has('"Sep 8, 1:42 PM"')).to_be(false)
+	app:hover('~"Carry on from here"')
+	settle(app)
+	local prompt_tree = app:tree("#transcript")
+	local prompt = y_in(prompt_tree, '"Carry on from here')
+	local prompt_stamp = y_in(prompt_tree, '"Sep 8, 1:42 PM"')
 	expect(prompt_stamp ~= nil and prompt ~= nil and prompt_stamp < prompt).to_be(true)
 end)
 
@@ -730,6 +736,11 @@ test("a streaming reply's words stay put when the turn settles and the header ti
 	settle(app)
 	local after = y_in(app:tree("#transcript"), '"Here is a longer')
 	expect(after).to_be(before)
+	expect(app:has('"Sep 8, 5:00 PM"')).to_be(false)
+	app:hover('~"Here is a longer"')
+	settle(app)
+	local after_hover = y_in(app:tree("#transcript"), '"Here is a longer')
+	expect(after_hover).to_be(before)
 	expect(app:has('"Sep 8, 5:00 PM"')).to_be(true)
 	expect(app:has("#transcript >> .message-actions")).to_be(true)
 end)

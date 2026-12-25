@@ -15,8 +15,8 @@
 --
 --   SpeakerCard { speaker = s, id = m.id, time = … note = …, body = … }
 --
--- `time`: when it was said, shown quiet beside the speaker's name (nil while
--- it is still being written, or when the host had no clock).
+-- `time`: when it was said, shown quiet beside the speaker's name on hover
+-- (nil while it is still being written, or when the host had no clock).
 -- `note`: a quiet line beside the name (how a bot was named, what it is to
 -- this conversation); nothing for the conversation's own bot.
 
@@ -38,15 +38,14 @@ export type Props = {
 	id: string?,
 	-- (Built where it's shown: a translated message is the runtime's, not state.)
 	time: (() -> string?)?,
+	-- Whether the card is under the pointer: its time shows only then.
+	hovered: (() -> boolean)?,
 	note: (() -> (Message | string))?,
 	label: (() -> (Message | string))?,
 	-- Its words and everything that belongs to the same turn (its work, its
 	-- status), built inside the card. (A builder, not made beforehand: a
 	-- component's props are copied, and elements aren't.)
 	body: () -> Node,
-	-- Shown in the header row in place of the time while its reply is being
-	-- written (a compact working state inside the card's own band).
-	working: (() -> Node)?,
 	hook: string?,
 	class: string?,
 }
@@ -138,7 +137,7 @@ return ui.component(function(props: Props): Node
 				text_size = "$font.size.sm",
 			},
 			ui.show(function(): boolean
-				return time() ~= nil
+				return time() ~= nil and (props.hovered == nil or props.hovered())
 			end, ui.text {
 				function(): string
 					return time() or ""
@@ -149,7 +148,6 @@ return ui.component(function(props: Props): Node
 				color = "$text.secondary",
 				opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
 			}),
-			if props.working then props.working() else nil,
 			if props.note
 				then ui.text {
 					props.note(),
