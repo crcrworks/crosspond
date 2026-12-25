@@ -25,13 +25,12 @@ fn ui_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
 }
 
-fn open(width: f32, height: f32, command: &str) -> TestApp {
-    let app = TestApp::new(move |runtime| {
-        ScriptHost::new(runtime, ui_dir().join("forks_real_chat_fixture.luau"))
-    });
+fn open_fixture(fixture: &str, setup: &str, command: &str, width: f32, height: f32) -> TestApp {
+    let fixture = fixture.to_owned();
+    let app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join(fixture)));
     app.ui.scene.borrow_mut().resize(width, height);
     app.frames(20);
-    assert!(app.host.run_command("forks_real.setup"), "fixture setup");
+    assert!(app.host.run_command(setup), "fixture setup");
     app.frames(10);
     assert!(app.host.run_command(command), "fixture command {command}");
     for _ in 0..2 {
@@ -40,6 +39,10 @@ fn open(width: f32, height: f32, command: &str) -> TestApp {
     }
     assert_eq!(app.error(), None, "the shell failed");
     app
+}
+
+fn open(width: f32, height: f32, command: &str) -> TestApp {
+    open_fixture("forks_real_chat_fixture.luau", "forks_real.setup", command, width, height)
 }
 
 fn bounds(app: &mut TestApp, selector: &str) -> Rect {
@@ -425,6 +428,124 @@ fn connectors_stay_anchored_to_the_source_card_and_land_centered_in_every_active
                     ));
                 }
             }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_nested_forks_connector_starts_at_its_source_forks_card_and_ends_at_its_own_first_new_card() {
+    let mut failures = Vec::new();
+    for setup in [
+        "forks_lanes_nested.setup_chain",
+        "forks_lanes_nested.setup_chain_sides",
+    ] {
+        let mut app = open_fixture(
+            "forks_lanes_nested_fixture.luau",
+            setup,
+            "forks_lanes_nested.open_nested",
+            1800.0,
+            1000.0,
+        );
+        let source = bounds(&mut app, "#fork-lane-fa >> #fa-new-reply");
+        let source_lane = bounds(&mut app, "#fork-lane-fa");
+        let first = bounds(&mut app, "#fork-lane-fc >> #fc-new-user");
+        let lane = bounds(&mut app, "#fork-lane-fc");
+        let con = connector(&mut app, "fc");
+        let source_center = source.y + source.height / 2.0;
+        let lane_center = lane.x + lane.width / 2.0;
+        if !close(con.anchor.1, source_center) {
+            failures.push(format!(
+                "{setup}: nested connector tail y {:.1} is not its source card's vertical center {:.1}",
+                con.anchor.1, source_center
+            ));
+        }
+        if !(con.anchor.0 >= source_lane.x - 12.0
+            && con.anchor.0 <= source_lane.x + source_lane.width + 12.0)
+        {
+            failures.push(format!(
+                "{setup}: nested connector tail x {:.1} is not beside its source lane {:.1}..{:.1}",
+                con.anchor.0,
+                source_lane.x,
+                source_lane.x + source_lane.width
+            ));
+        }
+        if !close(con.tip.0, lane_center) {
+            failures.push(format!(
+                "{setup}: nested arrowhead x {:.1} is not the nested lane center {:.1}",
+                con.tip.0, lane_center
+            ));
+        }
+        if !close(con.tip.1, first.y) {
+            failures.push(format!(
+                "{setup}: nested arrowhead y {:.1} is not the nested lane's first new card top {:.1}",
+                con.tip.1, first.y
+            ));
+        }
+        if !(con.tip.1 > con.base_y && con.tip.1 > con.anchor.1 + 8.0) {
+            failures.push(format!(
+                "{setup}: nested arrow does not travel downward (anchor y {:.1}, tip y {:.1}, base y {:.1})",
+                con.anchor.1, con.tip.1, con.base_y
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_third_or_fourth_fork_still_anchors_its_connector_to_the_source_card_and_its_own_lane() {
+    let mut failures = Vec::new();
+    for (setup, command, fork) in [
+        ("forks_lanes_nested.setup_many3", "forks_lanes_nested.open_third", "fc"),
+        ("forks_lanes_nested.setup_many4", "forks_lanes_nested.open_fourth", "fd"),
+    ] {
+        let mut app = open_fixture(
+            "forks_lanes_nested_fixture.luau",
+            setup,
+            command,
+            1800.0,
+            1000.0,
+        );
+        let source = bounds(&mut app, "#fork-lane-a2 >> #m2");
+        let first_lane = bounds(&mut app, "#fork-lane-a2");
+        let composer = bounds(&mut app, "#chat-composer");
+        let lane = bounds(&mut app, &format!("#fork-lane-{fork}"));
+        let con = connector(&mut app, fork);
+        let source_center = source.y + source.height / 2.0;
+        let lane_center = lane.x + lane.width / 2.0;
+        if !close(con.anchor.1, source_center) {
+            failures.push(format!(
+                "{setup}: {fork} connector tail y {:.1} is not the source card's vertical center {:.1}",
+                con.anchor.1, source_center
+            ));
+        }
+        if !(con.anchor.0 >= first_lane.x - 12.0
+            && con.anchor.0 <= first_lane.x + first_lane.width + 12.0)
+        {
+            failures.push(format!(
+                "{setup}: {fork} connector tail x {:.1} is not beside the source lane {:.1}..{:.1}",
+                con.anchor.0,
+                first_lane.x,
+                first_lane.x + first_lane.width
+            ));
+        }
+        if !close(con.tip.0, lane_center) {
+            failures.push(format!(
+                "{setup}: {fork} arrowhead x {:.1} is not its lane center {:.1}",
+                con.tip.0, lane_center
+            ));
+        }
+        if !close(con.tip.1, composer.y) {
+            failures.push(format!(
+                "{setup}: {fork} arrowhead y {:.1} is not the composer top {:.1}",
+                con.tip.1, composer.y
+            ));
+        }
+        if !(con.tip.1 > con.base_y && con.tip.1 > con.anchor.1 + 8.0) {
+            failures.push(format!(
+                "{setup}: {fork} arrow does not travel downward (anchor y {:.1}, tip y {:.1}, base y {:.1})",
+                con.anchor.1, con.tip.1, con.base_y
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
