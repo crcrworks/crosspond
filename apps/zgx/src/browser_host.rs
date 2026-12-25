@@ -36,6 +36,28 @@ struct Queue {
     next: u64,
 }
 
+/// The script-declared window that mounts the pages no panel shows: a window
+/// of its own, hidden, so a bot's pages live as long as the app rather than
+/// the main window (its visibility, minimization, chat switches or closing).
+pub const HOST_WINDOW: &str = "browser-host";
+
+/// How the invisible host window opens: 1280×800 (a page's layout size),
+/// never shown, without chrome, shadow, resizing or window tabs, and with no
+/// saved frame (nobody moves it, and it must not come back visible).
+pub fn host_window_options() -> zgx_desktop::WindowOptions {
+    zgx_desktop::WindowOptions {
+        title: "Crosspond Browser Host".into(),
+        width: 1280.,
+        height: 800.,
+        visible: false,
+        decorations: false,
+        resizable: false,
+        shadow: false,
+        tabbing: zgx_desktop::Tabbing::Disallowed,
+        ..Default::default()
+    }
+}
+
 /// The door and its queue, kept while the window lives.
 pub struct Host {
     #[allow(dead_code)]
@@ -236,6 +258,17 @@ mod tests {
         host.drain(&|future| runtime.block_on(future), registry);
         let tabs = asking.join().unwrap().unwrap();
         assert!(tabs.is_empty());
+    }
+
+    #[test]
+    fn the_browser_host_window_is_dedicated_hidden_and_not_the_persons_chrome() {
+        let options = host_window_options();
+        assert!(!options.visible, "the host window is never shown");
+        assert!(!options.decorations && !options.resizable && !options.shadow);
+        assert!(matches!(options.tabbing, zgx_desktop::Tabbing::Disallowed));
+        assert!(options.frame_autosave.is_none());
+        assert_eq!((options.width, options.height), (1280., 800.));
+        assert_eq!(HOST_WINDOW, "browser-host");
     }
 
     #[test]

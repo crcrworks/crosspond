@@ -70,8 +70,13 @@ of a second call.
 - **Ownership.** A tab belongs to the chat that opened it; the engine takes the
   owner from its own token, and the host resolves a named tab within that list
   only. Another chat's name is "no such tab".
-- **The app is the browser.** If Crosspond's window is closed, there are no
-  pages, and the tool says so in words rather than opening a second browser.
+- **The app is the browser.** The pages live in Crosspond's process; if the
+  app is not running there are no pages, and the tool says so in words rather
+  than opening a second browser. A dedicated invisible host window
+  (`browser-host`, declared by `browser_bot.luau`'s `declare_host` and opened
+  unseen by the app host) mounts the pages no panel shows, so hiding,
+  minimizing, switching chats or closing the main window does not stop a bot's
+  page; the app process stays alive while that window is open.
 
 ## What a model sees
 
@@ -147,10 +152,12 @@ surface.
 A page has one view. The panel tabs that show it keep a claim stack
 (`browser_bot.luau`'s `claim`/`release`): opening a viewer takes the page from
 its owner's panel, and closing the viewer gives it back. Closing a viewer of
-another chat's page lets the page go rather than closing it: the window's
-hidden mount keeps it running (`browser_bot.luau`'s `host`), with the bot's
-work, which is what lets a bot's `snapshot` answer in a chat that is not in
-front (issue #492).
+another chat's page lets the page go rather than closing it: the dedicated
+hidden host window's mount keeps it running (`browser_bot.luau`'s `host`),
+with the bot's work, which is what lets a bot's `snapshot` answer in a chat
+that is not in front (issue #492). Showing a viewer in the panel and mounting
+it in the host window are the same `ui.web` controller in two windows (one
+view at a time, handed over by the claim stack).
 
 A row's × ends the bot's own tab, not a viewer of it (issue #565): the person
 is the owner, so what they close is the page the bot works in. That is the
@@ -173,6 +180,49 @@ table, so a screen guards the call — which throws when the host registered
 no handler — and never the promise's shape. Judging `type(promise) ==
 "table"` read a working read as a missing handler and put the list in its
 error state over an engine that had answered (issue #549).
+
+## The invisible host window and platform limits
+
+The pages are mounted in a dedicated `browser-host` window (`WindowOptions`
+with `visible: false`, no decorations/shadow/resizing/window tabs), so the
+main window's visibility, minimization, chat switches or closing do not decide
+whether a page is mounted. The host window's string is the same script host's
+`ui.web` controllers and claim stack as a panel viewer: the claim stack gives
+a page's one view to the panel while it shows, and the host window mounts it
+otherwise. When the main window closes, `browser.panel_open` turns false and
+the host window takes every page back even if a panel left a claim behind; the
+door's pump runs on the host window's executor and the host window's
+`window_view` keeps the script host alive. The app process stays alive while
+the host window is open.
+
+What to check by hand on a real desktop (the UI tests cover layout and
+ownership, not the platform web process):
+
+- macOS: a hidden (`orderOut`) window still lays out and attaches its WKWebView
+  (zgx draws its hidden first frame), and explicit `load`/`evaluateJavaScript`
+  calls reach the web process. WebKit may throttle `setTimeout` /
+  `requestAnimationFrame` and background timers in an occluded or hidden
+  window, and a page that relies on a timer-driven redirect may take longer;
+  `snapshot` (explicit eval) and `open`/`click`/`close` still answer. Check by
+  hiding the app (⌘H), minimizing the main window, switching chats and closing
+  the main window while the process stays in `pgrep zeron-zgx`, then running
+  `browser` `open` → `snapshot` → `click` → `close` against a non-panel chat.
+  If the page is shown in a panel viewer, its one view is in the main window:
+  the same occlusion caveat applies to a minimized main window until the
+  viewer is closed or the chat switched, which hands it back to the host.
+- Linux (X11): a hidden window still draws its first frame and attaches
+  WebKitGTK pages. Linux (Wayland): zgx maps a window as it first draws and
+  draws nothing before it is shown, so the invisible window may not mount a
+  page until shown; that is a known Wayland limitation of this design rather
+  than a regression from the old in-main-window mount. Verify with a hidden
+  window on X11 and, on Wayland, report if a tiny offscreen window is needed.
+- Windows: WebView2 attaches through the native host; an unshown window is
+  expected to keep its page process, but occluded/hidden rendering may still be
+  throttled by WebView2. Check with the same manual sequence.
+
+If an OS suspends or kills the hidden web process, the existing per-request
+deadline answers in words (15 s in the scripts, 20 s in the host) and the next
+call reports the page's refusal instead of hanging the bot.
 
 ## Not in this slice
 

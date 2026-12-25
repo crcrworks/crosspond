@@ -212,6 +212,10 @@ struct ReposInner {
     /// concurrent creations cannot choose the same fresh name before either
     /// has created its branch/path.
     worktree_create: tokio::sync::Mutex<()>,
+    /// Repositories this process cut worktrees from: lets a later cleanup pass
+    /// prune stale registrations even when the worktree directory itself has
+    /// already vanished and the repo was never added to `repos.json`.
+    worktree_repos: std::sync::Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -281,12 +285,41 @@ impl Repos {
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
                 workspace_search: WorkspaceSearch::new(),
                 worktree_create: tokio::sync::Mutex::new(()),
+                worktree_repos: std::sync::Mutex::new(HashSet::new()),
             }),
         }
     }
 
     pub fn worktree_settings(&self) -> zeron_proto::WorktreeSettingsStatus {
         self.inner.worktrees.status()
+    }
+
+    /// The device's effective worktree root (custom Location or `~/.zeron/worktrees`).
+    pub fn worktrees_root(&self) -> PathBuf {
+        self.inner.worktrees.root()
+    }
+
+    /// The repositories this device remembers, as paths (for maintenance walks).
+    pub(crate) fn known_repo_paths(&self) -> Vec<PathBuf> {
+        self.load_paths().into_iter().map(PathBuf::from).collect()
+    }
+
+    /// Repositories this process has cut worktrees from (for cleanup pruning).
+    pub(crate) fn known_worktree_repo_paths(&self) -> Vec<PathBuf> {
+        self.inner
+            .worktree_repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `path` lies inside this device's managed worktree root. Missing
+    /// paths are compared through their nearest existing ancestor so a worktree
+    /// removed earlier still classifies the same way before it is restored.
+    pub fn is_managed_worktree_path(&self, path: &Path) -> bool {
+        managed_path_within(&self.worktrees_root(), path)
     }
 
     pub async fn set_worktree_settings(
@@ -795,35 +828,67 @@ impl Repos {
         self.clone_repo_into(url, &parent).await
     }
 
+    /// Clone a repository for project intake into `parent`: an existing clone
+    /// of the same origin is reused, and a different repository holding the
+    /// name gets the next free `<name>-2`, `<name>-3`, … rather than failing
+    /// or overwriting it (the intake convention in the development procedure).
+    pub async fn clone_repo_for_intake(
+        &self,
+        url: &str,
+        parent: &Path,
+    ) -> Result<Repo, EngineError> {
+        self.clone_repo_with(url, parent, true).await
+    }
+
     async fn clone_repo_into(&self, url: &str, repos_dir: &Path) -> Result<Repo, EngineError> {
+        self.clone_repo_with(url, repos_dir, false).await
+    }
+
+    async fn clone_repo_with(
+        &self,
+        url: &str,
+        repos_dir: &Path,
+        free_name: bool,
+    ) -> Result<Repo, EngineError> {
         let trimmed = url.trim().trim_end_matches('/');
-        let name = clone_folder_name(trimmed);
-        let target = repos_dir.join(&name);
-        if target.exists() {
-            // `.git` must be the destination's own: `git remote` inside a
-            // plain folder would answer for an enclosing repository.
-            let origin = if target.join(".git").exists() {
-                self.git(&["remote", "get-url", "origin"], Some(&target))
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            if origin.is_some_and(|origin| same_remote(&origin, trimmed)) {
-                self.register(&target.to_string_lossy())?;
-                return self.to_repo(&target).await;
-            }
-            return Err(EngineError::Other(format!(
-                "Already exists: {}",
-                target.display()
-            )));
-        }
+        let base = clone_folder_name(trimmed);
         std::fs::create_dir_all(repos_dir)?;
-        // `--`: a URL is never read as an option (`--upload-pack=…`).
-        self.git(&["clone", "--", trimmed, &target.to_string_lossy()], None)
-            .await?;
-        self.register(&target.to_string_lossy())?;
-        self.to_repo(&target).await
+        let mut name = base.clone();
+        for suffix in 1..=100 {
+            let target = repos_dir.join(&name);
+            if target.exists() {
+                // `.git` must be the destination's own: `git remote` inside a
+                // plain folder would answer for an enclosing repository.
+                let origin = if target.join(".git").exists() {
+                    self.git(&["remote", "get-url", "origin"], Some(&target))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                if origin.is_some_and(|origin| same_remote(&origin, trimmed)) {
+                    self.register(&target.to_string_lossy())?;
+                    return self.to_repo(&target).await;
+                }
+                if !free_name {
+                    return Err(EngineError::Other(format!(
+                        "Already exists: {}",
+                        target.display()
+                    )));
+                }
+                name = format!("{base}-{}", suffix + 1);
+                continue;
+            }
+            // `--`: a URL is never read as an option (`--upload-pack=…`).
+            self.git(&["clone", "--", trimmed, &target.to_string_lossy()], None)
+                .await?;
+            self.register(&target.to_string_lossy())?;
+            return self.to_repo(&target).await;
+        }
+        Err(EngineError::Other(format!(
+            "No free folder name for a clone of {trimmed} under {}",
+            repos_dir.display()
+        )))
     }
 
     /// `git init -b main` a fresh repository under `{data_dir}/repos`.
@@ -1600,6 +1665,11 @@ impl Repos {
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
         std::fs::create_dir_all(&base)?;
+        self.inner
+            .worktree_repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(repo_path.to_path_buf());
         let branch_name = format!("zeron/{name}");
         #[cfg(windows)]
         self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
@@ -1722,7 +1792,8 @@ impl Repos {
         Ok(())
     }
 
-    async fn branch_exists(&self, path: &Path, branch: &str) -> bool {
+    /// Whether a local branch exists in the repository at `path`.
+    pub async fn branch_exists(&self, path: &Path, branch: &str) -> bool {
         self.git(
             &[
                 "show-ref",
@@ -1784,13 +1855,27 @@ impl Repos {
         self.current_branch(worktree_path).await
     }
 
-    /// Best-effort worktree removal (if it still exists), then prune stale refs.
-    /// Deletes the worktree's branch ONLY when zeron created it (`zeron/…`) — the
-    /// user may have checked out their own branch inside the worktree.
+    /// Best-effort worktree removal (if it still exists), then prune stale
+    /// worktree metadata. The branch is kept: the worktree is a checkout, while
+    /// the `zeron/<name>` branch is the record of its commits (ADR 0060), and a
+    /// deleted worktree can be restored from it.
     pub async fn delete_worktree(
         &self,
         repo_path: &Path,
         worktree_path: &Path,
+    ) -> Result<(), EngineError> {
+        self.delete_worktree_with_branch(repo_path, worktree_path, false)
+            .await
+    }
+
+    /// [`Self::delete_worktree`] with an explicit opt-in to delete the branch
+    /// too. Even then only a Crosspond-created `zeron/…` branch is deleted —
+    /// a branch the user checked out there is left alone.
+    pub async fn delete_worktree_with_branch(
+        &self,
+        repo_path: &Path,
+        worktree_path: &Path,
+        delete_branch: bool,
     ) -> Result<(), EngineError> {
         let branch = if worktree_path.exists() {
             self.current_branch(worktree_path).await.unwrap_or_default()
@@ -1814,11 +1899,96 @@ impl Repos {
                 let _ = std::fs::remove_dir_all(worktree_path);
             }
         }
-        let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
-        if branch.starts_with("zeron/") {
+        let _ = self
+            .git(&["worktree", "prune", "--expire", "now"], Some(repo_path))
+            .await;
+        if delete_branch && branch.starts_with("zeron/") {
             let _ = self.git(&["branch", "-D", &branch], Some(repo_path)).await;
         }
         Ok(())
+    }
+
+    /// Recreate a previously removed managed worktree at the same path from its
+    /// retained branch (no new branch is minted). Stale worktree metadata is
+    /// pruned first so the path can be registered again.
+    pub async fn recreate_worktree(
+        &self,
+        repo_path: &Path,
+        worktree_path: &Path,
+        branch: &str,
+    ) -> Result<Worktree, EngineError> {
+        let branch = branch.trim();
+        if branch.is_empty() || !self.branch_exists(repo_path, branch).await {
+            return Err(EngineError::Other(format!(
+                "branch {branch:?} no longer exists in {}",
+                repo_path.display()
+            )));
+        }
+        let _creating = self.inner.worktree_create.lock().await;
+        if worktree_path.exists() {
+            return Err(EngineError::Other(format!(
+                "cannot recreate worktree at {}: the path already exists",
+                worktree_path.display()
+            )));
+        }
+        #[cfg(windows)]
+        validate_windows_worktree_path(&worktree_path.to_string_lossy())?;
+        let _ = self
+            .git(&["worktree", "prune", "--expire", "now"], Some(repo_path))
+            .await;
+        if let Some(parent) = worktree_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        self.git(
+            &[
+                "worktree",
+                "add",
+                &worktree_path.to_string_lossy(),
+                branch,
+            ],
+            Some(repo_path),
+        )
+        .await?;
+        let checkout = self.checkout_identity(worktree_path).await?;
+        let name = worktree_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Ok(Worktree {
+            repo_path: repo_path.to_string_lossy().to_string(),
+            path: worktree_path.to_string_lossy().to_string(),
+            branch: branch.to_string(),
+            name,
+            checkout_id: Some(checkout.id),
+        })
+    }
+
+    /// Whether the worktree has uncommitted changes or non-ignored untracked
+    /// files (`git status --porcelain` ignores gitignored paths).
+    pub async fn worktree_dirty(&self, worktree_path: &Path) -> Result<bool, EngineError> {
+        let output = self
+            .git(
+                &["status", "--porcelain", "--untracked-files=normal"],
+                Some(worktree_path),
+            )
+            .await?;
+        Ok(!output.trim().is_empty())
+    }
+
+    /// Remove only gitignored files/directories from a dirty worktree, leaving
+    /// tracked modifications and non-ignored untracked work untouched.
+    pub async fn clean_ignored_worktree(
+        &self,
+        worktree_path: &Path,
+    ) -> Result<String, EngineError> {
+        self.git(&["clean", "-fdX"], Some(worktree_path)).await
+    }
+
+    /// Prune stale linked-worktree registrations whose directories vanished.
+    pub async fn prune_worktrees(&self, repo_path: &Path) -> bool {
+        self.git(&["worktree", "prune", "--expire", "now"], Some(repo_path))
+            .await
+            .is_ok()
     }
 
     // ── ListFolders ─────────────────────────────────────────────────────────
@@ -2579,6 +2749,35 @@ fn canonical_search_root(root: &Path) -> Result<PathBuf, EngineError> {
         .map_err(|e| EngineError::Other(format!("could not search workspace: {e}")))
 }
 
+/// Path containment check for managed worktree paths. Canonicalizes the root
+/// when it exists, and the path itself (or its nearest existing ancestor plus
+/// the remaining components) when it may already have been deleted.
+fn managed_path_within(root: &Path, path: &Path) -> bool {
+    if root.as_os_str().is_empty() {
+        return false;
+    }
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let mut existing = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !existing.exists() {
+            let Some(name) = existing.file_name().map(|n| n.to_os_string()) else {
+                break;
+            };
+            tail.push(name);
+            if !existing.pop() {
+                break;
+            }
+        }
+        let mut base = std::fs::canonicalize(&existing).unwrap_or(existing);
+        for part in tail.into_iter().rev() {
+            base.push(part);
+        }
+        base
+    });
+    path.starts_with(root)
+}
+
 /// Turn a generated chat title into the semantic portion of a Crosspond branch
 /// (port of zeron's `worktreeBranchFromTitle`). Crosspond NFKD-normalizes accented
 /// letters first; native keeps it ASCII-only (generated titles are Title Case
@@ -2624,6 +2823,109 @@ struct GitHubCommitMetadata {
 #[derive(serde::Deserialize)]
 struct GitHubCommitAuthor {
     email: String,
+}
+
+/// A GitHub repository named by a person or a tool: `https://github.com/owner/repo`,
+/// `github.com/owner/repo`, `git@github.com:owner/repo.git`, or the short
+/// `owner/repo` form. Other hosts are refused rather than cloned: the URL
+/// intake exists for GitHub projects, and a non-GitHub URL must fail visibly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubRepoUrl {
+    pub owner: String,
+    pub repo: String,
+}
+
+impl GithubRepoUrl {
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
+    pub fn clone_url(&self) -> String {
+        format!("https://github.com/{}/{}.git", self.owner, self.repo)
+    }
+}
+
+pub fn parse_github_repo_url(input: &str) -> Option<GithubRepoUrl> {
+    let text = input.trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut path: &str = text;
+    let mut host: Option<&str> = None;
+    if let Some((scheme, rest)) = text.split_once("://") {
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "ssh") {
+            return None;
+        }
+        let (authority, after) = rest.split_once('/')?;
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        host = Some(authority);
+        path = after;
+    } else if let Some((authority, after)) = text.split_once(':') {
+        // scp-style `git@github.com:owner/repo`, not a local path with a drive.
+        if authority.contains('/') || after.starts_with('/') {
+            return None;
+        }
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        host = Some(authority);
+        path = after;
+    } else if let Some(rest) = text.strip_prefix("github.com/").or_else(|| {
+        text.strip_prefix("www.github.com/")
+    }) {
+        host = Some("github.com");
+        path = rest;
+    } else if let Some(rest) = lower
+        .strip_prefix("github.com/")
+        .or_else(|| lower.strip_prefix("www.github.com/"))
+    {
+        // Keep the caller's spelling of owner/repo while accepting a host in
+        // any case.
+        path = &text[text.len() - rest.len()..];
+        host = Some("github.com");
+    }
+    if let Some(host) = host {
+        let host = host.trim_end_matches('/');
+        if !host.eq_ignore_ascii_case("github.com")
+            && !host.eq_ignore_ascii_case("www.github.com")
+        {
+            return None;
+        }
+    } else {
+        // Short form `owner/repo`: no host at all. A path-like spelling
+        // (`/x/y`, `~/x`, `./x`) is not one.
+        if path.starts_with('/')
+            || path.starts_with('~')
+            || path.starts_with('.')
+            || path.contains('\\')
+        {
+            return None;
+        }
+    }
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if owner.is_empty()
+        || repo.is_empty()
+        || parts.next().is_some()
+        || owner == "."
+        || owner == ".."
+        || repo == "."
+        || repo == ".."
+        || !owner
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        || !repo.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return None;
+    }
+    Some(GithubRepoUrl {
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+    })
 }
 
 fn parse_github_remote(remote: &str) -> Option<(String, String)> {
@@ -3357,6 +3659,68 @@ mod tests {
         assert!(err.to_string().contains("Already exists"), "{err}");
     }
 
+    #[tokio::test]
+    async fn clone_repo_for_intake_reuses_same_origin_and_avoids_name_collisions() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str], cwd: &Path| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "git {args:?}: {status:?}");
+        };
+        let mut upstreams = Vec::new();
+        for dir in ["a", "b"] {
+            let work = root.path().join(dir).join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            git(&["init", "-q", "-b", "main"], &work);
+            std::fs::write(work.join("README.md"), dir).unwrap();
+            git(&["add", "."], &work);
+            git(&["commit", "-q", "-m", "init"], &work);
+            let bare = root.path().join(dir).join("app.git");
+            git(
+                &["clone", "-q", "--bare", work.to_str().unwrap(), bare.to_str().unwrap()],
+                root.path(),
+            );
+            upstreams.push(bare);
+        }
+        let parent = root.path().join("clones");
+        let repos = Repos::new(&root.path().join("data"), "device-1");
+        let first = repos
+            .clone_repo_for_intake(upstreams[0].to_str().unwrap(), &parent)
+            .await
+            .unwrap();
+        assert_eq!(first.path, parent.join("app").to_string_lossy());
+        let same = repos
+            .clone_repo_for_intake(&format!("file://{}/", upstreams[0].display()), &parent)
+            .await
+            .unwrap();
+        assert_eq!(same.path, first.path, "same origin reused");
+        let other = repos
+            .clone_repo_for_intake(upstreams[1].to_str().unwrap(), &parent)
+            .await
+            .unwrap();
+        assert_eq!(other.path, parent.join("app-2").to_string_lossy());
+        // A plain folder holding the name is left alone, not overwritten.
+        std::fs::create_dir_all(parent.join("other")).unwrap();
+        let bare3 = root.path().join("a").join("other.git");
+        git(
+            &["clone", "-q", "--bare", root.path().join("a/work").to_str().unwrap(), bare3.to_str().unwrap()],
+            root.path(),
+        );
+        let other3 = repos
+            .clone_repo_for_intake(bare3.to_str().unwrap(), &parent)
+            .await
+            .unwrap();
+        assert_eq!(other3.path, parent.join("other-2").to_string_lossy());
+    }
+
     #[test]
     fn session_home_requires_an_explicit_usable_directory() {
         let home = tempfile::tempdir().unwrap();
@@ -3391,6 +3755,49 @@ mod tests {
         );
         assert_eq!(expand_home("/abs/path").unwrap(), "/abs/path");
         assert_eq!(expand_home("~nope").unwrap(), "~nope");
+    }
+
+    #[test]
+    fn parses_github_repository_urls_and_refuses_other_hosts() {
+        let expected = GithubRepoUrl {
+            owner: "acme".into(),
+            repo: "rocket".into(),
+        };
+        for input in [
+            "https://github.com/acme/rocket",
+            "https://github.com/acme/rocket.git",
+            "https://github.com/acme/rocket/",
+            "http://github.com/acme/rocket",
+            "https://www.github.com/acme/rocket",
+            "github.com/acme/rocket",
+            "git@github.com:acme/rocket.git",
+            "ssh://git@github.com/acme/rocket.git",
+            "acme/rocket",
+            "  acme/rocket  ",
+        ] {
+            assert_eq!(parse_github_repo_url(input), Some(expected.clone()), "{input}");
+        }
+        assert_eq!(expected.full_name(), "acme/rocket");
+        assert_eq!(expected.clone_url(), "https://github.com/acme/rocket.git");
+        for input in [
+            "",
+            "rocket",
+            "acme",
+            "https://gitlab.com/acme/rocket",
+            "https://github.com.evil.example/acme/rocket",
+            "git@gitlab.com:acme/rocket.git",
+            "https://github.com/acme",
+            "https://github.com/acme/rocket/extra",
+            "https://github.com/acme/rocket/issues/1",
+            "file:///tmp/acme/rocket",
+            "/tmp/acme/rocket",
+            "~/acme/rocket",
+            "./acme/rocket",
+            "acme/../rocket",
+            "acme/rocket name",
+        ] {
+            assert_eq!(parse_github_repo_url(input), None, "{input}");
+        }
     }
 
     #[test]

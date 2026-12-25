@@ -20,14 +20,18 @@
 -- object with no window of its own) can read it.
 --
 -- (A tab's page is mounted by the panel (`screens/panel/browser`'s view for
--- the tab it shows), and by the window itself for a tab no panel shows
--- (`Bot.host`): zgx queues a page's commands until its view is in a window,
--- so a page nothing mounts runs nothing. A tab a panel shows is the panel's
--- to mount — two views of one page fight over it — so `M.shown` says which,
--- and an `eval` that never answers is given up on (a page's turn is never
--- held for good).)
+-- the tab it shows), and by the dedicated hidden host window for a tab no
+-- panel shows (`Bot.host`, declared by `Bot.declare_host` and opened by the
+-- app host): zgx queues a page's commands until its view is in a window, so a
+-- page nothing mounts runs nothing. The host window is a window of its own,
+-- not the main window, so the page lives on when the main window is hidden,
+-- minimized, switched to another chat or closed. A tab a panel shows is the
+-- panel's to mount — two views of one page fight over it — so `M.shown` says
+-- which, and an `eval` that never answers is given up on (a page's turn is
+-- never held for good).)
 --   Bot.install()                  the effect that drains the requests
---   Bot.host()                     the window's mount for a tab no panel shows
+--   Bot.declare_host()             declare the hidden host window (`ui.window`)
+--   Bot.host()                     the host window's mount for a tab no panel shows
 --   Bot.make(owner, web, url)      a tab's page, made by the panel's factory
 --   Bot.follow(web, page)          the panel's own page, where the host reads it
 --   Bot.changed(web, url)          the page navigated, or its DOM moved on:
@@ -50,6 +54,10 @@ local ANSWER_MS = 15000
 local requests = ui.shared("browser.requests", {})
 local answers = ui.shared("browser.answers", {})
 local pages = ui.shared("browser.pages", {})
+-- Whether the main window's panel can hold a page's view: the app host sets
+-- it false when the main window closes (apps/zgx/src/main.rs), so the hidden
+-- host window mounts every bot page even if a panel left its claim behind.
+local panel_open = ui.shared("browser.panel_open", true)
 
 -- A request's answer, as `browser.answers` holds it.
 local function answer(id: string?, ok: boolean, value: any, err: string?)
@@ -397,39 +405,47 @@ function M.shown(web_id: string, on: boolean)
 	api.shown(web_id, on)
 end
 
--- The window's mount for the pages no panel tab shows. A bot works in chats
--- the panel is not showing (a work thread's, before its tab mounts), and a
--- page outside a window runs nothing: zgx queues its `eval` until a view of it
--- mounts, so the bot's first snapshot waited the host's whole timeout for an
--- answer that could not come (issue #492). The mount is a window-sized page
--- clipped to one pixel at the window's top-left corner: in the layout (so the
--- page is made, attached and laid out at a window's size), never taking a
--- pointer, all but a pixel of it out of sight.
+-- The hidden host window's mount for the pages no panel tab shows. A bot works
+-- in chats the panel is not showing (a work thread's, before its tab mounts),
+-- and a page outside a window runs nothing: zgx queues its `eval` until a view
+-- of it mounts, so the bot's first snapshot waited the host's whole timeout
+-- for an answer that could not come (issue #492). The mount is a
+-- window-sized page clipped to one pixel at the host window's top-left
+-- corner: in the layout (so the page is made, attached and laid out at a
+-- window's size), never taking a pointer, all but a pixel of it out of sight.
+-- The host window itself is unseen (`apps/zgx/src/browser_host.rs`,
+-- `host_window_options`), so its hiding does not depend on the main window's
+-- visibility or lifetime.
 function M.host(): Node
 	-- (A bot's pages alone: the panel's own (`panel-browser-<tab>`) are the
 	-- panel's to mount.)
 	local function hosted(): { string }
 		local held = holders:get()
+		local open = panel_open:get()
 		local ids: { string } = {}
 		for web_id in made do
 			-- (A panel tab drawing it is the panel's to mount; one that is
-			-- not is this window's, so its page runs. `shown` is the same
-			-- fact from the panel's side, kept for a page whose claim is on
-			-- its way.)
-			if not shown:peek()[web_id] and held[web_id] == nil and string.sub(web_id, 1, 4) == "bot-" then
+			-- not is this window's, so its page runs. When the main window
+			-- has closed (`open` false) no panel can draw it: every page is
+			-- here, whatever claim it left behind. `shown` is the same fact
+			-- from the panel's side, kept for a page whose claim is on its
+			-- way.)
+			local claimed = open and (shown:peek()[web_id] or held[web_id] ~= nil)
+			if not claimed and string.sub(web_id, 1, 4) == "bot-" then
 				table.insert(ids, web_id)
 			end
 		end
 		table.sort(ids)
 		return ids
 	end
-	-- (Keyed by what is mounted: a page made or closed, or a tab shown or
-	-- switched away from, swaps the content; a plain build would keep the
-	-- pages it was made with.)
+	-- (Keyed by what is mounted: a page made or closed, a tab shown or
+	-- switched away from, or the main panel going away, swaps the content; a
+	-- plain build would keep the pages it was made with.)
 	return ui.presence(function(): string
 		local _ = generation:get()
 		local _held = holders:get()
 		local _shown = shown:get()
+		local _open = panel_open:get()
 		return table.concat(hosted(), "\0")
 	end, function(): Node
 		local views: { Node } = {}
@@ -450,13 +466,32 @@ function M.host(): Node
 		end
 		return ui.div {
 			id = "browser-bot-host",
-			-- (One pixel of the page shows, under the title bar's corner; the
+			-- (One pixel of the page shows, under the host window's corner; the
 			-- page itself is laid out at a window's size behind the clip, so
 			-- its viewport is what a person's would be.)
 			overflow = "hidden",
 			table.unpack(views),
 		}
 	end, { w = 1, h = 1, absolute = true, left = 0, top = 0, pointer_events = "none" })
+end
+
+-- The dedicated hidden host window's declaration (`ui.window`): the app host
+-- opens it unseen with `host_window_options` and mounts `window_view` in it
+-- (apps/zgx/src/main.rs, `open_browser_host_window`). It shares this script
+-- host and its `ui.web` controllers with the panel, so a viewer tab showing a
+-- page and this host mounting it are one controller handed between windows,
+-- never a second page.
+function M.declare_host()
+	local open = ui.state("browser_bot_host_open", true)
+	ui.window {
+		id = "browser-host",
+		title = "Crosspond Browser Host",
+		width = 1280,
+		height = 800,
+		open = open,
+		visible = false,
+		[1] = M.host(),
+	}
 end
 
 -- The effect that drains the host's requests, once per window.

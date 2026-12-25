@@ -36,14 +36,14 @@ use crate::jsonrpc::TOOL_IMAGES;
 
 pub(super) const BROWSER: &str = "browser";
 
-const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472). `list` this chat's tabs; `open` one at `url`; `snapshot` a tab as a bounded tree of nodes with refs (`e12@3`), role, name and states; `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `screenshot` when the look is the question; `close` and `status`. A ref belongs to its element: taking another snapshot keeps the refs of nodes still in the page, so an old ref is still good. An act reply's `changed` says the page may have moved; `includeSnapshot` returns a fresh snapshot in that same reply, so do not take one just to confirm an act. A ref is stale only when its document was replaced or its node left or changed: the error says which and names the live generation — take a new snapshot once and retry with its ref. A password, a payment, a code or a confirmation is the person's. A tab belongs to the chat that opened it, and one the person takes over is theirs. No JavaScript.";
+const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472). `list` this chat's tabs; `open` one at `url`; `snapshot` a tab as a bounded tree of nodes with refs (`e12@3`), role, name and states, plus body `text` on a separate bounded channel (viewport first). Snapshot filters: `scope` (a ref subtree or a landmark like `main`), `role`, `nameContains`; when truncated, totals and narrowing hints say what was cut. `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `close` and `status`. `goal` (with `goal` and optional `maxSteps`, default 6) runs an opt-in Decision Model fast loop of click/scroll/wait when one is chosen in Settings → Models; it returns `escalated: true` with the latest snapshot and `trace` when text input, low confidence, sensitive/login/CAPTCHA/blocked pages, a stall, an error/timeout or the step cap needs the main model. `screenshot` is refused by the production host (no native capture hook yet). A ref belongs to its element: taking another snapshot keeps the refs of nodes still in the page, so an old ref is still good. An act reply's `changed` says the page may have moved; `includeSnapshot` returns a fresh snapshot in that same reply, so do not take one just to confirm an act. A ref is stale only when its document was replaced or its node left or changed: the error says which and names the live generation — take a new snapshot once and retry with its ref. A password, a payment, a code or a confirmation is the person's. A tab belongs to the chat that opened it, and one the person takes over is theirs. No JavaScript.";
 
 const INPUT_SCHEMA: &str = r#"{
   "type": "object",
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["list","open","close","navigate","snapshot","click","fill","press","scroll","wait","back","forward","reload","screenshot","status"]
+      "enum": ["list","open","close","navigate","snapshot","click","fill","press","scroll","wait","back","forward","reload","screenshot","status","goal"]
     },
     "tab": { "type": "string" },
     "url": { "type": "string" },
@@ -58,7 +58,12 @@ const INPUT_SCHEMA: &str = r#"{
     "timeoutMs": { "type": "integer" },
     "textAs": { "type": "string" },
     "maxSide": { "type": "integer" },
-    "includeSnapshot": { "type": "boolean" }
+    "scope": { "type": "string" },
+    "role": { "type": "string" },
+    "nameContains": { "type": "string" },
+    "includeSnapshot": { "type": "boolean" },
+    "goal": { "type": "string" },
+    "maxSteps": { "type": "integer" }
   },
   "required": ["action"]
 }"#;
@@ -89,7 +94,12 @@ pub(super) struct BrowserArgs {
     timeout_ms: Option<u64>,
     text_as: Option<String>,
     max_side: Option<u32>,
+    scope: Option<String>,
+    role: Option<String>,
+    name_contains: Option<String>,
     include_snapshot: Option<bool>,
+    goal: Option<String>,
+    max_steps: Option<u32>,
 }
 
 impl Tools {
@@ -103,6 +113,7 @@ impl Tools {
             args.action,
             ACTIONS.join(", ")
         );
+
         let chat = self.zeron.origin().chat_id.clone();
         let mut call = BrowserCall {
             action: action.clone(),
@@ -119,8 +130,19 @@ impl Tools {
             timeout_ms: args.timeout_ms,
             text_as: args.text_as,
             max_side: args.max_side,
+            scope: args.scope,
+            role: args.role,
+            name_contains: args.name_contains,
             include_snapshot: args.include_snapshot,
+            goal: args.goal,
+            max_steps: args.max_steps,
         };
+        if action == "goal" {
+            anyhow::ensure!(
+                call.goal_text().is_some(),
+                "`goal` needs a `goal` stating what to accomplish"
+            );
+        }
         // (The owner is the engine's: a chat is what the run's token named,
         // and a call that names no chat reaches no tab at all.)
         anyhow::ensure!(
@@ -170,7 +192,21 @@ fn reply_of(action: &str, reply: Value) -> Value {
         });
     }
     let mut out = json!({ "action": action });
-    for key in ["said", "changed", "tab", "tabs", "width", "height"] {
+    for key in [
+        "said",
+        "changed",
+        "tab",
+        "tabs",
+        "width",
+        "height",
+        "status",
+        "escalated",
+        "reason",
+        "explanation",
+        "trace",
+        "goal",
+        "maxSteps",
+    ] {
         if let Some(value) = reply.get(key) {
             out[key] = value.clone();
         }
@@ -178,6 +214,9 @@ fn reply_of(action: &str, reply: Value) -> Value {
     if let Some(snapshot) = reply.get("snapshot") {
         out["snapshot"] = snapshot.clone();
         out["tree"] = Value::String(tree(snapshot));
+        if let Some(text) = snapshot.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+            out["text"] = Value::String(text.to_owned());
+        }
     }
     out
 }
@@ -226,7 +265,10 @@ fn tree(snapshot: &Value) -> String {
         out.push('\n');
     }
     if snapshot.get("truncated").and_then(Value::as_bool).unwrap_or(false) {
-        out.push_str("(cut: the page holds more than this)\n");
+        match snapshot.get("hint").and_then(Value::as_str) {
+            Some(hint) => out.push_str(&format!("({hint})\n")),
+            None => out.push_str("(cut: the page holds more than this)\n"),
+        }
     }
     out
 }
@@ -250,6 +292,12 @@ mod tests {
         for action in ACTIONS {
             assert!(offered.iter().any(|value| value.as_str() == Some(action)), "{action}");
         }
+        for field in ["scope", "role", "nameContains", "goal", "maxSteps"] {
+            assert!(tool.input_schema["properties"].get(field).is_some(), "{field}");
+        }
+        assert!(offered.iter().any(|value| value.as_str() == Some("goal")));
+        assert!(tool.description.contains("production host"), "{}", tool.description);
+        assert!(tool.description.contains("refused by the production host"));
     }
 
     #[test]
@@ -274,6 +322,28 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_text_is_a_separate_channel_and_a_truncation_hint_is_read() {
+        let snapshot = json!({
+            "tab": "tab-1",
+            "url": "https://example.com/",
+            "nodes": [{ "ref": "e1", "role": "button", "name": "Add rule", "inView": true, "depth": 1 }],
+            "text": "Policy overview details for Zero Trust.",
+            "truncated": true,
+            "scanned": 10000,
+            "matched": 1200,
+            "inView": 1,
+            "outsideView": 0,
+            "hint": "truncated: scanned 10000 elements, 1200 matched, showing 1 (1 in viewport, 0 outside). Narrow with scope (a ref or landmark such as `main`), role, or nameContains, or scroll elements into view.",
+        });
+        let answer = reply_of("snapshot", json!({ "snapshot": snapshot }));
+        assert_eq!(answer["text"], "Policy overview details for Zero Trust.");
+        let tree = answer["tree"].as_str().unwrap();
+        assert!(tree.contains("10000 elements"), "{tree}");
+        assert!(tree.contains("nameContains"), "{tree}");
+        assert!(tree.contains("scroll"), "{tree}");
+    }
+
+    #[test]
     fn an_acts_changed_and_fresh_snapshot_come_back_to_the_model() {
         let snapshot = json!({
             "tab": "tab-1",
@@ -288,6 +358,36 @@ mod tests {
         );
         assert_eq!(answer["changed"], true);
         assert!(answer["tree"].as_str().unwrap().contains("e2@2 button \"Save\""));
+    }
+
+    #[test]
+    fn a_goal_escalation_carries_its_trace_and_latest_snapshot_tree() {
+        let snapshot = json!({
+            "tab": "tab-1",
+            "url": "https://example.test/login",
+            "nodes": [{ "ref": "e2@2", "role": "textbox", "name": "Password", "sensitive": true, "depth": 1 }],
+            "truncated": false,
+        });
+        let answer = reply_of(
+            "goal",
+            json!({
+                "status": "escalated",
+                "escalated": true,
+                "reason": "sensitive",
+                "explanation": "the page has a sensitive field",
+                "said": "the page has a sensitive field",
+                "trace": [{ "step": 1, "action": "click", "reference": "e4@2", "changed": true }],
+                "snapshot": snapshot,
+                "goal": "sign in",
+                "maxSteps": 6,
+            }),
+        );
+        assert_eq!(answer["action"], "goal");
+        assert_eq!(answer["escalated"], true);
+        assert_eq!(answer["reason"], "sensitive");
+        assert_eq!(answer["goal"], "sign in");
+        assert_eq!(answer["trace"][0]["action"], "click");
+        assert!(answer["tree"].as_str().unwrap().contains("e2@2 textbox \"Password\" (the person's)"));
     }
 
     #[test]

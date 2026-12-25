@@ -81,6 +81,26 @@ pub mod methods {
     /// replies with the device's fresh `ListHarnesses` catalog.
     pub const GET_TITLE_SETTINGS: &str = "GetTitleSettings";
     pub const SET_TITLE_SETTINGS: &str = "SetTitleSettings";
+    /// The device-wide Decision Model every bot's workflow judged stages decide
+    /// with (Settings → Bot): `GetDecisionModel {}` → `{model?}`, set or cleared
+    /// with `SetDecisionModel {model?, clearModel?}`. A checked binding, like a
+    /// bot's own; unset leaves each bot's legacy per-bot value, then the stage's
+    /// decision role or reviewer resolution, in charge.
+    pub const GET_DECISION_MODEL: &str = "GetDecisionModel";
+    pub const SET_DECISION_MODEL: &str = "SetDecisionModel";
+    /// The opt-in Decision Model for the built-in browser's `goal` fast loop
+    /// (Settings → Models): `GetBrowserDecisionModel {}` → `{model?}`, set or
+    /// cleared with `SetBrowserDecisionModel {model?, clearModel?}`. Off
+    /// (`null`) leaves every manual browser verb unchanged.
+    pub const GET_BROWSER_DECISION_MODEL: &str = "GetBrowserDecisionModel";
+    pub const SET_BROWSER_DECISION_MODEL: &str = "SetBrowserDecisionModel";
+    /// The device-wide Title Model every bot's automatic chat titles use
+    /// (Settings → Bot): `GetTitleModel {}` → `{model?}`, set or cleared with
+    /// `SetTitleModel {model?, clearModel?}`. A checked binding, like a bot's
+    /// own; unset leaves each bot's legacy per-bot value, then the device's
+    /// Thread naming setting and Auto, in charge.
+    pub const GET_TITLE_MODEL: &str = "GetTitleModel";
+    pub const SET_TITLE_MODEL: &str = "SetTitleModel";
     /// Whether agents' commits on this device credit Crosspond
     /// (`{enabled, cloud}`; set with `{enabled}`).
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";
@@ -270,12 +290,20 @@ pub mod methods {
     /// what its threads run when they run as the bot itself — the thread model
     /// binding and the read-only capability flag (issue #639).
     pub const SET_BOT_THREADS: &str = "SetBotThreads";
+    /// `SetBotDecisionModel {botId, model?, clearModel?}` → the bot row: the
+    /// dedicated model a bot's workflow judged stages run on. Omitted/cleared
+    /// keeps the existing decision-role → reviewer → bot resolution.
+    pub const SET_BOT_DECISION_MODEL: &str = "SetBotDecisionModel";
+    /// `SetBotTitleModel {botId, model?, clearModel?}` → the bot row: the
+    /// harness/model pinned for this bot's automatic chat titles. Cleared it
+    /// inherits the device's title settings, then Auto.
+    pub const SET_BOT_TITLE_MODEL: &str = "SetBotTitleModel";
     /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
-    /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
-    /// row (ADR 0046): an identity that acts in threads and never talks to the
+    /// deviceId?, model?, memory?, skills?, mcpServers?}` → the subbot row
+    /// (ADR 0046): an identity that acts in threads and never talks to the
     /// person, with its own home directory, model configuration, memory and
-    /// capability. `description` says when to use it, in the person's words: the
-    /// one line a parent bot reads beside its name in its own prompt (issue
+    /// skills/servers. `description` says when to use it, in the person's words:
+    /// the one line a parent bot reads beside its name in its own prompt (issue
     /// #452), so it can tell which specialist a piece of work belongs to.
     ///
     /// `scope` is `own` (the subbot answers only for `ownerBotId`, which is then
@@ -284,12 +312,10 @@ pub mod methods {
     /// re-scoping a row would silently change who may run it — and `deviceId`
     /// names the computer that holds the subbot's home and runs the threads it
     /// acts in (this device when omitted). `memory` is what it remembers between
-    /// tasks: `inherit` (the default — the parent bot's `MEMORY.md` and
-    /// `memory/`, which is what a thread always read), `own` (a memory of its
-    /// own, kept across tasks, with one bot's site knowledge filed per bot when
-    /// the subbot is shared), or `off` (a reviewer-type subbot: nothing read,
-    /// nothing written, and a search says so by name). `readOnly` narrows every
-    /// run of it to a read-only sandbox.
+    /// tasks: `off` (the default — nothing read, nothing written, and a search
+    /// says so by name), `inherit` (the parent bot's `MEMORY.md` and `memory/`),
+    /// or `own` (a memory of its own, kept across tasks, with one bot's site
+    /// knowledge filed per bot when the subbot is shared).
     ///
     /// `name` and `description` are each one line: whitespace in either — a
     /// newline, a blank line before a heading — is collapsed to a single space
@@ -312,8 +338,8 @@ pub mod methods {
     /// `doneAt` says so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
     /// `ConfigureSubbot {subbotId, name?, description?, clearDescription?,
-    /// model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot row, each
-    /// field applied only when named (one call may change several).
+    /// model?, memory?, skills?, mcpServers?}` → the subbot row, each field
+    /// applied only when named (one call may change several).
     /// `description` (issue #452) says when to use it, and `clearDescription`
     /// takes one away — a description left out is the one it keeps. `name` and
     /// `description` are written as one line, whitespace collapsed, for the same
@@ -326,8 +352,8 @@ pub mod methods {
     /// is the policy [`CREATE_SUBBOT`] describes (`inherit` / `own` / `off`).
     /// Skills and MCP servers are written whole, like a bot's, and are clamped to
     /// the acting bot's own set at run time: a subbot is never wider than the bot
-    /// it runs for. `readOnly` narrows further still (a reviewer's least
-    /// capability), and every run of it is executed read-only.
+    /// it runs for. A bot whose threads are configured read-only has every run
+    /// clamped to a read-only sandbox, whichever identity acts.
     ///
     /// The `worker` may be configured too — its model and capability — but not
     /// its name, skills or MCP servers: the name is the bot's reserved identity
@@ -384,25 +410,28 @@ pub mod methods {
     /// `its subbot` (never an account layer). A role bound to a subbot that bot
     /// cannot run answers `resolvedError` instead of failing the whole listing.
     pub const LIST_ROLE_BINDINGS: &str = "ListRoleBindings";
-    /// `ListPresets {}` → `{presets}`: every saved preset recipe, bundled
-    /// first then by name (issue #640). Read-only.
+    /// `ListPresets {}` → `{presets}`: every saved preset recipe, the
+    /// engine-seeded Default first then by name (issues #640 and #1081).
+    /// Read-only.
     pub const LIST_PRESETS: &str = "ListPresets";
     /// `CreatePreset {presetId?, name, description?, backend?, threads?,
     /// toolProfile?, roles?}` → the preset row. A preset declares only the items it names:
     /// the bot's main model (`backend`), its `threads` setting, and workflow
     /// role bindings (`roles`: `{role, subbotId?, model?}`). `presetId` is
-    /// derived from the name when omitted. The Development preset ships with
-    /// the engine as a bundled, immutable recipe.
+    /// derived from the name when omitted. The Default preset ships with the
+    /// engine and is what a bot born from no named preset uses.
     pub const CREATE_PRESET: &str = "CreatePreset";
     /// `UpdatePreset {presetId, name?, description?, clearDescription?,
     /// backend?, clearBackend?, threads?, clearThreads?, roles?}` → the preset
-    /// row, each field applied only when named; clear flags undeclare an
-    /// item. Refused on a bundled preset — duplicate it and edit the copy.
+    /// row, each field applied only when named; clear flags undeclare an item.
+    /// The Default preset is edited in place (issue #1081) — it is the recipe a
+    /// new bot follows, so changing it is the point.
     pub const UPDATE_PRESET: &str = "UpdatePreset";
     /// `DuplicatePreset {presetId, name?, newPresetId?}` → the new editable
     /// preset row carrying the source's declared items.
     pub const DUPLICATE_PRESET: &str = "DuplicatePreset";
-    /// `DeletePreset {presetId}` → `{deleted}`. A bundled preset is refused.
+    /// `DeletePreset {presetId}` → `{deleted}`. The Default preset is refused:
+    /// it is what every new bot starts from.
     pub const DELETE_PRESET: &str = "DeletePreset";
     /// `PreviewPresetApply {presetId, botId}` → `{presetId, botId, changes,
     /// hasChanges}`: the structured difference applying the preset to the bot
@@ -472,6 +501,15 @@ pub mod methods {
     /// enabled set, as before (ADR 0023). Empty means none. Refused by name: an
     /// unknown or archived bot, and a server this device does not have.
     pub const SET_BOT_MCP_SERVERS: &str = "SetBotMcpServers";
+    /// `SetBotDevelopmentWorkflow {botId, enabled}` → the bot row: whether this
+    /// bot offers the engine's `development` workflow (issue #999). Enabled by
+    /// default, including on rows written before the setting existed; turning
+    /// it off hides `development` from `workflow_templates`, `workflow_skill`,
+    /// `start_task` and workflow role listings without deleting the bot's
+    /// `workflows/` files, and turning it back on restores them. Refused by
+    /// name: an unknown or archived bot. The person's app and the settings
+    /// bot's own conversation may call it (`settings_writer`).
+    pub const SET_BOT_DEVELOPMENT_WORKFLOW: &str = "SetBotDevelopmentWorkflow";
     /// `SetBotInstructions {botId, text}` / `SetBotMemory {botId, text}`:
     /// write the bot's home file, so its next turn starts from it.
     pub const SET_BOT_INSTRUCTIONS: &str = "SetBotInstructions";
@@ -485,8 +523,9 @@ pub mod methods {
     /// an existing user-facing chat of the bot, and `message_bot` with no
     /// `chat` opens one.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
-    /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
-    /// user-facing chat of a bot (issue #180). The chat runs the bot's own
+    /// `NewBotChat {botId, title?, chatId?}` → `{chatId, chat}`: one more
+    /// user-facing chat of a bot (issue #180), with the chat row it made so
+    /// the caller can open it before registry sync lands (issue #963). The chat runs the bot's own
     /// identity and keeps its own transcript, session and turn order. It is
     /// the person's deliberate way to a chat — since issue #425's Phase 3 there
     /// is no "main conversation" it has to relate to, and
@@ -721,6 +760,14 @@ pub mod methods {
     /// engine made (`publications`). How a sidepane
     /// reads "this task is in review" without a stream.
     pub const GET_WORKFLOW_STATE: &str = "GetWorkflowState";
+    /// `WorkflowWait {action, run? | task?, kind?, reason?, expect?, branch?,
+    /// url?, headOid?, source?, filters?, at?, expiresInSecs?, wait?}` →
+    /// `{wait, waits, run, ...}`: declare, read or cancel a durable wait on a
+    /// workflow run (issue #845). The engine watches the named condition
+    /// (pinned-head CI checks, change-request state, a time, an event or a
+    /// manual cancel), closes it once on the record with evidence, and wakes
+    /// the run's chat exactly once.
+    pub const WORKFLOW_WAIT: &str = "WorkflowWait";
     /// `AdvanceWorkflow {run? | task?, stage, edge?, note?}` → the run: record a
     /// stage transition. The machine validates the write — a stage the workflow
     /// declares, a run that has not finished, a stage it is not already in — and
@@ -756,6 +803,16 @@ pub mod methods {
     /// deliverable per stage and name: the artifact is what crossed the
     /// boundary, not a scratchpad.
     pub const RECORD_WORKFLOW_ARTIFACT: &str = "RecordWorkflowArtifact";
+    /// `RecordWorkflowMerge {run? | task?, url, head_oid?, method?}` → `{run,
+    /// publication, artifact, transition}`: record the agent's verified merge
+    /// receipt in the `merge` stage (issue #844). The agent merged with the
+    /// checkout remote's forge CLI; the engine verifies the approval verdict
+    /// that entered the stage, the URL against the checkout remote's repository
+    /// (forge-agnostic, https), the pinned head and any covering `publish-pr`
+    /// row, then writes the `merge` publication and `merge-receipt` deliverable
+    /// and lets the stage move to `done`. Refused by name with nothing written
+    /// when any check fails.
+    pub const WORKFLOW_MERGE: &str = "WorkflowMerge";
     /// `StartWorkflowReview {run? | task?, subbot?}` → `{thread, run}`: open the
     /// reviewer subbot's thread on the stage the run is in (ADR 0046 §7-9,
     /// issue #240).
@@ -827,8 +884,10 @@ pub mod methods {
     /// stage may move on with the abandonment visible.
     pub const ABANDON_WORKFLOW_FAN_OUT: &str = "AbandonWorkflowFanOut";
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
-    /// project?}` → `{task, thread, run}`: open one unit of work — a durable
-    /// container with the thread doing it (issue #47, ADR 0022).
+    /// project?, issue?}` → `{task, thread, run}`: open one unit of work — a
+    /// durable container with the thread doing it (issue #47, ADR 0022).
+    /// `issue` links the task to a GitHub issue up front (issue #861): its URL
+    /// or `owner/repo#N`; a workflow's `publish-issue` fills it when absent.
     ///
     /// A task is pure data, never a third executor: execution stays a bot's and a
     /// chat's. The thread is started through the same machinery `SpawnBotThread`
@@ -854,24 +913,44 @@ pub mod methods {
     /// `cancelled` close it: the row keeps every thread it held, and a closed
     /// task does not move again. An agent moves only its own bot's tasks.
     pub const SET_TASK_STATUS: &str = "SetTaskStatus";
+    /// `SetTaskIssue {task, issue?}` → `{task}`: link, replace or clear the
+    /// task's GitHub issue (issue #861). `issue` is a GitHub issue URL or
+    /// `owner/repo#N`; absent/empty clears the link. An agent changes only its
+    /// own bot's tasks.
+    pub const SET_TASK_ISSUE: &str = "SetTaskIssue";
     /// `GetWorkflowSkill {workflow?, chatId?}` → the template itself — `{id, title,
     /// entry, terminal, stages, loops, contracts, skill, skillFile}`: a
     /// workflow's procedure as data, and the stage names it will accept.
     /// `development` is the one this engine ships (implement → review → fix
-    /// loop → merge-proposal → done); a bot's own templates live in its home
+    /// loop → merge-proposal → merge → done); a bot's own templates live in its home
     /// (ADR 0030, [`Self::LIST_WORKFLOW_TEMPLATES`]). A template whose
     /// procedure file is missing is refused by name rather than served empty.
     pub const GET_WORKFLOW_SKILL: &str = "GetWorkflowSkill";
     /// `ListWorkflowTemplates {chatId?}` → `{templates, rejected}`: what the
     /// bot behind `chatId` can choose from (issue #145) — the bundled
-    /// `development` plus every `<home>/workflows/*.yaml` that loads — with
-    /// each template's stages, counted edges and contracts, and the files that
-    /// are there but could not be offered, each with its reason.
+    /// `development` (unless the bot's `developmentWorkflow` setting is off,
+    /// issue #999) plus every `<home>/workflows/*.yaml` that loads — with each
+    /// template's stages, counted edges and contracts, and the files that are
+    /// there but could not be offered, each with its reason.
     ///
     /// An agent-visible read: a bot that writes a template reads it back the
     /// same way a person's sidepane does, and a file that does not load is
     /// named rather than silently missing.
     pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
+    /// `ListWorkflowUpdates {}` → `{updates}`: every locally modified seeded
+    /// `development` workflow pair across this device's bot homes (issue #849),
+    /// each with its bundled/local hashes and a per-file diff the app can show.
+    pub const LIST_WORKFLOW_UPDATES: &str = "ListWorkflowUpdates";
+    /// `UpdateWorkflowSeed {botId, templateId?}` → `{updated}`: explicitly
+    /// overwrite a bot's locally modified seeded workflow files with the
+    /// engine's bundled pair (issue #849). Never touches an unmarked person
+    /// file or resurrects a deleted one.
+    pub const UPDATE_WORKFLOW_SEED: &str = "UpdateWorkflowSeed";
+    /// `KeepWorkflowSeed {botId, templateId?}` → `{kept}`: record "Keep mine"
+    /// for the current bundled/local hashes, leaving the local file as it is
+    /// and keeping the update notice quiet until either side changes (issue
+    /// #849).
+    pub const KEEP_WORKFLOW_SEED: &str = "KeepWorkflowSeed";
     /// `GetBotDashboard {botId}` → `{dashboard}`: the bot's own Dashboard
     /// script (issue #425, Phase 2), read from `dashboard.luau` in its home
     /// on the device that holds it — `{botId, state, stamp, source?, error?,
@@ -1111,6 +1190,10 @@ pub mod methods {
     pub const LIST_REPOS: &str = "ListRepos";
     pub const ADD_REPO: &str = "AddRepo";
     pub const CLONE_REPO: &str = "CloneRepo";
+    /// `RegisterProject {url, bot?}` → `{project, alreadyRegistered, cloned,
+    /// linkedBotId?}`: clone (or reuse) a GitHub repository, register it as a
+    /// project on this device, and link it to the target bot when named.
+    pub const REGISTER_PROJECT: &str = "RegisterProject";
     pub const CREATE_REPO: &str = "CreateRepo";
     pub const LIST_BRANCHES: &str = "ListBranches";
     pub const LIST_REFS: &str = "ListRefs";
@@ -1858,6 +1941,18 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             // transfer escort) land on the chat's host device.
             | methods::UPLOAD_CHUNK
             | methods::UPLOAD_COMMIT
+            // Plugin delivery and calls between a person's devices: service
+            // calls, service events/messages, agent ops and key-revocation
+            // notices. The receiving host still verifies the plugin, author,
+            // version and its own allow decision.
+            | methods::PLUGIN_DELIVER
+            | methods::SERVE_PLUGIN_CALL
+            | methods::SERVE_PLUGIN_AGENTS
+            | methods::CHECK_PLUGIN_KEY
+            // A device's app asking the peer to start its own update; the
+            // target device still runs its own updater and refuses if it has
+            // none.
+            | methods::APPLY_UPDATE
     )
 }
 
@@ -1930,6 +2025,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // folder on this device (`Mutate`; the engine's gate checks and
             // attributes it, ADR 0057).
             | methods::MUTATE
+            | methods::REGISTER_PROJECT
             | methods::QUEUE_MESSAGE
             | methods::QUEUE_COMMAND
             // A bot may list pending approval cards under its own conversation
@@ -1967,6 +2063,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::START_TASK
             | methods::LIST_TASKS
             | methods::SET_TASK_STATUS
+            | methods::SET_TASK_ISSUE
             // A bot's own automations: its standing wirings, made and read from
             // its own conversation (ADR 0017). The engine's gate pins every one
             // of these to the bot whose conversation is calling, so an agent
@@ -1993,6 +2090,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // write only says where the bot decided to go next.
             | methods::START_WORKFLOW
             | methods::GET_WORKFLOW_STATE
+            | methods::WORKFLOW_WAIT
             | methods::ADVANCE_WORKFLOW
             | methods::SET_WORKFLOW_CRITERIA
             | methods::LIST_WORKFLOW_RUNS
@@ -2012,6 +2110,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // the verdict; the work chat may record deliverables and open a
             // review, never verdicts of its own.
             | methods::RECORD_WORKFLOW_ARTIFACT
+            | methods::WORKFLOW_MERGE
             | methods::START_WORKFLOW_REVIEW
             | methods::RECORD_WORKFLOW_VERDICT
             // Cross-chat execution (issue #89): a stage fans out into children
@@ -2076,6 +2175,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::BOT_SETTINGS
             | methods::SET_BOT_BINDING
             | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
             // The shared bot default (issue #85): the settings bot reads it
             // before it makes a bot, so it can say what an unpinned bot will
             // actually run instead of pinning a catalog model (issue #108).
@@ -2097,6 +2197,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SET_BOT_SKILLS
             | methods::SET_BOT_TOOL_PROFILE
             | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
             // A bot's project links (issue #610): originally the app's alone,
             // opened to the settings bot's own conversation as a settings
             // surface (`settings_writer` pins that caller). The allow-list
@@ -2506,6 +2607,15 @@ mod tests {
         // and the profile lives on the synced bot row like its other settings.
         assert!(agent_allowed(methods::SET_BOT_TOOL_PROFILE));
         assert!(!local_only(methods::SET_BOT_TOOL_PROFILE));
+    }
+
+    #[test]
+    fn a_bots_development_workflow_setting_is_the_settings_surface_and_syncs() {
+        // Issue #999: the app and the settings bot's own conversation may
+        // toggle a bot's development workflow; the engine's `settings_writer`
+        // pins the agent caller, and the setting lives on the synced bot row.
+        assert!(agent_allowed(methods::SET_BOT_DEVELOPMENT_WORKFLOW));
+        assert!(!local_only(methods::SET_BOT_DEVELOPMENT_WORKFLOW));
     }
 
     #[test]

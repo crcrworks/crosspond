@@ -106,14 +106,16 @@ end
 
 -- The bots and subbots `@` offers, as sections' rows: each by the handle the
 -- engine derives from its name, so what the list offers is what a send resolves
--- against. A subbot's row names its parent in the detail, so `@ada:implementer`
--- reads as Ada's Implementer and not as another bot. A bot on another device is
--- listed too and says where, because only a mention of an identity whose home
--- is here can be handed over.
+-- against. Only the chat's own bot offers its subbots (the other bots' are
+-- never listed here), and a subbot's row shows its own name while its value
+-- keeps the full `bot:subbot` handle a mention resolves through. A bot on
+-- another device is listed too and says where, because only a mention of an
+-- identity whose home is here can be handed over.
 function M.section(
 	bots: { any },
 	device_name: (string?) -> string,
-	subbots: { [string]: { any } }?
+	subbots: { [string]: { any } }?,
+	current_bot: string?
 ): { any }
 	local rows = {}
 	for _, b in bots do
@@ -124,17 +126,19 @@ function M.section(
 			detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
 			bot = b.id,
 		})
-		for _, s in subbots_of(b, subbots) do
-			if not s.worker and not s.done then
-				local handle = M.subbot_handle(b, s)
-				table.insert(rows, {
-					section = "bots",
-					value = handle,
-					label = "@" .. handle,
-					detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
-					bot = b.id,
-					subbot = s.id,
-				})
+		if current_bot ~= nil and b.id == current_bot then
+			for _, s in subbots_of(b, subbots) do
+				if not s.worker and not s.done then
+					local handle = M.subbot_handle(b, s)
+					table.insert(rows, {
+						section = "bots",
+						value = handle,
+						label = "@" .. s.name,
+						detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
+						bot = b.id,
+						subbot = s.id,
+					})
+				end
 			end
 		end
 	end

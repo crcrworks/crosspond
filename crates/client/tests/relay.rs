@@ -69,6 +69,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         id: id.into(),
         device_id: HOST.into(),
         title: Some("Relayed chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/Users/dev/live".into()),
         branch: None,

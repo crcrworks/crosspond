@@ -11,7 +11,7 @@ end
 local function chat(): any
 	local app = mount("chat_fixture.luau")
 	app:resize(1000, 800)
-	app:command("go_s2")
+	app:command("go_z1")
 	settle(app)
 	return app
 end
@@ -56,7 +56,7 @@ test("the `@` picker's Bots rows draw each bot and subbot's avatar, not the gene
 	settle(app)
 	local tree = app:tree("#mention-launcher")
 	expect(tree).to_contain('option "@ada"')
-	expect(tree).to_contain('option "@ada:ada-s-reviewer"')
+	expect(tree).to_contain('option "@Ada\'s reviewer"')
 	expect(app:has('#mention-1 >> .mention-avatar')).to_be(true)
 	expect(app:has('#mention-2 >> .mention-avatar')).to_be(true)
 	expect(app:count("#mention-launcher >> .mention-avatar")).to_be(2)

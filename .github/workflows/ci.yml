@@ -25,7 +25,7 @@ name: CI
 # Repository variables (all optional):
 #   CI_PR_TIER           fast (default) or full, for pull requests
 #   CI_BUDGET_TOTAL      hosted runners all CI runs may hold at once (20, the org limit)
-#   CI_BUDGET_MACOS      ... macOS runners (5, the org limit)
+#   CI_BUDGET_MACOS      ... macOS runners (1, the dedicated self-hosted Mac)
 #   CI_BUDGET_WINDOWS    ... Windows runners (10)
 #   CI_ADMISSION         off: start at once, as before
 #   CI_DEBOUNCE_SECONDS  wait for further pushes to a pull request first (60)

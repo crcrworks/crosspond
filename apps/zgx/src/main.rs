@@ -21,7 +21,7 @@
 //!
 //! Run: cargo run --release -- [intro | onboarding | main | gallery] [--inspect]
 //! `ZERON_ZGX_STEP=<step>` starts onboarding at a step (appearance, github,
-//! providers, done).
+//! providers, preset, done).
 //! `ZERON_ZGX_REPLAY=1` shows every page, as if none were finished.
 //! `--inspect` (or `ZGX_INSPECT_SOCKET=1`) serves devtools to `zgx inspect`.
 
@@ -138,6 +138,8 @@ mod drop_tests;
 #[cfg(test)]
 #[cfg(test)]
 mod picker_settle_tests;
+#[cfg(test)]
+mod mark_assets_tests;
 #[cfg(test)]
 mod fit_tests;
 #[cfg(test)]
@@ -598,6 +600,10 @@ fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
 /// The browser's calls, taken on the window's thread as the door receives
 /// them (issue #472): zgx's pages are reached only from the thread that made
 /// them, so the door's socket thread waits and this task runs the call.
+///
+/// The pump runs on the dedicated hidden browser-host window's executor, not
+/// the main window's: it has to keep taking calls after the main window is
+/// hidden, minimized or closed, while the app (and the host window) lives.
 fn browser_pump(
     browser: std::sync::Arc<browser_host::Host>,
     tasks: zgx_desktop::TaskSpawner,
@@ -622,6 +628,40 @@ fn browser_pump(
             zgx::timer::sleep(std::time::Duration::from_millis(25)).await;
         }
     }
+}
+
+/// Open the dedicated invisible browser-host window (`browser-host`, declared
+/// by `screens/panel/browser_bot.luau`'s `declare_host`) and run the door's
+/// pump on its executor. It mounts the pages no panel claims and keeps the
+/// main window's script host (and its `ui.web` controllers) alive after the
+/// main window closes. Returns whether the window was opened; without it the
+/// caller falls back to the main window's executor.
+fn open_browser_host_window(
+    cx: &mut WindowContext,
+    host: &ScriptHost,
+    browser: std::sync::Arc<browser_host::Host>,
+) -> bool {
+    let declared = host
+        .windows()
+        .with_untracked(|windows| windows.iter().any(|window| window.id == browser_host::HOST_WINDOW));
+    if !declared {
+        eprintln!(
+            "zeron-zgx: browser: no `{}` window was declared; keeping the browser pump on the main window",
+            browser_host::HOST_WINDOW
+        );
+        return false;
+    }
+    let view_host = host.clone();
+    let tasks_browser = browser.clone();
+    let handle = cx.windows.open(browser_host::host_window_options(), move |wcx| {
+        // (The pump lives with the host window: it outlives the main window.)
+        let tasks = wcx.tasks.clone();
+        wcx.tasks.spawn(browser_pump(tasks_browser, tasks));
+        wcx.render(view_host.window_view(browser_host::HOST_WINDOW));
+    });
+    // (Kept by WindowFactory while open; the handle is only an address.)
+    let _ = handle;
+    true
 }
 
 /// The main window: app.luau as the shell (`window` = "main"), where setup
@@ -652,10 +692,42 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     let chrome = plugins::host_bar::view(cx, host.shared("zeron.locale", "en").signal());
     // Where the app's toasts stand, over the host's (host_bar.rs `follow`).
     let floor = host.shared("toast_floor", 16.);
+    // (Cloned for the browser host below, which outlives this window.)
+    let browser_host_script = host.clone();
     let view = serve_with(cx, host, "app.luau", inspect, Some(chrome), menu_bar::Role::Bar);
     plugins::host_bar::follow(floor);
     // What zgx reports of the window's elements, for plugins' places.
     plugins::set_view(view);
+    // The door the engine reaches a bot's browser through (src/browser_host.rs,
+    // issue #472): one loopback port, its bearer in the engine's data dir, and
+    // calls taken on the app's thread. The pump runs on the hidden host window
+    // (below), so it keeps going after this window is hidden or closed.
+    let browser = match browser_host::Host::open(engine::data_dir(), about::APP_VERSION) {
+        Ok(browser) => Some(browser),
+        Err(error) => {
+            eprintln!("zeron-zgx: browser: the door didn't open: {error}");
+            None
+        }
+    };
+    let opened_host_window = browser
+        .as_ref()
+        .is_some_and(|browser| open_browser_host_window(cx, &browser_host_script, browser.clone()));
+    if let Some(browser) = &browser
+        && !opened_host_window
+    {
+        // (A template without the host presentation: calls still run while
+        // this window is here.)
+        let tasks = cx.tasks.clone();
+        cx.tasks.spawn(browser_pump(browser.clone(), tasks));
+    }
+    // The main window's panel may hold a page's view while it is open; once it
+    // closes, the hidden host window takes every bot page back (and the
+    // pages' visible metadata says so).
+    let panel_open = browser_host_script.shared(browser::PANEL_OPEN, Value::Bool(true));
+    cx.on_closed(move || {
+        panel_open.set(Value::Bool(false));
+        browser::panel_closed();
+    });
     // Launch's allocator peak handed back once it has settled (src/heap.rs).
     heap::install(cx);
 }
@@ -910,14 +982,14 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         cloud::install(cx, &host);
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
-        // The device's shared bot default (src/models.rs): Settings → Bots'
-        // Defaults card.
+        // The app-wide models (src/models.rs): Settings → Models' shared card.
         models::install(&host);
         // Subbots, and which one fills which workflow role (src/subbots.rs,
         // ADR 0046): Settings → Subbots and the bot's own pane.
         subbots::install(&host);
-        // Preset recipes (src/presets.rs) for Settings → Preset, and workflow
-        // templates (src/workflows.rs) for Settings → Workflow (issue #642).
+        // Preset recipes (src/presets.rs) for Settings → Models → Presets, and
+        // workflow templates (src/workflows.rs) for Settings → Workflow
+        // (issues #642 and #1081).
         presets::install(&host);
         workflows::install(&host);
         // What there is to update, on every device (src/updates.rs).
@@ -937,18 +1009,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         // The panel's desktop tab: a task's GUI machine, live (src/desktop_viewer.rs).
         desktop_viewer::install(cx, &host);
         // A bot's browser tabs (src/browser.rs): the pages and their refs.
+        // (The door and its pump belong to the main window's hidden host
+        // window, `open_main`.)
         browser::install(cx, &host);
-        // The door the engine reaches them through (src/browser_host.rs,
-        // issue #472): one loopback port, its bearer in the engine's data dir,
-        // and calls run on this window's thread.
-        let data_dir = engine::data_dir();
-        match browser_host::Host::open(data_dir, about::APP_VERSION) {
-            Ok(browser) => {
-                let tasks = cx.tasks.clone();
-                cx.tasks.spawn(browser_pump(browser, tasks));
-            }
-            Err(error) => eprintln!("zeron-zgx: browser: the door didn't open: {error}"),
-        }
         // The panel's home: run actions, the branch's totals (src/session_home.rs).
         session_home::install(&host);
         engine_update::install(cx, &host);

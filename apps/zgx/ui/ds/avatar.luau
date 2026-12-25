@@ -23,6 +23,8 @@ export type Props = {
 	label: Label?,
 	cut: { x: number, r: number }?,
 	src: (string | () -> string?)?,
+	-- (Its node id, where a caller (a bot row's test) reads its box.)
+	id: string?,
 }
 
 -- params[0..2]: its three colours (their alphas, the cut: its centre and
@@ -56,6 +58,7 @@ local function waves(props: Props): Node
 	colors[2][4] = if cut then cut.r / size else 0
 	colors[3][4] = if cut then 1 else 0
 	return ui.div {
+		id = props.id,
 		w = size,
 		h = size,
 		shrink = 0,

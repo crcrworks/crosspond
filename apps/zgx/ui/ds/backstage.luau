@@ -347,6 +347,7 @@ local Row = ui.component(function(props: { m: Message, open_thread: ((chat: stri
 				function(): string
 					return words(latest())
 				end,
+				truncate = true,
 				text_size = "$font.size.xs",
 				color = if needs(m) then "$zeron.status.failed" else "$text.tertiary",
 			},

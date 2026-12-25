@@ -1,0 +1,57 @@
+name: zgx cache seed
+
+# Seeds the `zgx-beta` (Swatinem/rust-cache) and Ghostty/Zig caches that
+# zgx-build.yml saves only from `main` (issue #865): a cache saved under a
+# tag ref is not restorable from the next tag, and release/beta runs happen
+# almost only on tags — so without a run from the default branch every
+# release builds cold. This workflow is that run: weekly from `main`, plus
+# by hand (e.g. right before cutting a release, or after a toolchain/lockfile
+# change has made the seeded cache stale).
+#
+# It builds and packages exactly what a release builds (zgx-build.yml) and
+# uploads the same artifacts, which nothing consumes — the artifacts are the
+# by-product; the caches saved under `refs/heads/main` are the point. On
+# `main` the macOS job has no `apple-release` environment, so it ad-hoc signs
+# and needs no certificate. A seeded run can fail late (signing, packaging)
+# and still have seeded every cache: the rust caches use
+# `cache-on-failure`, the Ghostty/Zig saves run `always()`.
+
+on:
+  schedule:
+    # Weekly, off the hour. Caches untouched for 7 days are evicted, so the
+    # seed must recur at least that often for a release to restore it.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which to build.
+        type: string
+        default: macos linux windows
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: version (the workspace's, as release.yml reads it)
+        id: version
+        run: |
+          workspace="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          echo "version=$workspace" >>"$GITHUB_OUTPUT"
+
+  zgx:
+    needs: version
+    uses: ./.github/workflows/zgx-build.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.version.outputs.version }}
+      # `inputs.platforms` is empty on a schedule (only workflow_dispatch and
+      # workflow_call carry inputs), so a scheduled run builds everything.
+      platforms: ${{ github.event_name == 'schedule' && 'macos linux windows' || inputs.platforms }}
+      windows-feed: https://github.com/crcrworks/crosspond/releases/latest/download

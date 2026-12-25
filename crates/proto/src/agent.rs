@@ -92,6 +92,15 @@ pub enum HarnessId {
     /// Meta's Muse Code agent, driven natively over the Muse Session Protocol
     /// (MSP: `muse` speaking JSON-RPC on stdio).
     Muse,
+    /// The typed decision model's harness (`crates/proto`'s
+    /// [`crate::decision::DECISION_PROVIDERS`]): it answers `choice` / `noul` /
+    /// `score` questions over a provider's decision API — Google Gemini's
+    /// Decisions API (`POST /v1beta/decisions`), TypeSafe AI's System One
+    /// (`POST /v1/systemone`), later others — and cannot hold a conversation, so
+    /// its catalog rows are marked [`ModelKind::Decision`]. Its wire slug stays
+    /// `gemini-decision` from when Gemini was the only provider; see
+    /// [`HarnessId::as_str`].
+    DecisionModel,
     /// Test harness; never shown in production pickers.
     Mock,
     /// An agent added from the ACP registry (`acp.<registry id>`), driven by
@@ -124,6 +133,7 @@ impl<'de> Deserialize<'de> for HarnessId {
                     "opencode",
                     "antigravity",
                     "muse",
+                    "gemini-decision",
                     "mock",
                     "acp.<registry id>",
                 ],
@@ -135,7 +145,7 @@ impl<'de> Deserialize<'de> for HarnessId {
 impl HarnessId {
     /// Every built-in harness, in declaration order (a registry agent is
     /// one a device added: the engine's registry lists those).
-    pub const ALL: [HarnessId; 12] = [
+    pub const ALL: [HarnessId; 13] = [
         HarnessId::ClaudeCode,
         HarnessId::Codex,
         HarnessId::Cursor,
@@ -147,6 +157,7 @@ impl HarnessId {
         HarnessId::Opencode,
         HarnessId::Antigravity,
         HarnessId::Muse,
+        HarnessId::DecisionModel,
         HarnessId::Mock,
     ];
 
@@ -164,6 +175,16 @@ impl HarnessId {
             HarnessId::Opencode => "opencode",
             HarnessId::Antigravity => "antigravity",
             HarnessId::Muse => "muse",
+            // FROZEN. That slug is stored in five places (the
+            // `agent-accounts/gemini-decision/` slot directory,
+            // `harness-prefs.json`, `BotBinding.harness` in bot rows and the
+            // device-wide prefs, `config.harness` on review-thread chat rows,
+            // and `"gemini-decision/<model>"` model values), and an older
+            // build's `from_slug` knows no `decision-model` variant — so
+            // renaming it would orphan every one of them and break a
+            // downgrade. Only the display name moved (the Decision Model
+            // harness reads "Decision Model", issue #1075).
+            HarnessId::DecisionModel => "gemini-decision",
             HarnessId::Mock => "mock",
             HarnessId::Registry(agent) => agent.slug(),
         }
@@ -174,7 +195,18 @@ impl HarnessId {
         if let Some(agent) = RegistryAgent::from_slug(slug) {
             return Some(HarnessId::Registry(agent));
         }
-        Self::ALL.into_iter().find(|id| id.as_str() == slug)
+        if let Some(id) = Self::ALL.into_iter().find(|id| id.as_str() == slug) {
+            return Some(id);
+        }
+        // Accepted aliases for the decision model's harness, so a binding
+        // written with the new name, the model id or the plural spelling reads
+        // as the harness.
+        match slug {
+            "decision-model" | "gemini-decisions" | "gemini-decision-2" => {
+                Some(HarnessId::DecisionModel)
+            }
+            _ => None,
+        }
     }
 
     /// The registry agent this is, if it is one.
@@ -554,6 +586,26 @@ pub enum SteeringMode {
     TurnBoundary,
 }
 
+/// What a model can do: a standard conversational model runs a chat, turn or
+/// title; a decision model answers structured preference questions (a decision
+/// provider's typed-question API, `crates::decision`) and is only offered in the
+/// Decision Model picker. Pickers keep unsupported kinds visible but disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelKind {
+    /// A normal conversation/turn model.
+    #[default]
+    Standard,
+    /// A typed decision model (Gemini Decision 2, Jev, and their kind).
+    Decision,
+}
+
+impl ModelKind {
+    pub fn is_standard(&self) -> bool {
+        *self == ModelKind::Standard
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
@@ -568,6 +620,10 @@ pub struct Model {
     /// can list the same model twice). `None` for a harness with one source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ModelProvider>,
+    /// What kind of work this model can do (`standard` or `decision`). Older
+    /// engines omit it; a missing kind reads as standard.
+    #[serde(default, skip_serializing_if = "ModelKind::is_standard")]
+    pub kind: ModelKind,
     #[serde(default)]
     pub reasoning_levels: Vec<ReasoningLevel>,
     #[serde(default)]

@@ -29,6 +29,10 @@ test("Show all and Show fewer move the button and what follows together, frame f
 	app:resize(900, 700)
 	app:command("go_s6")
 	app:frames(30)
+	-- The card's new header time rows make the conversation taller; bring the
+	-- first reply into view before opening its thought.
+	app:scroll("#transcript", -3000)
+	app:frames(10)
 	app:click('role:button ~"Thought process"')
 	app:frames(30)
 	local rest = gap(app)
