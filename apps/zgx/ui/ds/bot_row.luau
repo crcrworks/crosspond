@@ -537,6 +537,17 @@ function M.BotBranch(props: BranchProps): Node
 			local now = current(c)
 			return now.status ~= nil or is_open() or picked()
 		end
+		-- (What gives the row a highlight pill: picked out, open quieter, or
+		-- under the pointer. The branch stops at the gutter while one shows.)
+		local function selected_now(): boolean
+			if marked ~= nil and any_marked() then
+				return picked()
+			end
+			return is_open()
+		end
+		local function washed(): boolean
+			return selected_now() or is_open() or hovered:get()
+		end
 		-- (Its title, or (renamed in its row) a field over it: the title
 		-- selected, ↩ or leaving it keeps a changed name, Esc keeps the old.)
 		local function editing(): boolean
@@ -698,12 +709,7 @@ function M.BotBranch(props: BranchProps): Node
 			-- #1086.)
 			-- (Some picked out: they're what's selected, the one open quieter;
 			-- otherwise open by its own id, or because it is in the split.)
-			selected = function(): boolean
-				if marked ~= nil and any_marked() then
-					return picked()
-				end
-				return is_open()
-			end,
+			selected = selected_now,
 			current = if marked then is_open else nil,
 			on_click = function(e: any)
 				if marked ~= nil and e ~= nil and e.shift and props.mark_through then
@@ -783,7 +789,7 @@ function M.BotBranch(props: BranchProps): Node
 			return tree
 		end, function(): number
 			return MARK_LEAD
-		end, 0, `bot-chat-{c.id}-line`, tree_ink)
+		end, 0, `bot-chat-{c.id}-line`, tree_ink, washed)
 		-- (Dragged by its row: a chat joins a session tab or a split pane,
 		-- carrying `{ session = c.id }` as a session row does; its preview is
 		-- the row it lifted from.)
@@ -903,6 +909,7 @@ function M.BotBranch(props: BranchProps): Node
 		local tree = chat_tree(function(): boolean
 			return true
 		end)
+		local hovered = ui.use_state(false)
 		local body = SessionRow.Frame {
 			name = says,
 			leads = function(): boolean
@@ -911,6 +918,7 @@ function M.BotBranch(props: BranchProps): Node
 			lead = SessionRow.pager_lead(whole),
 			words = SessionRow.pager_words(says),
 			h = SessionRow.SLOT,
+			hovered = hovered,
 			center = true,
 			on_click = toggle_whole,
 			class = "bot-more-row",
@@ -926,7 +934,9 @@ function M.BotBranch(props: BranchProps): Node
 			return tree
 		end, function(): number
 			return MARK_LEAD
-		end, 0, `bot-more-{bot().id}-line`, tree_ink)
+		end, 0, `bot-more-{bot().id}-line`, tree_ink, function(): boolean
+			return hovered:get()
+		end)
 	end
 	local function chat_rows(): Node
 		return ui.column {

@@ -424,8 +424,9 @@ end
 -- its words) starts past the gutter; `gap`: the list's gap under it, the
 -- trunk running through it to the next row unbroken; `id`: the line's own,
 -- for what reads where it ends; `ink`: the line's colour where it follows
--- the pointer (else `$zeron.tree`).
-function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?, id: string?, ink: (() -> string)?): Node
+-- the pointer (else `$zeron.tree`); `short`: whether the arm stops at the
+-- gutter, clear of a row wash that starts there.
+function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?, id: string?, ink: (() -> string)?, short: (() -> boolean)?): Node
 	-- (A tree with no trunk now draws nothing: a row out of its group.)
 	local none: Tree = { trunk = function(): number
 		return 0
@@ -472,11 +473,17 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 				end
 				local x = t.trunk()
 				-- The branch meets the title's line where it reads (a compact
-				-- row's middle), the trunk going on below unless it's last.
+				-- row's middle), the trunk going on below unless it's last. A
+				-- row whose wash starts at the gutter ends the arm there,
+				-- clear of its highlight pill.
+				local tip = M.gutter(t) + lead_at() - M.BREAK
+				if short and short() then
+					tip = M.gutter(t)
+				end
 				c:fill(tree_line.branch {
 					x = x,
 					mid = M.SLOT / 2 + M.OPTICAL,
-					tip = M.gutter(t) + lead_at() - M.BREAK,
+					tip = tip,
 					h = h,
 					bend = M.BEND,
 					on = not t.last(),
