@@ -594,7 +594,7 @@ impl BotStore {
 
     /// The home directory of `bot_id` (whether or not it exists yet).
     pub fn home(&self, bot_id: &str) -> PathBuf {
-        self.root.join(sanitize(bot_id))
+        self.root.join(home_dir_name(bot_id))
     }
 
     /// Device-local marker that this profile has had its built-in Settings
@@ -623,11 +623,7 @@ impl BotStore {
     /// (`repos::resolve_chat_cwd`). It is the bot's conversation's cwd and the
     /// default cwd of the threads it starts — the home is the working folder.
     pub fn home_cwd(bot_id: &str) -> String {
-        format!(
-            "{}/{}",
-            zeron_proto::projectless::BOTS_DIR,
-            sanitize(bot_id)
-        )
+        zeron_proto::projectless::bot_home_cwd(bot_id)
     }
 
     /// The home directory, created with a starter `BOTS.md` / `MEMORY.md`, an
@@ -1952,32 +1948,7 @@ fn file_name(name: &str) -> Result<&'static str, EngineError> {
 /// [`home_dir_name`] is the same mapping for the rest of the engine (the memory
 /// index keys its rows by the directory a home is stored under).
 pub fn home_dir_name(id: &str) -> String {
-    sanitize(id)
-}
-
-/// A plain `[a-z0-9_-]` character stands for itself in a home's directory name;
-/// anything else (uppercase included, so `Ada` and `ada` stay two bots on a
-/// case-insensitive filesystem) is written `~<lowercase hex>~`. `~` is never
-/// passed through, so an escape can never be mistaken for literal text and the
-/// map is injective.
-fn sanitize(id: &str) -> String {
-    if id.is_empty() {
-        // No id at all: one fallback home, and ids are never empty in practice.
-        return "bot".to_string();
-    }
-    let mut out = String::with_capacity(id.len());
-    for c in id.chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_') {
-            out.push(c);
-        } else {
-            out.push('~');
-            for byte in (c as u32).to_be_bytes().iter().skip_while(|b| **b == 0) {
-                out.push_str(&format!("{byte:02x}"));
-            }
-            out.push('~');
-        }
-    }
-    out
+    zeron_proto::projectless::bot_dir_name(id)
 }
 
 #[cfg(test)]

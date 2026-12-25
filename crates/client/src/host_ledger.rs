@@ -398,23 +398,162 @@ impl Client {
         decode(methods::OPEN_BOT_CONVERSATION, value)
     }
 
-    /// `NewBotChat {botId, title?}` → one more user-facing conversation of the
-    /// bot (issue #180), made on the device that runs it. The bot's main
-    /// conversation stays where it is (`Bot::conversation_chat_id`); this is
-    /// another chat of the same bot, with its own transcript, session and
-    /// turn order.
+    /// `NewBotChat {botId, title?, chatId?}` → one more user-facing
+    /// conversation of the bot (issue #180), made on the device that runs it.
+    /// The bot's main conversation stays where it is
+    /// (`Bot::conversation_chat_id`); this is another chat of the same bot,
+    /// with its own transcript, session and turn order.
     ///
-    /// No `chatId` is named: pressing `+` twice means two chats. The host
-    /// refuses by name an unknown or archived bot.
+    /// The row and id are minted locally **before** the host call (issue
+    /// #1126): pressing `+` opens the chat with its composer at once, without
+    /// waiting for the host connection or `NewBotChat`'s round trip. The host
+    /// call carries the same named `chatId` in the background; the row
+    /// converges with the host's created copy when registry sync lands. A bot
+    /// already known here as archived is refused before any row is written;
+    /// anything the phone could not know (a bot row not synced yet) is filled
+    /// by the host when the named chat reaches it.
     pub async fn new_bot_conversation(
         &self,
         device_id: &str,
         bot_id: &str,
         title: Option<&str>,
     ) -> Result<BotConversation> {
+        let (state, _) = self.inner.workspace.state();
+        let bot = state.bots.iter().find(|bot| bot.id == bot_id);
+        if bot.is_some_and(|bot| bot.archived_at.is_some()) {
+            return Err(ClientError::InvalidArgument(format!(
+                "bot {bot_id} is archived: it takes no more chats"
+            )));
+        }
+        let chat_id = crate::new_id();
+        let now = Utc::now();
+        let explicit_title = title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned);
+        // The same number the engine gives a bot's next chat: one past the
+        // highest its chats carry, counting the main conversation first. A
+        // bot row not synced here yet leaves the placeholder to the host.
+        let number = match (explicit_title.as_ref(), bot) {
+            (None, Some(bot)) => {
+                let mut chats: Vec<&zeron_proto::Chat> = state
+                    .chats
+                    .iter()
+                    .filter(|chat| chat.is_bot_user_chat_of(bot))
+                    .collect();
+                let conversation = bot.conversation_chat_id.as_deref();
+                chats.sort_by(|a, b| {
+                    (conversation != Some(a.id.as_str()))
+                        .cmp(&(conversation != Some(b.id.as_str())))
+                        .then_with(|| a.created_at.cmp(&b.created_at))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                let highest = chats
+                    .iter()
+                    .enumerate()
+                    .map(|(place, chat)| chat.bot_chat_number.unwrap_or(place as u32 + 1))
+                    .max()
+                    .unwrap_or(0);
+                Some(highest + 1)
+            }
+            _ => None,
+        };
+        let title = explicit_title.clone().or_else(|| {
+            bot.zip(number)
+                .map(|(bot, number)| format!("{} {number}", bot.name))
+        });
+        let chat = zeron_proto::Chat {
+            id: chat_id.clone(),
+            device_id: bot
+                .map(|bot| bot.device_id.clone())
+                .unwrap_or_else(|| device_id.to_owned()),
+            title,
+            summary: None,
+            archived: false,
+            cwd: Some(zeron_proto::projectless::bot_home_cwd(bot_id)),
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: bot.map(|bot| zeron_proto::ChatConfig {
+                harness: bot.backend.harness,
+                model: bot.backend.model.clone(),
+                reasoning: bot.backend.reasoning,
+                model_options: Default::default(),
+                sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                access: Default::default(),
+                plan: false,
+            }),
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            unread_count: 0,
+            unread_from: None,
+            room_gen: Some(2),
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+            bot_id: Some(bot_id.to_owned()),
+            bot_chat_kind: Some(zeron_proto::BotChatKind::Chat),
+            subbot_id: None,
+            title_auto: Some(true),
+            bot_chat_number: number,
+            created_by_chat_id: None,
+        };
+        self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
+        // The host creates the same named chat behind the open screen; a
+        // slow or missing connection must not hold `+` up (issue #1126).
+        let client = self.clone();
+        let cancel = self.inner.cancel.clone();
+        let host_device = device_id.to_owned();
+        let host_bot = bot_id.to_owned();
+        let host_chat = chat_id.clone();
+        let host_title = explicit_title;
+        crate::runtime::shared().spawn(async move {
+            let finish = client.finish_new_bot_conversation(
+                &host_device,
+                &host_bot,
+                host_title.as_deref(),
+                &host_chat,
+            );
+            tokio::select! {
+                _ = cancel.cancelled() => {}
+                result = finish => {
+                    if let Err(err) = result {
+                        tracing::warn!(
+                            bot = %host_bot,
+                            chat = %host_chat,
+                            error = %err,
+                            "NewBotChat failed after the local chat opened"
+                        );
+                    }
+                }
+            }
+        });
+        Ok(BotConversation {
+            chat_id,
+            created: true,
+        })
+    }
+
+    /// The background half of [`Self::new_bot_conversation`]: create the
+    /// locally minted chat on its host and hold the host's row if registry
+    /// sync has not brought it yet (issue #963).
+    async fn finish_new_bot_conversation(
+        &self,
+        device_id: &str,
+        bot_id: &str,
+        title: Option<&str>,
+        chat_id: &str,
+    ) -> Result<()> {
         let mut params = serde_json::Map::new();
         params.insert("botId".into(), json!(bot_id));
-        if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        params.insert("chatId".into(), json!(chat_id));
+        if let Some(title) = title {
             params.insert("title".into(), json!(title));
         }
         let Some(value) = self
@@ -435,6 +574,14 @@ impl Client {
             chat: Option<zeron_proto::Chat>,
         }
         let answer: Answer = decode(methods::NEW_BOT_CHAT, value)?;
+        if answer.chat_id != chat_id {
+            tracing::warn!(
+                asked = %chat_id,
+                got = %answer.chat_id,
+                "host ignored the named NewBotChat id"
+            );
+            return Ok(());
+        }
         // Hold the reply's copy now so `+` opens the chat at once instead of
         // waiting for the next registry frame (issue #963). The same row
         // converges when sync lands.
@@ -443,10 +590,7 @@ impl Client {
                 self.inner.registry_write(|doc| doc.upsert_chat(chat))?;
             }
         }
-        Ok(BotConversation {
-            chat_id: answer.chat_id,
-            created: true,
-        })
+        Ok(())
     }
 
     /// `ListBotThreads {botId? | chatId?}` → the threads a bot started.

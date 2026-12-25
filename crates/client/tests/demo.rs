@@ -204,6 +204,37 @@ fn bots_carry_their_chats() {
     assert!(!ws.session("chat-kepler-memory").unwrap().device_online);
 }
 
+/// The bot-row `+` mints and holds its chat before the demo host answers
+/// (issue #1126): the chat opens at once and the host keeps the same id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_plus_mints_its_chat_at_once_in_demo() {
+    let (client, _dir) = demo(fast());
+    let before = client.workspace().bot_conversations("bot-atlas").len();
+    let made = client
+        .new_bot_conversation("dev-mac", "bot-atlas", None)
+        .await
+        .expect("the local bot chat opens at once");
+    assert!(
+        client.workspace().session(&made.chat_id).is_some(),
+        "the minted row is held before the host answers"
+    );
+    assert!(client.open_session(&made.chat_id).is_ok());
+    wait_for(
+        "the demo host answers NewBotChat",
+        Duration::from_secs(5),
+        || client.workspace().bot_conversations("bot-atlas").len() == before + 1,
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let chats = client.workspace().bot_conversations("bot-atlas");
+    assert_eq!(
+        chats.len(),
+        before + 1,
+        "the host creates the same chat, not a second one"
+    );
+    assert!(chats.iter().any(|chat| chat.id == made.chat_id));
+    client.shutdown();
+}
+
 #[test]
 fn sidebar_writes_reorder_the_front_page() {
     let (client, _dir) = demo(fast());

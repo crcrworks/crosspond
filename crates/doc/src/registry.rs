@@ -3040,6 +3040,12 @@ impl RegistryDoc {
             // their own last write — issue #225.)
             ("titleAuto", json!(chat.title_auto)),
             (
+                "botChatNumber",
+                chat.bot_chat_number
+                    .map(|number| json!(number))
+                    .unwrap_or(Value::Null),
+            ),
+            (
                 "createdByChatId",
                 opt_str(chat.created_by_chat_id.as_deref()),
             ),
