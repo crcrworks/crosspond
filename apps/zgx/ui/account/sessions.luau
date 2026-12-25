@@ -125,6 +125,10 @@ export type Chat = {
 	-- bot's own conversation, a side chat, and every thread that runs the
 	-- `worker`, which *is* the bot.
 	subbot: string?,
+	-- The bot whose conversation or thread this is, and its kind ("chat" or
+	-- "thread"); nil for the person's own chats.
+	bot: string?,
+	bot_kind: string?,
 }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
