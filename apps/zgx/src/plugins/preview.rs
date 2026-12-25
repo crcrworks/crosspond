@@ -133,6 +133,11 @@ pub const BLOCKED: &[&str] = &[
     "mcp.cancel_auth",
     "mcp.disconnect_auth",
     "mcp.resolve_request",
+    // (The local vault's secrets and kill switch: previews never reveal,
+    // delete, or switch them.)
+    "vault.reveal",
+    "vault.delete",
+    "vault.set_kill_switch",
 ];
 
 pub fn blocked(action: &str) -> bool {

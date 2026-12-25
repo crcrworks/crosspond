@@ -95,12 +95,12 @@ add(voice, "microphone", "Personal")
 add(files, "folder", "Personal")
 add(shortcuts, "keyboard", "Personal")
 add(appshots, "gallery", "Personal")
+add(vault_page, "lock-keyhole-unlocked", "Personal")
 -- The panel's browser, under a heading of its own (room for what it grows:
 -- site data, permissions, downloads).
 add(browser, "global", "Browser")
 add(browser_history, "clock-circle", "Browser")
 add(mcp_page, "remote-server", "Devices", true)
-add(vault_page, "lock-keyhole-unlocked", "Personal")
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
 -- Last, under Crosspond's own heading (the shipping app's About and its

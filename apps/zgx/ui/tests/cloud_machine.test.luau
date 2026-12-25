@@ -1482,6 +1482,9 @@ local function settings(old_edge: boolean?): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
+	-- (Cloud stands at the list's foot, past its fold at this window's size.)
+	app:scroll(NAV, 400)
+	app:frames(10)
 	app:click(`{NAV} >> role:tab "Cloud"`)
 	app:frames(30)
 	return app
