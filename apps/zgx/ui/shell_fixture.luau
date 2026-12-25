@@ -94,6 +94,10 @@ local function answered(value: any): any
 		end,
 	}
 end
+-- (The browser host's one-way actions are not registered in this fixture:
+-- stand them in as no-ops, as panel_home_fixture does.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
 -- (A terminal's host and zgx's terminal, stood in for: an engine terminal
 -- a number, its view a column saying which, as ui/panel_fixture's.)
 local tapi = require("@app/screens/panel/terminal_api") :: any
