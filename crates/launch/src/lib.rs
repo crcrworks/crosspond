@@ -6,7 +6,7 @@
 //! and the other engine subcommands, run in the helper) and the zgx app all
 //! start it through here, without linking the engine.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -104,6 +104,85 @@ pub struct LaunchConfig {
     pub org_id: Option<String>,
 }
 
+/// Temp variables a child reads to choose where it writes temporary files.
+const TEMP_VARS: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
+
+/// Whether `path` names a per-run adapter scratch directory,
+/// `zeron-<label>-<pid>-<counter>` (see `zeron_harness::scratch::ScratchDir`).
+/// Such a directory is deleted when the run that owns it ends, so inheriting it
+/// as a temp root hands the next process a path that will vanish underneath it.
+pub fn is_per_run_scratch_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_per_run_scratch_name)
+}
+
+fn is_per_run_scratch_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("zeron-") else {
+        return false;
+    };
+    let mut fields = rest.rsplitn(3, '-');
+    let Some(counter) = fields.next() else {
+        return false;
+    };
+    let Some(pid) = fields.next() else {
+        return false;
+    };
+    let Some(label) = fields.next() else {
+        return false;
+    };
+    !label.is_empty()
+        && !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && !counter.is_empty()
+        && counter.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a temp-root value is an existing directory that is not a per-run
+/// scratch path. Missing paths and deleted/per-run scratch roots are not.
+pub fn temp_dir_is_usable(value: &OsStr) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    let path = Path::new(value);
+    path.is_dir() && !is_per_run_scratch_path(path)
+}
+
+/// Drop inherited temp variables that point at missing or per-run scratch
+/// directories. Other consumers (Rust's `temp_dir`, adapters, child tools)
+/// read these too, so an engine must not keep a dangling root in its own
+/// environment.
+pub fn sanitize_process_temp_env() {
+    for key in TEMP_VARS {
+        if let Some(value) = std::env::var_os(key)
+            && !temp_dir_is_usable(&value)
+        {
+            // SAFETY: engine startup sanitizes its environment before work
+            // starts; no other thread is reading the temp variables yet.
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+}
+
+fn sanitize_command_temp_env_with(
+    command: &mut Command,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) {
+    for key in TEMP_VARS {
+        if let Some(value) = lookup(key)
+            && !temp_dir_is_usable(&value)
+        {
+            command.env_remove(key);
+        }
+    }
+}
+
+/// Remove unusable temp variables from a child command's inherited env before
+/// spawning an engine (managed launch, relaunch, or zgx's development spawn).
+pub fn sanitize_command_temp_env(command: &mut Command) {
+    sanitize_command_temp_env_with(command, |key| std::env::var_os(key));
+}
+
 /// Start the background engine for `config`, detached from the app: its
 /// own session/process group, no inherited console or pipes, so the app
 /// exiting (or its terminal closing) leaves it running.
@@ -122,6 +201,7 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
     if let Some(org) = &config.org_id {
         command.env("ZERON_ORG_ID", org);
     }
+    sanitize_command_temp_env(&mut command);
     spawn_detached(&mut command)
 }
 
@@ -303,6 +383,52 @@ mod tests {
         assert_eq!(command.get_program(), engine.as_os_str());
         assert_eq!(command.get_args().count(), 0);
         assert_eq!(engine_executable(&app), Some(engine));
+    }
+
+    #[test]
+    fn per_run_scratch_paths_are_recognized_and_not_usable_as_temp_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = root.path().join("zeron-pi-mcp-1234-0");
+        std::fs::create_dir(&scratch).unwrap();
+        assert!(is_per_run_scratch_path(&scratch));
+        assert!(!is_per_run_scratch_path(&root.path().join("zeron-cache")));
+        assert!(!is_per_run_scratch_path(&root.path().join("other-1234-0")));
+        assert!(!is_per_run_scratch_path(
+            &root.path().join("zeron-pi-abc-0")
+        ));
+        assert!(!is_per_run_scratch_path(&root.path().join("zeron-pi-1234")));
+
+        assert!(temp_dir_is_usable(root.path().as_os_str()));
+        assert!(!temp_dir_is_usable(scratch.as_os_str()));
+        assert!(!temp_dir_is_usable(root.path().join("missing").as_os_str()));
+        assert!(!temp_dir_is_usable(OsStr::new("")));
+    }
+
+    #[test]
+    fn command_drops_only_unusable_temp_variables() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = root.path().join("zeron-unit-42-0");
+        std::fs::create_dir(&scratch).unwrap();
+        let missing = root.path().join("missing");
+        let mut command = Command::new("probe");
+        sanitize_command_temp_env_with(&mut command, |key| match key {
+            "TEMP" => Some(root.path().as_os_str().to_os_string()),
+            "TMP" => Some(missing.as_os_str().to_os_string()),
+            "TMPDIR" => Some(scratch.as_os_str().to_os_string()),
+            _ => None,
+        });
+        let envs: std::collections::HashMap<String, Option<OsString>> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_os_string()),
+                )
+            })
+            .collect();
+        assert!(!envs.contains_key("TEMP"), "usable TEMP was not kept");
+        assert_eq!(envs.get("TMP"), Some(&None), "missing TMP was kept");
+        assert_eq!(envs.get("TMPDIR"), Some(&None), "scratch TMPDIR was kept");
     }
 
     #[test]

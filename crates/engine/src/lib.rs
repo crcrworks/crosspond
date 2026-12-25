@@ -506,6 +506,11 @@ impl EngineCore {
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
+        // A restart launched from inside an agent turn inherits that turn's
+        // per-run scratch root (and the previous engine deletes it on drop).
+        // Sanitize before any store, recovery, or child reads a dangling temp
+        // path.
+        zeron_launch::sanitize_process_temp_env();
         let data_dir = profile.device_root();
         std::fs::create_dir_all(data_dir)?;
         update_trial::refuse_mid_update(data_dir)?;

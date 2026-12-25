@@ -48,6 +48,19 @@ impl ScratchDir {
                 std::process::id(),
                 NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
             ));
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                && let Err(error) = std::fs::create_dir_all(parent)
+            {
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "could not create scratch parent {}: {error}",
+                        parent.display()
+                    ),
+                ));
+            }
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -57,7 +70,15 @@ impl ScratchDir {
             match builder.create(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    return Err(std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "could not create scratch directory {}: {error}",
+                            path.display()
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -98,13 +119,54 @@ impl Drop for ScratchDir {
 }
 
 #[cfg(test)]
+static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RestoreTempDirs(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl RestoreTempDirs {
+        fn save() -> Self {
+            Self(
+                TEMP_VARS
+                    .iter()
+                    .map(|key| (*key, std::env::var_os(key)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Drop for RestoreTempDirs {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => unsafe { std::env::set_var(key, value) },
+                    None => unsafe { std::env::remove_var(key) },
+                }
+            }
+        }
+    }
+
+    fn point_all_temp_vars_at(path: &Path) {
+        for key in TEMP_VARS {
+            unsafe { std::env::set_var(key, path) };
+        }
+    }
 
     /// The guard's real job: a terminated adapter leaves its `_MEI*` unpack
     /// directory behind, and the whole tree must go when the guard drops.
     #[test]
     fn drop_removes_the_unpack_tree_a_killed_child_leaves_behind() {
+        let _lock = test_lock();
         let root = {
             let dir = ScratchDir::new("unit").unwrap();
             let unpack = dir.path().join("_MEI00001234");
@@ -118,6 +180,7 @@ mod tests {
 
     #[test]
     fn concurrent_scratch_dirs_do_not_collide() {
+        let _lock = test_lock();
         let first = ScratchDir::new("unit").unwrap();
         let second = ScratchDir::new("unit").unwrap();
         assert_ne!(first.path(), second.path());
@@ -128,6 +191,7 @@ mod tests {
     /// environment the command would hand the child instead of trusting it.
     #[test]
     fn apply_points_every_temp_variable_at_the_scratch_dir() {
+        let _lock = test_lock();
         let dir = ScratchDir::new("unit").unwrap();
         let mut command = crate::process::Command::new("probe");
         dir.apply(&mut command);
@@ -153,12 +217,48 @@ mod tests {
             );
         }
     }
+
+    /// A dangling temp root (the old engine deleted the per-run scratch the
+    /// new engine inherited) must not prevent a scratch root from being made:
+    /// `ScratchDir::new` creates missing parents, and a real failure names the
+    /// path it could not create.
+    #[test]
+    fn creates_missing_temp_parent_and_reports_path_on_failure() {
+        let _lock = test_lock();
+        let _restore = RestoreTempDirs::save();
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing").join("temp-root");
+        assert!(!missing.exists());
+        point_all_temp_vars_at(&missing);
+        let dir = ScratchDir::new("unit").unwrap();
+        assert!(dir.path().is_dir(), "scratch directory was not created");
+        assert!(
+            dir.path().starts_with(&missing),
+            "scratch directory escaped TMPDIR: {}",
+            dir.path().display()
+        );
+        drop(dir);
+
+        let blocker = root.path().join("not-a-directory");
+        std::fs::write(&blocker, b"file").unwrap();
+        let impossible = blocker.join("temp-root");
+        point_all_temp_vars_at(&impossible);
+        let error = ScratchDir::new("unit")
+            .err()
+            .expect("must fail under a file");
+        let message = error.to_string();
+        assert!(
+            message.contains("scratch") && message.contains(&impossible.display().to_string()),
+            "error must name the failing path and context: {message}"
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
 #[test]
 fn scratch_is_private_to_its_owner() {
     use std::os::unix::fs::PermissionsExt;
+    let _lock = test_lock();
     let dir = ScratchDir::new("private").unwrap();
     assert_eq!(
         std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
