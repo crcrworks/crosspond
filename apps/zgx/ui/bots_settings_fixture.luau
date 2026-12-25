@@ -74,8 +74,11 @@ chat_store.catalog:set(({
 }) :: any)
 
 -- The device's shared bot default (issue #85): nothing set, so the card's bot
--- picker says Agent default — the empty state.
+-- picker says Agent default — the empty state. The common Decision/Title Model
+-- start unset too, so their rows say the fallback.
 models.bot_default:set(nil)
+models.decision_model:set(nil)
+models.title_model:set(nil)
 
 -- The same card with a bot default set: a pick shows what unpinned bots run.
 ui.command {
@@ -83,6 +86,78 @@ ui.command {
 	title = "A shared bot default",
 	run = function()
 		models.bot_default:set({ harness = "claude-code", model = "sonnet-5" })
+	end,
+}
+
+-- Ada with a dedicated decision model (ADR 0091): the settings card's
+-- Decision Model row reads it as configured, with the model the catalog names.
+ui.command {
+	id = "test.bots_settings_decision_model",
+	title = "Ada with a decision model",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.decisionModel = { harness = "claude-code", model = "sonnet-5", reasoning = "high" }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
+-- Ada with the development workflow turned off (issue #999): the Workflows
+-- group's switch reads off and its summary says so.
+ui.command {
+	id = "test.bots_settings_no_development",
+	title = "Ada without the development workflow",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.developmentWorkflow = false
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
+-- Ada with a per-bot title model override: the settings card's Title Model
+-- group reads it as fixed, and clearing inherits the device/Auto path again.
+ui.command {
+	id = "test.bots_settings_title_model",
+	title = "Ada with a title model",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.titleModel = { harness = "claude-code", model = "sonnet-5", reasoning = "high" }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
+-- The device-wide common Decision Model / Title Model set: Settings → Bot's
+-- shared rows read them as configured and clearing returns the fallback.
+ui.command {
+	id = "test.bots_settings_common_decision_model",
+	title = "A common decision model",
+	run = function()
+		models.decision_model:set({ harness = "claude-code", model = "sonnet-5", reasoning = "high" })
+	end,
+}
+
+ui.command {
+	id = "test.bots_settings_common_title_model",
+	title = "A common title model",
+	run = function()
+		models.title_model:set({ harness = "claude-code", model = "sonnet-5", reasoning = "high" })
 	end,
 }
 
@@ -172,6 +247,31 @@ subbots.roles_request = function(): any
 		end,
 	}
 end
+
+-- The per-device catalogs the host keeps (`chat.catalogs`): the local one,
+-- and the Mac mini's, with a model this Mac does not offer.
+local remote_catalogs = ui.shared("chat.catalogs", {} :: any)
+ui.command {
+	id = "test.bots_settings_remote_catalog",
+	title = "A remote bot's device has its own model catalog",
+	run = function()
+		local local_catalog = chat_store.catalog:peek()
+		remote_catalogs:set({
+			[""] = local_catalog,
+			["mini"] = {
+				state = "ready",
+				complete = true,
+				harnesses = {
+					{ id = "claude-code", label = "Claude Code" },
+				},
+				models = {
+					{ value = "claude-code/mini-opus", label = "Mini Opus", harness = "claude-code", efforts = { { value = "high", label = "High" } } },
+					{ value = "claude-code/mini-only", label = "Mini Only", harness = "claude-code", efforts = {} },
+				},
+			},
+		})
+	end,
+}
 
 -- The page, with the toast stack a refused pick says its reason in (the
 -- window's root holds one; a page alone does not).

@@ -7,10 +7,10 @@
 //!                                      `worker` first); a `worker` is a bot's
 //!                                      own, so only that bot's listing holds it
 //!                                      (#316)
-//!   subbots.create { name, description?, scope, bot?, model?, memory?,
-//!                    readOnly? }       the row made
+//!   subbots.create { name, description?, scope, bot?, model?, memory? }
+//!                                      the row made
 //!   subbots.configure { subbot, name?, description?, clearDescription?,
-//!                       model?, memory?, readOnly? }
+//!                       model?, memory? }
 //!                                      the row as it now reads
 //!   subbots.archive { subbot, archived } the row, archived or back
 //!   subbots.done { subbot, done }       the old spelling of the same write
@@ -82,7 +82,6 @@ pub fn install(host: &ScriptHost) {
         if let Some(memory) = arg.field("memory").map(text).filter(|m| !m.trim().is_empty()) {
             params["memory"] = Json::from(memory);
         }
-        params["readOnly"] = Json::from(arg.field("readOnly").map(text).as_deref() == Some("true"));
         let made = engine::get().call("CreateSubbot", params).await?;
         Ok(value(&made))
     });
@@ -115,9 +114,6 @@ pub fn install(host: &ScriptHost) {
         }
         if let Some(memory) = arg.field("memory").map(text).filter(|m| !m.trim().is_empty()) {
             params["memory"] = Json::from(memory);
-        }
-        if let Some(read_only) = arg.field("readOnly").map(text) {
-            params["readOnly"] = Json::from(read_only == "true");
         }
         let saved = engine::get().call("ConfigureSubbot", params).await?;
         Ok(value(&saved))

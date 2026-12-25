@@ -1,63 +1,62 @@
 # Crosspond
 
-Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Antigravity, Muse Code, fx) locally, and pair the machines you already trust to work across them.
-
-Crosspond is a **fork of [Zeron](https://github.com/zeronsh/zeron)** (MIT, © 2026 Wing), developed
-in the open at [crcrworks/crosspond](https://github.com/crcrworks/crosspond). The engine, the
-desktop shell and the mobile clients are Zeron's, renamed where a person sees them; the
-hosted edge and the release feed stay upstream's. Crosspond has no accounts: a machine
-opens its own workspace, and another machine is reached by pairing with it (ADR 0083).
-How the fork treats all of that is written down in
-[docs/EDGE-AND-ACCOUNTS.md](docs/EDGE-AND-ACCOUNTS.md) (decision: [ADR 0003](docs/adr/0003-keep-edge-and-accounts-optional.md), reversed for Auth by [ADR 0083](docs/adr/0083-there-is-no-account.md)).
+**Bots for Engineers.** Run your coding agents locally (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Antigravity, Muse Code, fx) and pair trusted machines to work across them. No accounts, no middleman server.
 
 *English | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
 
 ![Crosspond desktop app](docs/media/readme/app-screenshot.jpg)
 
+## Why engineers use Crosspond
+
+- **Visible thinking.** Reasoning streams alongside tool calls in each reply and folds away afterward, so you can follow *why* an agent acted, not just its answer.
+- **Parallel by default.** Run chats side by side in split panes, launch side chats in batches, delegate background threads across providers or paired devices, and fan out workflow stages.
+- **The right model for every job.** Pick the agent, model, and reasoning effort per chat. Switch providers between turns, pin models on bots and presets, or route workflow steps to a dedicated decision model.
+- **Split, tidy context.** Every chat, side chat, and delegated thread keeps its own context window.
+
 ## Desktop app
 
-Download the latest release for your platform from [GitHub Releases](https://github.com/zeronsh/zeron/releases/latest):
+Download the latest release from [GitHub Releases](https://github.com/crcrworks/crosspond/releases/latest):
 
 - **macOS** (Apple silicon, macOS 13+) — `zeron-<version>-macos-arm64.dmg`
-- **Windows** — `zeron-<version>-windows-x86_64-setup.exe`
-- **Linux** — `zeron-<version>-linux-<arch>.tar.gz`, then run its `install.sh`
+- **Windows** — `zeron-<version>-windows-x86_64-setup.exe` (or portable `.zip`)
+- **Linux** — `zeron-<version>-linux-<arch>.tar.gz` (`x86_64` / `aarch64`), then run `install.sh`
 
-No account or network connection is needed; sessions stay on your device. The desktop app is built on [zgx](https://zgx.zeron.sh) (native Rust with a hot-reloading Luau UI supporting plugins, templates, and themes) and updates itself.
+Everything stays local on your device. Built with [zgx](https://github.com/zeronsh/zgx) (native Rust + hot-reloading Luau UI) and auto-updates in place.
 
 ## Headless (CLI)
 
-For servers and other machines without a display, such as a VPS that keeps agents running after you close your laptop. Linux only:
+Run agents on a server or VPS without a display. Unpack the Linux release tarball, run its `install.sh` (installs to `~/.zeron/app`), and use the bundled `zeron` CLI:
 
 ```bash
-curl -fsSL https://zeron.sh/install.sh | sh
-zeron status
+zeron headless    # run the engine without a window
+zeron status      # check workspace and engine status
+zeron update      # update to the latest release
 ```
 
-The installer starts the engine as a background service that survives reboots.
+To keep it running across reboots (Linux systemd / macOS launchd):
 
 ```bash
-zeron status      # local/synced mode and engine status
-zeron update      # update to the latest release
+zeron daemon install
 zeron daemon start|stop|restart|status
 ```
 
 ## Working across machines
 
-Start an agent on one machine and follow or drive it from another by pairing
-them: **Settings → Devices** on the desktop prints a pairing string (or the
-other machine shows up on your tailnet, approved once at the host), and
-**Connect to a computer** on a phone takes it. The link is that machine's own
-certificate, pinned at pairing, and its own bearer — there is no account and
-no server in between, so pair only machines you trust. Unpairing forgets the
-link and this device's copy of that workspace; the host keeps its own data.
+Start an agent on one machine and drive it from another by pairing them directly:
 
-## Sponsors
+- **Desktop:** open **Settings → Devices** to get a pairing string (or approve a peer on your tailnet).
+- **Mobile:** choose **Connect to a computer** and paste it.
 
-Thank you to [The Context Company](https://www.thecontextcompany.com/) for sponsoring Zeron, which Crosspond is built on. You can help fund upstream Zeron's development by [becoming a sponsor on GitHub](https://github.com/sponsors/zeronsh).
+Connections are peer-to-peer with a pinned device certificate and bearer token. Unpairing removes the link and local copy while leaving the host intact.
+
+## Fork, sponsors & license
+
+Crosspond is a fork of [Zeron](https://github.com/zeronsh/zeron) (MIT, © 2026 Wing), developed at [crcrworks/crosspond](https://github.com/crcrworks/crosspond).
+
+Thanks to [The Context Company](https://www.thecontextcompany.com/) for sponsoring Zeron. You can support upstream Zeron on [GitHub Sponsors](https://github.com/sponsors/zeronsh).
+
+Licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream copyright and third-party attributions.
 
 ---
 
-Developing or curious how it works? Read [ARCHITECTURE.md](ARCHITECTURE.md), [docs/EDGE-AND-ACCOUNTS.md](docs/EDGE-AND-ACCOUNTS.md), [CONTRIBUTORS.md](CONTRIBUTORS.md) and [apps/zgx/README.md](apps/zgx/README.md).
-
-Licensed under the [MIT License](LICENSE). Crosspond keeps Zeron's MIT copyright notice, and the
-attribution of everything Zeron itself bundles, in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Architecture](ARCHITECTURE.md) · [Build guide](docs/BUILD.md) · [Edge & accounts](docs/EDGE-AND-ACCOUNTS.md) · [Contributing](CONTRIBUTORS.md) · [zgx UI](apps/zgx/README.md)

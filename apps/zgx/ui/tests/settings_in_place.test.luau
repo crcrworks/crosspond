@@ -124,14 +124,15 @@ test("each heading shows once, its pages under it, ahead of Archived", function(
 	expect(headings).to_be(1)
 	local _, personal_headings = tree:gsub('"Personal"', "")
 	expect(personal_headings).to_be(1)
-	-- Bots & Models stands first, over Providers, Bot, Subbot, Workflow and
-	-- Preset, ahead of Personal (issue #690).
+	-- Bots & Models stands first, over Providers, Models, Bot, Subbot and
+	-- Workflow, ahead of Personal (issues #690 and #1081: the Preset page is
+	-- Models now and stands above Bot).
 	expect(at("Bots & Models") < at("Providers")).to_be(true)
-	expect(at("Providers") < at("Bot")).to_be(true)
+	expect(at("Providers") < at("Models")).to_be(true)
+	expect(at("Models") < at("Bot")).to_be(true)
 	expect(at("Bot") < at("Subbot")).to_be(true)
 	expect(at("Subbot") < at("Workflow")).to_be(true)
-	expect(at("Workflow") < at("Preset")).to_be(true)
-	expect(at("Preset") < at("Personal")).to_be(true)
+	expect(at("Workflow") < at("Personal")).to_be(true)
 	expect(at("Personal") < at("General")).to_be(true)
 	expect(at("General") < at("Devices")).to_be(true)
 	expect(at("Providers") < at("Crosspond")).to_be(true)
@@ -169,6 +170,24 @@ end
 
 
 
+test("Crosspond's accent is the one worn until another is chosen, and Appearance lists it first", function()
+	local app = open("Appearance")
+	-- (Nothing chosen yet: Crosspond's own, the list's first swatch, on.)
+	expect(app:state("accent")).to_be("zeron")
+	expect(app:tree(`{PAGE} >> role:radio "Crosspond"`)).to_contain("checked")
+	expect(shows(app, PAGE, "Crosspond")).to_be(true)
+	local first = app:tree(`{PAGE} >> role:radiogroup "Accent"`)
+	local order = {}
+	for line in first:gmatch("[^\n]+") do
+		local name = line:match(' radio "([^"]+)"')
+		if name then
+			table.insert(order, name)
+		end
+	end
+	expect(order[1]).to_be("Crosspond")
+	expect(order[2]).to_be("Theme default")
+end)
+
 test("an accent chosen in Appearance is the one the window wears, kept as chosen", function()
 	local app = open("Appearance")
 	expect(app:has(`{PAGE} >> role:radio "Theme default"`)).to_be(true)
@@ -177,9 +196,13 @@ test("an accent chosen in Appearance is the one the window wears, kept as chosen
 	-- The setting the shell's `theme` reads (ds.look), and the swatch on.
 	expect(app:state("accent")).to_be("orange")
 	expect(app:tree(`{PAGE} >> role:radio "Orange"`)).to_contain("checked")
-	expect(app:tree(`{PAGE} >> role:radio "Theme default"`)).to_contain("unchecked")
+	expect(app:tree(`{PAGE} >> role:radio "Crosspond"`)).to_contain("unchecked")
 	expect(shows(app, PAGE, "Orange")).to_be(true)
-	-- Back to the theme's own.
+	-- Back to Crosspond's own, the default.
+	app:click(`{PAGE} >> role:radio "Crosspond"`)
+	app:frames(10)
+	expect(app:state("accent")).to_be("zeron")
+	-- And the theme's own is still offered.
 	app:click(`{PAGE} >> role:radio "Theme default"`)
 	app:frames(10)
 	expect(app:state("accent")).to_be("default")
@@ -379,6 +402,18 @@ test("an engine up to date says so and when it was checked; a check finds a newe
 	about(app, { engine_version = "0.2.131", latest = "0.2.140", available = true, checked_at = os.time() * 1000 })
 	expect(shows(app, PAGE, "Crosspond 0.2.140 is available")).to_be(true)
 	expect(shows(app, PAGE, "You have 0.2.131")).to_be(true)
+end)
+
+test("a manual check brings back a skipped Crosspond update", function()
+	local app = open(ABOUT)
+	about(app, { engine_version = "0.2.131", latest = "0.2.140", available = false })
+	app:set_state("shell_updates_skipped", { ["here:zeron"] = "0.2.140" })
+	app:frames(6)
+	app:click(`{PAGE} >> role:button "Check for updates"`)
+	app:frames(10)
+	expect(asked(app, "about.check")).to_be(true)
+	local skipped = (app:state("shell_updates_skipped") :: any) or {}
+	expect(skipped["here:zeron"]).to_be(nil)
 end)
 
 test("updating the engine says so, then that it runs the new version; the app's own engine sends you to the app", function()

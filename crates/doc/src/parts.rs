@@ -363,6 +363,16 @@ pub enum MessagePart {
         /// without a registry lookup, and a later rename or delete of the
         /// source does not rewrite history.
         source_title: String,
+        /// The source entry the fork was cut at: everything copied sits at
+        /// or above it, and this chat's own turns begin below the seam.
+        #[serde(
+            default,
+            skip_serializing_if = "String::is_empty",
+            alias = "forkPointId",
+            alias = "boundaryEntryId",
+            alias = "entryId"
+        )]
+        fork_point_entry_id: String,
     },
     /// The seam where a chat changed provider: the turns above ran on
     /// `from`, the turns below run on `to`. Written by the host engine when
@@ -510,8 +520,9 @@ impl MessagePart {
             MessagePart::Fork {
                 source_chat_id,
                 source_title,
+                fork_point_entry_id,
                 ..
-            } => source_chat_id.len() + source_title.len(),
+            } => source_chat_id.len() + source_title.len() + fork_point_entry_id.len(),
             MessagePart::Switch { from, to, .. } => from.len() + to.len(),
             MessagePart::BotReply {
                 bot_id,

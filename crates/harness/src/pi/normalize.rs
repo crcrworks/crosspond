@@ -257,9 +257,14 @@ fn tool(name: &str, args: &Value) -> ToolCall {
         "find" => ToolCall::Glob {
             pattern: string(args, "pattern").into(),
         },
+        name if name.starts_with("crosspond_") => ToolCall::Mcp {
+            server: "crosspond".into(),
+            tool: name["crosspond_".len()..].into(),
+            input: Some(args.clone()),
+        },
         name if name.starts_with("zeron_") => ToolCall::Mcp {
             server: "zeron".into(),
-            tool: name[6..].into(),
+            tool: name["zeron_".len()..].into(),
             input: Some(args.clone()),
         },
         _ => ToolCall::Unknown {

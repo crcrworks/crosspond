@@ -97,3 +97,23 @@ export const apnsPayload = (chatId: string, title: string, category: Category) =
   chatId,
   category
 });
+
+/** The FCM message (minus its token): notification for the shade while the app
+ * is backgrounded, plus data the tap carries into the app to open the chat.
+ * Android's notification tag is the chat id, so a newer notification for the
+ * same chat replaces the older one (APNs' thread-id). */
+export const fcmPayload = (chatId: string, title: string, category: Category) => {
+  const body = bodyFor(category);
+  return {
+    notification: { title, body },
+    data: { chatId, category, title, body },
+    android: {
+      priority: "HIGH",
+      notification: {
+        channel_id: "session_notifications",
+        tag: chatId,
+        sound: "default"
+      }
+    }
+  };
+};

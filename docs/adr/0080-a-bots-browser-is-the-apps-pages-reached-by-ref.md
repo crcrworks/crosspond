@@ -97,8 +97,15 @@ nodes are what its next call names.
 ## Consequences
 
 - The app must be running for a bot to reach a page. That is deliberate: the
-  pages are the person's, and a closed window is not a silent second browser.
+  pages are the person's, and a closed app is not a silent second browser.
   A bot is told so in words (`browser-host.json` missing, or its pid gone).
+  The pages live in a dedicated invisible host window (`browser-host`, opened
+  unseen by the app host), not in the main window: hiding, minimizing,
+  switching chats or closing the main window leaves the app process and the
+  bot's pages alive. The panel viewer and the host window share one `ui.web`
+  controller through the existing claim stack (one view at a time); platform
+  limits of an occluded hidden window are noted in
+  `docs/design/bot-browser.md`.
 - A bot's tab is one of the app's own `ui.web` pages (its id is
   `bot-<owner>-<n>`, made by the panel's page factory), so its snapshot keeps
   working while the panel is on another tab. **Showing it is mounting that

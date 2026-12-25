@@ -45,7 +45,7 @@ final class BotDashboardFormatTests: XCTestCase {
         row.timeLabel = "34m"
         XCTAssertEqual(
             BotDashboardFormat.conversationSubtitle(row, deviceName: "Studio"),
-            "Main conversation · claude-code @ Studio · 34m"
+            "Main conversation · claude-code @ Studio"
         )
         row.isMainConversation = false
         row.archived = true

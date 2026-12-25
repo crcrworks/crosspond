@@ -131,7 +131,20 @@ export type WorkThread = {
 	-- ask would otherwise have nowhere to be answered).
 	ask: Ask?,
 }
-export type Work = { id: string, title: string, where: string, kind: status.Kind, threads: { WorkThread } }
+export type Work = {
+	id: string,
+	title: string,
+	where: string,
+	kind: status.Kind,
+	-- The task's GitHub issue and workflow PR (issue #861): what its row's
+	-- `zeron.task.links` slot draws beside the PRs of its threads.
+	issue: { url: string, number: number }?,
+	proposal: string?,
+	threads: { WorkThread },
+	-- The chats whose PRs the task's links aggregate (issue #950): its work
+	-- threads, without the run's decision threads.
+	link_threads: { string }?,
+}
 export type Tray = "alerts" | "todos" | "agents" | "tasks" | "work" | "queue"
 -- Something to know about the chat (a context nearly full, a rate limit, a
 -- server that failed to start): how serious, what it is, a word more, and
@@ -1602,7 +1615,8 @@ local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, pr
 			text_size = "$font.size.xs",
 			color = "$text.tertiary",
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
+		-- (The task row above carries its threads' PRs, aggregated; a thread
+		-- of a task no longer repeats a PR chip of its own — issue #861.)
 		ui.div { grow = 1 },
 		-- (How long a running one has run, as its tray row said.)
 		ui.text {
@@ -1688,8 +1702,28 @@ end
 -- sidepane (issue #117).
 local function work_row(t: Work, row: State<Work>, props: Props, height: number): Node
 	local opens = props.on_open_work ~= nil
+	local task_links = ui.computed(function(): any
+		local now = row:get()
+		local chats: { string } = {}
+		if now.link_threads ~= nil then
+			for _, chat in ipairs(now.link_threads) do
+				table.insert(chats, chat)
+			end
+		else
+			for _, thread in now.threads or {} do
+				table.insert(chats, thread.chat)
+			end
+		end
+		return {
+			id = now.id,
+			issue = now.issue,
+			proposal = now.proposal,
+			threads = chats,
+		}
+	end)
 	local p: { [any]: any } = {
 		id = `composer-task-{t.id}`,
+		provide = { task = task_links },
 		h = height,
 		pl = "$space.2",
 		pr = "$space.2",
@@ -1733,6 +1767,8 @@ local function work_row(t: Work, row: State<Work>, props: Props, height: number)
 			text_size = "$font.size.md",
 			color = "$text.primary",
 		},
+		-- (Issue and aggregated PRs of this task — issue #861.)
+		ui.slot("zeron.task.links", { direction = "row", shrink = 0, items = "center", gap = "$zeron.space.hair" }),
 		-- (Where it stands takes what the name leaves, from nothing.)
 		ui.div { grow = 1 },
 		ui.text {

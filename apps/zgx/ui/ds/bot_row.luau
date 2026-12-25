@@ -43,7 +43,8 @@
 --
 -- More chats than fit show as the first five and a pager row ("Show N more",
 -- then "Show less" once opened, issue #797), the sidebar keeping which bots
--- are opened in its `expanded` state.
+-- are opened in its `expanded` state. A chat with unread messages or a
+-- running thread stays shown past the first five (issue #989).
 --
 -- A bot with no chat draws its row alone (issue #212): no empty branch, no
 -- line under it. Its chats sit on the sidebar's one indent
@@ -94,15 +95,24 @@ function M.more_key(bot_id: string): string
 	return `bot:{bot_id}`
 end
 
+-- A chat that stays in the branch past the folded limit: it has unread
+-- messages or a thread running under it (issue #989).
+local function kept_past_fold(c: Chat): boolean
+	return (c.unread or 0) > 0 or (c.subagents or 0) > 0
+end
+
 -- A bot's chats as its branch draws them: the whole list when opened, or its
--- first few with the rest folded under the pager.
+-- first few with the rest folded under the pager, keeping any chat with
+-- unread messages or a running thread in its place (issue #989).
 function M.shown_chats(chats: { Chat }, whole: boolean): { Chat }
 	if whole or #chats <= M.SHOWN_WHEN_COLLAPSED then
 		return chats
 	end
 	local out: { Chat } = {}
-	for i = 1, M.SHOWN_WHEN_COLLAPSED do
-		table.insert(out, chats[i])
+	for i, c in chats do
+		if i <= M.SHOWN_WHEN_COLLAPSED or kept_past_fold(c) then
+			table.insert(out, c)
+		end
 	end
 	return out
 end
@@ -146,6 +156,10 @@ export type Props = {
 	-- #800): a dot at the `+`'s top-right corner says so, out of the flow,
 	-- so the `+` never moves for it.)
 	new_chat_draft: (() -> boolean)?,
+	-- (Whether its chats are folded away whole (issue #1086): an arrow at
+	-- the row's leftmost opens them again.)
+	collapsed: (() -> boolean)?,
+	on_expand: (() -> ())?,
 }
 
 -- One chat the person talks to a bot in (issue #180): its own title, state and
@@ -221,6 +235,10 @@ export type BranchProps = {
 	-- sidebar so a reload keeps it and the keyboard step skips the folded
 	-- chats, issue #797.)
 	expanded: State<{ [string]: boolean }>?,
+	-- (The bots whose chats are folded away whole, by bot id (issue #1086):
+	-- kept apart from `expanded`, so folding and "Show N more" never rewrite
+	-- each other's state.)
+	collapsed: State<{ [string]: boolean }>?,
 	-- (Its own row as a drag source among the bots, not its chats: the
 	-- sidebar keeps `row_ref` to read where the rows stand as one is dragged
 	-- (issue #697).)
@@ -233,8 +251,8 @@ export type BranchProps = {
 
 -- Its avatar: the placeholder every bot starts with, a wash drawn from its
 -- id as a person's is.
-function M.avatar(id: string, name: string, size: number?): Node
-	return Avatar { seed = id, size = size or 22, label = name }
+function M.avatar(id: string, name: string, size: number?, node_id: string?): Node
+	return Avatar { seed = id, size = size or 22, label = name, id = node_id }
 end
 
 function M.BotRow(props: Props): Node
@@ -258,6 +276,13 @@ function M.BotRow(props: Props): Node
 		w_full = true,
 		h_full = true,
 		justify = "center",
+		-- (Past the leading slot by half a step (issue #776): its 22-point
+		-- avatar centred in the 30-point slot already ends 4 points before
+		-- the name could start, half the `$space.2` every other avatar and
+		-- its name keep (a person's row, a speaker card, this row's own drag
+		-- preview). With this the name stands 8 past the avatar, as a
+		-- session row's title stands 8 past its centred mark.)
+		pl = "$space.1",
 		pr = "$space.2",
 		gap = "$zeron.space.hair",
 		ui.row {
@@ -336,12 +361,34 @@ function M.BotRow(props: Props): Node
 			},
 		},
 	}
+	-- (Folded away, a quiet 12-point arrow at the row's very left says so
+	-- and opens the chats again (issue #1086), as the pager's chevron does;
+	-- not folded, the row is as it was.)
+	local before: Node? = nil
+	if props.collapsed and props.on_expand then
+		local closed = props.collapsed
+		local expand = props.on_expand
+		before = ui.show(closed, IconButton.IconButton {
+			label = function(): string
+				return locale.s("ds.bot_row.expand_chats", { name = bot().name })
+			end,
+			tooltip = false,
+			size = "sm",
+			tone = "quiet",
+			id = `bot-expand-{bot().id}`,
+			on_click = function()
+				(expand :: any)()
+			end,
+			Icon { name = "alt-arrow-right", size = 12 },
+		})
+	end
 	return SessionRow.Frame {
 		name = name,
 		leads = function(): boolean
 			return true
 		end,
-		lead = M.avatar(bot().id, bot().name),
+		lead = M.avatar(bot().id, bot().name, nil, `bot-avatar-{bot().id}`),
+		before = before,
 		words = words,
 		-- (One line, as an activity row: its name alone, with what trails it
 		-- at the row's far edge.)
@@ -367,6 +414,9 @@ local BOT_TRUNK = SessionRow.SLOT / 2
 -- (ds/session_row's `on_tree`, `lead_at`): at a chat's 14-point glyph, centred
 -- in the row's slot.)
 local MARK_LEAD = (SessionRow.SLOT - 14) / 2
+-- (The whole branch gutter, the trunk and its margins: the tree line's hit
+-- band and the left inset of a chat's wash (issue #1086).)
+local BOT_GUTTER = BOT_TRUNK + SessionRow.BEND + SessionRow.REACH
 
 -- A chat's row, hung off the bot's trunk (issue #180).
 local function chat_tree(last: () -> boolean): SessionRow.Tree
@@ -410,8 +460,12 @@ function M.BotBranch(props: BranchProps): Node
 	local function whole(): boolean
 		return expanded:get()[M.more_key(bot().id)] == true
 	end
+	local function hidden(): number
+		local all = listed()
+		return #all - #M.shown_chats(all, false)
+	end
 	local function paged(): boolean
-		return #listed() > M.SHOWN_WHEN_COLLAPSED
+		return hidden() > 0
 	end
 	local function toggle_whole()
 		local key = M.more_key(bot().id)
@@ -419,9 +473,41 @@ function M.BotBranch(props: BranchProps): Node
 		next[key] = if whole() then nil else true
 		expanded:set(next)
 	end
+	-- (Whether this bot's chats are folded away whole (issue #1086). Its own
+	-- state, not the pager's: folding leaves `expanded` alone, so opening
+	-- brings back the same five or all of them it had before.)
+	local collapsed: State<{ [string]: boolean }> = props.collapsed or ui.use_state({} :: { [string]: boolean })
+	local function closed(): boolean
+		return collapsed:get()[bot().id] == true
+	end
+	local function fold(on: boolean)
+		local id = bot().id
+		local next = table.clone(collapsed:peek())
+		next[id] = if on then true else nil
+		collapsed:set(next)
+	end
+	-- (The line follows the pointer across the whole branch, so every row's
+	-- branch draws a breath firmer while the hit band is rested on; quiet,
+	-- as the band's own wash is, so the wide gutter does not shout.)
+	local tree_hover = ui.use_state(false)
+	local function tree_ink(): string
+		return if tree_hover:get() then "$zeron.tree_fold.ink" else "$zeron.tree"
+	end
+	local function collapse()
+		tree_hover:set(false)
+		fold(true)
+	end
+	local function expand()
+		tree_hover:set(false)
+		fold(false)
+	end
 	-- (Its chats, followed in place, so a chat made under the bot appears —
-	-- in its own place, newest first — without the row being built again.)
+	-- in its own place, newest first — without the row being built again.
+	-- Folded away whole, none shows; the pager's state is untouched.)
 	local chat_list = ui.computed(function(): { Chat }
+		if closed() then
+			return {}
+		end
 		return M.shown_chats(listed(), whole())
 	end)
 	local function current(c: Chat): Chat
@@ -607,9 +693,9 @@ function M.BotBranch(props: BranchProps): Node
 			h = SessionRow.SLOT,
 			hovered = hovered,
 			center = true,
-			indent = function(): number
-				return SessionRow.gutter(tree)
-			end,
+			-- (The gutter is the wrapper's left padding, not an indent inside:
+			-- the row's wash starts past the tree line, never over it, issue
+			-- #1086.)
 			-- (Some picked out: they're what's selected, the one open quieter;
 			-- otherwise open by its own id, or because it is in the split.)
 			selected = function(): boolean
@@ -642,6 +728,10 @@ function M.BotBranch(props: BranchProps): Node
 			w_full = true,
 			shrink = 0,
 			relative = true,
+			-- (The tree's gutter stays outside the row, so selection and hover
+			-- light up to the right of the line and leave it visible, issue
+			-- #1086.)
+			pl = ui.raw(BOT_GUTTER, "under the tree's gutter, past the line"),
 			on_press = function(e: PointerEvent)
 				if props.card_hide then
 					(props.card_hide :: any)(true)
@@ -693,7 +783,7 @@ function M.BotBranch(props: BranchProps): Node
 			return tree
 		end, function(): number
 			return MARK_LEAD
-		end, 0, `bot-chat-{c.id}-line`)
+		end, 0, `bot-chat-{c.id}-line`, tree_ink)
 		-- (Dragged by its row: a chat joins a session tab or a split pane,
 		-- carrying `{ session = c.id }` as a session row does; its preview is
 		-- the row it lifted from.)
@@ -769,6 +859,8 @@ function M.BotBranch(props: BranchProps): Node
 		compact = compact,
 		on_new_chat = props.on_new_chat,
 		new_chat_draft = props.new_chat_draft,
+		collapsed = closed,
+		on_expand = expand,
 	}
 	-- (The bot's own menu on a secondary click, as a session row's: opened on
 	-- the row it is about, at the pointer, issue #224.)
@@ -807,9 +899,7 @@ function M.BotBranch(props: BranchProps): Node
 	-- quiet row on the bot's own trunk, as a group's pager under its
 	-- project's.)
 	local function more_row(): Node
-		local says = SessionRow.pager_says(whole, function(): number
-			return #listed() - M.SHOWN_WHEN_COLLAPSED
-		end)
+		local says = SessionRow.pager_says(whole, hidden)
 		local tree = chat_tree(function(): boolean
 			return true
 		end)
@@ -822,21 +912,25 @@ function M.BotBranch(props: BranchProps): Node
 			words = SessionRow.pager_words(says),
 			h = SessionRow.SLOT,
 			center = true,
-			indent = function(): number
-				return SessionRow.gutter(tree)
-			end,
 			on_click = toggle_whole,
 			class = "bot-more-row",
 			id = `bot-more-{bot().id}`,
 		}
-		return SessionRow.on_tree(body, function(): SessionRow.Tree
+		local padded = ui.div {
+			w_full = true,
+			shrink = 0,
+			pl = ui.raw(BOT_GUTTER, "under the tree's gutter, past the line"),
+			body,
+		}
+		return SessionRow.on_tree(padded, function(): SessionRow.Tree
 			return tree
 		end, function(): number
 			return MARK_LEAD
-		end, 0, `bot-more-{bot().id}-line`)
+		end, 0, `bot-more-{bot().id}-line`, tree_ink)
 	end
 	local function chat_rows(): Node
 		return ui.column {
+			relative = true,
 			w_full = true,
 			shrink = 0,
 			gap = 0,
@@ -844,9 +938,45 @@ function M.BotBranch(props: BranchProps): Node
 				return c.id
 			end, w_full = true, gap = 0 }),
 			ui.show(paged, more_row),
+			-- (The trunk's hit band (issue #1086): the whole gutter beside the
+			-- chats, not the one-point line itself, so the pointer does not
+			-- have to aim at it. Rested on, the band takes a whisper of ink
+			-- and every branch draws a breath firmer; a click folds all its
+			-- chats away.)
+			ui.show(function(): boolean
+				return #listed() > 0
+			end, ui.div {
+				id = `bot-tree-{bot().id}`,
+				class = "bot-tree-hit",
+				role = "button",
+				label = function(): string
+					return locale.s("ds.bot_row.collapse_chats", { name = bot().name })
+				end,
+				absolute = true,
+				left = 0,
+				top = 0,
+				bottom = 0,
+				w = ui.raw(BOT_GUTTER, "the whole gutter around the trunk"),
+				rounded = "$radius.sm",
+				bg = "#00000000",
+				hover = { bg = "$zeron.tree_fold.hover" },
+				active = { bg = "$zeron.tree_fold.pressed" },
+				cursor = "pointer",
+				on_hover = function(inside: boolean)
+					tree_hover:set(inside)
+				end,
+				on_click = collapse,
+			}),
 		}
 	end
-	local chats: Node = if props.show_chats then ui.show(props.show_chats, chat_rows) else chat_rows()
+	local show_chats = props.show_chats
+	local function chats_shown(): boolean
+		if closed() then
+			return false
+		end
+		return show_chats == nil or show_chats()
+	end
+	local chats: Node = ui.show(chats_shown, chat_rows())
 	return ui.column {
 		id = `bot-branch-{bot().id}`,
 		w_full = true,

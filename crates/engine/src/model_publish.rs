@@ -387,6 +387,7 @@ mod tests {
                 .remove("META_API_KEY")
                 .unwrap_or_default();
             Ok(vec![Model {
+                kind: Default::default(),
                 id: format!("model-for-{key}"),
                 label: "M".into(),
                 description: None,
@@ -529,6 +530,7 @@ mod tests {
     #[test]
     fn opencode_on_a_chatgpt_sign_in_lists_no_flex_tier() {
         let model = |id: &str| Model {
+            kind: Default::default(),
             id: id.into(),
             label: id.into(),
             description: None,

@@ -1799,6 +1799,86 @@ fn a_bot_conversation_folds_mail_backstage() {
     assert!(d.text.contains("can you check the parser?"), "opened: {}", d.text);
 }
 
+/// A thread's finished result is one line with an `Open thread` action that
+/// opens its child chat, never an unfolded quote of Crosspond's prompt around
+/// the thread's words (desktop issue #434).
+#[test]
+fn a_thread_result_is_one_open_thread_line_never_unfolded() {
+    let result = |about: &str, chat: &str, status: &str| {
+        let body = format!(
+            "A thread you started {status}. This is Crosspond, not the person: nobody wrote this message.\n\
+             The thread's own final words are quoted below.\n\n\
+             <result thread=\"t1\" chat=\"{chat}\" status=\"{status}\" title=\"{about}\">\n\
+             No unsafe paths left.\n</result>\n\nAnswer your person from this."
+        );
+        Arc::new(zeron_doc::schema::SessionMessageEntry {
+            answers: None,
+            speaker_bot_id: None,
+            reply_to: None,
+            id: "r1".into(),
+            role: MessageRole::User,
+            parts: vec![text("t0", &zeron_proto::bot_turn::TurnLabel::Result { about: about.into() }.message(&body))],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+    };
+    for (status, chat) in [("completed", "child-chat"), ("failed", "child-chat")] {
+        let mut w = worker(390.0);
+        w.input = bot_input(vec![result("The parser audit", chat, status)]);
+        let frame = w.pass();
+        assert_eq!(frame.row_count(), 1, "{status}: one single-line row");
+        assert_eq!(frame.placement(0).unwrap().kind, RowKind::Backstage);
+        let d = frame.display(0).unwrap();
+        assert!(d.text.contains("A thread's result: The parser audit"), "{status}: {}", d.text);
+        assert!(d.text.contains("Open thread"), "{status}: {}", d.text);
+        assert!(!d.text.contains("<result") && !d.text.contains("No unsafe paths left"), "{status}: no prompt or thread body: {}", d.text);
+        assert!(!d.copy_text.contains("<result") && !d.copy_text.contains("No unsafe paths left"), "{status}: copy_text keeps nothing of the body: {}", d.copy_text);
+        assert!(
+            d.links.iter().any(|l| l.url == format!("zeron-chat://open?id={chat}")),
+            "{status}: the row opens its thread: {:?}",
+            d.links
+        );
+        assert!(
+            !d.widgets.iter().any(|w| matches!(w.kind, display::WidgetKind::Disclosure { .. } | display::WidgetKind::Chevron { .. })),
+            "{status}: no disclosure or chevron: {:?}",
+            d.widgets
+        );
+        // Even a toggle request cannot unfold it: there is nothing to unfold.
+        let key = frame.placement(0).unwrap().key;
+        w.builder.expanded.insert(key);
+        w.builder.invalidate(key);
+        let reopened = w.pass();
+        let d = reopened.display(0).unwrap();
+        assert!(!d.text.contains("No unsafe paths left") && !d.text.contains("<result"), "{status}: still folded: {}", d.text);
+        assert_eq!(d.height, frame.placement(0).unwrap().height, "{status}: still one line");
+    }
+    // A result body without a thread block has nowhere to go: it is still one
+    // unexpandable line, with no body and no link.
+    let bare = Arc::new(zeron_doc::schema::SessionMessageEntry {
+        answers: None,
+        speaker_bot_id: None,
+        reply_to: None,
+        id: "r2".into(),
+        role: MessageRole::User,
+        parts: vec![text("t0", &zeron_proto::bot_turn::TurnLabel::Result { about: "the parser".into() }.message("all green"))],
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    });
+    let mut w = worker(390.0);
+    w.input = bot_input(vec![bare]);
+    let frame = w.pass();
+    let d = frame.display(0).unwrap();
+    assert!(!d.text.contains("all green") && !d.text.contains("Open thread"), "{}", d.text);
+    assert!(d.links.is_empty(), "{:?}", d.links);
+    assert!(!d.widgets.iter().any(|w| matches!(w.kind, display::WidgetKind::Disclosure { .. } | display::WidgetKind::Chevron { .. })));
+}
+
 /// A bot turn in its own conversation is a desktop-style speaker card
 /// (issue #55): a header naming the bot, its body rows inside the same
 /// rounded wash and hairline, and each turn its own card.
@@ -2214,4 +2294,74 @@ fn a_thread_chip_moves_when_its_status_moves() {
     let after = second.display(chips[0]).unwrap();
     assert!(after.text.contains("Failed"), "{}", after.text);
     assert_ne!(before.version, after.version);
+}
+
+
+fn speaker_header_display(name: &str, width: f32) -> display::RowDisplay {
+    let bot = zeron_client::workspace::BotView {
+        id: "bot-cd".into(),
+        name: name.into(),
+        handle: "crosspond-dev".into(),
+        device_id: "dev".into(),
+        home: Some("/home/cd".into()),
+        conversation_chat_id: Some("chat-cd".into()),
+        harness: "claude-code".into(),
+        model: None,
+        reasoning: None,
+        send_mode: None,
+        archived: false,
+        created_at_ms: 0,
+        updated_at_ms: None,
+    };
+    let ws = Arc::new(zeron_client::workspace::WorkspaceSnapshot::for_tests_with_bots(vec![bot]));
+    let mut w = worker(width);
+    w.input = TranscriptInput {
+        entries: vec![
+            entry("u1", MessageRole::User, vec![text("t0", "hi")], None),
+            entry("a1", MessageRole::Assistant, vec![text("t0", "done")], None),
+        ],
+        workspace: Some(ws),
+        bot_id: Some("bot-cd".into()),
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let header = (0..frame.row_count())
+        .find(|i| frame.placement(*i).unwrap().kind == RowKind::Speaker)
+        .expect("speaker header row");
+    frame.display(header).unwrap()
+}
+
+/// A one-line slot never takes the folded bottom fade: a forced break in a
+/// speaker's name drops the later line instead of fading the first line down
+/// (issue #843).
+#[test]
+fn a_one_line_speaker_name_never_bottom_fades() {
+    let d = speaker_header_display("Crosspond Dev\n@crosspond-dev", 402.0);
+    assert!(
+        d.fades.iter().all(|f| f.edge != display::FadeEdge::Bottom),
+        "a one-line header must not bottom-fade: {:?}",
+        d.fades
+    );
+    assert_eq!(d.runs.len(), 1, "only the first line is painted: {:?}", d.runs);
+    let r = &d.runs[0];
+    assert_eq!(&d.text[r.start as usize..(r.start + r.len) as usize], "Crosspond Dev");
+}
+
+/// A one-line header that overflows horizontally fades at its trailing edge,
+/// never downward.
+#[test]
+fn a_one_line_speaker_name_overflow_fades_trailing() {
+    let name = "Crosspond Development Bot With A Very Long Name That Overflows The Card Header";
+    let d = speaker_header_display(name, 402.0);
+    assert!(
+        d.fades.iter().any(|f| f.edge == display::FadeEdge::Trailing),
+        "overflowing one-line header keeps a trailing fade: {:?}",
+        d.fades
+    );
+    assert!(
+        d.fades.iter().all(|f| f.edge != display::FadeEdge::Bottom),
+        "a one-line header must never bottom-fade: {:?}",
+        d.fades
+    );
+    assert_eq!(d.runs.len(), 1, "only the first line is painted: {:?}", d.runs);
 }

@@ -41,6 +41,7 @@ fn chat() -> Chat {
         id: CHAT.into(),
         device_id: HOST.into(),
         title: Some("Cloud chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/home/user/live".into()),
         branch: None,

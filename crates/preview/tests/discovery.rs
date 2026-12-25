@@ -331,10 +331,10 @@ c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK'
 }
 
 /// Agents background their servers (`nohup … &`, `setsid`, double forks) and
-/// launchers scrub environments (`env -i`). Neither loses the server: the
-/// marker survives reparenting, and a scrubbed server is attributed through
-/// the marked process that launched it. A server started outside the
-/// checkout is listed under the chat that started it.
+/// launchers scrub environments. Neither loses the server: the marker
+/// survives reparenting, and a scrubbed server is attributed through the
+/// marked process that launched it. A server started outside the checkout is
+/// listed under the chat that started it.
 #[cfg(unix)]
 #[tokio::test]
 async fn backgrounded_scrubbed_terminal_and_out_of_tree_servers_stay_attributed() {
@@ -388,10 +388,18 @@ async fn backgrounded_scrubbed_terminal_and_out_of_tree_servers_stay_attributed(
         }
     }
     let _daemon = Kill(daemon);
-    // A marked shell that stays alive around a server with no environment.
+    // A marked launcher that stays alive around a server with no environment.
+    // It is python3 rather than /bin/sh: macOS 27 with SIP hides the
+    // environment of Apple's own binaries (KERN_PROCARGS2 returns argv only),
+    // while non-platform binaries keep it, and this tests attribution through
+    // the marked ancestor rather than the shell's readability.
+    let scrub = concat!(
+        "import subprocess,sys; ",
+        "subprocess.run([sys.executable, '-c', sys.argv[1]], env={})"
+    );
     let _scrubbed = Child(
-        std::process::Command::new("sh")
-            .args(["-c", &format!("env -i {python} -c \"{HTTP_SERVER}\"; true")])
+        std::process::Command::new(&python)
+            .args(["-c", scrub, HTTP_SERVER])
             .env(ORIGIN_ENV, chat_origin(&chat))
             .current_dir(&app)
             .stdout(std::process::Stdio::null())

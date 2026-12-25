@@ -124,6 +124,42 @@ pub fn running_subagents(session: Option<&Session>, now: DateTime<Utc>) -> u32 {
         .map_or(0, |s| s.running_subagents)
 }
 
+/// How long the thread-count badge keeps the persisted last-known value after
+/// its session row stops being refreshed (an engine restart), before reading
+/// zero. Bounded so an ended or lost thread cannot stay counted forever; live
+/// status controls still expire at [`SESSION_STALE_MS`].
+pub const THREAD_COUNT_GRACE_MS: i64 = 5 * 60_000;
+
+/// Running subagents for the thread-count badge: live while the row is fresh
+/// ([`running_subagents`]), then the persisted last-known count for
+/// [`THREAD_COUNT_GRACE_MS`] after the heartbeat stops, then zero. Pure.
+pub fn last_known_running_subagents(session: Option<&Session>, now: DateTime<Utc>) -> u32 {
+    session
+        .filter(|s| {
+            now.signed_duration_since(s.updated_at).num_milliseconds() <= THREAD_COUNT_GRACE_MS
+        })
+        .map_or(0, |s| s.running_subagents)
+}
+
+/// Whether a chat counts as under way for the side-chat badge, with the same
+/// bounded last-known fallback as [`last_known_running_subagents`]: a row
+/// still inside the grace that says Working or waits on work that wakes it
+/// counts even after [`display_status`] has aged it out; past the grace it
+/// counts nothing. Pure.
+pub fn last_known_under_way(session: Option<&Session>, now: DateTime<Utc>) -> bool {
+    let Some(session) = session else {
+        return false;
+    };
+    if now.signed_duration_since(session.updated_at).num_milliseconds() > THREAD_COUNT_GRACE_MS {
+        return false;
+    }
+    match session.status {
+        SessionStatus::Working => true,
+        SessionStatus::Idle => session.waiting.is_some(),
+        _ => false,
+    }
+}
+
 /// Background processes of a chat, staleness-checked like
 /// [`running_subagents`]: engines heartbeat a live runtime's row, so a row
 /// past [`SESSION_STALE_MS`] belongs to an engine that took its processes
@@ -556,6 +592,45 @@ mod gate_tests {
         );
         assert_eq!(running_subagents(Some(&stale), now), 0);
         assert_eq!(running_subagents(None, now), 0);
+    }
+
+    #[test]
+    fn thread_counts_keep_their_last_known_value_only_within_the_bounded_grace() {
+        let now = Utc::now();
+        let fresh = running_session(3, now - chrono::Duration::seconds(10));
+        assert_eq!(last_known_running_subagents(Some(&fresh), now), 3);
+        // The live gate still drops at 45s; the display badge keeps the
+        // persisted count across an engine restart for the bounded grace.
+        let restarting = running_session(
+            3,
+            now - chrono::Duration::milliseconds(SESSION_STALE_MS + 1),
+        );
+        assert_eq!(running_subagents(Some(&restarting), now), 0);
+        assert_eq!(last_known_running_subagents(Some(&restarting), now), 3);
+        let expired = running_session(
+            3,
+            now - chrono::Duration::milliseconds(THREAD_COUNT_GRACE_MS + 1),
+        );
+        assert_eq!(last_known_running_subagents(Some(&expired), now), 0);
+        assert_eq!(last_known_running_subagents(None, now), 0);
+
+        let working = running_session(0, now - chrono::Duration::milliseconds(SESSION_STALE_MS + 1));
+        assert!(last_known_under_way(Some(&working), now));
+        let expired_working =
+            running_session(0, now - chrono::Duration::milliseconds(THREAD_COUNT_GRACE_MS + 1));
+        assert!(!last_known_under_way(Some(&expired_working), now));
+        let mut idle = running_session(0, now - chrono::Duration::seconds(10));
+        idle.status = SessionStatus::Idle;
+        assert!(!last_known_under_way(Some(&idle), now));
+        idle.waiting = Some(crate::SessionWaiting {
+            since: now,
+            on: Vec::new(),
+        });
+        assert!(last_known_under_way(Some(&idle), now));
+        let mut awaiting = running_session(0, now - chrono::Duration::seconds(10));
+        awaiting.status = SessionStatus::AwaitingInput;
+        assert!(!last_known_under_way(Some(&awaiting), now));
+        assert!(!last_known_under_way(None, now));
     }
 
     #[test]

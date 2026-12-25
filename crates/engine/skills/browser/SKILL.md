@@ -18,7 +18,13 @@ the contract; this is the loop it assumes and the habits that keep it short.
    yours, and naming it is an error rather than a shortcut.
 2. **Read once.** `snapshot` answers a tree of lines — indent for depth, then
    `e12@3 role "name" [states]`, and `(the person's)` on a node you may not
-   touch. Read the lines to decide what to do; the ref is what you act on.
+   touch — plus the readable body `text` on a separate bounded channel.
+   Viewport elements and text come first, and bare `div`/`span` wrappers are
+   walked through rather than listed. Narrow a large page with `scope` (a ref
+   subtree or a landmark name such as `main`), `role`, or `nameContains`
+   instead of reading everything. When the answer is truncated, read its
+   `scanned`/`matched` counts, viewport counts, and `hint` for what to narrow
+   or scroll to next.
 3. **Act by ref.** `click` a ref, `fill` one and its text, or `scroll` one;
    `press` sends a `key` to the page, or to a ref when the key belongs to one.
    Never a selector, never a coordinate, never a ref you did not read.
@@ -27,6 +33,25 @@ the contract; this is the loop it assumes and the habits that keep it short.
    returns the fresh snapshot, so confirming a click is not a second call.
 5. **Wait in the browser, not the shell.** `wait` takes text (`textAs`), a ref,
    or the page settling. A shell `sleep` spends the turn and watches nothing.
+
+## The Decision Model fast loop
+
+When Settings → Models has a **Browser Decision Model** chosen (for example
+`gemini-decision-2` or `jev-latest`, using the key already saved under
+Settings → Providers → Decision Model), `browser { action: "goal", goal: "…",
+maxSteps: 6 }` runs a short inner loop of `click`, `scroll` and `wait` through
+the same snapshot/ref path. Off (the default), the row is absent from the
+usable flow: work the page with the manual verbs above.
+
+The loop is deliberately bounded and only acts on safe interactive refs. It
+returns `status: "complete"` when the Decision Model is confident the goal is
+met; otherwise it returns `escalated: true` with a `reason`, the latest
+`snapshot`/`tree`/`text`, and a `trace` of the steps it took. Escalation is
+immediate when the next step needs `fill`/text input, confidence is low, the
+page is sensitive/login/CAPTCHA/blocked, nothing changed after an act, a
+Decision Model or browser call errored or timed out, the loop hits `maxSteps`,
+or the Decision Model asks to escalate. Read the snapshot and trace and
+continue manually from there — do not retry the same `goal` blindly.
 
 ## Refs, and what "stale" means
 
@@ -63,10 +88,13 @@ the contract; this is the loop it assumes and the habits that keep it short.
 
 - One tab per piece of work, titled after it. `close` a tab you opened when the
   work is done, unless the person is looking at it.
-- A snapshot is bounded (400 nodes, 24 deep) and says when it was cut. Narrow
-  with a click or a scroll rather than reading a whole page at once — the lines
-  are context you pay for.
-- `screenshot` is for when the look itself is the question, never for
-  confirming an act.
+- A snapshot is bounded (400 nodes listed after scanning up to 10,000 elements,
+  24 deep; body text capped) and says when it was cut. Narrow with `scope`
+  (a ref subtree or landmark like `main`), `role`, or `nameContains`, or scroll
+  the page, rather than reading everything at once — the lines are context you
+  pay for.
+- `screenshot` is **not available on the production host**: it is refused there
+  (the native capture hook is not implemented yet). Use the snapshot's node
+  tree and body `text` for reading and confirming state.
 - Report the page's own words when the person needs them, not your paraphrase
   of a wall of nodes.

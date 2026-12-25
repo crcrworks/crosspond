@@ -259,8 +259,9 @@ impl CoreClient {
     /// Make one more conversation of the bot (`NewBotChat`, issue #180) and
     /// return it. The chat runs the bot's identity on the device that hosts
     /// it, with its own transcript and turn order; the bot's main conversation
-    /// is untouched. Its row reaches this device with the next registry frame,
-    /// so `bot_conversations` may lag the answer by one sync.
+    /// is untouched. The client holds the row the host answered with, so the
+    /// chat opens at once; `bot_conversations` may still lag until the next
+    /// registry frame converges it.
     pub async fn new_bot_conversation(
         &self,
         device_id: String,
