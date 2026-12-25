@@ -183,7 +183,7 @@ const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach 
 
 const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the reviewer to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
 
-const WORKFLOW_MERGE_DESCRIPTION: &str = "Record the engine-verified merge receipt in the `merge` stage (issue #844): after merging with the forge CLI that matches the checkout's remote (`gh`, `glab`, `tea`, plain `git`), pass `url` (the merged change request, https in this run's repository), optional `head_oid` (the commit merged; must match the checkout HEAD) and optional `method` (which CLI/method). The engine verifies that the run is in `merge`, the verdict that entered it is the approval its `mergeMode` requires, there is no receipt for this visit yet, the URL names the same repository as the checkout remote, and it does not contradict a covering `publish-pr` row; it then records the `merge` publication and `merge-receipt` deliverable and moves the run to `done`. A refusal writes nothing and names the failed check. Already merged is success.";
+const WORKFLOW_MERGE_DESCRIPTION: &str = "Record the engine-verified merge receipt in the `merge` stage (issue #844): after merging with the forge CLI that matches the checkout's remote (`gh`, `glab`, `tea`, plain `git`), pass `url` (the merged change request, https in this run's repository), optional `head_oid` (the commit merged; must match the checkout HEAD) and optional `method` (which CLI/method). With `integration: local-ff` there is no pull request: omit `url` and call this once with `method: \"local-ff\"` — the engine itself rebases the branch onto the default branch and fast-forward pushes it. The engine verifies that the run is in `merge`, the verdict that entered it is the approval its `mergeMode` requires, there is no receipt for this visit yet, and for a pull request the URL names the same repository as the checkout remote and does not contradict a covering `publish-pr` row; it then records the `merge` publication and `merge-receipt` deliverable and moves the run to `done`. A refusal writes nothing and names the failed check. Already merged is success.";
 
 const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete. The thread is the reviewer subbot's: a child of this task, read-only and supervised, given the frozen criteria and deliverables as evidence (never your transcript); its one write is the verdict. It persists across rounds. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role's subbot, else the bot itself. Cannot review your own stage, and has no write tools. A missing deliverable is refused by name; an open review for the stage is returned rather than started twice. The template's `mergeMode` decides whether the reviewer's verdict (`auto`) or the person (`confirm`) is the approval that enters the merge stage.";
 
@@ -1150,11 +1150,10 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "The merged change request URL (https, in this run's repository)." },
+                    "url": { "type": "string", "description": "The merged change request URL (https, in this run's repository); omit for local-ff." },
                     "headOid": { "type": "string", "description": "The commit you merged; when given it must match the checkout HEAD." },
                     "method": { "type": "string", "description": "A short line naming the forge CLI/method used." }
-                },
-                "required": ["url"]
+                }
             }),
         },
         ToolDef {

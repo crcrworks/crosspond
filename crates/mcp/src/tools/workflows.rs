@@ -251,7 +251,10 @@ pub(super) struct WorkflowFanoutArgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowMergeArgs {
     /// The merged change request URL (https, in the checkout's repository).
-    url: String,
+    /// Required for `integration: github-pr`; omitted for `local-ff`, where
+    /// the engine performs the local rebase and fast-forward push itself.
+    #[serde(default)]
+    url: Option<String>,
     /// The commit head that was merged, pinned to the checkout HEAD when given.
     #[serde(alias = "head")]
     head_oid: Option<String>,
@@ -923,10 +926,6 @@ impl Tools {
     /// change request URL (and pinned head) so the engine can verify it and
     /// hand over `merge-receipt`.
     pub(super) async fn workflow_merge(&self, args: WorkflowMergeArgs) -> anyhow::Result<Value> {
-        anyhow::ensure!(
-            !args.url.trim().is_empty(),
-            "workflow_merge needs `url`: the merged change request's https URL in this run's repository"
-        );
         let reply = self
             .zeron
             .call(

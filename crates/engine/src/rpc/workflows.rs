@@ -31,15 +31,15 @@ use serde_json::json;
 use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
 use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, MERGE_RECEIPT, PublicationStep, PublishAvailability,
-    PublishDeclaration, PublishRetry, PublishStep, REVIEWER_ROLE, WaitKind, WaitSubject, Verdict,
-    WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore,
-    WorkflowTemplate, WorkflowThread, WorkflowWait,
+    ChildOutcome, ChildStatus, Integration, JoinRule, MERGE_RECEIPT, PublicationStep,
+    PublishAvailability, PublishDeclaration, PublishRetry, PublishStep, REVIEWER_ROLE, WaitKind,
+    WaitSubject, Verdict, WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun,
+    WorkflowScore, WorkflowTemplate, WorkflowThread, WorkflowWait,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
 use crate::workflow_publish::{
-    PublishFailure, PublishReceipt, PublishRequest, PublishRetryPolicy,
+    LocalIntegrationRequest, PublishFailure, PublishReceipt, PublishRequest, PublishRetryPolicy,
 };
 
 use crate::workflows::{
@@ -901,7 +901,11 @@ impl EngineRpc {
             run: Option<String>,
             #[serde(default)]
             task: Option<String>,
-            url: String,
+            /// Required for `github-pr` (the merged change request URL);
+            /// omitted for `local-ff`, where the engine performs the local
+            /// rebase and fast-forward push itself (issue #1146).
+            #[serde(default)]
+            url: Option<String>,
             #[serde(default, alias = "head")]
             head_oid: Option<String>,
             /// Free-form merge method/CLI line for the ledger detail (`gh pr
@@ -970,77 +974,110 @@ impl EngineRpc {
                         .into(),
                 )
             })?;
-        let resolver = crate::source_control::ChangeRequestResolver::new();
-        let remote_url = resolver
-            .checkout_remote_url(&path)
-            .await
-            .ok_or_else(|| {
+        let integration = template.integration_for(run.path.as_deref());
+        let (url, head_oid, method) = if integration == Integration::LocalFastForward {
+            // PR-less landing (issue #1146): the engine rebases the work
+            // branch onto the base branch and fast-forward pushes it, so there
+            // is no change-request URL to verify; the engine's own receipt
+            // pins the integrated head.
+            let request = LocalIntegrationRequest {
+                cwd: Some(path.clone()),
+                run_id: run.id.clone(),
+                workflow: run.workflow.clone(),
+                stage: run.stage.clone(),
+                visit,
+            };
+            let receipt = self.forge.integrate_local(request).await.map_err(|failure| {
                 RpcError::Failed(format!(
-                    "the run's checkout `{}` has no readable Git remote, so its merge \
-                     receipt URL cannot be matched to the repository this run worked in",
-                    path.display()
+                    "local integration in stage `{}` was refused: {failure} — the run stays in \
+                     `{}` rather than recording a receipt for work that did not land",
+                    run.stage, run.stage
                 ))
             })?;
-        let url = resolver
-            .validate_merge_url(&p.url, &remote_url)
-            .await
-            .map_err(RpcError::Failed)?;
-        let checkout_head = self
-            .repos
-            .head_sha(&path)
-            .await
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
-        let head_oid = p
-            .head_oid
-            .as_deref()
-            .map(str::trim)
-            .filter(|head| !head.is_empty())
-            .map(str::to_string);
-        if let Some(head) = head_oid.as_deref() {
-            if !zeron_proto::change_request_assessment::valid_head_oid(head) {
-                return Err(RpcError::Failed(format!(
-                    "the merge receipt's `head_oid` `{head}` is not a full 40-character commit \
-                     hash"
-                )));
+            (
+                receipt.url,
+                receipt.head_oid,
+                Some(
+                    p.method
+                        .clone()
+                        .filter(|method| !method.trim().is_empty())
+                        .unwrap_or_else(|| "local-ff".to_string()),
+                ),
+            )
+        } else {
+            let resolver = crate::source_control::ChangeRequestResolver::new();
+            let remote_url = resolver
+                .checkout_remote_url(&path)
+                .await
+                .ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "the run's checkout `{}` has no readable Git remote, so its merge \
+                         receipt URL cannot be matched to the repository this run worked in",
+                        path.display()
+                    ))
+                })?;
+            let url = resolver
+                .validate_merge_url(p.url.as_deref().unwrap_or_default(), &remote_url)
+                .await
+                .map_err(RpcError::Failed)?;
+            let checkout_head = self
+                .repos
+                .head_sha(&path)
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            let head_oid = p
+                .head_oid
+                .as_deref()
+                .map(str::trim)
+                .filter(|head| !head.is_empty())
+                .map(str::to_string);
+            if let Some(head) = head_oid.as_deref() {
+                if !zeron_proto::change_request_assessment::valid_head_oid(head) {
+                    return Err(RpcError::Failed(format!(
+                        "the merge receipt's `head_oid` `{head}` is not a full 40-character commit \
+                         hash"
+                    )));
+                }
+                let known_head = checkout_head.as_deref().or_else(|| {
+                    run.published_pull_request()
+                        .and_then(|row| row.head_oid.as_deref())
+                });
+                if let Some(current) = known_head
+                    && !head.eq_ignore_ascii_case(current)
+                {
+                    return Err(RpcError::Failed(format!(
+                        "the merge receipt pins head `{head}`, but the run's checkout HEAD (or \
+                         published head) is `{current}`: the merge must be of what the run \
+                         actually reviewed — pin that head, or omit `head_oid`"
+                    )));
+                }
             }
-            let known_head = checkout_head.as_deref().or_else(|| {
-                run.published_pull_request()
-                    .and_then(|row| row.head_oid.as_deref())
-            });
-            if let Some(current) = known_head
-                && !head.eq_ignore_ascii_case(current)
+            if let Some(row) = run.published_pull_request()
+                && let Some(published_url) = row.url.as_deref()
+                && published_url != url
             {
-                return Err(RpcError::Failed(format!(
-                    "the merge receipt pins head `{head}`, but the run's checkout HEAD (or \
-                     published head) is `{current}`: the merge must be of what the run \
-                     actually reviewed — pin that head, or omit `head_oid`"
-                )));
+                let superseded = match (row.head_oid.as_deref(), checkout_head.as_deref()) {
+                    (Some(row_head), Some(current)) => !row_head.eq_ignore_ascii_case(current),
+                    _ => false,
+                };
+                if !superseded {
+                    return Err(RpcError::Failed(format!(
+                        "the merge receipt URL `{url}` contradicts the pull request this run \
+                         published (`{published_url}`) for its covering head: what was merged must \
+                         be what was reviewed — record the published URL, or a head the publication \
+                         was superseded past"
+                    )));
+                }
             }
-        }
-        if let Some(row) = run.published_pull_request()
-            && let Some(published_url) = row.url.as_deref()
-            && published_url != url
-        {
-            let superseded = match (row.head_oid.as_deref(), checkout_head.as_deref()) {
-                (Some(row_head), Some(current)) => !row_head.eq_ignore_ascii_case(current),
-                _ => false,
-            };
-            if !superseded {
-                return Err(RpcError::Failed(format!(
-                    "the merge receipt URL `{url}` contradicts the pull request this run \
-                     published (`{published_url}`) for its covering head: what was merged must \
-                     be what was reviewed — record the published URL, or a head the publication \
-                     was superseded past"
-                )));
-            }
-        }
+            (url, head_oid, p.method.clone())
+        };
         let by = super::bot_threads::calling_chat().or_else(|| run.chat_id.clone());
         let recorded = store
             .record_merge_receipt(
                 &run.id,
                 &url,
                 head_oid.as_deref(),
-                p.method.as_deref(),
+                method.as_deref(),
                 by.as_deref(),
                 Utc::now(),
             )
@@ -4725,6 +4762,7 @@ impl EngineRpc {
             return Ok(PublishGate::Cleared);
         }
         let visit = run.visit_of(&run.stage);
+        let integration = template.integration_for(run.path.as_deref());
         let by = super::bot_threads::calling_chat();
         // The run as this gate currently sees it: a step that published has to
         // be visible to the next one (a stage that declares `publish-pr` and
@@ -4751,9 +4789,31 @@ impl EngineRpc {
             let verdict = current
                 .published_verdict(&current.stage)
                 .map(|verdict| verdict.id.clone());
-            let outcome = match self.publish_request(&current, &template, step, visit) {
-                Ok(request) => self.publish_with_retry(step, request).await,
-                Err(failure) => Err(failure),
+            let outcome = match (integration, step) {
+                // The local-ff strategy (issue #1146) keeps the same stage
+                // contracts and gates, but opens no pull request to publish a
+                // branch and no pull request to post a verdict to: both are
+                // recorded as `Unavailable` rows so the template's
+                // `on_unavailable` policy still decides whether that is fatal,
+                // and the verdict stays in the durable ledger.
+                (Integration::LocalFastForward, PublishStep::PullRequest) => {
+                    Err(PublishFailure::Unavailable(
+                        "local-ff integration opens no pull request: the work stays on its \
+                         branch and is integrated when the run finishes"
+                            .into(),
+                    ))
+                }
+                (Integration::LocalFastForward, PublishStep::Review) => {
+                    Err(PublishFailure::Unavailable(
+                        "local-ff integration has no pull request to post a review to: the \
+                         verdict is recorded in the workflow ledger"
+                            .into(),
+                    ))
+                }
+                _ => match self.publish_request(&current, &template, step, visit) {
+                    Ok(request) => self.publish_with_retry(step, request).await,
+                    Err(failure) => Err(failure),
+                },
             };
             let now = Utc::now();
             let (row, failure) = match &outcome {
@@ -6181,6 +6241,7 @@ fn finishing_note(
         .map(|step| step.to.as_str())
         .collect();
     let merges = !merge_targets.is_empty();
+    let integration = template.integration_for(path);
     let phrase = if merges {
         "finishes this stage's approval"
     } else {
@@ -6204,13 +6265,21 @@ fn finishing_note(
     Some(match mode {
         zeron_proto::workflow::MergeMode::Auto => {
             let closing = if let Some(merge_stage) = merge_targets.first() {
-                format!(
-                    "{when}, the engine moves it to `{merge_stage}` — the agent merges with the \
-                     checkout remote's forge CLI (after waiting for green CI with \
-                     `workflow_wait` when checks apply) and records the verified receipt with \
-                     `workflow_merge`, which hands over `merge-receipt` and moves the run to \
-                     `{terminal}`"
-                )
+                match integration {
+                    Integration::GitHubPullRequest => format!(
+                        "{when}, the engine moves it to `{merge_stage}` — the agent merges with \
+                         the checkout remote's forge CLI (after waiting for green CI with \
+                         `workflow_wait` when checks apply) and records the verified receipt with \
+                         `workflow_merge`, which hands over `merge-receipt` and moves the run to \
+                         `{terminal}`"
+                    ),
+                    Integration::LocalFastForward => format!(
+                        "{when}, the engine moves it to `{merge_stage}`, where `workflow_merge` \
+                         has the engine rebase the work branch onto the default branch and \
+                         fast-forward push it (no pull request) and records `merge-receipt`, \
+                         which moves the run to `{terminal}`"
+                    ),
+                }
             } else {
                 format!(
                     "{when}, the engine moves it to `{terminal}`: this template declares no \
@@ -6250,8 +6319,18 @@ fn finishing_note(
                 )
             } else {
                 let decision = if merges {
-                    "approve it (their verdict moves the run into the merge stage, where the \
-                     agent merges and records the receipt), ask for another round, or stop"
+                    match integration {
+                        Integration::GitHubPullRequest => {
+                            "approve it (their verdict moves the run into the merge stage, where \
+                             the agent merges and records the receipt), ask for another round, or \
+                             stop"
+                        }
+                        Integration::LocalFastForward => {
+                            "approve it (their verdict moves the run into the merge stage, where \
+                             the engine rebases and fast-forward pushes the work locally and \
+                             records the receipt), ask for another round, or stop"
+                        }
+                    }
                 } else {
                     "accept the work, ask for another round, or stop"
                 };
@@ -6295,16 +6374,24 @@ fn completion_brief(
         }
         prompt.push_str(".\n");
     }
+    let local = template.integration_for(run.path.as_deref()) == Integration::LocalFastForward;
     match run
         .publications
         .iter()
         .rev()
         .find(|row| row.step == PublicationStep::Merge)
     {
-        Some(row) if row.published => prompt.push_str(&format!(
-            "The merge receipt is on the record: {}\n",
-            row.url.as_deref().unwrap_or(row.detail.as_str())
-        )),
+        Some(row) if row.published => {
+            let landed = if local {
+                "The engine integrated the work locally and recorded the merge receipt"
+            } else {
+                "The merge receipt is on the record"
+            };
+            prompt.push_str(&format!(
+                "{landed}: {}\n",
+                row.url.as_deref().unwrap_or(row.detail.as_str())
+            ))
+        }
         Some(row) => prompt.push_str(&format!(
             "The merge receipt did not land: {}\n",
             row.detail
@@ -6314,9 +6401,14 @@ fn completion_brief(
              nothing to merge, or this template declares no merge stage.\n",
         ),
     }
+    let where_the_work_is = if local {
+        "the integrated default branch"
+    } else {
+        "the pull request"
+    };
     prompt.push_str(&format!(
         "\nThe run is done (`{}`, terminal stage `{}`). Report it in your own words — the result \
-         and where the work is (the pull request, or the artifact the run handed over) — and do \
+         and where the work is ({where_the_work_is}, or the artifact the run handed over) — and do \
          not ask the person to approve or merge what the engine has already finished. Read \
          `workflow_state` if you need the ledger's exact rows; do not move the run again.",
         template.title, template.terminal
@@ -6423,6 +6515,19 @@ fn stage_brief_from(
         }
     }
     if template.is_merge_stage(&run.stage) {
+        if template.integration_for(run.path.as_deref()) == Integration::LocalFastForward {
+            prompt.push_str(&format!(
+                "\nThis is the `{}` stage: the approval verdict that entered it is on the \
+                 ledger. This run uses `integration: local-ff` (no pull request): hand over \
+                 `{MERGE_RECEIPT}` by calling `workflow_merge` once with `method: \"local-ff\"` \
+                 and no `url`. The engine rebases the work branch onto the checkout's default \
+                 branch and fast-forward pushes it, and records the receipt that moves the run \
+                 to `{}`. Do not run `git rebase` or `git push` by hand, and do not call \
+                 `advance`: `workflow_merge` is the handover.\n",
+                run.stage, template.terminal
+            ));
+            return prompt;
+        }
         prompt.push_str(&format!(
             "\nThis is the `{}` stage: the approval verdict that entered it is on the ledger. \
              Hand over `{MERGE_RECEIPT}` by performing the merge and recording it with \

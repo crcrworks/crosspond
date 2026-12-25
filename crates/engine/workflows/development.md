@@ -724,6 +724,19 @@ declaring `merge-pr` is refused at load with the migration named. Do not treat
 an approval as a merge, and do not report a merge until the ledger has the
 receipt.
 
+**Integration strategy (`integration`).** Read the template (and the chosen
+path's override, if any). `integration: github-pr` is the flow above: the
+`publish-pr` and `post-review` steps write to GitHub and the agent merges the
+pull request in `merge`. `integration: local-ff` keeps the same stages,
+criteria, independent reviewer and caps but opens no pull request: `publish-pr`
+and `post-review` are recorded as skipped, the verdict stays in the ledger, and
+at `merge` you call `workflow_merge` with `method: "local-ff"` and no `url` —
+the engine rebases the work branch onto the default branch and fast-forward
+pushes it, then records the receipt. Do not run `git rebase` or `git push` by
+hand in either strategy: the engine or the forge CLI named by the stage takes
+the step, and the ledger's `publications` row says what landed (or why it was
+refused).
+
 ### Waiting for CI without polling (`workflow_wait`)
 
 CI takes minutes to tens of minutes and outlives a turn. After `publish-pr`, do

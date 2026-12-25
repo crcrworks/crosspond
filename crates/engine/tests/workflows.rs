@@ -21,7 +21,9 @@ use tempfile::TempDir;
 
 use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
-use zeron_engine::workflow_publish::{PublishFailure, PublishReceipt, PublishRequest};
+use zeron_engine::workflow_publish::{
+    LocalIntegrationRequest, PublishFailure, PublishReceipt, PublishRequest,
+};
 use zeron_engine::{EngineCore, ForgePublisher, HarnessRegistry, PublishRetryPolicy};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
@@ -53,6 +55,9 @@ struct RecordingForge {
     /// Kept empty: the engine no longer executes a merge (issue #844), so a
     /// test asserting this is empty proves no engine merge call was made.
     merges: Mutex<Vec<String>>,
+    /// The local-ff integration requests the engine made when the run's
+    /// template selected `integration: local-ff` (issue #1146).
+    local_integrations: Mutex<Vec<LocalIntegrationRequest>>,
     /// When set, an unexpanded (`~`-prefixed or relative) cwd is answered as
     /// `RepositoryUnavailable` — what `GitHubForge` does when the engine hands
     /// it a literal `~` path instead of resolving the run's folder (issue
@@ -87,6 +92,11 @@ impl RecordingForge {
     /// merge execution to the agent's `merge` stage.
     fn merges(&self) -> Vec<String> {
         self.merges.lock().unwrap().clone()
+    }
+
+    /// The local-ff integrations the merge stage asked for (issue #1146).
+    fn local_integrations(&self) -> Vec<LocalIntegrationRequest> {
+        self.local_integrations.lock().unwrap().clone()
     }
 
     /// Make the forge behave like the real one before issue #991's fix: a cwd
@@ -233,6 +243,25 @@ impl ForgePublisher for RecordingForge {
             .unwrap()
             .iter()
             .any(|merged| merged == url))
+    }
+
+    async fn integrate_local(
+        &self,
+        request: LocalIntegrationRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
+        self.local_integrations.lock().unwrap().push(request.clone());
+        if let Some(reason) = self.unavailable.lock().unwrap().pop() {
+            return Err(PublishFailure::Unavailable(reason));
+        }
+        if let Some(reason) = self.failures.lock().unwrap().pop() {
+            return Err(PublishFailure::Failed(reason));
+        }
+        Ok(PublishReceipt {
+            detail: format!("scripted local integration of `{}`", request.stage),
+            url: format!("local:origin/main@{}", "a".repeat(40)),
+            number: None,
+            head_oid: Some("a".repeat(40)),
+        })
     }
 }
 
@@ -465,6 +494,21 @@ impl Rig {
     fn write_confirm_development(&self, bot: &str) {
         let mut template = zeron_engine::workflows::development_template();
         template.merge_mode = zeron_proto::workflow::MergeMode::Confirm;
+        let mut value = serde_json::to_value(&template).expect("the template as data");
+        value.as_object_mut().expect("an object").remove("id");
+        self.write_template(
+            bot,
+            "development",
+            &serde_json::to_string_pretty(&value).expect("the template as YAML"),
+            zeron_engine::workflows::DEVELOPMENT_SKILL,
+        );
+    }
+
+    /// Write the bundled `development` template with local fast-forward
+    /// integration (issue #1146), so the same stages walk with no pull request.
+    fn write_local_development(&self, bot: &str) {
+        let mut template = zeron_engine::workflows::development_template();
+        template.integration = zeron_proto::workflow::Integration::LocalFastForward;
         let mut value = serde_json::to_value(&template).expect("the template as data");
         value.as_object_mut().expect("an object").remove("id");
         self.write_template(
@@ -7100,6 +7144,134 @@ async fn the_agent_merges_in_the_merge_stage_and_the_engine_records_the_receipt(
     );
     let again = call(&tools, "workflow_state", json!({})).await;
     assert_eq!(again["run"]["stage"], "done", "{again}");
+}
+
+/// Issue #1146: a template with `integration: local-ff` keeps the same stages,
+/// frozen criteria, independent reviewer and loop caps but opens no pull
+/// request: publication steps record their omission, verdicts stay in the
+/// ledger, and `workflow_merge` at the merge stage has the engine integrate
+/// locally via `ForgePublisher::integrate_local` instead of merging a PR.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_integration_mode_walks_the_same_gates_without_a_pull_request() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_local_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the change lands without a pull request"] }),
+    ).await, "feature").await;
+    assert_eq!(
+        started["run"]["template"]["integration"], "local-ff",
+        "the template declares the local integration strategy: {started}"
+    );
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let run = rig.store().resolve(&run_id).expect("the run");
+    let pr_rows: Vec<_> = run
+        .publications
+        .iter()
+        .filter(|row| row.step == PublicationStep::PullRequest)
+        .collect();
+    assert_eq!(pr_rows.len(), 1, "the implement gate recorded the omission");
+    assert!(pr_rows[0].skipped && !pr_rows[0].published, "{pr_rows:?}");
+    assert!(
+        pr_rows[0].detail.contains("local-ff"),
+        "{}",
+        pr_rows[0].detail
+    );
+    assert!(
+        rig.forge
+            .requests()
+            .iter()
+            .all(|request| request.step == PublishStep::Issue),
+        "no pull request or review write reaches the PR forge: {:?}",
+        rig.forge.requests()
+    );
+
+    let review_chat = role_chat(&handed["run"], "reviewer");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let reviewed = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "standard",
+            "reason": "the change meets the criteria"
+        }),
+    )
+    .await;
+    assert_eq!(reviewed["run"]["stage"], "merge-proposal", "{reviewed}");
+    let run = rig.store().resolve(&run_id).expect("the run");
+    let review_rows: Vec<_> = run
+        .publications
+        .iter()
+        .filter(|row| row.step == PublicationStep::Review)
+        .collect();
+    assert!(
+        review_rows.iter().all(|row| row.skipped && !row.published),
+        "the review stayed in the ledger: {review_rows:?}"
+    );
+
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "integrate the change locally" }),
+    )
+    .await;
+    let merging = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(
+        merging["run"]["stage"], "merge",
+        "the approval enters the merge stage: {merging}"
+    );
+    rig.wait_for("the local-ff merge brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("into stage `merge`") && prompt.contains("integration: local-ff")
+        })
+    })
+    .await;
+
+    let merged = call(&tools, "workflow_merge", json!({ "method": "local-ff" })).await;
+    assert_eq!(merged["run"]["stage"], "done", "{merged}");
+    assert_eq!(merged["run"]["finished"], true, "{merged}");
+    assert_eq!(merged["publication"]["step"], "merge", "{merged}");
+    assert_eq!(merged["publication"]["stage"], "merge", "{merged}");
+    assert_eq!(merged["publication"]["published"], true, "{merged}");
+    assert!(
+        merged["publication"]["url"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("local:"),
+        "{merged}"
+    );
+    assert_eq!(merged["artifact"]["name"], "merge-receipt", "{merged}");
+    let integrations = rig.forge.local_integrations();
+    assert_eq!(integrations.len(), 1, "one local integration at the merge stage");
+    assert_eq!(integrations[0].stage, "merge");
+    assert_eq!(integrations[0].visit, 1);
+    assert_eq!(integrations[0].run_id, run_id);
+    assert!(integrations[0].cwd.is_some(), "{integrations:?}");
+    assert!(
+        rig.forge
+            .requests()
+            .iter()
+            .all(|request| request.step == PublishStep::Issue),
+        "the PR forge still saw only the issue: {:?}",
+        rig.forge.requests()
+    );
 }
 
 /// Issue #844 acceptance: the engine refuses a merge receipt by name with

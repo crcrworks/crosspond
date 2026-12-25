@@ -498,9 +498,11 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         super::WORKFLOW_MERGE => {
             "Record the engine-verified merge receipt in the `merge` stage after merging with \
              the checkout remote's forge CLI: `url` (https, in this run's repository), optional \
-             `headOid` (must match checkout HEAD) and `method` (the CLI used). Refused by name \
-             with nothing written unless the approval, stage, URL/repository and head checks \
-             hold; recording it hands over `merge-receipt` and moves the run to `done`."
+             `headOid` (must match checkout HEAD) and `method` (the CLI used). With \
+             `integration: local-ff`, omit `url` and pass `method: \"local-ff\"`: the engine \
+             rebases and fast-forward pushes locally. Refused by name with nothing written \
+             unless the approval, stage and repository checks hold; recording it hands over \
+             `merge-receipt` and moves the run to `done`."
         }
         super::WORKFLOW_FANOUT => {
             "Fan this stage out into independent children, then join them. `action` is `start`, \

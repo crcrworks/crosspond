@@ -60,6 +60,20 @@ pub struct PublishRequest {
     pub pull_request: Option<String>,
 }
 
+/// One local integration request (issue #1146): the PR-less landing
+/// counterpart of `merge`, when the template's `integration` is `local-ff`.
+/// The engine performs the rebase and fast-forward push itself, so this is
+/// the seam the tests script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalIntegrationRequest {
+    /// The checkout whose branch is rebased and fast-forward pushed.
+    pub cwd: Option<PathBuf>,
+    pub run_id: String,
+    pub workflow: String,
+    pub stage: String,
+    pub visit: u32,
+}
+
 /// What a forge answered: the URL of what it wrote, one line for the ledger,
 /// and — for `publish-issue` — the number the pull request links with
 /// `Closes #n` (issue #362). For `publish-pr` the head commit the branch was
@@ -344,6 +358,23 @@ pub trait ForgePublisher: Send + Sync {
             "this engine cannot read whether {url} was merged: it waits for the person's own \
              verdict instead"
         )))
+    }
+
+    /// Land approved work without a pull request (issue #1146): rebase the
+    /// work branch onto the base branch and fast-forward push it. Used when the
+    /// template's `integration` is `local-ff`; a publisher that cannot do this
+    /// refuses as `Failed` rather than letting the run record a merge receipt
+    /// for work that never landed.
+    async fn integrate_local(
+        &self,
+        request: LocalIntegrationRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
+        let _ = request;
+        Err(PublishFailure::Failed(
+            "this forge cannot integrate locally: it publishes pull requests only, so the \
+             template's `integration: local-ff` has nowhere to land the work"
+                .into(),
+        ))
     }
 }
 
