@@ -205,7 +205,9 @@ test("a prompt that answers one wears its reference inside its own bubble", func
 	expect(rx).to_be(tx)
 	expect(ty - (ry + rh)).to_be(6)
 	local px, py, pw = bounds(app, "#x3")
-	expect(ry - py).to_be(10)
+	local _, sy, _, sh = bounds(app, '#x3 >> "9:07 AM"')
+	expect(sy - py).to_be(0)
+	expect(ry - (sy + sh)).to_be(18)
 	expect(tx + tw < rx + rw).to_be(true)
 	-- The bubble still stops inside the transcript's four fifths, held by the
 	-- row's right edge — the strip widens it no further.
@@ -221,8 +223,11 @@ test("a prompt that answers nothing keeps its bubble as it was", function()
 	expect(app:has("#x1 >> .message-bubble >> .message-reply-ref")).to_be(false)
 	local px, py, pw = bounds(app, "#x1")
 	local tx, ty, tw = bounds(app, '#x1 >> .message-bubble >> ~"Hello there"')
-	-- Its bubble hugs its words: 16 either side, 10 over them.
-	expect(ty - py).to_be(10)
+	local _, sy, _, sh = bounds(app, '#x1 >> "9:02 AM"')
+	-- Its time sits above its bubble; the bubble hugs its words: 16 either
+	-- side, 10 over them.
+	expect(sy - py).to_be(0)
+	expect(ty - (sy + sh)).to_be(18)
 	expect(tx + tw + 16).to_be(px + pw)
 	expect(app:error()).to_be(nil)
 end)
@@ -241,10 +246,12 @@ test("narrow and wide transcripts keep the reference in the bubble, its excerpt 
 		local rx, ry, rw, rh = bounds(app, '#x5 >> .message-bubble >> .message-reply-ref')
 		local ex, _, ew = bounds(app, '#x5 >> .message-bubble >> ~"the message this device never got"')
 		local px, py, pw = bounds(app, "#x5")
+		local _, sy, _, sh = bounds(app, '#x5 >> "9:09 AM"')
 		-- The excerpt inside the strip, the strip inside the bubble (its air
 		-- either side), the bubble inside the row and its four fifths.
 		expect(ex >= rx and ex + ew <= rx + rw).to_be(true)
-		expect(ry - py).to_be(10)
+		expect(sy - py).to_be(0)
+		expect(ry - (sy + sh)).to_be(18)
 		expect(rw + 32 <= pw * 0.8).to_be(true)
 		expect(rx >= px + 16 and rx + rw + 16 <= px + pw).to_be(true)
 		expect(app:error()).to_be(nil)

@@ -67,13 +67,13 @@ a macOS runner, but never takes anything that run is waiting for (conservative
 backfilling: nobody is overtaken on a resource they wait for).
 
 Resources: `total` (every hosted job, the org-wide concurrency limit), and
-`macos` and `windows`. Budgets default to the organization's runner limits
-(20 jobs, 5 on macOS; Windows capped at 10 so Linux keeps half), overridable
-with the repository variables CI_BUDGET_TOTAL / CI_BUDGET_MACOS /
-CI_BUDGET_WINDOWS. Runners this script cannot see (other repositories of the
-organization, release and deploy workflows) can still take a free runner
-first, which is why admission is "all runners were free when the run
-started", not a hard guarantee.
+`macos` and `windows`. Budgets default to the available runners (20 hosted
+jobs; one self-hosted macOS runner, which runs one job at a time; Windows
+capped at 10 so Linux keeps half), overridable with the repository variables
+CI_BUDGET_TOTAL / CI_BUDGET_MACOS / CI_BUDGET_WINDOWS. Runners this script
+cannot see (other repositories of the organization, release and deploy
+workflows) can still take a free runner first, which is why admission is
+"all runners were free when the run started", not a hard guarantee.
 
 The GITHUB_TOKEN may make 1000 API requests an hour per repository, shared by
 every job. The script uses conditional requests (a 304 is free), refetches a
@@ -102,15 +102,18 @@ ADMIT_PREFIX = "admit"
 UNRESERVED_JOBS = ("plan",)  # jobs that run before admission and are not in reservations
 RESERVATION = re.compile(r"\b(linux|windows|macos)=(\d+)\b")
 # The largest reservation plan.py makes: every suite, on main (checked by test_ci_admit.py).
-# Two macOS jobs: macOS native and the iOS simulator. The zgx suite's macOS job
-# went with issue #460.
-MAX_RESERVATION = {"linux": 10, "windows": 3, "macos": 2}
+# Two macOS jobs, run serially on the dedicated self-hosted Mac: macOS native
+# and the iOS simulator. The zgx suite's macOS job went with issue #460.
+MAX_RESERVATION = {"linux": 11, "windows": 3, "macos": 2}
 # How long an admitted run's not-yet-created jobs stay reserved. Its suites' jobs
 # are created as soon as admit finishes; LATE_JOBS (the `CI result` job, and
 # Android publishing on main) only once the jobs they need are done.
 CREATE_GRACE = 10 * 60
 UNSEEN_GRACE = 90 * 60
 LATE_JOBS = {"linux": 2, "windows": 0, "macos": 0}
+# Default runner budgets: the organization's hosted concurrency limit, and the
+# one dedicated self-hosted Mac running the macOS jobs (one job at a time).
+DEFAULT_BUDGET = {"total": 20, "macos": 1, "windows": 10}
 # A waiting run that could have been admitted this long, but still waits, is ignored.
 UNRESPONSIVE_GRACE = 3 * 60
 # An admitted run's job queued this long (Linux or Windows: the runners waiting
@@ -518,12 +521,8 @@ def main() -> int:
         summary("Nothing to test but the result job; starting at once.")
         return 0
 
-    budget = {
-        # The organization's hosted-runner concurrency limit (20 jobs, 5 on macOS).
-        "total": env_int("CI_BUDGET_TOTAL", 20),
-        "macos": env_int("CI_BUDGET_MACOS", 5),
-        "windows": env_int("CI_BUDGET_WINDOWS", 10),
-    }
+    budget = {f"{resource}": env_int(f"CI_BUDGET_{resource.upper()}", default)
+              for resource, default in DEFAULT_BUDGET.items()}
     max_wait = env_int("MAX_WAIT_MINUTES", 120) * 60
     debounce = env_int("CI_DEBOUNCE_SECONDS", 60) if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else 0
 

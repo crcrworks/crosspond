@@ -238,6 +238,7 @@ mod tests {
     }
     fn models() -> Vec<Model> {
         vec![Model {
+            kind: Default::default(),
             default: false,
             id: "live".into(),
             label: "Live".into(),

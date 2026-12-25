@@ -61,3 +61,24 @@ fn a_bad_argument_exits_as_clap_does() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--no-such-flag"));
 }
+
+#[test]
+fn zeron_vm_refuses_a_human_shell_without_a_bot_run_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_zeron"))
+        .args(["vm", "exec", "--", "echo", "hi"])
+        .env("ZERON_DATA_DIR", dir.path())
+        .env_remove("ZERON_IPC_TOKEN_FILE")
+        .env_remove("ZERON_IPC_TOKEN")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "a human shell must not enter a bot VM"
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("bot's own run") && said.contains("human terminal access"),
+        "{said}"
+    );
+}

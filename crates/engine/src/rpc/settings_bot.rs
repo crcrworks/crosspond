@@ -129,11 +129,13 @@ impl EngineRpc {
         if name.is_empty() {
             return Err(RpcError::BadParams("a bot needs a name".into()));
         }
-        // A preset selected when the bot is born applies every item it declares
-        // (issue #640). Its backend, when declared, is the bot's backend;
-        // otherwise the caller's harness/model. An unpinned new binding takes
-        // the device's shared default at birth and writes it into the row
-        // (issue #641), rather than leaving it as a live layer.
+        // The preset selected when the bot is born applies every item it
+        // declares (issue #640). A call that names no preset is born from the
+        // **Default** preset (issue #1081); one that names another uses that
+        // one. Its backend, when declared, is the bot's backend; otherwise the
+        // caller's harness/model. An unpinned new binding takes the device's
+        // shared default at birth and writes it into the row (issue #641),
+        // rather than leaving it as a live layer.
         let selected = self.preset_for_create(p.preset.as_deref())?;
         let clean = |mut binding: BotBinding| {
             binding.model = binding
@@ -143,8 +145,8 @@ impl EngineRpc {
             binding
         };
         let declared = selected
+            .backend
             .as_ref()
-            .and_then(|preset| preset.backend.as_ref())
             .cloned()
             .or_else(|| {
                 p.harness.map(|harness| BotBinding {
@@ -179,20 +181,15 @@ impl EngineRpc {
             ));
         }
         let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
-        if let Some(preset) = selected.as_ref() {
-            if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
-                bot.threads = threads;
-            }
-            if let Some(tool_profile) = preset.tool_profile.as_ref() {
-                bot.tool_profile = tool_profile.clone();
-            }
+        if let Some(threads) = self.initial_bot_threads(selected.threads.clone()) {
+            bot.threads = threads;
+        }
+        if let Some(tool_profile) = selected.tool_profile.as_ref() {
+            bot.tool_profile = tool_profile.clone();
         }
         // Validate and resolve the preset before creating the home or row, so
         // a refused preset leaves nothing half-made.
-        let prepared = match selected.as_ref() {
-            Some(preset) => Some(self.prepare_preset_for_new_bot(preset, &bot).await?),
-            None => None,
-        };
+        let prepared = self.prepare_preset_for_new_bot(&selected, &bot).await?;
         let store = self.bot_store();
         let home = store.ensure_home(&id).map_err(failed)?;
         // What the new bot is for, in the person's words. No purpose, no
@@ -212,7 +209,9 @@ impl EngineRpc {
         let caller_chat = super::bot_threads::calling_chat().unwrap_or_default();
         let mut links = Vec::new();
         for project in &p.projects {
-            let space = self.project_for_new_bot(project, &caller_chat)?;
+            let space = self
+                .project_for_new_bot(project, &caller_chat, &id)
+                .await?;
             links.push(zeron_proto::BotProject {
                 space_id: space.id,
                 role: None,
@@ -226,9 +225,7 @@ impl EngineRpc {
         self.workspace
             .copy_account_role_bindings_to_bot(&bot.id)
             .map_err(failed)?;
-        if let Some(prepared) = prepared.as_ref() {
-            self.apply_preset_roles(&bot.id, &prepared.roles)?;
-        }
+        self.apply_preset_roles(&bot.id, &prepared.roles)?;
         // Its conversation, made as `OpenBotConversation` makes one, so the bot
         // has somewhere to be greeted and the sidebar something to open.
         let chat_id = self.open_bot_chat(&bot)?;
@@ -250,15 +247,18 @@ impl EngineRpc {
 
     /// The project a new bot is linked to, named as `NewBot.projects` names
     /// one: an existing project's id, unique id prefix or exact name; else a
-    /// folder path (ADR 0057, issue #304). A folder registered here is this
-    /// device's, its provenance the settings conversation that is making the
-    /// bot, and its git state is left to the owning device's SpacesSync — the
-    /// same row a `createSpace` the person's app makes leaves behind. A path
-    /// that is no folder either is refused in the words a link call uses.
-    fn project_for_new_bot(
+    /// folder path (ADR 0057, issue #304), or a GitHub repository URL (full or
+    /// `owner/repo`) which is cloned (or reused) and registered for the new
+    /// bot. A folder registered here is this device's, its provenance the
+    /// settings conversation that is making the bot, and its git state is left
+    /// to the owning device's SpacesSync — the same row a `createSpace` the
+    /// person's app makes leaves behind. A path that is no folder either is
+    /// refused in the words a link call uses.
+    async fn project_for_new_bot(
         &self,
         entry: &str,
         chat: &str,
+        bot_id: &str,
     ) -> Result<zeron_proto::Space, RpcError> {
         let key = entry.trim();
         match self.resolve_project(Some(key), None) {
@@ -275,6 +275,24 @@ impl EngineRpc {
                 && super::agent_gate::folder_key(&space.path) == super::agent_gate::folder_key(key)
         }) {
             return Ok(existing.clone());
+        }
+        let looks_like_url = key.contains("://")
+            || key.starts_with("git@")
+            || (key.matches('/').count() == 1
+                && !key.starts_with('/')
+                && !key.starts_with('~')
+                && !key.starts_with('.')
+                && !key.contains('\\')
+                && !key.chars().any(char::is_whitespace));
+        if crate::repos::parse_github_repo_url(key).is_some() || looks_like_url {
+            let home = crate::bots::BotStore::new(self.repos.data_dir())
+                .ensure_home(bot_id)
+                .map_err(failed)?;
+            let created_by = Some(chat).filter(|chat| !chat.is_empty());
+            let (space, _, _) = self
+                .project_from_repo_url(key, Some(home), created_by)
+                .await?;
+            return Ok(space);
         }
         if key.is_empty() || !folder.is_absolute() || !folder.is_dir() {
             return Err(RpcError::Failed(format!(
@@ -360,7 +378,10 @@ impl EngineRpc {
             "settings": settings_bot::is_settings(&bot.id),
             "backend": bot.backend,
             "threads": bot.threads,
+            "decisionModel": bot.decision_model,
+            "titleModel": bot.title_model,
             "toolProfile": bot.tool_profile,
+            "developmentWorkflow": bot.development_workflow,
             "conversationChatId": bot.conversation_chat_id,
             "projects": projects,
             "threadLimits": {

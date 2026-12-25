@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use zeron_proto::task::{Task, TaskStatus, TaskThread};
+use zeron_proto::task::{Task, TaskIssue, TaskStatus, TaskThread};
 
 use crate::workflows::{TemplateLibrary, WorkflowRun, WorkflowStore, WorkflowTemplate};
 
@@ -48,6 +48,9 @@ pub enum RunStanding {
     /// The run cannot move until the person decides (`WorkflowAttention` with
     /// `for_person`).
     WaitingOnPerson,
+    /// The run parked on an external fact the engine watches (`WorkflowWait`,
+    /// issue #845): nobody human is being asked, and the engine will wake it.
+    WaitingOnWait,
     /// Everything else: stages still to walk, and the exceptions the run's own
     /// thread answers.
     Working,
@@ -65,6 +68,9 @@ pub fn standing_of(run: &WorkflowRun) -> RunStanding {
     }
     if run.attention.as_ref().is_some_and(|row| row.for_person) {
         return RunStanding::WaitingOnPerson;
+    }
+    if run.open_wait().is_some() {
+        return RunStanding::WaitingOnWait;
     }
     RunStanding::Working
 }
@@ -95,6 +101,9 @@ pub struct NewTask {
     pub path: Option<String>,
     /// The acceptance criteria, required with a workflow and frozen with it.
     pub criteria: Vec<String>,
+    /// The GitHub issue the task is linked to at birth (issue #861), when one
+    /// was named or the workflow just filed one.
+    pub issue: Option<TaskIssue>,
     /// The threads it starts with (usually one, already written down by the
     /// caller, so a task never names a thread that does not exist).
     pub threads: Vec<TaskThread>,
@@ -325,6 +334,7 @@ impl TaskStore {
             criteria_frozen_at: frozen_at,
             criteria,
             run_waiting: false,
+            issue: new.issue,
             threads,
             created_at: now,
             updated_at: now,
@@ -398,6 +408,54 @@ impl TaskStore {
             task.workflow_run_id = Some(run_id);
             task.updated_at = now;
             Ok(task.clone())
+        })
+    }
+
+    /// Link, replace or clear a task's GitHub issue (issue #861). An explicit
+    /// choice by the person or bot; it may change while the task is open.
+    pub fn set_issue(
+        &self,
+        task_id: &str,
+        issue: Option<TaskIssue>,
+        now: DateTime<Utc>,
+    ) -> Result<Task, String> {
+        self.update(move |state| {
+            let task = state
+                .tasks
+                .iter_mut()
+                .find(|task| task.task_id == task_id)
+                .ok_or_else(|| format!("no such task: {task_id}"))?;
+            if task.status.is_closed() {
+                return Err(format!(
+                    "task {task_id} was closed as `{}`: a closed task does not move again",
+                    task.status.as_str()
+                ));
+            }
+            task.issue = issue;
+            task.updated_at = now;
+            Ok(task.clone())
+        })
+    }
+
+    /// Record the issue a workflow filed or adopted for this task, without
+    /// overwriting an issue already linked (issue #861): an explicit link is the
+    /// person's or bot's word, and automatic derivation never clears it.
+    pub fn record_issue(
+        &self,
+        task_id: &str,
+        issue: TaskIssue,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Task>, String> {
+        self.update(move |state| {
+            let Some(task) = state.tasks.iter_mut().find(|task| task.task_id == task_id) else {
+                return Ok(None);
+            };
+            if task.issue.is_some() || task.status.is_closed() {
+                return Ok(None);
+            }
+            task.issue = Some(issue);
+            task.updated_at = now;
+            Ok(Some(task.clone()))
         })
     }
 
@@ -487,12 +545,32 @@ impl TaskStore {
                     run_waiting = false;
                 }
                 RunStanding::WaitingOnPerson => {
-                    if task.status == TaskStatus::InProgress {
+                    if task.status == TaskStatus::InProgress
+                        || (task.status == TaskStatus::WaitingWorkflow && task.run_waiting)
+                    {
                         status = Some(TaskStatus::WaitingUser);
                         run_waiting = true;
+                    } else if task.status == TaskStatus::WaitingUser {
+                        run_waiting = task.run_waiting;
                     }
                 }
-                RunStanding::Working if run_waiting && task.status == TaskStatus::WaitingUser => {
+                RunStanding::WaitingOnWait => {
+                    if task.status == TaskStatus::InProgress
+                        || (task.status == TaskStatus::WaitingUser && task.run_waiting)
+                    {
+                        status = Some(TaskStatus::WaitingWorkflow);
+                        run_waiting = true;
+                    } else if task.status == TaskStatus::WaitingWorkflow {
+                        run_waiting = task.run_waiting;
+                    }
+                }
+                RunStanding::Working
+                    if run_waiting
+                        && matches!(
+                            task.status,
+                            TaskStatus::WaitingUser | TaskStatus::WaitingWorkflow
+                        ) =>
+                {
                     status = Some(TaskStatus::InProgress);
                     run_waiting = false;
                 }
@@ -774,6 +852,7 @@ mod tests {
             workflow: None,
             path: None,
             criteria: vec![],
+            issue: None,
             threads: vec![thread("child-1")],
             workflow_run_id: None,
         }
@@ -871,6 +950,56 @@ mod tests {
         )
         .unwrap_err();
         assert!(refused.contains("named twice"), "{refused}");
+    }
+
+    #[test]
+    fn an_explicit_issue_is_kept_and_an_automatic_one_never_overwrites_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let issue = TaskIssue::parse("acme/crosspond#861").unwrap();
+        let explicit = TaskIssue::parse("https://github.com/acme/crosspond/issues/900").unwrap();
+        let mut new = new_task("fix the invoice import");
+        new.issue = Some(issue.clone());
+        let task = create(&store, new, now).unwrap();
+        assert_eq!(task.issue.as_ref(), Some(&issue));
+        // A workflow's automatic issue does not replace the linked one.
+        let unchanged = store
+            .record_issue(&task.task_id, explicit.clone(), now)
+            .unwrap();
+        assert!(unchanged.is_none());
+        assert_eq!(
+            store.get(&task.task_id).unwrap().issue.as_ref(),
+            Some(&issue),
+            "the explicit link stays"
+        );
+        // It may be replaced or cleared explicitly while the task is open.
+        let replaced = store
+            .set_issue(&task.task_id, Some(explicit.clone()), now)
+            .unwrap();
+        assert_eq!(replaced.issue.as_ref(), Some(&explicit));
+        let cleared = store.set_issue(&task.task_id, None, now).unwrap();
+        assert!(cleared.issue.is_none());
+        // An automatic issue fills an absent link once.
+        let filled = store
+            .record_issue(&task.task_id, issue.clone(), now)
+            .unwrap()
+            .expect("filled");
+        assert_eq!(filled.issue.as_ref(), Some(&issue));
+        // A closed task refuses explicit links; automatic filling leaves it be.
+        store
+            .set_status(&task.task_id, TaskStatus::Done, now)
+            .unwrap();
+        let refused = store
+            .set_issue(&task.task_id, Some(explicit.clone()), now)
+            .unwrap_err();
+        assert!(refused.contains("closed"), "{refused}");
+        assert!(
+            store
+                .record_issue(&task.task_id, explicit, now)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1254,6 +1383,69 @@ stages:
             store.get(&other.task_id).unwrap().status,
             TaskStatus::WaitingUser
         );
+    }
+
+    /// Issue #845: an open workflow wait is its own standing — not the
+    /// person's wait and not plain work in flight — and the task follows it
+    /// back to working when the wait closes.
+    #[test]
+    fn a_workflow_wait_stands_the_task_waiting_workflow_distinct_from_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let (task, workflows, run_id) = walking(&store, dir.path(), now);
+        let (run, wait) = workflows
+            .start_wait(
+                &run_id,
+                crate::workflows::NewWait {
+                    id: "wait-1".into(),
+                    kind: crate::workflows::WaitKind::ChangeRequestCi,
+                    reason: "waiting for CI on the head".into(),
+                    subject: crate::workflows::WaitSubject {
+                        branch: Some("feature/x".into()),
+                        head_oid: Some("aaaa".into()),
+                        ..Default::default()
+                    },
+                    expect: "ci-passed".into(),
+                    created_by: None,
+                    expires_at: None,
+                    publish_retry: None,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(standing_of(&run), RunStanding::WaitingOnWait);
+        let row = store
+            .reconcile_run(&run, standing_of(&run), now)
+            .unwrap()
+            .expect("the task moved");
+        assert_eq!(row.status, TaskStatus::WaitingWorkflow);
+        assert!(row.run_waiting);
+        assert_ne!(row.status, TaskStatus::WaitingUser);
+        assert_eq!(
+            TaskStatus::parse("waitingWorkflow"),
+            Some(TaskStatus::WaitingWorkflow)
+        );
+
+        let closed = workflows
+            .close_wait(
+                &run_id,
+                &wait.id,
+                crate::workflows::WaitStatus::Satisfied,
+                "CI passed",
+                now,
+            )
+            .unwrap()
+            .expect("closed once")
+            .0;
+        assert_eq!(standing_of(&closed), RunStanding::Working);
+        let row = store
+            .reconcile_run(&closed, standing_of(&closed), now)
+            .unwrap()
+            .expect("the task moved back");
+        assert_eq!(row.status, TaskStatus::InProgress);
+        assert!(!row.run_waiting);
+        assert_eq!(task.task_id, row.task_id);
     }
 
     /// The boot's half (issue #339): every open workflow task is read against

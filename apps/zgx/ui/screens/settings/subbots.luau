@@ -7,8 +7,7 @@
 -- and one difference this page says plainly rather than leaving implied: it
 -- never talks to you. It acts in threads, under the bot it answers for, and
 -- that bot stays the ceiling (its skills and MCP servers are clamped to the
--- bot's at every run, and a read-only subbot cannot write whatever its chat row
--- says).
+-- bot's at every run).
 --
 -- What a role runs is not decided here (issue #642): each bot binds the subbot
 -- and model for its workflow roles in its own detail card, shared by the bot
@@ -24,6 +23,8 @@
 
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
+local Icon = require("@ds/icon")
+local IconButton = require("@ds/icon_button").IconButton
 local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
 local subbots = require("@account/subbots")
@@ -50,16 +51,16 @@ local function bot_name(id: string?): string
 	return id
 end
 
-local function harnesses(): { ds.Harness }
-	return chat_store.catalog:get().harnesses or {}
+local function harnesses(device: string?): { ds.Harness }
+	return chat_store.catalog_for(device).harnesses or {}
 end
 
-local function catalog_models(): { ds.Model }
-	return chat_store.catalog:get().models or {}
+local function catalog_models(device: string?): { ds.Model }
+	return chat_store.catalog_for(device).models or {}
 end
 
-local function catalog_loading(): boolean
-	return chat_store.catalog:get().state ~= "ready"
+local function catalog_loading(device: string?): boolean
+	return chat_store.catalog_for(device).state ~= "ready"
 end
 
 -- A model's value in the picker's spelling is "<agent>/<id>"; a binding keeps
@@ -75,8 +76,8 @@ local function declared(harness: string?, value: string?): string?
 	return value
 end
 
-local function catalog_model(value: string): any
-	for _, m in chat_store.catalog:get().models or {} do
+local function catalog_model(value: string, device: string?): any
+	for _, m in chat_store.catalog_for(device).models or {} do
 		if m.value == value then
 			return m
 		end
@@ -98,11 +99,11 @@ end
 -- The picker's value read back as a subbot's model: the agent comes with the
 -- model, and an effort the picked model does not declare is let go rather than
 -- refused by the engine.
-local function model_of_pick(value: string, effort: string?, fallback: string?): subbots.Model
+local function model_of_pick(value: string, effort: string?, fallback: string?, device: string?): subbots.Model
 	if value == "" then
 		return { inherit = true }
 	end
-	local m = catalog_model(value)
+	local m = catalog_model(value, device)
 	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
 	local reasoning: string? = nil
 	for _, level in (if m then m.efforts else nil) or {} do
@@ -123,9 +124,12 @@ search.index(M.ID, ui.t("settings.subbots.title"), ui.t("settings.subbots.terms"
 	{ key = "add", title = ui.t("settings.subbots.add.title"), terms = ui.t("settings.subbots.add.terms") },
 })
 
+-- Which subbot cards are open, by id (closed at first, as the Bot page's are).
+local expanded = ui.state("settings_subbots_expanded", {} :: { [string]: boolean })
+-- Whether the add form is open (the plus button above the list toggles it).
+local add_open = ui.state("settings_subbots_add_open", false)
 -- The add form's fields: its name, whose it is ("" every bot's, else a bot's
--- id), the model it follows ("" the parent bot's, else a picker value) and
--- whether every run of it is read-only.
+-- id) and the model it follows ("" the parent bot's, else a picker value).
 local new_name = ui.state("settings_subbots_new_name", "")
 -- When to use it, in the person's words (issue #452): the line a bot reads
 -- beside the name when it decides where a piece of work belongs.
@@ -134,7 +138,6 @@ local new_scope = ui.state("settings_subbots_new_scope", "")
 local new_owner = ui.state("settings_subbots_new_owner", "")
 local new_model = ui.state("settings_subbots_new_model", "")
 local new_effort = ui.state("settings_subbots_new_effort", nil :: string?)
-local new_read_only = ui.state("settings_subbots_new_read_only", true)
 local adding = ui.state("settings_subbots_adding", false)
 local add_error = ui.state("settings_subbots_add_error", "")
 
@@ -198,7 +201,7 @@ local function name_field(id: string): Node
 				min_w = 0,
 				ds.TextField {
 					value = typed,
-					label = ui.t("settings.subbots.name.label"),
+					name = ui.t("settings.subbots.name.label"),
 					placeholder = ui.t("settings.subbots.name.placeholder"),
 					size = "sm",
 					on_focus_change = function(on: boolean)
@@ -264,7 +267,7 @@ local function description_field(id: string): Node
 				min_w = 0,
 				ds.TextField {
 					value = typed,
-					label = ui.t("settings.subbots.blurb.label"),
+					name = ui.t("settings.subbots.blurb.label"),
 					placeholder = ui.t("settings.subbots.blurb.placeholder"),
 					size = "sm",
 					on_focus_change = function(on: boolean)
@@ -287,8 +290,8 @@ local function description_field(id: string): Node
 	end)({})
 end
 
--- What a subbot remembers between tasks: the bot's memory down the thread (the
--- default, and what a thread always read), a memory of its own, or none at all.
+-- What a subbot remembers between tasks: none (the default), the bot's memory
+-- down the thread, or a memory of its own.
 local function memory_picker(id: string, fallback: subbots.Subbot): Node
 	return ui.component(function(): Node
 		local function stored(): string
@@ -322,36 +325,9 @@ local function memory_picker(id: string, fallback: subbots.Subbot): Node
 	end)({})
 end
 
--- Whether every run of a subbot is read-only: it may not write to the files it
--- reads, whatever the chat row it runs in says (the bot's ceiling and this both
--- hold).
-local function read_only_switch(id: string, fallback: subbots.Subbot): Node
-	return ui.component(function(): Node
-		local function stored(): boolean
-			local now = subbots.get(id)
-			return if now then now.readOnly else fallback.readOnly
-		end
-		local on = ui.use_state(stored())
-		local seen = ui.use_state(stored())
-		holding(on, seen, stored)
-		return ui.div {
-			id = `settings-subbots-read-only-{id}`,
-			shrink = 0,
-			ds.Switch {
-				value = on,
-				label = ui.t("settings.subbots.read_only.label"),
-				on_change = function(value: boolean)
-					write(subbots.configure(id, { readOnly = value }), ui.t("settings.subbots.read_only.failed"):get(), function()
-						on:set(stored())
-					end)
-				end,
-			},
-		}
-	end)({})
-end
-
--- One subbot: what it is, its model, what it may remember, its capability and
--- its name — and the way to archive it (kept as reference, starting no run).
+-- One subbot: the row at the top of its card (opening it grows that same card
+-- with the settings below, as the Bot page's rows do), and the way to archive
+-- it (kept as reference, starting no run).
 --
 -- Only the subbots a person made stand here (issue #316): a bot's `worker` is
 -- that bot's own identity, configured in the bot's own pane, so this page never
@@ -366,104 +342,142 @@ local function subbot_rows(s: subbots.Subbot): Node
 	local inherited = if owner
 		then ui.t("settings.subbots.model.inherited", { bot = bot_name(owner) })
 		else ui.t("settings.subbots.model.inherited_shared")
-	return ui.div {
+	local function is_open(): boolean
+		return expanded:get()[s.id] == true
+	end
+	local function toggle()
+		expanded:set_key({ s.id }, if is_open() then nil else true)
+	end
+	return ui.column {
 		id = `settings-subbots-card-{s.id}`,
 		w_full = true,
 		ds.Settings.Group {
-			ds.Settings.Row {
-				lead = ds.Avatar {
-				seed = s.id,
-				size = 24,
-				label = function(): string
-					return live:get().name
-				end,
-			},
-			label = function(): string
-				return live:get().name
-			end,
-			-- The one thing every row of this page says: what it is for (when the
-			-- person wrote it down), whose it is, and what it runs.
-			description = function(): string
-				local now = live:get()
-				local words = { scope = subbots.scope_label(now), model = subbots.describe(now) }
-				local said = ui.t("settings.subbots.row.description", words):get()
-				local hint = subbots.hint(now)
-				return if hint then `{hint} · {said}` else said
-			end,
-			badge = ds.Badge {
-				ui.t("settings.subbots.never"),
-				tone = "neutral",
-				size = "sm",
-			},
-			control = ui.div {
-				-- (The old Retire button's id stays on the wrapper: a caller that
-				-- still reaches the row by it finds the Archive button.)
-				id = `settings-subbots-done-{s.id}`,
-				shrink = 0,
-				ds.Button {
-					id = `settings-subbots-archive-{s.id}`,
-					ui.t("settings.subbots.archive"),
-					tone = "secondary",
-					size = "sm",
-					on_click = function()
-						write(subbots.archive(s.id, true), ui.t("settings.subbots.archive_failed"):get())
-					end,
-				},
-			},
-		},
-		ds.Settings.Row {
-			label = ui.t("settings.subbots.model.label"),
-			stacked = true,
-			control = ui.div {
-				id = `settings-subbots-model-{s.id}`,
+			ui.column {
 				w_full = true,
-				ds.ModelSetting {
-					model = function(): string
-						return wired(live:get())
+				ds.Settings.Row {
+					lead = ui.row {
+						gap = "$space.2",
+						items = "center",
+						shrink = 0,
+						IconButton {
+							id = `settings-subbots-toggle-{s.id}`,
+							icon = function(): Icon.Name
+								return if is_open() then "alt-arrow-down" else "alt-arrow-right"
+							end,
+							label = function(): string
+								local name = live:get().name
+								return if is_open()
+									then ui.t("settings.subbots.collapse", { name = name }):get()
+									else ui.t("settings.subbots.expand", { name = name }):get()
+							end,
+							size = "sm",
+							tone = "quiet",
+							lit = is_open,
+							expanded = is_open,
+							on_click = toggle,
+						},
+						ds.Avatar {
+							seed = s.id,
+							size = 24,
+							label = function(): string
+								return live:get().name
+							end,
+						},
+					},
+					label = function(): string
+						return live:get().name
 					end,
-					effort = function(): string?
-						return live:get().model.reasoning
+					-- What it is for (when the person wrote it down), whose it is,
+					-- and what it runs.
+					description = function(): string
+						local now = live:get()
+						local words = { scope = subbots.scope_label(now), model = subbots.describe(now) }
+						local said = ui.t("settings.subbots.row.description", words):get()
+						local hint = subbots.hint(now)
+						return if hint then `{hint} · {said}` else said
 					end,
-					none = inherited,
-					label = ui.t("settings.subbots.model.label"),
-					harnesses = harnesses,
-					models = catalog_models,
-					loading = catalog_loading,
-					on_write = function(value: string, effort: string?, revert: () -> ())
-						write(
-							subbots.configure(s.id, {
-								model = model_of_pick(value, effort, live:peek().model.harness),
-							}),
-							ui.t("settings.subbots.model.failed"):get(),
-							revert
-						)
-					end,
-					on_clear = function(revert: (() -> ())?)
-						write(subbots.configure(s.id, { model = { inherit = true } }), ui.t("settings.subbots.model.failed"):get(), revert)
-					end,
+					control = ui.div {
+						-- (The old Retire button's id stays on the wrapper: a caller
+						-- that still reaches the row by it finds the Archive button.)
+						id = `settings-subbots-done-{s.id}`,
+						shrink = 0,
+						ds.Button {
+							id = `settings-subbots-archive-{s.id}`,
+							ui.t("settings.subbots.archive"),
+							tone = "secondary",
+							size = "sm",
+							on_click = function()
+								write(subbots.archive(s.id, true), ui.t("settings.subbots.archive_failed"):get())
+							end,
+						},
+					},
 				},
-			},
-		},
-		ds.Settings.Row {
-			label = ui.t("settings.subbots.memory.label"),
-			control = memory_picker(s.id, s),
-		},
-		ds.Settings.Row {
-			label = ui.t("settings.subbots.read_only.label"),
-			description = ui.t("settings.subbots.read_only.description"),
-			control = read_only_switch(s.id, s),
-		},
-		ds.Settings.Row {
-			label = ui.t("settings.subbots.blurb.label"),
-			description = ui.t("settings.subbots.blurb.description"),
-			stacked = true,
-			control = description_field(s.id),
-		},
-			ds.Settings.Row {
-				label = ui.t("settings.subbots.name.label"),
-				description = ui.t("settings.subbots.name.description"),
-				stacked = true,
-				control = name_field(s.id),
+				ui.show(function(): boolean
+					return is_open()
+				end, function(): Node
+					return ui.column {
+						id = `settings-subbots-detail-{s.id}`,
+						w_full = true,
+						ds.Settings.Rule(),
+						ds.Settings.Row {
+							label = ui.t("settings.subbots.name.label"),
+							stacked = true,
+							control = name_field(s.id),
+						},
+						ds.Settings.Rule(),
+						ds.Settings.Row {
+							label = ui.t("settings.subbots.blurb.label"),
+							stacked = true,
+							control = description_field(s.id),
+						},
+						ds.Settings.Rule(),
+						ds.Settings.Row {
+							label = ui.t("settings.subbots.model.label"),
+							stacked = true,
+							control = ui.div {
+								id = `settings-subbots-model-{s.id}`,
+								w_full = true,
+								ds.ModelSetting {
+									model = function(): string
+										return wired(live:get())
+									end,
+									effort = function(): string?
+										return live:get().model.reasoning
+									end,
+									none = inherited,
+									label = ui.t("settings.subbots.model.label"),
+									harnesses = function(): { ds.Harness }
+										return harnesses(live:get().device)
+									end,
+									models = function(): { ds.Model }
+										return catalog_models(live:get().device)
+									end,
+									loading = function(): boolean
+										return catalog_loading(live:get().device)
+									end,
+									on_write = function(value: string, effort: string?, revert: () -> ())
+										local now = live:peek()
+										write(
+											subbots.configure(s.id, {
+												model = model_of_pick(value, effort, now.model.harness, now.device),
+											}),
+											ui.t("settings.subbots.model.failed"):get(),
+											revert
+										)
+									end,
+									on_clear = function(revert: (() -> ())?)
+										write(subbots.configure(s.id, { model = { inherit = true } }), ui.t("settings.subbots.model.failed"):get(), revert)
+									end,
+								},
+							},
+						},
+						ds.Settings.Rule(),
+						ds.Settings.Row {
+							label = ui.t("settings.subbots.memory.label"),
+							control = memory_picker(s.id, s),
+						},
+					}
+				end),
 			},
 		},
 	}
@@ -554,9 +568,15 @@ local function add_form(): Node
 						end,
 						none = ui.t("settings.subbots.model.inherited_shared"),
 						label = ui.t("settings.subbots.model.label"),
-						harnesses = harnesses,
-						models = catalog_models,
-						loading = catalog_loading,
+						harnesses = function(): { ds.Harness }
+							return harnesses(nil)
+						end,
+						models = function(): { ds.Model }
+							return catalog_models(nil)
+						end,
+						loading = function(): boolean
+							return catalog_loading(nil)
+						end,
 						on_write = function(value: string, effort: string?, _revert: () -> ())
 							new_model:set(value)
 							new_effort:set(effort)
@@ -565,24 +585,6 @@ local function add_form(): Node
 							new_model:set("")
 							new_effort:set(nil)
 						end,
-					},
-				},
-				ui.row {
-					gap = "$space.2",
-					items = "center",
-					shrink = 0,
-					ui.text {
-						ui.t("settings.subbots.read_only.label"),
-						text_size = "$font.size.sm",
-						color = "$text.secondary",
-					},
-					ui.div {
-						id = "settings-subbots-add-read-only",
-						shrink = 0,
-						ds.Switch {
-							value = new_read_only,
-							label = ui.t("settings.subbots.read_only.label"),
-						},
 					},
 				},
 				ds.Button {
@@ -602,8 +604,8 @@ local function add_form(): Node
 	}
 end
 
--- Make a subbot from the form: its name, whose it is, the model it follows and
--- whether its runs may write. The engine refuses a name already taken by name.
+-- Make a subbot from the form: its name, whose it is and the model it follows.
+-- The engine refuses a name already taken by name.
 function M.add()
 	if adding:get() or new_name:get() == "" then
 		return
@@ -619,8 +621,7 @@ function M.add()
 		description = new_description:get(),
 		scope = if new_scope:get() == "bot" then "own" else "shared",
 		bot = if new_scope:get() == "bot" then new_owner:get() else nil,
-		model = if pick == "" then { inherit = true } else model_of_pick(pick, new_effort:get(), nil),
-		readOnly = new_read_only:get(),
+		model = if pick == "" then { inherit = true } else model_of_pick(pick, new_effort:get(), nil, nil),
 	})
 	made:after(function()
 		adding:set(false)
@@ -628,6 +629,7 @@ function M.add()
 		new_description:set("")
 		new_model:set("")
 		new_effort:set(nil)
+		add_open:set(false)
 		subbots.load()
 	end, function(err: any)
 		adding:set(false)
@@ -637,8 +639,19 @@ end
 
 function M.view(): Node
 	ui.effect(function()
+		for _, subbot in subbots.now:get().rows do
+			chat_store.catalog_device(subbot.device)
+		end
+		chat_store.catalog_device(nil)
 		if chat_store.catalog:get().state == "looking" then
 			pcall(chat_store.load_catalog)
+		end
+	end)
+	-- A settings-search hit on "Add a subbot" lands on the form, so the form
+	-- opens for it rather than leaving the hit on a hidden row.
+	ui.effect(function()
+		if search.lit:get() == "add" and not add_open:peek() then
+			add_open:set(true)
 		end
 	end)
 	ui.effect(function()
@@ -654,6 +667,24 @@ function M.view(): Node
 		description = ui.t("settings.subbots.description"),
 		ds.Settings.Section {
 			title = ui.t("settings.subbots.list.title"),
+			trail = IconButton {
+				id = "settings-subbots-add-toggle",
+				icon = "plus",
+				label = ui.t("settings.subbots.add.title"),
+				size = "sm",
+				tone = "quiet",
+				lit = add_open,
+				expanded = add_open,
+				on_click = function()
+					add_open:set(not add_open:get())
+				end,
+			},
+			search.anchor(
+				"add",
+				ui.show(function(): boolean
+					return add_open:get()
+				end, ds.Settings.Group { add_form() })
+			),
 			search.anchor(
 				"list",
 				ui.column {
@@ -670,9 +701,6 @@ function M.view(): Node
 					end, ds.Settings.Group { ds.Settings.Row { label = ui.t("settings.subbots.list.empty") } }),
 				}
 			),
-		},
-		ds.Settings.Section {
-			search.anchor("add", ds.Settings.Group { add_form() }),
 		},
 	}
 end

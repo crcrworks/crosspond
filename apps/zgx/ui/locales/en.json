@@ -822,7 +822,9 @@
       },
       "mark_unread": "Mark unread",
       "message_actions": "Message actions",
-      "unread_separator": "Unread"
+      "unread_separator": "Unread",
+      "fork": "Fork",
+      "forked": "Forked from {from}"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -975,6 +977,9 @@
       "account_of": "{name} account",
       "no_account": "None",
       "model": "Model",
+      "subbot": "Subbot",
+      "bot_itself": "The bot itself",
+      "search_subbot": "Search subbots…",
       "search_starred": "Search starred models…",
       "search_agent": "Search {agent} models…",
       "search_all": "Search models…",
@@ -985,6 +990,7 @@
       "not_found": "No models found",
       "not_found_hint": "Nothing in {where} matches “{q}”",
       "where_starred": "starred models",
+      "where_subbots": "subbots",
       "where_models": "models",
       "add_key": "Add {name} API key",
       "why_missing": "{agent} isn’t installed",
@@ -1222,7 +1228,9 @@
       "a_bot": "A bot",
       "context": "Context used",
       "new_chat": "New chat with this bot",
-      "actions": "Bot actions"
+      "actions": "Bot actions",
+      "collapse_chats": "Collapse {name}'s conversations",
+      "expand_chats": "Expand {name}'s conversations"
     },
     "speaker_card": {
       "label": "{name}'s message",
@@ -1821,14 +1829,6 @@
     "bots": {
       "title": "Bot",
       "terms": "bot bots agents models threads settings",
-      "defaults": {
-        "title": "Defaults",
-        "terms": "default fallback bot model when nothing is pinned",
-        "description": "Copied into a new bot at creation.",
-        "bot": "New bot default model",
-        "bot_none": "Agent default",
-        "bot_failed": "The bot default wasn't changed"
-      },
       "table": {
         "title": "All bots",
         "terms": "model agent bot picker bulk detail expand"
@@ -2873,7 +2873,8 @@
     "subbots": {
       "title": "Subbot",
       "terms": "subbot subbots worker implementer reviewer role roles identity description when to use",
-      "never": "Never talks to you",
+      "expand": "Show settings for {name}",
+      "collapse": "Hide settings for {name}",
       "archive": "Archive",
       "archive_failed": "That subbot wasn't archived",
       "restore": "Restore",
@@ -2903,21 +2904,14 @@
         "off": "None",
         "failed": "The memory wasn't changed"
       },
-      "read_only": {
-        "label": "Read-only",
-        "description": "Reads files but never writes them, whatever the thread says.",
-        "failed": "That subbot wasn't changed"
-      },
       "name": {
         "label": "Name",
-        "description": "Unique in the account.",
         "placeholder": "implementer",
         "save": "Save",
         "failed": "The name wasn't changed"
       },
       "blurb": {
         "label": "Description",
-        "description": "When to use it, in your words.",
         "placeholder": "Reviews a diff, never the author.",
         "save": "Save"
       },
@@ -2935,6 +2929,29 @@
       "title": "Workflow",
       "description": "Templates and the roles their stages name.",
       "terms": "workflow workflows template templates roles procedure stages",
+      "updates": {
+        "section": "Updates",
+        "terms": "updates update locally modified bundled workflow",
+        "description": "Locally edited seeded workflows with a newer bundled copy. Nothing is overwritten until you choose Update.",
+        "notice_title": "{name} has a workflow update",
+        "notice_body": "A locally edited workflow has a newer bundled version.",
+        "title": "{name} · {bot}",
+        "body": "Your saved copy is different from the newer bundled workflow. Review the changes, then update to the bundled copy or keep yours.",
+        "review": "Review",
+        "update": "Update",
+        "keep": "Keep mine",
+        "kept_body": "Keeping your local copy until the bundled workflow or your copy changes again.",
+        "modified_body": "Your local copy is edited; the bundled version has not changed.",
+        "badge": "Locally modified",
+        "file_locally_modified": "Your edited copy",
+        "file_update_available": "Bundled change",
+        "file_diff": "+{added} −{removed}",
+        "more_lines": "{count} more changed lines",
+        "updated": "Updated {name} for {bot}",
+        "update_failed": "Couldn't update {name}",
+        "kept": "Kept your {name} copy for {bot}",
+        "keep_failed": "Couldn't keep {name}"
+      },
       "templates": {
         "title": "Templates",
         "terms": "templates stages produce contracts",
@@ -2943,6 +2960,7 @@
         "roles": "Roles",
         "no_roles": "No roles named",
         "bundled": "Built in",
+        "locally_modified": "Locally modified",
         "rejected_title": "Files that could not be loaded"
       },
       "roles": {
@@ -2955,12 +2973,12 @@
     },
     "presets": {
       "title": "Preset",
-      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link.",
-      "terms": "preset presets recipe recipes apply duplicate development",
+      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link. The Default recipe is what every new bot starts with.",
+      "terms": "preset presets recipe recipes apply duplicate default",
       "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
       "list": {
         "title": "Presets",
-        "description": "Saved recipes. The bundled Development preset is read-only; duplicate it to make your own.",
+        "description": "Saved recipes. The Default preset is what a new bot starts from and is edited right here; Duplicate saves a copy for another kind of bot.",
         "terms": "list preset duplicate apply",
         "empty": "No presets yet."
       },
@@ -2994,7 +3012,7 @@
         "role_model": "Role model",
         "role_model_none": "Not declared",
         "save": "Save changes",
-        "save_description": "Saves this preset. Bundled presets stay read-only; duplicate one to edit it.",
+        "save_description": "Saves this preset. Changing the Default preset changes what new bots start with; existing bots keep their own settings.",
         "saved": "Saved {name}",
         "save_failed": "The preset wasn't saved"
       },
@@ -3019,6 +3037,41 @@
       "not_declared": "Not declared",
       "select_bot": "Choose a bot to preview the changes before applying.",
       "preview_loading": "Reading the changes…"
+    },
+    "models": {
+      "title": "Models",
+      "description": "The models every bot on this device shares, and the preset recipes a new bot is born from.",
+      "terms": "models default preset presets title decision model bot default",
+      "shared": {
+        "title": "For every bot",
+        "terms": "common shared all bots decision title model bot default workflow titles",
+        "description": "One value for the whole app. A new bot starts from these, and every bot's judged stages and automatic titles use them.",
+        "bot_default": "New bot default model",
+        "bot_default_description": "What a new bot with no model of its own starts with. The Default preset below carries this and any other declared item into every new bot.",
+        "bot_default_none": "Agent default",
+        "bot_default_failed": "The bot default wasn't changed",
+        "decision_model": "Decision Model",
+        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
+        "decision_model_none": "Reviewer fallback",
+        "decision_model_failed": "The decision model wasn't changed",
+        "browser_decision_model": "Browser Decision Model",
+        "browser_decision_model_description": "The opt-in Decision Model fast loop for the built-in browser's click/scroll/wait goal action. Off keeps the browser on its manual verbs only; the selected model uses its key from Settings → Providers → Decision Model.",
+        "browser_decision_model_none": "Off",
+        "browser_decision_model_failed": "The browser decision model wasn't changed",
+        "title_model": "Title Model",
+        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "title_model_none": "Device setting",
+        "title_model_failed": "The title model wasn't changed"
+      },
+      "presets": {
+        "title": "Presets",
+        "terms": "presets recipes list default duplicate apply",
+        "description": "Saved recipes for how a bot is configured. A new bot is born from the Default preset; any other preset is applied to a bot.",
+        "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
+        "default_badge": "Default",
+        "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
+        "empty": "No presets yet."
+      }
     }
   },
   "common": {
@@ -3198,7 +3251,8 @@
         "settings": "Settings",
         "update_watch": "The update watch",
         "search": "Search",
-        "new_project": "New project"
+        "new_project": "New project",
+        "update_card": "The update card"
       }
     },
     "title_bar": {
@@ -3340,9 +3394,16 @@
       "private": "Private",
       "on_device": "On {device}",
       "from_github": "From GitHub",
-      "add_cloud_project": "Add project"
+      "add_cloud_project": "Add project",
+      "adding_repo": "Adding {repo}…",
+      "from_github_url": "From GitHub URL",
+      "add_from_url": "Add project {repo}",
+      "add_from_url_generic": "Add project from URL",
+      "not_github_url": "{url} is not a GitHub repository URL: use https://github.com/owner/repo or owner/repo"
     },
     "updates": {
+      "dev": "Dev",
+      "dev_tip": "Development build",
       "available": "Update available",
       "button": "{n, plural, one {# update} other {# updates}}",
       "check_again": "Check again",
@@ -3459,6 +3520,14 @@
       "check_again": "Check again",
       "signed_out": "Found {n, plural, one {# agent} other {# agents}} on this computer, but none is signed in yet.",
       "off": "All {n, plural, one {agent is} other {agents are}} switched off."
+    },
+    "preset": {
+      "title": "Default preset",
+      "body": "What every new bot starts with. Choose the model a new bot runs here; change it any time in Settings → Models.",
+      "model": "New bot model",
+      "model_description": "The conversation model the Default preset sets on each new bot. Leave it unset and a new bot follows its agent's own default.",
+      "model_none": "Agent default",
+      "save_failed": "The Default preset wasn't changed"
     }
   },
   "intro": {
@@ -3786,6 +3855,14 @@
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
       "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
+    },
+    "forks": {
+      "fork": "Fork",
+      "conversation": "Conversation",
+      "unread": "{n, plural, one {# unread} other {# unread}}",
+      "needs_you": "Needs you",
+      "working": "Working",
+      "failed": "Failed"
     }
   },
   "panel": {
@@ -4025,16 +4102,19 @@
       "automations_empty": "No automations yet.",
       "all_threads": "All threads",
       "group": {
+        "decision_model": "Decision Model",
+        "title_model": "Title Model",
         "profile": "Profile",
         "projects": "Projects",
         "model": "Model",
         "limits": "Thread limits",
         "send_mode": "When it's working",
         "mcp": "MCP servers",
-        "tools": "Zeron tools",
+        "tools": "Crosspond tools",
         "skills": "Skills",
         "memory": "Memory",
-        "automations": "Automations"
+        "automations": "Automations",
+        "workflows": "Workflows"
       },
       "limits": {
         "open_per_bot": "Open threads",
@@ -4072,10 +4152,27 @@
         "worker": "Threads",
         "roles": "Workflow roles"
       },
+      "decision_model": {
+        "note": "The model every judged workflow stage decides with. Cleared, the stage uses its decision role or the reviewer fallback as before.",
+        "label": "Decision Model",
+        "none": "Reviewer fallback",
+        "fallback": "Not set — judged stages use the reviewer fallback.",
+        "fallback_short": "Reviewer fallback",
+        "failed": "The decision model wasn't changed"
+      },
+      "title_model": {
+        "note": "The harness and model this bot's automatic chat titles use. Cleared, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "label": "Title Model",
+        "none": "Follow device setting",
+        "fallback": "Not set — titles inherit the device's Thread naming setting, then Auto.",
+        "fallback_short": "Device setting",
+        "failed": "The title model wasn't changed"
+      },
       "worker": {
         "summary": "What threads run",
         "inherited": "The bot's model",
         "read_only": "Read-only",
+        "read_only_note": "Reads files but never writes them, whatever the thread says.",
         "failed": "The threads' model wasn't changed"
       },
       "mcp": {
@@ -4093,7 +4190,7 @@
         "forced_note": "The Settings bot keeps the full profile.",
         "summary": "{n} of 3 categories",
         "summary_none": "Core tools only",
-        "failed": "The zeron tool profile wasn't changed",
+        "failed": "The Crosspond tool profile wasn't changed",
         "category": {
           "plugins": "Plugins",
           "templates": "Templates",
@@ -4135,6 +4232,8 @@
         "gone": "This task is no longer here.",
         "workflow": "Workflow",
         "stage": "Stage",
+        "graph": "Workflow graph",
+        "graph_now": "Now",
         "started": "Started",
         "moved": "Last activity",
         "criteria": "Acceptance criteria",
@@ -4164,7 +4263,11 @@
           "another": "Another round",
           "undecided": "Leave undecided",
           "failed": "The decision wasn't recorded"
-        }
+        },
+        "graph_zoom_in": "Zoom in",
+        "graph_zoom_out": "Zoom out",
+        "graph_fit": "Fit graph",
+        "graph_reset": "Reset layout"
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
@@ -4179,6 +4282,14 @@
         "its_subbot": "Subbot's own model",
         "own": "Own",
         "agent_default": "Agent default"
+      },
+      "workflows": {
+        "note": "Workflows this bot can attach to a task. Turning Development off hides it from this bot's template list and task starts; the files stay in its home, so turning it back on restores them.",
+        "development": "Development workflow",
+        "development_description": "Offer the built-in Development workflow (triage → implement → review → fix → merge-proposal → merge → done) to this bot's tasks.",
+        "summary_on": "Development on",
+        "summary_off": "Development off",
+        "failed": "The development workflow setting wasn't changed"
       }
     },
     "bot_browser": {

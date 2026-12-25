@@ -61,7 +61,7 @@ SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "windows": [("tests", "windows"), ("app", "windows")],  # windows.yml
     "macos": [("macos-native", "macos")],  # macos.yml
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],  # macos.yml (+ android publish below)
-    "android": [("apk", "linux")],  # android.yml (+ publish on main, added below)
+    "android": [("apk", "linux"), ("instrumented", "linux")],  # android.yml (+ publish on main, added below)
     "zgx": [("zgx-linux", "linux")],  # zgx-tests.yml (macOS went with #460)
 }
 # Run only nightly, manually or with `ci:full` (see the module docstring): voice
@@ -300,6 +300,23 @@ def jobs_to_run(suites: dict[str, bool], skip: dict[str, list[str]] | None = Non
             for suite, enabled in suites.items() if enabled}
 
 
+def self_hosted_runners_admitted(event: str, ref: str, fork: bool = False) -> bool:
+    """Whether this run may reach the dedicated self-hosted Mac (`macos.yml`).
+
+    The repository is public, so the self-hosted label is a trust boundary and
+    only events/refs a fork pull request cannot write reach it: a main push, the
+    nightly schedule, a maintainer dispatch, and a same-repository pull request
+    (its branch required write access; reuse.py trusts those runs' passes too).
+    Fork pull requests and the merge queue (which can carry a fork's commits)
+    skip the self-hosted macOS jobs. Keep in step with the job `if` conditions
+    in macos.yml.
+    """
+    if event == "pull_request":
+        return not fork
+    return (event == "schedule" or event == "workflow_dispatch" or
+            (event == "push" and ref == "refs/heads/main"))
+
+
 def reservation(running: dict[str, list[tuple[str, str]]], event: str, ref: str) -> dict[str, int]:
     counts = {"linux": 1, "windows": 0, "macos": 0}  # 1: the final `CI result` job
     for jobs in running.values():
@@ -380,12 +397,18 @@ def main() -> int:
     why = ""
     # Refs whose recorded passes this run may reuse (none: run everything selected).
     trusted: set[str] = set()
+    # Fail closed for pull requests if the API call that reads the head
+    # repository fails: only a confirmed same-repository PR may use the
+    # self-hosted Mac.
+    fork = True
     try:
         if event == "pull_request":
             # The pull request as it is now (not as in the event), so adding `ci:full`
             # and re-running works.
             pr = api(f"/repos/{repo}/pulls/{payload['pull_request']['number']}")
             labels = {label["name"] for label in pr.get("labels", [])}
+            head_repo = (pr.get("head", {}).get("repo") or {}).get("full_name")
+            fork = head_repo != repo
             if "ci:full" in labels:
                 why = "label ci:full: every suite, nothing reused"
                 nightly = True
@@ -395,8 +418,6 @@ def main() -> int:
                 # commit it asks to merge: forks reuse main's passes only, until the
                 # merge queue (which reuses nothing) is the required gate and
                 # CI_FORK_REUSE=own turns this back on.
-                head_repo = (pr.get("head", {}).get("repo") or {}).get("full_name")
-                fork = head_repo != repo
                 own = not fork or os.environ.get("CI_FORK_REUSE", "") == "own"
                 trusted = {ref, "refs/heads/main"} if own else {"refs/heads/main"}
                 if os.environ.get("CI_PR_TIER", "fast") == "full":
@@ -428,6 +449,14 @@ def main() -> int:
         print(f"::warning::could not read the workspace ({error}); using the static zgx crate list")
     selected = plan(files, tier, mobile, nightly, zgx)
     off, flags = gated(files, tier, selected, nightly)
+    if not self_hosted_runners_admitted(event, ref, fork):
+        # The macOS/iOS simulator jobs run on the public repository's dedicated
+        # self-hosted Mac; do not select or reserve them for untrusted runs.
+        if selected.get("macos"):
+            selected["macos"] = False
+            why = (why + "; " if why else "") + "self-hosted macOS skipped (untrusted run)"
+        if selected.get("ios") and "ios-tests" not in off.setdefault("ios", []):
+            off["ios"].append("ios-tests")
     # What a job does depends on its gated jobs and flags too: they are part of the fingerprint.
     variants = {suite: " ".join(f"-{j}" for j in off.get(suite, [])) + " " + " ".join(flags.get(suite, []))
                 for suite, on in selected.items() if on}

@@ -822,7 +822,9 @@
       },
       "mark_unread": "标为未读",
       "message_actions": "消息操作",
-      "unread_separator": "未读"
+      "unread_separator": "未读",
+      "fork": "Fork",
+      "forked": "Forked from {from}"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -975,6 +977,9 @@
       "account_of": "{name} 账户",
       "no_account": "无",
       "model": "模型",
+      "subbot": "子机器人",
+      "bot_itself": "机器人自己",
+      "search_subbot": "搜索子机器人…",
       "search_starred": "搜索已加星标的模型…",
       "search_agent": "搜索 {agent} 模型…",
       "search_all": "搜索模型…",
@@ -985,6 +990,7 @@
       "not_found": "未找到模型",
       "not_found_hint": "{where}中没有与“{q}”匹配的内容",
       "where_starred": "已加星标的模型",
+      "where_subbots": "子机器人",
       "where_models": "模型",
       "add_key": "添加 {name} API 密钥",
       "why_missing": "{agent} isn’t installed",
@@ -1222,7 +1228,9 @@
       "a_bot": "A bot",
       "context": "Context used",
       "new_chat": "与该机器人新建对话",
-      "actions": "机器人操作"
+      "actions": "机器人操作",
+      "collapse_chats": "Collapse {name}'s conversations",
+      "expand_chats": "Expand {name}'s conversations"
     },
     "speaker_card": {
       "label": "{name} 的发言",
@@ -1851,14 +1859,6 @@
     "bots": {
       "title": "机器人",
       "terms": "机器人 智能体 模型 线程 设置",
-      "defaults": {
-        "title": "默认值",
-        "terms": "默认 回退 机器人 模型 未固定时",
-        "description": "新建机器人时复制给它。",
-        "bot": "新机器人默认模型",
-        "bot_none": "Agent 默认",
-        "bot_failed": "机器人默认值未能更改"
-      },
       "table": {
         "title": "所有机器人",
         "terms": "模型 智能体 机器人 选择 批量 详情 展开"
@@ -2903,7 +2903,8 @@
     "subbots": {
       "title": "子机器人",
       "terms": "子机器人 worker implementer reviewer 角色 身份",
-      "never": "不会和你说话",
+      "expand": "显示 {name} 的设置",
+      "collapse": "隐藏 {name} 的设置",
       "archive": "归档",
       "archive_failed": "这个子机器人没有归档",
       "restore": "恢复",
@@ -2933,21 +2934,14 @@
         "off": "不记",
         "failed": "记忆没有改成"
       },
-      "read_only": {
-        "label": "只读",
-        "description": "可以读文件，但不能写，无论线程怎么说。",
-        "failed": "这个子机器人没有改成"
-      },
       "name": {
         "label": "名字",
-        "description": "账号内唯一。",
         "placeholder": "implementer",
         "save": "保存",
         "failed": "名字没有改成"
       },
       "blurb": {
         "label": "描述",
-        "description": "用你自己的话说明什么时候用它。",
         "placeholder": "只看 diff，不看作者。",
         "save": "保存"
       },
@@ -2965,6 +2959,29 @@
       "title": "Workflow",
       "description": "模板及其阶段声明的角色。",
       "terms": "workflow workflows 模板 流程 角色 阶段",
+      "updates": {
+        "section": "更新",
+        "terms": "更新 本地修改 内置 workflow",
+        "description": "本地编辑过且内置版本已更新的已播种 workflow。在你选择 Update 之前不会覆盖任何文件。",
+        "notice_title": "{name} 有 workflow 更新",
+        "notice_body": "本地编辑过的 workflow 有较新的内置版本。",
+        "title": "{name} · {bot}",
+        "body": "你保存的副本与较新的内置 workflow 不同。请查看差异，然后选择更新为内置副本或保留你的副本。",
+        "review": "查看",
+        "update": "更新",
+        "keep": "保留我的",
+        "kept_body": "在你的副本或内置 workflow 再次变化前，保留你的本地副本。",
+        "modified_body": "你的本地副本已编辑；内置版本尚未变化。",
+        "badge": "本地已修改",
+        "file_locally_modified": "你编辑的副本",
+        "file_update_available": "内置变更",
+        "file_diff": "+{added} −{removed}",
+        "more_lines": "还有 {count} 行变更",
+        "updated": "已为 {bot} 更新 {name}",
+        "update_failed": "未能更新 {name}",
+        "kept": "已为 {bot} 保留 {name}",
+        "keep_failed": "未能保留 {name}"
+      },
       "templates": {
         "title": "模板",
         "terms": "模板 阶段 产出 契约",
@@ -2973,6 +2990,7 @@
         "roles": "角色",
         "no_roles": "没有声明角色",
         "bundled": "内置",
+        "locally_modified": "本地已修改",
         "rejected_title": "无法加载的文件"
       },
       "roles": {
@@ -2985,12 +3003,12 @@
     },
     "presets": {
       "title": "预设",
-      "description": "组合配方：把机器人的主模型、线程设置和 workflow 角色绑定打成一包。应用只是把配方复制到机器人；它不是持续生效的链接。",
-      "terms": "预设 配方 模板 应用 复制 development",
+      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link. The Default recipe is what every new bot starts with.",
+      "terms": "preset presets recipe recipes apply duplicate default",
       "ownership": "预设是初始配方。应用时只复制它声明的项目；之后机器人拥有自己的设置。",
       "list": {
         "title": "预设",
-        "description": "保存的配方。内置的 Development 预设只读；复制一份即可编辑自己的。",
+        "description": "Saved recipes. The Default preset is what a new bot starts from and is edited right here; Duplicate saves a copy for another kind of bot.",
         "terms": "列表 预设 复制 应用",
         "empty": "还没有预设。"
       },
@@ -3024,7 +3042,7 @@
         "role_model": "角色模型",
         "role_model_none": "未声明",
         "save": "保存更改",
-        "save_description": "保存这个预设。内置预设保持只读；复制一份再编辑。",
+        "save_description": "Saves this preset. Changing the Default preset changes what new bots start with; existing bots keep their own settings.",
         "saved": "已保存 {name}",
         "save_failed": "预设未能保存"
       },
@@ -3049,6 +3067,41 @@
       "not_declared": "未声明",
       "select_bot": "选择一个机器人，先预览变更再应用。",
       "preview_loading": "正在读取变更…"
+    },
+    "models": {
+      "title": "Models",
+      "description": "The models every bot on this device shares, and the preset recipes a new bot is born from.",
+      "terms": "models default preset presets title decision model bot default",
+      "shared": {
+        "title": "For every bot",
+        "terms": "common shared all bots decision title model bot default workflow titles",
+        "description": "One value for the whole app. A new bot starts from these, and every bot's judged stages and automatic titles use them.",
+        "bot_default": "New bot default model",
+        "bot_default_description": "What a new bot with no model of its own starts with. The Default preset below carries this and any other declared item into every new bot.",
+        "bot_default_none": "Agent default",
+        "bot_default_failed": "The bot default wasn't changed",
+        "decision_model": "Decision Model",
+        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
+        "decision_model_none": "Reviewer fallback",
+        "decision_model_failed": "The decision model wasn't changed",
+        "browser_decision_model": "Browser Decision Model",
+        "browser_decision_model_description": "The opt-in Decision Model fast loop for the built-in browser's click/scroll/wait goal action. Off keeps the browser on its manual verbs only; the selected model uses its key from Settings → Providers → Decision Model.",
+        "browser_decision_model_none": "Off",
+        "browser_decision_model_failed": "The browser decision model wasn't changed",
+        "title_model": "Title Model",
+        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "title_model_none": "Device setting",
+        "title_model_failed": "The title model wasn't changed"
+      },
+      "presets": {
+        "title": "Presets",
+        "terms": "presets recipes list default duplicate apply",
+        "description": "Saved recipes for how a bot is configured. A new bot is born from the Default preset; any other preset is applied to a bot.",
+        "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
+        "default_badge": "Default",
+        "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
+        "empty": "No presets yet."
+      }
     }
   },
   "common": {
@@ -3228,7 +3281,8 @@
         "settings": "设置",
         "update_watch": "更新监视器",
         "search": "搜索",
-        "new_project": "新建项目"
+        "new_project": "新建项目",
+        "update_card": "更新卡片"
       }
     },
     "title_bar": {
@@ -3370,9 +3424,16 @@
       "private": "私有",
       "on_device": "在 {device} 上",
       "from_github": "来自 GitHub",
-      "add_cloud_project": "添加项目"
+      "add_cloud_project": "添加项目",
+      "adding_repo": "正在添加 {repo}…",
+      "from_github_url": "从 GitHub URL",
+      "add_from_url": "添加项目 {repo}",
+      "add_from_url_generic": "从 URL 添加项目",
+      "not_github_url": "{url} 不是 GitHub 仓库 URL：请使用 https://github.com/owner/repo 或 owner/repo"
     },
     "updates": {
+      "dev": "开发版",
+      "dev_tip": "开发版本",
       "available": "有可用更新",
       "button": "{n, plural, other {# 个更新}}",
       "check_again": "再次检查",
@@ -3489,6 +3550,14 @@
       "check_again": "重新检查",
       "signed_out": "在此电脑上找到 {n} 个智能体，但尚未登录其中任何一个。",
       "off": "全部 {n} 个智能体均已关闭。"
+    },
+    "preset": {
+      "title": "Default preset",
+      "body": "What every new bot starts with. Choose the model a new bot runs here; change it any time in Settings → Models.",
+      "model": "New bot model",
+      "model_description": "The conversation model the Default preset sets on each new bot. Leave it unset and a new bot follows its agent's own default.",
+      "model_none": "Agent default",
+      "save_failed": "The Default preset wasn't changed"
     }
   },
   "intro": {
@@ -3816,6 +3885,14 @@
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
       "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
+    },
+    "forks": {
+      "fork": "Fork",
+      "conversation": "Conversation",
+      "unread": "{n, plural, one {# unread} other {# unread}}",
+      "needs_you": "Needs you",
+      "working": "Working",
+      "failed": "Failed"
     }
   },
   "panel": {
@@ -4055,16 +4132,19 @@
       "automations_empty": "还没有自动化。",
       "all_threads": "所有会话",
       "group": {
+        "decision_model": "决策模型",
+        "title_model": "标题模型",
         "profile": "资料",
         "projects": "项目",
         "model": "模型",
         "limits": "线程上限",
         "send_mode": "执行中发送",
         "mcp": "MCP 服务器",
-        "tools": "Zeron 工具",
+        "tools": "Crosspond 工具",
         "skills": "技能",
         "memory": "记忆",
-        "automations": "自动化"
+        "automations": "自动化",
+        "workflows": "工作流"
       },
       "limits": {
         "open_per_bot": "同时打开的线程",
@@ -4102,10 +4182,27 @@
         "worker": "线程",
         "roles": "Workflow 角色"
       },
+      "decision_model": {
+        "note": "每个评审工作流阶段作判断时使用的模型。清除后，阶段按原来的 decision role 或 reviewer 回退来决定。",
+        "label": "决策模型",
+        "none": "Reviewer 回退",
+        "fallback": "未设置——评审阶段使用 reviewer 回退。",
+        "fallback_short": "Reviewer 回退",
+        "failed": "决策模型没有改变"
+      },
+      "title_model": {
+        "note": "这个机器人自动生成聊天标题时使用的 harness 和模型。清除后，标题跟随设备的「线程命名」设置，再回退到当前对话的 agent 与所选模型。",
+        "label": "标题模型",
+        "none": "跟随设备设置",
+        "fallback": "未设置——标题继承设备的「线程命名」设置，再回退到 Auto。",
+        "fallback_short": "设备设置",
+        "failed": "标题模型没有改变"
+      },
       "worker": {
         "summary": "线程运行的模型",
         "inherited": "机器人自己的模型",
         "read_only": "只读",
+        "read_only_note": "可以读文件，但不能写，无论线程怎么说。",
         "failed": "线程的模型没有改成"
       },
       "mcp": {
@@ -4123,7 +4220,7 @@
         "forced_note": "Settings 机器人保持完整配置。",
         "summary": "{n}/3 个类别",
         "summary_none": "只用核心工具",
-        "failed": "zeron 工具配置没有改变",
+        "failed": "Crosspond 工具配置没有改变",
         "category": {
           "plugins": "插件",
           "templates": "模板",
@@ -4165,6 +4262,8 @@
         "gone": "This task is no longer here.",
         "workflow": "Workflow",
         "stage": "Stage",
+        "graph": "Workflow graph",
+        "graph_now": "Now",
         "started": "Started",
         "moved": "Last activity",
         "criteria": "Acceptance criteria",
@@ -4194,7 +4293,11 @@
           "another": "再来一轮",
           "undecided": "暂不决定",
           "failed": "决定未能记录"
-        }
+        },
+        "graph_zoom_in": "Zoom in",
+        "graph_zoom_out": "Zoom out",
+        "graph_fit": "Fit graph",
+        "graph_reset": "Reset layout"
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
@@ -4209,6 +4312,14 @@
         "its_subbot": "子机器人自己的模型",
         "own": "自有",
         "agent_default": "代理默认"
+      },
+      "workflows": {
+        "note": "这个机器人可以附加到任务的工作流。关闭 Development 后，它不会再出现在这个机器人的模板列表和任务启动里；文件仍保留在主目录，重新打开即可恢复。",
+        "development": "Development 工作流",
+        "development_description": "把内置的 Development 工作流（triage → implement → review → fix → merge-proposal → merge → done）提供给这个机器人的任务。",
+        "summary_on": "Development 已开启",
+        "summary_off": "Development 已关闭",
+        "failed": "Development 工作流设置没有改变"
       }
     },
     "bot_browser": {

@@ -5,11 +5,10 @@ before/after pair:
 
 - `shell-settings-bot-before.png` / `shell-settings-bot.png` — Settings → Bot at 1240×900.
 - `shell-settings-workflow-before.png` / `shell-settings-workflow.png` — Settings → Workflow at 1240×650.
-- `shell-settings-subbots-before.png` / `shell-settings-subbots.png` — Settings → Subbot at 1240×1500.
+- `shell-settings-subbots-before.png` / `shell-settings-subbots.png` — Settings → Subbot at 1240×1500 (row badges trimmed: no "Never talks to you" pill).
 - `bot_pane_fixture-bot-detail-before.png` / `bot_pane_fixture-bot-detail.png` — a bot's detail card at 460×2100, with the Model, Thread Limits, Send Mode, Projects, Zeron tools and Memory groups open.
 
-Before captures came from base `4fb8bd4b2` in a throwaway worktree
-(`/tmp/base-meadow-13`); after captures came from the implementation branch:
+Before captures came from `origin/main` (`103c9ee24`, before the copy cleanup) in a throwaway worktree (`/tmp/base-meadow-main`); after captures came from the implementation branch merged with main:
 
 ```sh
 # Before, from the throwaway base worktree

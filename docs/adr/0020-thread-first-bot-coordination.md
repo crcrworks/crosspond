@@ -71,6 +71,25 @@ work go to implementation threads.
   the decision moves: the acknowledgement stays, and the split is still
   guidance rather than machinery.
 
+## Errata (issue #985)
+
+- **A thread is for heavy work, not every conversation.** The blanket "start the
+  thread before you speak" read as a rule for any request and competed with the
+  conversation's clarifying questions, so light questions, consultation and
+  clarifying questions explicitly stay in the main conversation. A thread or
+  task is for heavy work: code or file changes, multi-file investigation,
+  running commands, creating an artifact, and long-running research. When the
+  work does need a thread, the #437 order still holds: start it first and report
+  it afterwards.
+- **Ambiguous development requests confirm their criteria first.** A request
+  whose acceptance criteria cannot be restated without guessing, or that has
+  more than one plausible reading, is settled in the conversation before a
+  workflow starts. The same rule is in `WORK_BOUNDARY`, the `start_task` and
+  `workflow_state` tool descriptions, and their compact declarations. The
+  fresh-`BOTS.md` template and the Settings bot's bot-creation guidance keep
+  those generic rules in the prompt and tools rather than copying them into
+  every bot's `BOTS.md`, so the engine and seed/template sides do not drift.
+
 ## Consequences
 - A bot reading its prompt sees the line as a rule it can act on, and the tool
   it calls restates the same rule at the moment of choosing.

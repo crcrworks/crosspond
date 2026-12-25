@@ -11,9 +11,10 @@
 --                          parent? }: with `parent`, a side chat of it, where it is;
 --                          with `cloud`, on a Cloud machine of its own: a
 --                          promise of { id, cwd }, or why not in words)
---   sessions.fork(source, parent?, id?)  a side chat starting as a copy of
---                          `source` (Fork chat): a promise of its id, or the
---                          engine's words for why not
+--   sessions.fork(source, parent?, id?, boundary?)  a side chat starting as a
+--                          copy of `source` (through its latest finished reply,
+--                          or the boundary entry id): a promise of its id, or
+--                          the engine's words for why not
 --   sessions.bots          the bots a message can name with `@handle`
 --                          (`{ id, name, handle, device, here, conversation,
 --                          backend }`; an archived one is left out, as the
@@ -114,6 +115,10 @@ export type Chat = {
 	-- Nothing has been said in it yet (its row has no `lastMessageAt`): the
 	-- chat a bot's `+` opens instead of making another empty one (issue #212).
 	empty: boolean?,
+	-- The chat that opened this one, when a bot did (`createdByChatId`,
+	-- engine-stamped; issue #894): nil for a chat the person made. An empty
+	-- chat a bot opened is shown in lists, unlike a person's empty `+` chat.
+	created_by_chat: string?,
 	-- The subbot this chat runs as, when it is one more specific than its bot's
 	-- implicit `worker` (ADR 0046, issue #385): a workflow's implementer, its
 	-- reviewer, or a subbot a thread was started as. Nil everywhere else — a
@@ -153,6 +158,8 @@ export type Child = {
 	model: string?,
 	-- At work (or asking): since when, in Unix seconds.
 	since: number?,
+	-- How many of its messages the person has not read (shown on its lane chip).
+	unread: number?,
 }
 -- `github`: its GitHub repository (`owner/name`), the one a Cloud chat of it
 -- clones.
@@ -206,6 +213,14 @@ export type Bot = {
 	-- thread model binding (absent: follows `backend`) and whether they are
 	-- read-only. The setting lives on the bot row, not a subbot.
 	threads: { model: BotBinding?, readOnly: boolean? }?,
+	-- The dedicated model its workflow judged stages decide with (ADR 0091):
+	-- absent means the stage's decision role, else the reviewer role, else the
+	-- bot itself resolves as before.
+	decisionModel: BotBinding?,
+	-- The harness/model pinned for this bot's automatic chat titles. Absent
+	-- inherits the device's title settings, then Auto (the chat's session
+	-- harness and selected model).
+	titleModel: BotBinding?,
 	-- How a message sent while one of this bot's turns runs reaches it
 	-- (issue #428): "queue" or "steer", absent meaning this device's default
 	-- holds. `@account/send_mode` is where it is read and written; the row
@@ -219,6 +234,10 @@ export type Bot = {
 	-- #659): absent is the default core-only profile. The Settings bot is
 	-- always full, as the engine keeps it.
 	toolProfile: BotToolProfile?,
+	-- Whether this bot offers the engine's `development` workflow (issue
+	-- #999): true by default, including on rows written before the setting
+	-- existed. Written through `SetBotDevelopmentWorkflow`.
+	developmentWorkflow: boolean?,
 }
 
 export type Now = {
@@ -428,11 +447,59 @@ function M.set_bot_threads(req: {
 	})
 end
 
+-- The dedicated model a bot's workflow judged stages decide with (ADR 0091):
+-- `{ bot, harness, model?, reasoning? }` pins it, `{ bot, clear = true }` clears
+-- it so the stage's decision role or the reviewer role resolves as before.
+-- Written through `SetBotDecisionModel`; the bot's row comes back through
+-- `WatchBots`.
+function M.set_bot_decision_model(req: {
+	bot: string,
+	clear: boolean?,
+	harness: string?,
+	model: string?,
+	reasoning: string?,
+}): any
+	return ui.call("sessions.set_bot_decision_model", {
+		bot = req.bot,
+		clear = if req.clear ~= nil then (if req.clear then "true" else "false") else nil,
+		harness = req.harness,
+		model = req.model,
+		reasoning = req.reasoning,
+	})
+end
+
+-- The harness/model pinned for a bot's automatic chat titles: `{ bot,
+-- harness, model?, reasoning? }` pins it, `{ bot, clear = true }` clears it so
+-- the device's title settings then Auto apply. Written through
+-- `SetBotTitleModel`; the bot's row comes back through `WatchBots`.
+function M.set_bot_title_model(req: {
+	bot: string,
+	clear: boolean?,
+	harness: string?,
+	model: string?,
+	reasoning: string?,
+}): any
+	return ui.call("sessions.set_bot_title_model", {
+		bot = req.bot,
+		clear = if req.clear ~= nil then (if req.clear then "true" else "false") else nil,
+		harness = req.harness,
+		model = req.model,
+		reasoning = req.reasoning,
+	})
+end
+
 -- The MCP servers attached to a bot (issue #659): the whole set of server
 -- ids, written through `SetBotMcpServers`. The bot's row comes back through
 -- `WatchBots`.
 function M.set_bot_mcp_servers(bot: string, servers: { string }): any
 	return ui.call("sessions.set_bot_mcp_servers", { bot = bot, mcpServers = servers })
+end
+
+-- Whether a bot offers the engine's `development` workflow (issue #999),
+-- written through `SetBotDevelopmentWorkflow`; the bot's row comes back
+-- through `WatchBots`.
+function M.set_bot_development_workflow(bot: string, enabled: boolean): any
+	return ui.call("sessions.set_bot_development_workflow", { bot = bot, enabled = if enabled then "true" else "false" })
 end
 
 -- The bot's optional zeron tool profile (issue #659), written through
@@ -482,8 +549,8 @@ function M.mention(chat: string, text: string, title: string?): any
 	return ui.call("sessions.mention", { chat = chat, text = text, title = title })
 end
 
-function M.fork(source: string, parent: string?, id: string?): any
-	return ui.call("sessions.fork", { source = source, parent = parent, id = id })
+function M.fork(source: string, parent: string?, id: string?, boundary: string?): any
+	return ui.call("sessions.fork", { source = source, parent = parent, id = id, boundary = boundary })
 end
 
 -- How a device is called (`""` when it isn't known here).

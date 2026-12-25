@@ -4,6 +4,10 @@
 -- synced registry row; applying it copies the items it declares onto a bot,
 -- never a live link.
 --
+-- The engine seeds the **Default** preset (issue #1081): it is the recipe every
+-- new bot is born from unless a caller names another one, it is edited in place
+-- (not duplicated first), and it cannot be deleted. `DEFAULT_ID` is its id.
+--
 --   presets.now:get()              { state = "looking" | "ready" | "failed", rows }
 --   presets.load()                 read them (the page's first look, after a write)
 --   presets.update(id, changes)    a promise of the preset as saved
@@ -13,12 +17,15 @@
 --   presets.apply(id, bot)         a promise of `{ bot, presetId, changes, hasChanges }`
 --
 -- The engine validates models, enforces preview-before-apply semantics and
--- refuses changes to a bundled preset; this store only reads and writes the
+-- refuses deleting the Default preset; this store only reads and writes the
 -- shapes the page draws.
 
 local host = require("@app/screens/settings/host")
 
 local M = {}
+
+-- The id of the engine-seeded Default preset (issue #1081).
+M.DEFAULT_ID = "default"
 
 export type Binding = { harness: string, model: string?, reasoning: string? }
 export type Threads = { model: Binding?, readOnly: boolean? }

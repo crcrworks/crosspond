@@ -62,6 +62,12 @@ enum Command {
     Logout,
     /// Show workspace mode, optional auth, and engine status.
     Status,
+    /// Run commands in this bot's own VM (headless persistent by default),
+    /// through the running engine. Bots only; no human interactive terminal.
+    Vm {
+        #[command(subcommand)]
+        command: VmCommand,
+    },
     /// Live sync introspection from the running engine: per-room connection
     /// state, last pushed-frame/ack ages, rejoin/probe/resync counters.
     Sync,
@@ -201,6 +207,43 @@ pub enum TemplateCommand {
     Status { id: String },
     /// Delete a template (it's set aside in the templates folder's .removed).
     Delete { id: String },
+}
+
+/// `zeron vm …`: a bot's own VM, through the engine. Uses the bot run's
+/// token file; a person's shell has none and is refused (no human terminal
+/// access in this slice).
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum VmCommand {
+    /// Run one shell command inside the bot's VM (headless; starts it if stopped).
+    Exec {
+        /// Use the disposable task/chat VM instead of the persistent bot VM.
+        #[arg(long)]
+        isolated: bool,
+        /// How long the command may take, in seconds (default 60, at most 600).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+        /// Working directory inside the guest.
+        #[arg(long, value_name = "DIR")]
+        cwd: Option<String>,
+        /// Text piped to the command's stdin.
+        #[arg(long, value_name = "TEXT")]
+        stdin: Option<String>,
+        /// The shell command line to run inside the VM.
+        #[arg(last = true, value_name = "COMMAND", required = true)]
+        command: Vec<String>,
+    },
+    /// Show the bot's VM status (stopped/running, profile, recipe).
+    Status {
+        #[arg(long)]
+        isolated: bool,
+    },
+    /// Stop the bot's VM; a persistent VM keeps its disk, data and VPN config.
+    Stop {
+        #[arg(long)]
+        isolated: bool,
+    },
+    /// Delete the bot's persistent VM disk explicitly (next use creates fresh).
+    Reset,
 }
 
 /// `zeron mcp …`: the MCP servers Crosspond gives agents. A server is named by
@@ -358,6 +401,8 @@ pub enum EngineCommand {
     Quiesce,
     /// `zeron mcp`: the Crosspond MCP server on stdio.
     Mcp,
+    /// `zeron vm`: a bot's VM commands.
+    Vm(VmCommand),
     /// `zeron mcp <subcommand>`: the MCP servers Crosspond gives agents.
     McpServers(McpCommand),
     Plugin(PluginCommand),
@@ -451,7 +496,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
             mode,
             matches!(
                 &cli.command,
-                Some(Command::Mcp { .. } | Command::Plugin { .. } | Command::Template { .. } | Command::DiscoverModels { .. })
+                Some(Command::Mcp { .. } | Command::Plugin { .. } | Command::Template { .. } | Command::DiscoverModels { .. } | Command::Vm { .. })
             ),
         );
     }
@@ -470,6 +515,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::Login) => engine(EngineCommand::Login),
         Some(Command::Logout) => engine(EngineCommand::Logout),
         Some(Command::Status) => engine(EngineCommand::Status),
+        Some(Command::Vm { command }) => engine(EngineCommand::Vm(command)),
         Some(Command::Sync) => engine(EngineCommand::Sync),
         Some(Command::Quiesce) => engine(EngineCommand::Quiesce),
         Some(Command::Mcp { command: None }) => engine(EngineCommand::Mcp),
@@ -509,6 +555,7 @@ impl Command {
             | Self::Login
             | Self::Logout
             | Self::Status
+            | Self::Vm { .. }
             | Self::Sync
             | Self::Quiesce
             | Self::Mcp { .. }

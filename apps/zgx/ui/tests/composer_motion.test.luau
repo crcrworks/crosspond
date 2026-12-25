@@ -174,6 +174,16 @@ test("composer transition: editor width holds destination width during inset gli
 	end
 	expect(Motion.editor_width(Motion.frame(compact, two_lines, 1), two_lines, 660)).to_be_nil()
 
+	-- A frame a hair short of the destination (within 0.01 pt) still holds the
+	-- explicit destination width: handing back to "100%" at a fractionally
+	-- different width makes zgx rebuild the editor's line layout from its
+	-- byte-length height estimates (issue #946).
+	local near = Motion.frame(compact, two_lines, 0.999999)
+	expect(math.abs(near.text.left - two_lines.text.left) < 0.01).to_be(true)
+	expect(math.abs(near.text.right - two_lines.text.right) < 0.01).to_be(true)
+	expect(near.text.left ~= two_lines.text.left or near.text.right ~= two_lines.text.right).to_be(true)
+	expect(Motion.editor_width(near, two_lines, 660)).to_be(two_lines.text.width)
+
 	-- Expanded -> compact holds the compact destination width across the glide.
 	local shrinking = Motion.frame(two_lines, compact, 0.4)
 	expect(Motion.editor_width(shrinking, compact, 660)).to_be(compact.text.width)

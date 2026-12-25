@@ -17,6 +17,7 @@ class ZeronApplication : Application() {
         LocalAssets.manager = assets
         Fonts.init(assets)
         model = AppModel(this)
+        model.push.install()
         // Once per process (activities come and go with configuration changes).
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = model.onForeground()

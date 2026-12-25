@@ -19,7 +19,7 @@
 //!   bot (issue #699).
 
 use zeron_proto::{
-    Bot, BotBinding, Chat, ChatConfig, ReasoningLevel, Space, SubbotScope, TurnLabel,
+    Bot, BotBinding, Chat, ChatConfig, ModelKind, ReasoningLevel, Space, SubbotScope, TurnLabel,
     WORKER_ID_SEPARATOR,
 };
 use zeron_rpc::{RpcError, RpcReply};
@@ -60,8 +60,13 @@ impl EngineRpc {
             threads: zeron_proto::BotThreads::default(),
             // And how a mid-turn message reaches it (issue #428): this device's
             // default, like the limits.
+            decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            // New bots offer the engine's `development` workflow until the
+            // person turns it off (issue #999).
+            development_workflow: true,
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -70,8 +75,27 @@ impl EngineRpc {
 
     /// Refuse a binding this device's backend does not offer (native parity:
     /// what the backend does not declare stays unknown, and is never swapped
-    /// for something else).
+    /// for something else). This is the standard (conversation/turn/title)
+    /// check: a decision-only model cannot run a chat.
     pub(super) async fn check_binding(&self, binding: &BotBinding) -> Result<(), RpcError> {
+        self.check_binding_kind(binding, false).await
+    }
+
+    /// The Decision Model check (Settings → Bot / ADR 0091): it accepts both
+    /// standard conversational models (kept working alongside Decision models)
+    /// and typed decision models such as Gemini Decision 2 or Jev.
+    pub(super) async fn check_decision_binding(
+        &self,
+        binding: &BotBinding,
+    ) -> Result<(), RpcError> {
+        self.check_binding_kind(binding, true).await
+    }
+
+    async fn check_binding_kind(
+        &self,
+        binding: &BotBinding,
+        allow_decision: bool,
+    ) -> Result<(), RpcError> {
         let harness = self
             .registry
             .resolve(binding.harness)
@@ -83,9 +107,17 @@ impl EngineRpc {
             )));
         }
         let levels: Vec<ReasoningLevel> = harness.reasoning_levels().to_vec();
+        let decides = !harness.decision_providers().is_empty();
         let Some(model_id) = binding.model.as_deref().filter(|m| !m.trim().is_empty()) else {
             // No model pinned: the backend's own default decides, and an
             // effort level is only meaningful next to a pinned model's ladder.
+            if !allow_decision && decides {
+                return Err(RpcError::Failed(format!(
+                    "{} is a decision model: it answers workflow judgments and cannot run a \
+                     conversation; pick it only in the Decision Model setting",
+                    binding.harness.as_str()
+                )));
+            }
             if let Some(reasoning) = binding.reasoning
                 && !levels.is_empty()
                 && !levels.contains(&reasoning)
@@ -109,6 +141,13 @@ impl EngineRpc {
                 binding.harness.as_str()
             )));
         };
+        if model.kind == ModelKind::Decision && !allow_decision {
+            return Err(RpcError::Failed(format!(
+                "{} · {model_id} is a decision model: it answers workflow judgments and cannot \
+                 run a conversation; pick it only in the Decision Model setting",
+                binding.harness.as_str()
+            )));
+        }
         if let Some(reasoning) = binding.reasoning
             && !model.reasoning_levels.is_empty()
             && !model.reasoning_levels.contains(&reasoning)
@@ -238,11 +277,15 @@ impl EngineRpc {
                 p.bot_id
             )));
         }
-        // A preset selected at birth applies every item it declares: there is
-        // no existing bot to collide with (issue #640). Its backend wins over
-        // the base binding when it declares one; the device's shared default is
-        // the initial value an unpinned new binding receives (issue #641), and
-        // is copied into the row rather than left as a live layer.
+        // The preset selected at birth applies every item it declares: there is
+        // no existing bot to collide with (issue #640). A create that names no
+        // preset is born from the **Default** preset (issue #1081), so the
+        // recipe a person edits is the one every new bot follows; a call naming
+        // another preset uses that one and leaves Default out of it. The
+        // preset's backend wins over the base binding when it declares one; the
+        // device's shared default is the initial value an unpinned new binding
+        // receives (issue #641), and is copied into the row rather than left as
+        // a live layer.
         let selected = self.preset_for_create(p.preset.as_deref())?;
         let clean = |mut binding: BotBinding| {
             binding.model = binding
@@ -252,8 +295,8 @@ impl EngineRpc {
             binding
         };
         let declared = selected
+            .backend
             .as_ref()
-            .and_then(|preset| preset.backend.as_ref())
             .cloned()
             .or_else(|| p.backend.clone())
             .map(clean);
@@ -275,20 +318,15 @@ impl EngineRpc {
             binding,
             p.conversation_chat_id.clone(),
         );
-        if let Some(preset) = selected.as_ref() {
-            if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
-                bot.threads = threads;
-            }
-            if let Some(tool_profile) = preset.tool_profile.as_ref() {
-                bot.tool_profile = tool_profile.clone();
-            }
+        if let Some(threads) = self.initial_bot_threads(selected.threads.clone()) {
+            bot.threads = threads;
+        }
+        if let Some(tool_profile) = selected.tool_profile.as_ref() {
+            bot.tool_profile = tool_profile.clone();
         }
         // Check every binding and resolve every role before making the home or
         // writing the row, so a refused preset leaves nothing half-made.
-        let prepared = match selected.as_ref() {
-            Some(preset) => Some(self.prepare_preset_for_new_bot(preset, &bot).await?),
-            None => None,
-        };
+        let prepared = self.prepare_preset_for_new_bot(&selected, &bot).await?;
         let store = self.bot_store();
         let home = store.ensure_home(&p.bot_id).map_err(failed)?;
         bot.home = Some(home.to_string_lossy().into_owned());
@@ -299,9 +337,7 @@ impl EngineRpc {
         self.workspace
             .copy_account_role_bindings_to_bot(&bot.id)
             .map_err(failed)?;
-        if let Some(prepared) = prepared.as_ref() {
-            self.apply_preset_roles(&bot.id, &prepared.roles)?;
-        }
+        self.apply_preset_roles(&bot.id, &prepared.roles)?;
         if let Some(chat_id) = p.conversation_chat_id.as_deref() {
             self.attach_conversation(chat_id, &bot)?;
         }
@@ -609,8 +645,31 @@ impl EngineRpc {
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }
 
+    /// `SetBotDevelopmentWorkflow {botId, enabled}` → the bot row: whether this
+    /// bot offers the engine's `development` workflow (issue #999), written
+    /// whole. Turning it off leaves the bot's `workflows/` files in place, so
+    /// turning it back on restores the seeded or edited pair; the next read of
+    /// its templates, prompt or task start follows the row at once.
+    pub(super) fn set_bot_development_workflow(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            enabled: bool,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        self.workspace
+            .set_bot_development_workflow(&bot.id, p.enabled)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
     /// `SetBotToolProfile {botId, profile?, categories?}` (or a whole
-    /// `toolProfile` object) → the bot row: which optional zeron MCP tool
+    /// `toolProfile` object) → the bot row: which optional Crosspond MCP tool
     /// categories this bot is offered (issue #659). `profile: "default"`
     /// returns to the core-only surface and clears existing categories;
     /// `profile: "full"` enables every optional category. `categories` alone
@@ -644,7 +703,7 @@ impl EngineRpc {
         let explicit_profile = match p.profile.as_deref() {
             Some(word) => Some(zeron_proto::ZeronToolProfile::parse(word).ok_or_else(|| {
                 RpcError::BadParams(format!(
-                    "bot {}: {word:?} is not a zeron tool profile (default or full)",
+                    "bot {}: {word:?} is not a Crosspond tool profile (default or full)",
                     bot.id
                 ))
             })?),
@@ -657,7 +716,7 @@ impl EngineRpc {
                     let category =
                         zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
                             RpcError::BadParams(format!(
-                                "bot {}: {word:?} is not a zeron tool category (plugins, templates or themes)",
+                                "bot {}: {word:?} is not a Crosspond tool category (plugins, templates or themes)",
                                 bot.id
                             ))
                         })?;
@@ -1061,8 +1120,10 @@ impl EngineRpc {
         }
     }
 
-    /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
-    /// user-facing chat of `bot` (issue #180).
+    /// `NewBotChat {botId, title?, chatId?}` → `{chatId, chat}`: one more
+    /// user-facing chat of `bot` (issue #180). The reply carries the chat's row
+    /// so a device whose registry sync lags can hold it and open the chat at
+    /// once (issue #963).
     ///
     /// The chat belongs to the bot — its `botId`, and [`BotChatKind::Chat`] so
     /// every device can tell it from a worker thread — and runs the bot's own
@@ -1098,7 +1159,14 @@ impl EngineRpc {
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
         let chat_id = self.make_bot_chat(&bot, p.title, p.chat_id, None)?;
-        RpcReply::value(&serde_json::json!({ "chatId": chat_id }))
+        let chat = self
+            .workspace
+            .chat(&chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!("chat {chat_id} has no row after it was made"))
+            })?;
+        RpcReply::value(&serde_json::json!({ "chatId": chat_id, "chat": chat }))
     }
 
     /// `NewBotConversation {title?, chatId?}` → `{chatId, created}`: one more
@@ -1232,8 +1300,10 @@ impl EngineRpc {
         }
         match title.map(|title| title.trim().to_string()) {
             Some(title) if !title.is_empty() => {
+                // A title given as the chat is made is engine-written, not a
+                // person's rename: keep it updateable by the auto-titler.
                 self.workspace
-                    .rename_chat(&chat_id, &title)
+                    .rename_chat_auto(&chat_id, &title)
                     .map_err(failed)?;
             }
             _ => {
@@ -1451,6 +1521,94 @@ impl EngineRpc {
         }
         self.workspace
             .set_bot_threads(&bot.id, &threads)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotDecisionModel {botId, model?, clearModel?}` → the bot row: the
+    /// dedicated model a bot's workflow judged stages run on. A model is
+    /// checked exactly as a bot's own; `clearModel` returns the stage to the
+    /// decision-role/reviewer resolution. Unlike the bot's ordinary binding,
+    /// changing it touches no chat row — it is read when a decision thread is
+    /// opened.
+    pub(super) async fn set_bot_decision_model(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            model: Option<BotBinding>,
+            #[serde(default)]
+            clear_model: bool,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.model.is_some() && p.clear_model {
+            return Err(RpcError::BadParams(
+                "model and clearModel say two things: name the model, or take it away, not both"
+                    .into(),
+            ));
+        }
+        let bot = self
+            .workspace
+            .bot(&p.bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+        if let Some(model) = p.model.as_ref() {
+            self.check_decision_binding(model).await?;
+        }
+        let model = match (&p.model, p.clear_model) {
+            (Some(model), _) => Some(model),
+            (None, true) => None,
+            (None, false) => bot.decision_model.as_ref(),
+        };
+        self.workspace
+            .set_bot_decision_model(&bot.id, model)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotTitleModel {botId, model?, clearModel?}` → the bot row: the
+    /// harness/model this bot's automatic chat titles use. A model is checked
+    /// exactly as a bot's own; `clearModel` returns the bot to the device's
+    /// title settings, then Auto.
+    pub(super) async fn set_bot_title_model(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            model: Option<BotBinding>,
+            #[serde(default)]
+            clear_model: bool,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.model.is_some() && p.clear_model {
+            return Err(RpcError::BadParams(
+                "model and clearModel say two things: name the model, or take it away, not both"
+                    .into(),
+            ));
+        }
+        let bot = self
+            .workspace
+            .bot(&p.bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+        if let Some(model) = p.model.as_ref() {
+            self.check_binding(model).await?;
+        }
+        let model = match (&p.model, p.clear_model) {
+            (Some(model), _) => Some(model),
+            (None, true) => None,
+            (None, false) => bot.title_model.as_ref(),
+        };
+        self.workspace
+            .set_bot_title_model(&bot.id, model)
             .map_err(failed)?;
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }

@@ -120,6 +120,9 @@ impl EngineRpc {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let owner = self.browser_owner(chat.as_deref())?;
+        if call.verb() == "goal" {
+            return self.browser_goal(owner, call).await;
+        }
         // (A name in the call grants nothing: the tab is looked up in the
         // caller's own list by the app, and another chat's is no tab.)
         let host = self.browser_door()?;
@@ -131,6 +134,115 @@ impl EngineRpc {
             Ok(reply) => RpcReply::value(&reply),
             Err(why) => Err(RpcError::Failed(why)),
         }
+    }
+
+    /// `Browser {action: "goal", goal, maxSteps?, tab?}`: the opt-in Decision
+    /// Model fast loop over the existing browser door. Off by default; when a
+    /// Decision Model is selected in Settings → Models its provider key comes
+    /// from Settings → Providers, every click/scroll/wait still goes through
+    /// the same bounded snapshot/ref path, and ambiguity escalates with the
+    /// latest snapshot and trace.
+    async fn browser_goal(
+        &self,
+        owner: String,
+        call: BrowserCall,
+    ) -> Result<RpcReply, RpcError> {
+        let goal = call.goal_text().map(str::to_owned).ok_or_else(|| {
+            RpcError::BadParams("`goal` needs a `goal` stating what to accomplish".into())
+        })?;
+        let Some(binding) = self.registry.browser_decision_model() else {
+            return Err(RpcError::Failed(
+                "the browser's Decision Model fast loop is Off: choose a Decision Model in Settings → Models, or use the browser's manual actions (snapshot, click, fill, scroll, wait)"
+                    .into(),
+            ));
+        };
+        let harness = self.registry.resolve(binding.harness).map_err(|error| {
+            RpcError::Failed(format!(
+                "the browser's Decision Model {} cannot run on this device: {error}",
+                binding.harness.as_str()
+            ))
+        })?;
+        if harness.decision_providers().is_empty() {
+            return Err(RpcError::Failed(format!(
+                "{} is not a Decision Model: pick a Decision Model in Settings → Models for the browser fast loop",
+                binding.harness.as_str()
+            )));
+        }
+        let model = binding
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or(zeron_proto::decision::decision_default_model())
+            .to_owned();
+        let provider = zeron_proto::decision::decision_provider_for(&model).ok_or_else(|| {
+            RpcError::Failed(format!(
+                "`{model}` is not a configured Decision Model provider for the browser fast loop"
+            ))
+        })?;
+        let Some(key) = self.agent_accounts.decision_api_key(provider.id) else {
+            return Err(RpcError::Failed(format!(
+                "the browser's Decision Model {} ({model}) has no API key on this device: add one in Settings → Providers under Decision Model → {}",
+                provider.label, provider.label
+            )));
+        };
+        let host = self.browser_door()?;
+        let max_steps = call.step_cap();
+        let initial_tab = call.tab.clone();
+        let model_for_decide = model.clone();
+        let key_for_decide = key.clone();
+        let decider = move |input: String, questions: Value| {
+            let harness = harness.clone();
+            let key = key_for_decide.clone();
+            let model = model_for_decide.clone();
+            async move {
+                crate::browser_loop::decide_with_retry(
+                    || {
+                        let harness = harness.clone();
+                        let key = key.clone();
+                        let model = model.clone();
+                        let input = input.clone();
+                        let questions = questions.clone();
+                        async move {
+                            harness
+                                .decide_for(Some(key.as_str()), Some(model.as_str()), &input, questions)
+                                .await
+                        }
+                    },
+                    crate::browser_loop::DECISION_DEADLINE,
+                    crate::browser_loop::DECISION_ATTEMPTS,
+                )
+                .await
+            }
+        };
+        let browser = move |call: BrowserCall| {
+            let host = host.clone();
+            let owner = owner.clone();
+            async move {
+                match tokio::task::spawn_blocking(move || door::ask(&host, &owner, call)).await {
+                    Ok(reply) => reply,
+                    Err(err) => Err(format!("the browser's answer was lost: {err}")),
+                }
+            }
+        };
+        let outcome =
+            crate::browser_loop::run(&goal, max_steps, initial_tab, decider, browser).await;
+        let said = outcome.explanation.clone();
+        let status = outcome.status;
+        let reply = json!({
+            "action": "goal",
+            "status": status,
+            "escalated": matches!(status, crate::browser_loop::LoopStatus::Escalated),
+            "reason": outcome.reason,
+            "explanation": outcome.explanation,
+            "said": said,
+            "trace": outcome.trace,
+            "snapshot": outcome.snapshot,
+            "tab": outcome.tab,
+            "goal": goal,
+            "maxSteps": max_steps,
+        });
+        RpcReply::value(&reply)
     }
 }
 
