@@ -22,6 +22,15 @@ local locale = require("@ds/locale")
 
 local M = {}
 
+-- How much of the neighboring lane shows beside the active chat (and how
+-- tight the lanes sit and the space they leave each side): the forked chat
+-- reads as a lane right beside the conversation, not a sliver at the
+-- window's edge.
+local PEEK = 200
+local GAP = 8
+local PEEK_SIDE = 8
+local PEEK_MEASURE = PEEK - 2 * PEEK_SIDE
+
 local row_positions = ui.shared("chat_forks.row_positions", {} :: { [string]: { [string]: { y: number, h: number } } })
 local seams = ui.shared("chat_forks.seams", {} :: { [string]: { fork: boolean, entry: string?, title: string? } })
 local asks = ui.shared("chat.asks", {} :: { [string]: string })
@@ -320,6 +329,40 @@ local function lane_chip(lane: any): Node
 	}
 end
 
+-- A fork's peeked transcript: from the fork point down. A real fork document
+-- is the copied prefix up to the boundary followed by the seam entry, so
+-- include the boundary message just above the seam (when the seam names it):
+-- a fork with no reply yet still has the message it forked from to show, and
+-- the peek starts at the fork point. Fixtures with seam-first lists keep just
+-- the seam and its messages.
+local function peek_messages(list: { any }): { any }
+	local seam_at: number? = nil
+	local point: string? = nil
+	for i, m in list do
+		if m.role == "fork" then
+			seam_at = i
+			local p = m.fork_point_entry_id or (type(m.fork) == "table" and m.fork.entry) or nil
+			if type(p) == "string" and p ~= "" then
+				point = p
+			end
+			break
+		end
+	end
+	local start = 1
+	if seam_at then
+		start = seam_at
+		local prev = if seam_at > 1 then list[seam_at - 1] else nil
+		if prev and (point == nil or prev.id == point) then
+			start = seam_at - 1
+		end
+	end
+	local out: { any } = {}
+	for i = start, #list do
+		table.insert(out, list[i])
+	end
+	return out
+end
+
 -- A peeking lane's own transcript (the messages from its fork seam down).
 local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }): Node
 	local lane = props.lane
@@ -327,19 +370,7 @@ local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }):
 	local offset = ui.use_state(0)
 	local shown = ui.use_state({} :: { any })
 	ui.effect(function()
-		local list = view.messages:get()
-		local start = 1
-		for i, m in list do
-			if m.role == "fork" then
-				start = i
-				break
-			end
-		end
-		local out: { any } = {}
-		for i = start, #list do
-			table.insert(out, list[i])
-		end
-		shown:set(out)
+		shown:set(peek_messages(view.messages:get()))
 	end)
 	local entering = ui.use_state(nil :: string?)
 	return ui.div {
@@ -369,16 +400,17 @@ local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }):
 			pointer_events = "none",
 		},
 		ui.column {
-			w_full = true,
+			w = PEEK,
 			h = lane.h,
 			min_h = 0,
+			relative = true,
 			x = ui.raw(lane.peek_x or 0, "the peeked lane's content toward its visible edge"),
 			T.Transcript {
 				id = `fork-transcript-{lane.id}`,
 				measure = function(): number
-					return math.max(240, (lane.w or 660) - 16)
+					return PEEK_MEASURE
 				end,
-				side = 8,
+				side = PEEK_SIDE,
 				fade_lead = 12,
 				messages = shown,
 				offset = offset,
@@ -426,16 +458,17 @@ local PeekRoot = ui.component(function(props: { lane: any, on_open: () -> () }):
 			props.on_open()
 		end,
 		ui.column {
-			w_full = true,
+			w = PEEK,
 			h = lane.h,
 			min_h = 0,
+			relative = true,
 			x = ui.raw(lane.peek_x or 0, "the peeked lane's content toward its visible edge"),
 			T.Transcript {
 				id = `fork-transcript-{lane.id}`,
 				measure = function(): number
-					return math.max(240, (lane.w or 660) - 16)
+					return PEEK_MEASURE
 				end,
-				side = 8,
+				side = PEEK_SIDE,
 				fade_lead = 12,
 				messages = view.messages,
 				offset = offset,
@@ -572,12 +605,6 @@ local function LayoutView(props: {
 	-- at a new width, not while the scroll view still clamps to the old one.
 	local row_width = ui.use_state(0)
 	local READY_VIEW = 900
-	-- How much of the neighboring lane shows beside the active chat (and
-	-- how tight the lanes sit and the space they leave each side): the
-	-- forked chat reads as a lane right beside the conversation, not a
-	-- sliver at the window's edge.
-	local PEEK = 200
-	local GAP = 8
 	local function width_now(): number
 		local w = view_width:get()
 		return if w > 0 then w else READY_VIEW
