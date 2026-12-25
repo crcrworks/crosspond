@@ -198,6 +198,15 @@ impl Page for NativePage {
     async fn evaluate(&self, script: &str) -> Result<String, String> {
         self.request("eval", Some(script)).await
     }
+    async fn handoff(&self, script: &str) -> Result<String, String> {
+        // A dedicated host-only verb: the approved value never rides a
+        // generic page call, and the page's answer is only whether it filled.
+        let answer = self.request("handoff", Some(script)).await?;
+        let ok = Value::from_json(&answer)
+            .and_then(|value| value.field("ok").cloned())
+            .is_some_and(|value| matches!(value, Value::Bool(true)));
+        Ok(serde_json::json!({ "ok": ok }).to_string())
+    }
     async fn pause(&self, d: Duration) {
         zgx::timer::sleep(d).await;
     }
@@ -414,6 +423,9 @@ pub fn call_from(arg: &Value) -> BrowserCall {
         tab: text("tab"),
         url: text("url"),
         title: text("title"),
+        service: text("service"),
+        field_kind: text("fieldKind"),
+        connection_id: text("connectionId"),
         ref_id: text("ref"),
         text: text("text"),
         clear: arg.field("clear").map(Value::truthy),

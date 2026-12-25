@@ -106,6 +106,8 @@ pub struct Plan {
     pub commands: Vec<String>,
     /// The hosts its manifest names (`network.hosts`; none: any public).
     pub hosts: Vec<String>,
+    /// Its typed Vault host operations (`vault` declaration), if any.
+    pub vault: Option<crate::plugins::manifest::VaultSpec>,
 }
 
 impl Plan {
@@ -140,6 +142,12 @@ pub trait Hooks: Send + Sync + 'static {
     /// The `zeron.on` listeners `plugin`'s service registered, as it loaded:
     /// the engine tells each its events (`Kind::Event`).
     fn listeners(&self, _plugin: &str, _listeners: &[(String, String, Json)]) {}
+    /// `zeron.vault`: typed host operations against a person-allowed Vault
+    /// connection. The plugin never gets tokens, headers or a generic fetch;
+    /// each operation is checked against the plugin's grant here.
+    fn vault(&self, _plugin: &str, _args: Json, done: Done) {
+        done(Err("Vault operations aren't available here".into()));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -816,6 +824,33 @@ impl Ops for PluginOps {
                 let (hooks, plugin) = (self.hooks.clone(), self.plan.plugin.clone());
                 let _runtime = self.runtime.enter();
                 hooks.agents(&plugin, args, done);
+            }
+            "vault" => {
+                if !self.plan.allows("vault.use") {
+                    return done(Err(format!(
+                        "{name} wasn't allowed to use your Vault connections"
+                    )));
+                }
+                let action = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if action == "connections" {
+                    // Listing allowed connections needs vault.use only.
+                } else if action.is_empty()
+                    || !crate::plugins::manifest::VAULT_ACTIONS.contains(&action)
+                {
+                    return done(Err("That isn't a typed Vault host operation".into()));
+                } else if !self.plan.vault.as_ref().is_some_and(|spec| {
+                    spec.actions.iter().any(|a| a == action)
+                }) {
+                    return done(Err(format!(
+                        "{name} didn't declare the Vault action \"{action}\""
+                    )));
+                }
+                let (hooks, plugin) = (self.hooks.clone(), self.plan.plugin.clone());
+                let _runtime = self.runtime.enter();
+                hooks.vault(&plugin, args, done);
             }
             other => done(Err(format!("zeron.{other} isn't something a service can do"))),
         }

@@ -62,6 +62,15 @@ pub struct BrowserCall {
     pub url: Option<String>,
     /// `open`: shown to the person as the tab's purpose (a short phrase).
     pub title: Option<String>,
+    /// `login`: the service whose Vault account the person may choose
+    /// (`mail`, `google`, `apple`, …). Metadata only: never a secret.
+    pub service: Option<String>,
+    /// `login`: the kind of field the person's Vault value will fill
+    /// (`password`, `username`, `email`, `one-time-code`, default `password`).
+    pub field_kind: Option<String>,
+    /// `login`: the Vault connection the person approved for this fill. The
+    /// engine, never the model, sets it after the person's choice.
+    pub connection_id: Option<String>,
     /// A snapshot's ref (`click`, `fill`, `press`'s focus, `scroll`'s box).
     /// On the wire it is `ref`, the name a snapshot gives it.
     #[serde(rename = "ref")]
@@ -246,6 +255,147 @@ pub struct Snapshot {
     pub hint: Option<String>,
 }
 
+/// A Vault account the person may choose for a login request. Only the
+/// non-secret label and optional username/email are present.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginAccount {
+    pub connection_id: String,
+    #[serde(default)]
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub available: bool,
+}
+
+/// A login request from an inline browser tab. It is metadata only: the
+/// trusted approval screen shows the target origin, service and selectable
+/// Vault accounts, never a secret value. The engine never lets a page or a
+/// plugin proxy this approval.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserLoginRequest {
+    pub request_id: String,
+    pub tab_id: String,
+    pub generation: u64,
+    pub origin: String,
+    #[serde(default)]
+    pub service: String,
+    #[serde(rename = "ref", alias = "targetRef")]
+    pub target_ref: String,
+    pub field_kind: String,
+    #[serde(default)]
+    pub accounts: Vec<LoginAccount>,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+/// How long a one-time browser handoff stays valid.
+pub const HANDOFF_TTL_MS: i64 = 60_000;
+
+/// The dedicated host-only message that carries a one-time Vault value into
+/// an approved browser field (§5.4).
+///
+/// It is deliberately not part of [`BrowserCall`] and never appears in a
+/// [`BrowserReply`], a snapshot, a browser tool argument or result, browser
+/// logs, `browser-host.json`, or chat documents. It crosses only the
+/// loopback door's handoff message after the person approved the request in a
+/// trusted screen. The host fills the target field and never reads the value
+/// back; only `succeeded` or `cancelled` comes back.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BrowserSecretHandoff {
+    pub request_id: String,
+    pub tab_id: String,
+    pub generation: u64,
+    pub origin: String,
+    pub target_ref: String,
+    pub field_kind: String,
+    pub nonce: String,
+    pub expires_at: i64,
+    pub value: String,
+}
+
+impl std::fmt::Debug for BrowserSecretHandoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserSecretHandoff")
+            .field("request_id", &self.request_id)
+            .field("tab_id", &self.tab_id)
+            .field("generation", &self.generation)
+            .field("origin", &self.origin)
+            .field("target_ref", &self.target_ref)
+            .field("field_kind", &self.field_kind)
+            .field("nonce", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Serialize for BrowserSecretHandoff {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("BrowserSecretHandoff", 9)?;
+        state.serialize_field("requestId", &self.request_id)?;
+        state.serialize_field("tabId", &self.tab_id)?;
+        state.serialize_field("generation", &self.generation)?;
+        state.serialize_field("origin", &self.origin)?;
+        state.serialize_field("targetRef", &self.target_ref)?;
+        state.serialize_field("fieldKind", &self.field_kind)?;
+        state.serialize_field("nonce", &self.nonce)?;
+        state.serialize_field("expiresAt", &self.expires_at)?;
+        state.serialize_field("value", &self.value)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BrowserSecretHandoff {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            request_id: String,
+            tab_id: String,
+            #[serde(default)]
+            generation: u64,
+            origin: String,
+            #[serde(rename = "targetRef", alias = "ref")]
+            target_ref: String,
+            #[serde(default)]
+            field_kind: String,
+            nonce: String,
+            #[serde(default)]
+            expires_at: i64,
+            value: String,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            request_id: wire.request_id,
+            tab_id: wire.tab_id,
+            generation: wire.generation,
+            origin: wire.origin,
+            target_ref: wire.target_ref,
+            field_kind: wire.field_kind,
+            nonce: wire.nonce,
+            expires_at: wire.expires_at,
+            value: wire.value,
+        })
+    }
+}
+
+/// What the app answers to a handoff: only whether it filled the field or
+/// the fill was cancelled. Never a value, and never a field's content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowserHandoffOutcome {
+    Succeeded,
+    Cancelled,
+}
+
 /// One host action's answer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -262,6 +412,11 @@ pub struct BrowserReply {
     /// `includeSnapshot`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<Snapshot>,
+    /// `login`: metadata for the person's trusted approval screen. It names
+    /// the target origin, service, field and selectable Vault accounts; it
+    /// never carries a secret value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<BrowserLoginRequest>,
     /// What happened, in one line ("clicked e12", "waited 400 ms").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
@@ -376,7 +531,7 @@ impl StaleCause {
 /// The verb names, in the order a caller reads them.
 pub const ACTIONS: &[&str] = &[
     "list", "open", "close", "navigate", "snapshot", "click", "fill", "press", "scroll",
-    "wait", "back", "forward", "reload", "screenshot", "status", "goal",
+    "wait", "back", "forward", "reload", "screenshot", "status", "goal", "login", "autofill",
 ];
 
 /// Whether `action` names a verb [`ACTIONS`] holds.

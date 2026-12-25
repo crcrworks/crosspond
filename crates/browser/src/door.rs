@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use zeron_proto::browser::{BrowserCall, BrowserReply, TabInfo};
+use zeron_proto::browser::{
+    BrowserCall, BrowserHandoffOutcome, BrowserReply, BrowserSecretHandoff, TabInfo,
+};
 
 /// Where the door's port and bearer are written, in the engine's data dir.
 pub const HOST_FILE: &str = "browser-host.json";
@@ -58,12 +60,26 @@ pub struct Request {
     pub call: BrowserCall,
 }
 
+/// A dedicated host-only handoff message carrying one-time Vault value
+/// into an approved browser field. It is never a [`BrowserCall`] and its
+/// reply is never a [`BrowserReply`]: only `succeeded` or `cancelled` crosses
+/// back, and the value never enters snapshots, logs or tool results.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffRequest {
+    pub token: String,
+    pub owner: String,
+    pub handoff: BrowserSecretHandoff,
+}
+
 /// The answer, as it crosses: the host's, or its reason.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ok: Option<BrowserReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<BrowserHandoffOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -72,12 +88,21 @@ impl Response {
     pub fn ok(reply: BrowserReply) -> Self {
         Self {
             ok: Some(reply),
+            outcome: None,
+            error: None,
+        }
+    }
+    pub fn outcome(outcome: BrowserHandoffOutcome) -> Self {
+        Self {
+            ok: None,
+            outcome: Some(outcome),
             error: None,
         }
     }
     pub fn error(why: impl Into<String>) -> Self {
         Self {
             ok: None,
+            outcome: None,
             error: Some(why.into()),
         }
     }
@@ -118,7 +143,10 @@ pub fn forget(data_dir: &Path) {
 }
 
 /// What runs a call, shared by the door's per-connection threads.
-type Handoff = std::sync::Arc<dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync>;
+type CallHandler = std::sync::Arc<dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync>;
+type HandoffHandler = std::sync::Arc<
+    dyn Fn(&str, BrowserSecretHandoff) -> Result<BrowserHandoffOutcome, String> + Send + Sync,
+>;
 
 /// Bind the door on a free loopback port and serve it from a thread of its
 /// own: `handoff` is what runs a call (on the app's own thread), and it is
@@ -130,6 +158,23 @@ pub fn serve(
     data_dir: Option<PathBuf>,
     version: impl Into<String>,
     handoff: impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync + 'static,
+) -> std::io::Result<Door> {
+    serve_with_handoff(data_dir, version, handoff, |_, _| {
+        Err("this browser host does not accept Vault handoffs".into())
+    })
+}
+
+/// Bind the same door and also accept dedicated one-time Vault handoff
+/// messages. The value never travels in a normal [`BrowserCall`], and the
+/// handoff reply carries only the outcome.
+pub fn serve_with_handoff(
+    data_dir: Option<PathBuf>,
+    version: impl Into<String>,
+    call_handler: impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync + 'static,
+    handoff_handler: impl Fn(&str, BrowserSecretHandoff) -> Result<BrowserHandoffOutcome, String>
+        + Send
+        + Sync
+        + 'static,
 ) -> std::io::Result<Door> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
     let port = listener.local_addr()?.port();
@@ -148,20 +193,22 @@ pub fn serve(
     // two chats' pages are two pages, and the per-tab queues in the registry
     // are what order one page's calls. A door that answered one call at a
     // time made every tab wait behind every other tab's script.
-    let handoff: Handoff = std::sync::Arc::new(handoff);
+    let calls: CallHandler = std::sync::Arc::new(call_handler);
+    let handoffs: HandoffHandler = std::sync::Arc::new(handoff_handler);
     std::thread::Builder::new()
         .name("browser-door".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let token = token.clone();
-                let handoff = handoff.clone();
+                let calls = calls.clone();
+                let handoffs = handoffs.clone();
                 // (A connection that cannot be served drops its answer; the
                 // caller reads a closed socket and says so.)
                 let _ = std::thread::Builder::new()
                     .name("browser-call".into())
                     .spawn(move || {
-                        let _ = answer(stream, &token, &*handoff);
+                        let _ = answer(stream, &token, &*calls, &*handoffs);
                     });
             }
         })?;
@@ -171,7 +218,10 @@ pub fn serve(
 fn answer(
     mut stream: TcpStream,
     token: &str,
-    handoff: &(dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync),
+    calls: &(dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync),
+    handoffs: &(dyn Fn(&str, BrowserSecretHandoff) -> Result<BrowserHandoffOutcome, String>
+          + Send
+          + Sync),
 ) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -180,19 +230,39 @@ fn answer(
     if reader.read_line(&mut line)? == 0 {
         return Ok(());
     }
-    let response = match serde_json::from_str::<Request>(line.trim_end()) {
-        Ok(request) if request.token == token => {
-            let owner = request.owner.trim();
-            if owner.is_empty() {
-                Response::error("a call names no conversation: the engine says whose tab it is")
-            } else {
-                match handoff(owner, request.call) {
-                    Ok(reply) => Response::ok(reply),
-                    Err(why) => Response::error(why),
+    let response = match serde_json::from_str::<serde_json::Value>(line.trim_end()) {
+        Ok(value) if value.get("handoff").is_some() => {
+            match serde_json::from_value::<HandoffRequest>(value) {
+                Ok(request) if request.token == token => {
+                    let owner = request.owner.trim();
+                    if owner.is_empty() {
+                        Response::error("a handoff names no conversation")
+                    } else {
+                        match handoffs(owner, request.handoff) {
+                            Ok(outcome) => Response::outcome(outcome),
+                            Err(why) => Response::error(why),
+                        }
+                    }
                 }
+                Ok(_) => Response::error("the door's bearer is not this run's"),
+                Err(err) => Response::error(format!("that isn't a Vault handoff: {err}")),
             }
         }
-        Ok(_) => Response::error("the door's bearer is not this run's"),
+        Ok(value) => match serde_json::from_value::<Request>(value) {
+            Ok(request) if request.token == token => {
+                let owner = request.owner.trim();
+                if owner.is_empty() {
+                    Response::error("a call names no conversation: the engine says whose tab it is")
+                } else {
+                    match calls(owner, request.call) {
+                        Ok(reply) => Response::ok(reply),
+                        Err(why) => Response::error(why),
+                    }
+                }
+            }
+            Ok(_) => Response::error("the door's bearer is not this run's"),
+            Err(err) => Response::error(format!("that isn't a browser call: {err}")),
+        },
         Err(err) => Response::error(format!("that isn't a browser call: {err}")),
     };
     let mut body = serde_json::to_string(&response).unwrap_or_else(|_| "{\"error\":\"unreadable\"}".into());
@@ -200,6 +270,45 @@ fn answer(
     stream.write_all(body.as_bytes())?;
     let _ = stream.flush();
     Ok(())
+}
+
+/// Send a dedicated one-time Vault handoff to the app and wait for its
+/// outcome. The answer is only `succeeded` or `cancelled`; no value returns.
+pub fn ask_handoff(
+    door: &Door,
+    owner: &str,
+    handoff: BrowserSecretHandoff,
+) -> Result<BrowserHandoffOutcome, String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], door.port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+        .map_err(|err| format!("the interface isn't listening for browsers: {err}"))?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let request = HandoffRequest {
+        token: door.token.clone(),
+        owner: owner.to_owned(),
+        handoff,
+    };
+    let mut body = serde_json::to_string(&request).map_err(|err| err.to_string())?;
+    body.push('\n');
+    stream
+        .write_all(body.as_bytes())
+        .map_err(|err| format!("the interface stopped reading: {err}"))?;
+    let mut reader = BufReader::new(stream.take(MAX_LINE));
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|err| format!("the interface stopped answering: {err}"))?;
+    if line.trim().is_empty() {
+        return Err("the interface closed without answering".into());
+    }
+    let response: Response = serde_json::from_str(line.trim_end())
+        .map_err(|err| format!("the interface's answer isn't one: {err}"))?;
+    match (response.outcome, response.error) {
+        (Some(outcome), _) => Ok(outcome),
+        (None, Some(why)) => Err(why),
+        (None, None) => Err("the app answered no handoff outcome".into()),
+    }
 }
 
 /// Every tab the window holds (the app's viewer, issue #535): one `list`

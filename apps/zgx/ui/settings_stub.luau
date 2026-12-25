@@ -957,6 +957,38 @@ local answers: { [string]: (arg: any) -> any } = {
 		vault:set(copy)
 		return settled(table.clone(copy.status))
 	end,
+	-- Stage 2 Vault host actions: the preview has no engine Vault, so reads
+	-- answer empty metadata and mutating actions refuse (as on the host).
+	["vault.pending_fills"] = function()
+		return settled({ requests = {} })
+	end,
+	["vault.plugin_connections"] = function()
+		return settled({ connections = {} })
+	end,
+	["vault.action_get"] = function()
+		return settled(nil, "The confirmation isn't pending")
+	end,
+	["vault.approve_fill"] = function()
+		return settled(nil, "Vault fills aren't available in preview")
+	end,
+	["vault.save_connection"] = function()
+		return settled(nil, "Vault connections aren't available in preview")
+	end,
+	["vault.oauth_start"] = function()
+		return settled(nil, "Vault OAuth isn't available in preview")
+	end,
+	["vault.oauth_complete"] = function()
+		return settled(nil, "Vault OAuth isn't available in preview")
+	end,
+	["vault.plugin_allow"] = function()
+		return settled(nil, "Vault connections aren't available in preview")
+	end,
+	["vault.plugin_revoke"] = function()
+		return settled(nil, "Vault connections aren't available in preview")
+	end,
+	["vault.action_confirm"] = function()
+		return settled(nil, "Vault actions aren't available in preview")
+	end,
 }
 
 local function detail(arg: any): string

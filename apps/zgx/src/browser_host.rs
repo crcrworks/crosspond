@@ -18,16 +18,28 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use zeron_browser::door::{self, Door};
-use zeron_proto::browser::{BrowserCall, BrowserReply};
+use zeron_proto::browser::{
+    BrowserCall, BrowserHandoffOutcome, BrowserReply, BrowserSecretHandoff,
+};
 
 /// What waits to run: a call, where its answer goes, and whether the window
 /// has taken it already.
+enum Work {
+    Call(BrowserCall),
+    Handoff(BrowserSecretHandoff),
+}
+
+enum Answer {
+    Call(Result<BrowserReply, String>),
+    Handoff(Result<BrowserHandoffOutcome, String>),
+}
+
 struct Pending {
     id: u64,
     owner: String,
-    call: BrowserCall,
+    work: Work,
     started: bool,
-    answer: Option<Result<BrowserReply, String>>,
+    answer: Option<Answer>,
 }
 
 #[derive(Default)]
@@ -71,16 +83,22 @@ impl Host {
     pub fn open(data_dir: Option<std::path::PathBuf>, version: impl Into<String>) -> std::io::Result<Arc<Self>> {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let answering = queue.clone();
-        let until = Duration::from_secs(120);
-        let door = door::serve(data_dir, version, move |owner: &str, call: BrowserCall| {
-            let (lock, wake) = &*answering;
+        fn enqueue<A>(
+            answering: &Arc<(Mutex<Queue>, Condvar)>,
+            owner: &str,
+            work: Work,
+            extract: impl Fn(Answer) -> A + Copy,
+            dropped: &'static str,
+        ) -> Result<A, String> {
+            let until = Duration::from_secs(120);
+            let (lock, wake) = &**answering;
             let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             queue.next += 1;
             let id = queue.next;
             queue.waiting.push(Pending {
                 id,
                 owner: owner.to_owned(),
-                call,
+                work,
                 started: false,
                 answer: None,
             });
@@ -91,10 +109,10 @@ impl Host {
                 if let Some(index) = queue.waiting.iter().position(|pending| pending.id == id) {
                     if let Some(answer) = queue.waiting[index].answer.take() {
                         queue.waiting.remove(index);
-                        return answer;
+                        return Ok(extract(answer));
                     }
                 } else {
-                    return Err("the window dropped this call".into());
+                    return Err(dropped.into());
                 }
                 let (next, timeout) = wake
                     .wait_timeout(queue, until)
@@ -109,7 +127,39 @@ impl Host {
                     return Err("Crosspond's window did not answer in time".into());
                 }
             }
-        })?;
+        }
+        let calls = answering.clone();
+        let handoffs = answering;
+        let door = door::serve_with_handoff(
+            data_dir,
+            version,
+            move |owner: &str, call: BrowserCall| {
+                enqueue(
+                    &calls,
+                    owner,
+                    Work::Call(call),
+                    |answer| match answer {
+                        Answer::Call(result) => result,
+                        Answer::Handoff(_) => Err("the window answered the wrong kind of request".into()),
+                    },
+                    "the window dropped this call",
+                )
+                .and_then(|answer| answer)
+            },
+            move |owner: &str, handoff: BrowserSecretHandoff| {
+                enqueue(
+                    &handoffs,
+                    owner,
+                    Work::Handoff(handoff),
+                    |answer| match answer {
+                        Answer::Handoff(result) => result,
+                        Answer::Call(_) => Err("the window answered the wrong kind of request".into()),
+                    },
+                    "the window dropped this handoff",
+                )
+                .and_then(|answer| answer)
+            },
+        )?;
         Ok(Arc::new(Self { door, queue }))
     }
 
@@ -130,7 +180,7 @@ impl Host {
         registry: std::rc::Rc<zeron_browser::Registry>,
     ) {
         let (lock, _) = &*self.queue;
-        let started: Vec<(u64, String, BrowserCall)> = {
+        let started: Vec<(u64, String, Work)> = {
             let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut started = Vec::new();
             for pending in queue.waiting.iter_mut() {
@@ -138,28 +188,39 @@ impl Host {
                     continue;
                 }
                 pending.started = true;
-                started.push((pending.id, pending.owner.clone(), pending.call.clone()));
+                started.push((pending.id, pending.owner.clone(), match &pending.work {
+                    Work::Call(call) => Work::Call(call.clone()),
+                    Work::Handoff(handoff) => Work::Handoff(handoff.clone()),
+                }));
             }
             started
         };
-        for (id, owner, call) in started {
+        for (id, owner, work) in started {
             let queue = self.queue.clone();
             let registry = registry.clone();
             spawn(Box::pin(async move {
-                let answer = if owner == door::ALL_OWNERS {
-                    // (The person's viewer reads every chat's tabs; a bot's
-                    // call never names this owner, and the door's bearer is
-                    // what lets one in at all.)
-                    Ok(BrowserReply {
-                        action: "list".into(),
-                        tabs: registry.all(),
-                        ..Default::default()
-                    })
-                } else {
-                    registry
-                        .call(&owner, call)
-                        .await
-                        .map_err(|err| err.to_string())
+                let answer = match work {
+                    Work::Call(call) => Answer::Call(if owner == door::ALL_OWNERS {
+                        // (The person's viewer reads every chat's tabs; a bot's
+                        // call never names this owner, and the door's bearer is
+                        // what lets one in at all.)
+                        Ok(BrowserReply {
+                            action: "list".into(),
+                            tabs: registry.all(),
+                            ..Default::default()
+                        })
+                    } else {
+                        registry
+                            .call(&owner, call)
+                            .await
+                            .map_err(|err| err.to_string())
+                    }),
+                    Work::Handoff(handoff) => Answer::Handoff(
+                        registry
+                            .apply_handoff(&owner, handoff)
+                            .await
+                            .map_err(|err| err.to_string()),
+                    ),
                 };
                 let (lock, wake) = &*queue;
                 let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

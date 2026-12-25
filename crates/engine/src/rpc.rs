@@ -1364,6 +1364,221 @@ impl EngineRpc {
                     .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "entries": entries }))
             }
+            methods::BROWSER_LOGIN_APPROVE => {
+                crate::rpc::browser::approve_login(self, &vault, params).await
+            }
+            methods::BROWSER_LOGIN_PENDING => RpcReply::value(&serde_json::json!({
+                "requests": crate::rpc::browser::pending_login_requests(),
+            })),
+            methods::PLUGIN_VAULT_ALLOW => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                    connection_id: String,
+                    #[serde(default)]
+                    actions: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId, actions}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let grant = host
+                    .allow_connection(&p.plugin_id, &p.connection_id, &p.actions)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({
+                    "pluginId": grant.plugin_id,
+                    "connectionId": grant.connection_id,
+                    "actions": grant.actions,
+                }))
+            }
+            methods::PLUGIN_VAULT_REVOKE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                    connection_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                host.revoke_connection(&p.plugin_id, &p.connection_id)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "revoked": true }))
+            }
+            methods::PLUGIN_VAULT_CONNECTIONS => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let connections = host.connections_for_plugin(&p.plugin_id);
+                RpcReply::value(&serde_json::json!({ "connections": connections }))
+            }
+            methods::VAULT_ACTION_GET => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    confirmation_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {confirmationId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let info = host
+                    .confirmation(&p.confirmation_id)
+                    .ok_or_else(|| RpcError::Failed("There is no pending confirmation".into()))?;
+                RpcReply::value(&info)
+            }
+            methods::VAULT_ACTION_CONFIRM => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    confirmation_id: String,
+                    allow: bool,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {confirmationId, allow}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                // The token stays inside the engine; only the decision is
+                // reported. A cancelled action discards the pending entry.
+                match host.decide_confirmation(&p.confirmation_id, p.allow) {
+                    Ok(_) => RpcReply::value(&serde_json::json!({
+                        "confirmationId": p.confirmation_id,
+                        "confirmed": true,
+                    })),
+                    Err(why) if !p.allow => RpcReply::value(&serde_json::json!({
+                        "confirmationId": p.confirmation_id,
+                        "confirmed": false,
+                        "cancelled": true,
+                        "said": why,
+                    })),
+                    Err(why) => Err(RpcError::Failed(why)),
+                }
+            }
+            methods::VAULT_OAUTH_START => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    service: String,
+                    #[serde(default)]
+                    account_label: Option<String>,
+                    #[serde(default)]
+                    scopes: Vec<String>,
+                    client_id: String,
+                    #[serde(default)]
+                    client_secret: Option<String>,
+                    authorization_endpoint: String,
+                    token_endpoint: String,
+                    redirect_uri: String,
+                    #[serde(default)]
+                    allowed_endpoints: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params).map_err(|_| {
+                    RpcError::BadParams(
+                        "expected {service, scopes, clientId, authorizationEndpoint, tokenEndpoint, redirectUri, allowedEndpoints}"
+                            .into(),
+                    )
+                })?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let started = host
+                    .start_oauth(
+                        &p.service,
+                        p.account_label.as_deref(),
+                        &p.scopes,
+                        &p.client_id,
+                        p.client_secret.as_deref(),
+                        &p.authorization_endpoint,
+                        &p.token_endpoint,
+                        &p.redirect_uri,
+                        &p.allowed_endpoints,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&started)
+            }
+            methods::VAULT_OAUTH_COMPLETE => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    state: String,
+                    code: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {state, code}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let view = host
+                    .complete_oauth(&p.state, &p.code)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "connection": view }))
+            }
+            methods::VAULT_CONNECTION_SAVE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    service: String,
+                    #[serde(default)]
+                    account_label: Option<String>,
+                    #[serde(default)]
+                    username: Option<String>,
+                    #[serde(default)]
+                    email: Option<String>,
+                    secret: String,
+                    #[serde(default)]
+                    totp_secret: Option<String>,
+                    #[serde(default)]
+                    allowed_endpoints: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params).map_err(|_| {
+                    RpcError::BadParams(
+                        "expected {service, secret, allowedEndpoints}".into(),
+                    )
+                })?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let view = host
+                    .save_password_connection(
+                        &p.service,
+                        p.account_label.as_deref(),
+                        p.username.as_deref(),
+                        p.email.as_deref(),
+                        &p.secret,
+                        p.totp_secret.as_deref(),
+                        &p.allowed_endpoints,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "connection": view }))
+            }
             _ => Err(RpcError::Failed("unknown Local Vault method".into())),
         }
     }
@@ -4430,6 +4645,16 @@ impl RpcService for EngineRpc {
                 | methods::LOCAL_VAULT_DELETE
                 | methods::LOCAL_VAULT_SET_KILL_SWITCH
                 | methods::LOCAL_VAULT_AUDIT
+                | methods::BROWSER_LOGIN_APPROVE
+                | methods::BROWSER_LOGIN_PENDING
+                | methods::PLUGIN_VAULT_ALLOW
+                | methods::PLUGIN_VAULT_REVOKE
+                | methods::PLUGIN_VAULT_CONNECTIONS
+                | methods::VAULT_ACTION_GET
+                | methods::VAULT_ACTION_CONFIRM
+                | methods::VAULT_OAUTH_START
+                | methods::VAULT_OAUTH_COMPLETE
+                | methods::VAULT_CONNECTION_SAVE
         ) {
             return Box::pin(self.local_vault_rpc(method, params)).await;
         }

@@ -43,7 +43,7 @@ const INPUT_SCHEMA: &str = r#"{
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["list","open","close","navigate","snapshot","click","fill","press","scroll","wait","back","forward","reload","screenshot","status","goal"]
+      "enum": ["list","open","close","navigate","snapshot","click","fill","press","scroll","wait","back","forward","reload","screenshot","status","goal","login"]
     },
     "tab": { "type": "string" },
     "url": { "type": "string" },
@@ -63,7 +63,9 @@ const INPUT_SCHEMA: &str = r#"{
     "nameContains": { "type": "string" },
     "includeSnapshot": { "type": "boolean" },
     "goal": { "type": "string" },
-    "maxSteps": { "type": "integer" }
+    "maxSteps": { "type": "integer" },
+    "service": { "type": "string" },
+    "fieldKind": { "type": "string", "enum": ["password","username","email","one-time-code"] }
   },
   "required": ["action"]
 }"#;
@@ -100,6 +102,8 @@ pub(super) struct BrowserArgs {
     include_snapshot: Option<bool>,
     goal: Option<String>,
     max_steps: Option<u32>,
+    service: Option<String>,
+    field_kind: Option<String>,
 }
 
 impl Tools {
@@ -107,6 +111,10 @@ impl Tools {
         let args: BrowserArgs = serde_json::from_value(args)
             .map_err(|err| anyhow::anyhow!("invalid arguments: {err}"))?;
         let action = args.action.trim().to_ascii_lowercase();
+        anyhow::ensure!(
+            action != "autofill",
+            "the person approves a Vault fill in Crosspond's own screen: request `login`, then they choose the account"
+        );
         anyhow::ensure!(
             ACTIONS.contains(&action.as_str()),
             "`{}` is not a browser action (one of: {})",
@@ -120,6 +128,9 @@ impl Tools {
             tab: args.tab,
             url: args.url,
             title: args.title,
+            service: args.service,
+            field_kind: args.field_kind,
+            connection_id: None,
             ref_id: args.reference,
             text: args.text,
             clear: args.clear,
@@ -206,6 +217,7 @@ fn reply_of(action: &str, reply: Value) -> Value {
         "trace",
         "goal",
         "maxSteps",
+        "login",
     ] {
         if let Some(value) = reply.get(key) {
             out[key] = value.clone();

@@ -64,6 +64,9 @@ libc.workspace = true
 gethostname.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 sha2.workspace = true
+# RFC 6238 TOTP for Vault-stored one-time-code secrets (never returned to an agent).
+hmac = "0.12"
+sha1 = "0.10"
 similar.workspace = true
 reqwest.workspace = true
 # A large chat2 checkpoint sent in parts, sliced from one buffer.

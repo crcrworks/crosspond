@@ -160,6 +160,9 @@ const CURSOR_DEFAULT_BACKEND: &str = "https://api2.cursor.sh";
 /// Claude Code stores these next to `claudeAiOauth` in the same credential
 /// blob, but they are machine-shared (MCP server OAuth, plugin secrets) and
 /// rotate independently of any account slot. On activate the live copies win.
+/// Vault stage 2 keeps them preserved here as-is: moving MCP OAuth and
+/// `pluginSecrets` into Vault Connection/SecretRecord is the stage 3
+/// migration (docs/design/vault.md §5.5, §8) and must not drop these keys.
 const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
     "mcpOAuth",
     "mcpOAuthClientConfig",

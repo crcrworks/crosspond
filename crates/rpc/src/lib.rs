@@ -1599,6 +1599,45 @@ pub mod methods {
     pub const LOCAL_VAULT_SET_KILL_SWITCH: &str = "LocalVaultSetKillSwitch";
     /// `{}` → `{entries: AuditEntry[]}` — secret-free operation log.
     pub const LOCAL_VAULT_AUDIT: &str = "LocalVaultAudit";
+    // Stage 2 person-only host actions: browser Vault fill approval and
+    // plugin Vault connection sharing / external-action confirmation.
+    /// `{requestId, connectionId?, cancel?}` → `{requestId, outcome}` —
+    /// the person's trusted-screen approval of one browser Vault fill. Never
+    /// returns the value and never callable with an agent token.
+    pub const BROWSER_LOGIN_APPROVE: &str = "BrowserLoginApprove";
+    /// `{}` → `{ requests: [{requestId, tabId, generation, origin, service,
+    /// ref, fieldKind, accounts, expiresAt}] }` — metadata-only pending fill
+    /// requests for Crosspond's own trusted approval screen. Person-only.
+    pub const BROWSER_LOGIN_PENDING: &str = "BrowserLoginPending";
+    /// `{pluginId, connectionId, actions}` → metadata of the per-connection
+    /// plugin grant. A person's action in Settings; never auto-shared on
+    /// plugin install and never callable by an agent.
+    pub const PLUGIN_VAULT_ALLOW: &str = "PluginVaultAllow";
+    /// `{pluginId, connectionId}` → `{revoked: true}`.
+    pub const PLUGIN_VAULT_REVOKE: &str = "PluginVaultRevoke";
+    /// `{pluginId}` → `{connections: [{id, service, accountLabel, status}]}`
+    /// — metadata only for the trusted consent/settings screen.
+    pub const PLUGIN_VAULT_CONNECTIONS: &str = "PluginVaultConnections";
+    /// `{confirmationId}` → pending external-action metadata (content hash,
+    /// summary); never a secret.
+    pub const VAULT_ACTION_GET: &str = "VaultActionGet";
+    /// `{confirmationId, allow}` → `{confirmationId, confirmed}` — the
+    /// person's one-time confirmation of an exact external action content.
+    pub const VAULT_ACTION_CONFIRM: &str = "VaultActionConfirm";
+    /// `{service, accountLabel?, scopes, clientId, clientSecret?,
+    /// authorizationEndpoint, tokenEndpoint, redirectUri, allowedEndpoints}`
+    /// → `{authorizationUrl, state, expiresAt}` — start the person's PKCE
+    /// OAuth connect flow in Settings. Person-only.
+    pub const VAULT_OAUTH_START: &str = "VaultOAuthStart";
+    /// `{state, code}` → connection metadata — complete the person's PKCE
+    /// flow, store the OAuth bundle in the Vault (refresh stays there), and
+    /// never return tokens. Person-only.
+    pub const VAULT_OAUTH_COMPLETE: &str = "VaultOAuthComplete";
+    /// `{service, accountLabel?, username?, email?, secret, totpSecret?,
+    /// allowedEndpoints}` → connection metadata — save an app-specific
+    /// password connection from Settings. Never returns the secret.
+    /// Person-only.
+    pub const VAULT_CONNECTION_SAVE: &str = "VaultConnectionSave";
     /// `{authorizedDevices}` → `GithubDeviceFlow`.
     pub const GITHUB_CONNECT_START: &str = "GithubConnectStart";
     /// `{flowId}` → `GithubConnectProgress`.
@@ -1917,6 +1956,16 @@ pub fn local_only(method: &str) -> bool {
             | methods::LOCAL_VAULT_DELETE
             | methods::LOCAL_VAULT_SET_KILL_SWITCH
             | methods::LOCAL_VAULT_AUDIT
+            | methods::BROWSER_LOGIN_APPROVE
+            | methods::BROWSER_LOGIN_PENDING
+            | methods::PLUGIN_VAULT_ALLOW
+            | methods::PLUGIN_VAULT_REVOKE
+            | methods::PLUGIN_VAULT_CONNECTIONS
+            | methods::VAULT_ACTION_GET
+            | methods::VAULT_ACTION_CONFIRM
+            | methods::VAULT_OAUTH_START
+            | methods::VAULT_OAUTH_COMPLETE
+            | methods::VAULT_CONNECTION_SAVE
             // Managed MCP server mutations and OAuth flows carry secrets or
             // drive loopback auth callbacks: never cross the peer relay.
             | methods::UPSERT_MCP_SERVER

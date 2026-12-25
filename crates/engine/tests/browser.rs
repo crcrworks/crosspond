@@ -197,6 +197,29 @@ async fn an_agent_cannot_list_every_chats_tabs() {
     assert!(said.contains("Only the app"), "{said}");
 }
 
+#[tokio::test]
+async fn an_agent_cannot_approve_fills_share_vault_connections_or_confirm_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    for (method, params) in [
+        (methods::BROWSER_LOGIN_APPROVE, json!({ "requestId": "r" })),
+        (methods::BROWSER_LOGIN_PENDING, json!({})),
+        (methods::PLUGIN_VAULT_ALLOW, json!({ "pluginId": "p", "connectionId": "c", "actions": ["mail.list"] })),
+        (methods::PLUGIN_VAULT_REVOKE, json!({ "pluginId": "p", "connectionId": "c" })),
+        (methods::PLUGIN_VAULT_CONNECTIONS, json!({ "pluginId": "p" })),
+        (methods::VAULT_ACTION_GET, json!({ "confirmationId": "c" })),
+        (methods::VAULT_ACTION_CONFIRM, json!({ "confirmationId": "c", "allow": true })),
+        (methods::VAULT_OAUTH_START, json!({ "service": "google" })),
+        (methods::VAULT_OAUTH_COMPLETE, json!({ "state": "s", "code": "c" })),
+        (methods::VAULT_CONNECTION_SAVE, json!({ "service": "mail" })),
+    ] {
+        let said = as_agent(&core, "chat-a", method, params)
+            .await
+            .unwrap_err();
+        assert!(said.contains("Only the person"), "{method}: {said}");
+    }
+}
+
 
 /// A Decision Model whose answers are scripted by the test, recording every
 /// `decide_for` call (key, model, input and the exact questions).

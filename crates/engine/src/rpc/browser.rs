@@ -19,10 +19,259 @@
 //!   `BrowserError`'s own words so a model reads why a ref went stale rather
 //!   than a generic failure.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use serde_json::{Value, json};
 use zeron_browser::door;
-use zeron_proto::browser::{BrowserCall, BrowserReply};
+use zeron_proto::browser::{
+    BrowserCall, BrowserLoginRequest, BrowserReply, BrowserSecretHandoff, HANDOFF_TTL_MS,
+    LoginAccount,
+};
+use zeron_proto::vault::{ConnectionKind, ConnectionStatus, SecretMaterial};
 use zeron_rpc::{RpcError, RpcReply, methods};
+
+/// A metadata-only login request the person may approve in the trusted
+/// screen. It lives in the engine until one fill, cancel or expiry; it never
+/// carries a secret value.
+#[derive(Clone)]
+struct PendingLogin {
+    owner: String,
+    request: BrowserLoginRequest,
+}
+
+fn pending_logins() -> &'static Mutex<HashMap<String, PendingLogin>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, PendingLogin>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn origin_allowed(connection: &zeron_proto::vault::Connection, origin: &str) -> bool {
+    connection
+        .allowed_endpoints
+        .iter()
+        .any(|endpoint| zeron_browser::origin_of(endpoint).as_deref() == Some(origin))
+}
+
+/// RFC 6238 TOTP (SHA-1, 30 s, 6 digits) over a base32 secret. The code is
+/// handed to the browser handoff and is never returned to an agent nor
+/// registered in the known-secret registry (§5.4).
+fn totp_now(secret: &str, unix_secs: u64) -> Result<String, String> {
+    use hmac::{Hmac, Mac};
+    use sha1::Sha1;
+    let cleaned: String = secret
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '=')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if cleaned.is_empty() {
+        return Err("the one-time-code secret is empty".into());
+    }
+    let mut bytes = Vec::new();
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for ch in cleaned.bytes() {
+        let value = match ch {
+            b'A'..=b'Z' => (ch - b'A') as u32,
+            b'2'..=b'7' => (ch - b'2' + 26) as u32,
+            _ => return Err("the one-time-code secret isn't base32".into()),
+        };
+        buffer = (buffer << 5) | value;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    let counter = unix_secs / 30;
+    let mut mac = Hmac::<Sha1>::new_from_slice(&bytes)
+        .map_err(|_| "the one-time-code secret isn't usable".to_owned())?;
+    mac.update(&counter.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let offset = (digest[digest.len() - 1] & 0x0f) as usize;
+    let binary = ((digest[offset] & 0x7f) as u32) << 24
+        | (digest[offset + 1] as u32) << 16
+        | (digest[offset + 2] as u32) << 8
+        | digest[offset + 3] as u32;
+    Ok(format!("{:06}", binary % 1_000_000))
+}
+
+fn value_for_field(
+    field_kind: &str,
+    material: &SecretMaterial,
+    connection: &zeron_proto::vault::Connection,
+) -> Result<String, String> {
+    let secret = material.expose_for_grant();
+    let pick = |names: &[&str]| -> Option<String> {
+        match secret {
+            Value::String(text) => Some(text.clone()),
+            Value::Object(map) => names
+                .iter()
+                .find_map(|name| map.get(*name).and_then(Value::as_str).map(str::to_owned)),
+            _ => None,
+        }
+    };
+    match field_kind {
+        "password" => {
+            // A plain string secret is the password; an object names it.
+            if let Value::String(text) = secret {
+                return Ok(text.clone());
+            }
+            pick(&["password", "appPassword", "app_password", "value", "secret"])
+                .ok_or_else(|| "the connection has no password for this field".to_owned())
+        }
+        "username" | "email" => pick(&["username", "email", "login", "account"])
+            .or_else(|| connection.account_label.clone())
+            .ok_or_else(|| "the connection has no account name for this field".to_owned()),
+        "one-time-code" => {
+            let seed = pick(&["totp", "totpSecret", "totp_secret", "secret", "seed"])
+                .or_else(|| match secret {
+                    Value::String(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| "the connection has no one-time-code secret".to_owned())?;
+            totp_now(&seed, (now_ms() / 1000) as u64)
+        }
+        other => Err(format!("`{other}` isn't a login field kind")),
+    }
+}
+
+/// `BrowserLoginApprove {requestId, connectionId?, cancel?}` — the person's
+/// trusted screen approval. The Vault value crosses only a dedicated
+/// [`BrowserSecretHandoff`] over the app's loopback door; the reply names the
+/// outcome, never the value. One request, one fill.
+/// Pending fill requests as metadata only, for the person's trusted screen.
+/// Never includes a secret value.
+pub(crate) fn pending_login_requests() -> Vec<BrowserLoginRequest> {
+    let now = now_ms();
+    let Ok(mut map) = pending_logins().lock() else {
+        return Vec::new();
+    };
+    map.retain(|_, p| p.request.expires_at > now);
+    let mut requests: Vec<BrowserLoginRequest> =
+        map.values().map(|p| p.request.clone()).collect();
+    requests.sort_by_key(|r| r.expires_at);
+    requests
+}
+
+pub(crate) async fn approve_login(
+    rpc: &EngineRpc,
+    vault: &std::sync::Arc<crate::local_vault::LocalVault>,
+    params: Value,
+) -> Result<RpcReply, RpcError> {
+    if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+        return Err(RpcError::Failed(
+            "Only the person approves a Vault fill in Crosspond's own screen".into(),
+        ));
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Params {
+        request_id: String,
+        #[serde(default)]
+        connection_id: Option<String>,
+        #[serde(default)]
+        cancel: bool,
+    }
+    let p: Params = serde_json::from_value(params).map_err(|_| {
+        RpcError::BadParams("expected {requestId, connectionId?}".into())
+    })?;
+    let pending = pending_logins()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&p.request_id))
+        .ok_or_else(|| {
+            RpcError::Failed(
+                "That Vault fill request is no longer pending: ask again from the browser".into(),
+            )
+        })?;
+    if p.cancel {
+        return RpcReply::value(&json!({
+            "requestId": p.request_id,
+            "outcome": "cancelled",
+        }));
+    }
+    let now = now_ms();
+    if pending.request.expires_at <= now {
+        return Err(RpcError::Failed(
+            "That Vault fill request has expired: ask again from the browser".into(),
+        ));
+    }
+    let connection_id = p.connection_id.ok_or_else(|| {
+        RpcError::BadParams("the approval names the Vault connection the person chose".into())
+    })?;
+    let connection = vault
+        .get_connection(&connection_id)
+        .map_err(|err| RpcError::Failed(format!("Local Vault unavailable: {err}")))?
+        .ok_or_else(|| RpcError::Failed("connection not found".into()))?;
+    if connection.kind == ConnectionKind::Plugin {
+        return Err(RpcError::Failed(
+            "A plugin-owned connection's grant is never handed to a browser fill".into(),
+        ));
+    }
+    if connection.status != ConnectionStatus::Connected {
+        return Err(RpcError::Failed("connection is not connected".into()));
+    }
+    if connection.service != pending.request.service {
+        return Err(RpcError::Failed(format!(
+            "the connection is for `{}`, not `{}`",
+            connection.service, pending.request.service
+        )));
+    }
+    if !origin_allowed(&connection, &pending.request.origin) {
+        return Err(RpcError::Failed(
+            "the connection isn't allowed for this page's origin".into(),
+        ));
+    }
+    let auth_ref = connection
+        .auth_ref
+        .as_deref()
+        .ok_or_else(|| RpcError::Failed("connection has no secret".into()))?;
+    // Internal grant/injection access: audited under `browser.autofill`;
+    // kill-switch, connection state and decryption are checked in the Vault.
+    let material = vault
+        .material_for_use(auth_ref, "browser.autofill", Some(&connection.id))
+        .map_err(|err| RpcError::Failed(format!("Vault refused the grant: {err}")))?;
+    let value = value_for_field(&pending.request.field_kind, &material, &connection)
+        .map_err(RpcError::Failed)?;
+    if value.is_empty() || value.len() > 4096 {
+        return Err(RpcError::Failed(
+            "the Vault value can't fill this field".into(),
+        ));
+    }
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let handoff = BrowserSecretHandoff {
+        request_id: pending.request.request_id.clone(),
+        tab_id: pending.request.tab_id.clone(),
+        generation: pending.request.generation,
+        origin: pending.request.origin.clone(),
+        target_ref: pending.request.target_ref.clone(),
+        field_kind: pending.request.field_kind.clone(),
+        nonce,
+        expires_at: now + HANDOFF_TTL_MS,
+        value,
+    };
+    let host = rpc.browser_door()?;
+    let owner = pending.owner.clone();
+    let outcome = tokio::task::spawn_blocking(move || door::ask_handoff(&host, &owner, handoff))
+        .await
+        .map_err(|err| RpcError::Failed(format!("the browser's answer was lost: {err}")))?
+        .map_err(RpcError::Failed)?;
+    let outcome = match outcome {
+        zeron_proto::browser::BrowserHandoffOutcome::Succeeded => "succeeded",
+        zeron_proto::browser::BrowserHandoffOutcome::Cancelled => "cancelled",
+    };
+    RpcReply::value(&json!({
+        "requestId": p.request_id,
+        "outcome": outcome,
+    }))
+}
 
 use super::{EngineRpc, parse_params};
 
@@ -123,17 +372,105 @@ impl EngineRpc {
         if call.verb() == "goal" {
             return self.browser_goal(owner, call).await;
         }
+        // `autofill` is the host/internal verb: an agent may request a login
+        // (metadata only), but only the person approves the fill in the
+        // trusted screen. A call naming a connection never fills directly.
+        if call.verb() == "autofill" {
+            return Err(RpcError::Failed(
+                "The person approves a Vault fill in Crosspond's own screen: request `login`, then let them choose the account"
+                    .into(),
+            ));
+        }
         // (A name in the call grants nothing: the tab is looked up in the
         // caller's own list by the app, and another chat's is no tab.)
         let host = self.browser_door()?;
+        let owner_for_call = owner.clone();
         let reply: Result<BrowserReply, String> =
-            tokio::task::spawn_blocking(move || door::ask(&host, &owner, call))
+            tokio::task::spawn_blocking(move || door::ask(&host, &owner_for_call, call))
                 .await
                 .map_err(|err| RpcError::Failed(format!("the browser's answer was lost: {err}")))?;
         match reply {
-            Ok(reply) => RpcReply::value(&reply),
+            Ok(mut reply) => {
+                if let Some(request) = reply.login.as_mut() {
+                    self.enrich_login(&owner, request)?;
+                    // The trusted screen reads the account metadata from the
+                    // person-only pending list; an agent's tool reply only
+                    // says that a login request exists (metadata, never a
+                    // Vault enumeration and never a value).
+                    if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                        request.accounts.clear();
+                    }
+                    RpcReply::value(&reply)
+                } else {
+                    RpcReply::value(&reply)
+                }
+            }
             Err(why) => Err(RpcError::Failed(why)),
         }
+    }
+
+    /// Add the Vault account metadata (labels/status only, never secrets) to
+    /// a login request and remember it for the person's trusted-screen
+    /// approval. The request is bound to the calling chat's owner from the
+    /// transport; the person's screen later names it by id.
+    fn enrich_login(
+        &self,
+        owner: &str,
+        request: &mut BrowserLoginRequest,
+    ) -> Result<(), RpcError> {
+        let vault = self.local_vault()?;
+        let connections = vault
+            .list_connections()
+            .map_err(|err| RpcError::Failed(format!("Local Vault unavailable: {err}")))?;
+        let records = vault
+            .list_secret_views()
+            .map_err(|err| RpcError::Failed(format!("Local Vault unavailable: {err}")))?;
+        let mut accounts = Vec::new();
+        for connection in connections {
+            if connection.kind == ConnectionKind::Plugin
+                || connection.status != ConnectionStatus::Connected
+                || connection.service != request.service
+                || !origin_allowed(&connection, &request.origin)
+            {
+                continue;
+            }
+            let meta = connection
+                .auth_ref
+                .as_deref()
+                .and_then(|id| records.iter().find(|view| view.id == id));
+            let username = meta
+                .and_then(|view| view.identifiers.get("username").cloned())
+                .or_else(|| meta.and_then(|view| view.identifiers.get("login").cloned()));
+            let email = meta
+                .and_then(|view| view.identifiers.get("email").cloned())
+                .or_else(|| {
+                    connection
+                        .account_label
+                        .as_deref()
+                        .filter(|label| label.contains('@'))
+                        .map(str::to_owned)
+                });
+            accounts.push(LoginAccount {
+                connection_id: connection.id.clone(),
+                service: connection.service.clone(),
+                account_label: connection.account_label.clone(),
+                username,
+                email,
+                available: true,
+            });
+        }
+        request.accounts = accounts;
+        let pending = PendingLogin {
+            owner: owner.to_owned(),
+            request: request.clone(),
+        };
+        let now = now_ms();
+        let mut map = pending_logins()
+            .lock()
+            .map_err(|_| RpcError::Failed("the Vault fill requests are unavailable".into()))?;
+        map.retain(|_, p| p.request.expires_at > now);
+        map.insert(request.request_id.clone(), pending);
+        Ok(())
     }
 
     /// `Browser {action: "goal", goal, maxSteps?, tab?}`: the opt-in Decision
@@ -276,6 +613,39 @@ mod tests {
         assert_eq!(call.verb(), "click");
         assert_eq!(call.tab.as_deref(), Some("tab-2"));
         assert_eq!(call.reference(), Some("e7"));
+    }
+
+    #[test]
+    fn totp_matches_rfc_6238_test_vectors() {
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        assert_eq!(totp_now(secret, 59).unwrap(), "287082");
+        assert_eq!(totp_now(secret, 1111111109).unwrap(), "081804");
+        assert_eq!(totp_now("gezd gnbv gy3t qojq gezd gnbv gy3t qojq", 59).unwrap(), "287082");
+        assert!(totp_now("not-base32!", 59).is_err());
+        assert!(totp_now("", 59).is_err());
+    }
+
+    #[test]
+    fn a_connection_is_allowed_only_for_its_exact_origin() {
+        let connection = zeron_proto::vault::Connection {
+            id: "c".into(),
+            kind: zeron_proto::vault::ConnectionKind::Provider,
+            service: "google".into(),
+            allowed_endpoints: vec!["https://accounts.example/login".into()],
+            auth_ref: None,
+            scopes: Vec::new(),
+            account_label: None,
+            allowed_devices: Vec::new(),
+            allowed_consumers: Vec::new(),
+            status: zeron_proto::vault::ConnectionStatus::Connected,
+            generation: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(origin_allowed(&connection, "https://accounts.example"));
+        assert!(!origin_allowed(&connection, "https://accounts.example.evil"));
+        assert!(!origin_allowed(&connection, "http://accounts.example"));
+        assert!(!origin_allowed(&connection, "https://sub.accounts.example"));
     }
 
     #[test]

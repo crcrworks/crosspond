@@ -226,6 +226,21 @@ local function drain()
 			web:run(arg)
 		end)
 		done(ok, nil, if ok then nil else tostring(err))
+	elseif op == "handoff" then
+		-- (A person-approved one-time Vault value into its field: the page
+		-- fills and answers only whether it did; the value is never read back
+		-- or kept in a browser answer.)
+		waiting[web_id] = {
+			at = ui.now() + ANSWER_MS,
+			expire = function()
+				done(false, nil, "the approved field fill timed out")
+			end,
+		}
+		eval(web, arg, function(value, err)
+			-- (The Rust host parses `{ok}` from the page's JSON answer and
+			-- keeps only that boolean; nothing else is read back.)
+			done(err == nil, value, err)
+		end)
 	elseif op == "eval" then
 		-- (A page with no view in a window never calls back: zgx queues a
 		-- page's commands until one of its views mounts. Answer for it rather
