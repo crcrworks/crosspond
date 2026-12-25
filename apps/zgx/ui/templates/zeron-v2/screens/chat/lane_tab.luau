@@ -1245,6 +1245,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			-- person's, whose bot the row names as ever.)
 			return sessions.chat_speaker(if s then s.bot else nil, if s then s.subbot else nil)
 		end,
+		host = function(): string?
+			local s = view.session:get()
+			return if s then s.bot else nil
+		end,
 		speaker_of = sessions.speaker_by_id,
 		draft = view.draft,
 		offset = offset,

@@ -376,6 +376,12 @@ local function Session(id: Id?): Node
 							local s = store.session:get()
 							return sessions.chat_speaker(if s then s.bot else nil, if s then s.subbot else nil)
 						end,
+						-- The host bot a row may be stamped with; a subbot thread's
+						-- speaker wins over that host stamp (issue #1134).
+						host = function(): string?
+							local s = store.session:get()
+							return if s then s.bot else nil
+						end,
 						-- A row that names its own speaker (a collaboration
 						-- thread's member, issue #159): named and given a handle
 						-- from the same bot rows.

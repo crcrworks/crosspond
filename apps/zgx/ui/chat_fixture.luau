@@ -155,6 +155,11 @@ local TRANSCRIPTS: { [string]: { any } } = {
 			copy = "The import reads every line and the criteria hold.",
 			ms = 1700000600000,
 			answers = "r1",
+			-- (The host stamps every assistant row of a bot chat with the
+			-- chat's own bot id, even when the chat is a thread running as a
+			-- subbot: the row's speaker is the parent bot, and the thread's
+			-- subbot must still win over it.)
+			speaker = { kind = "bot", id = "Ada" },
 			blocks = { { id = "r2:t", kind = "text", text = "The import reads every line and the criteria hold." } },
 		},
 	},
