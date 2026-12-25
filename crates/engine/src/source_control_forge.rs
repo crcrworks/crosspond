@@ -2607,6 +2607,9 @@ mod tests {
                 .output()
                 .expect("git init --bare runs");
             assert!(bare.status.success(), "bare remote initializes");
+            // The bare remote's HEAD names `main` even when the runner's
+            // global init.defaultBranch is `master`: clones below check it out.
+            local_git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             let init = std::process::Command::new("git")
                 .args(["init", "-b", "main"])
                 .arg(&work)
@@ -2640,7 +2643,7 @@ mod tests {
         fn advance_main_elsewhere(&self, file: &str, content: &str) {
             let other = self._dir.path().join("other");
             let clone = std::process::Command::new("git")
-                .args(["clone", self.remote.to_str().unwrap()])
+                .args(["clone", "-b", "main", self.remote.to_str().unwrap()])
                 .arg(&other)
                 .output()
                 .expect("git clone runs");
