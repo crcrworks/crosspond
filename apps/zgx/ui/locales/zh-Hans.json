@@ -3074,7 +3074,7 @@
     "vault": {
       "title": "保险库",
       "terms": "保险库 密钥 api 密钥 凭据 本地 加密 钥匙串 存储 紧急开关 审计 显示",
-      "description": "此设备在本机保险库中加密保存的敏感信息。智能体永远不会收到存储的值；本地凭据代理和受管 MCP 网关会在需要时注入它们。",
+      "description": "此设备在本机保险库中加密保存的敏感信息。保存在这里的敏感信息可由本设备上的 Crosspond 以及你允许的集成使用；使用同一操作系统账户的任何人都可以读取保险库文件以及正在运行的引擎内存。智能体永远不会收到存储的值；本地凭据代理和受管 MCP 网关会在需要时注入它们。",
       "storage": {
         "title": "存储",
         "terms": "存储 钥匙串 密钥文件 加密 安全 系统",
@@ -3113,6 +3113,25 @@
         "deleted": "已删除 {name}",
         "delete_failed": "无法删除该敏感信息",
         "reveal_label": "显示 {name}"
+      },
+      "connections": {
+        "title": "连接",
+        "terms": "连接 集成 mcp 提供商 oauth 移除",
+        "description": "已保存的敏感信息可被使用的位置。移除连接会停止后续使用，但不会删除已密封的敏感信息。",
+        "empty": "暂无连接",
+        "kind_provider": "提供商",
+        "kind_mcp": "MCP 服务器",
+        "kind_plugin": "插件",
+        "kind_integration": "集成",
+        "status_connected": "已连接",
+        "status_needs_reconnect": "需要重新连接",
+        "status_disabled": "已禁用",
+        "delete_label": "移除连接 {name}",
+        "remove_title": "移除此连接？",
+        "remove_body": "智能体、MCP 服务器和插件将无法再使用 {name}。已保存的敏感信息会保持密封，直到你删除它。",
+        "remove_action": "移除",
+        "removed": "已移除 {name}",
+        "remove_failed": "无法移除该连接"
       },
       "reveal": {
         "title": "显示敏感信息",

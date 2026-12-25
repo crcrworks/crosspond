@@ -7,6 +7,8 @@
 //!   `vault.reveal({ id })`    LocalVaultReveal { value } (person-only, in the
 //!                             dedicated reveal dialog, audit-logged)
 //!   `vault.delete({ id })`    LocalVaultDelete { deleted }
+//!   `vault.delete_connection({ id })`
+//!                             LocalVaultDeleteConnection { deleted }
 //!   `vault.set_kill_switch({ enabled })`
 //!                             LocalVaultSetKillSwitch → the new status
 //!   `vault.audit`             LocalVaultAudit { entries }
@@ -66,6 +68,23 @@ pub fn install(host: &ScriptHost) {
                 }
                 let reply = engine::get()
                     .call("LocalVaultDelete", json!({ "id": id }))
+                    .await
+                    .map_err(|error| outcome(&error))?;
+                Ok(json_value(&reply))
+            }
+        }
+    });
+    host.async_action("vault.delete_connection", |args| {
+        let id = args.field("id").map(text).unwrap_or_default();
+        {
+            let allowed = crate::plugins::preview::refuse("vault.delete_connection");
+            async move {
+                allowed?;
+                if id.trim().is_empty() {
+                    return Err("invalid".into());
+                }
+                let reply = engine::get()
+                    .call("LocalVaultDeleteConnection", json!({ "id": id }))
                     .await
                     .map_err(|error| outcome(&error))?;
                 Ok(json_value(&reply))

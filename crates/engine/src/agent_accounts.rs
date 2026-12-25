@@ -158,11 +158,12 @@ const CURSOR_SAND_USAGE: &str = "aiserver.v1.DashboardService/GetSandUsageStatus
 const CURSOR_DEFAULT_BACKEND: &str = "https://api2.cursor.sh";
 
 /// Claude Code stores these next to `claudeAiOauth` in the same credential
-/// blob, but they are machine-shared (MCP server OAuth, plugin secrets) and
-/// rotate independently of any account slot. On activate the live copies win.
-/// Vault stage 2 keeps them preserved here as-is: moving MCP OAuth and
-/// `pluginSecrets` into Vault Connection/SecretRecord is the stage 3
-/// migration (docs/design/vault.md §5.5, §8) and must not drop these keys.
+/// blob. Vault stage 3's inventory found no Crosspond plugin reading
+/// `pluginSecrets`, and Claude Code itself is its only writer/owner today, so
+/// these remain CLI-native and are never copied into a slot: the live blob is
+/// the single owner. `compose_claude_credentials` preserves them verbatim
+/// until a plugin host adapter migrates a concrete consumer to a Vault
+/// Connection (docs/design/vault.md §5.5, §8).
 const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
     "mcpOAuth",
     "mcpOAuthClientConfig",
@@ -170,6 +171,56 @@ const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
     "mcpXaaIdpConfig",
     "pluginSecrets",
 ];
+
+/// Who owns the refresh token for a CLI login. One owner per provider, so a
+/// refresh token is never rotated by both zeron and the CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginRefreshOwner {
+    /// The CLI's own store/Keychain owns both the live login and every saved
+    /// snapshot; zeron only reads it. Used by Codex, Cursor, Devin, OpenCode,
+    /// Pi, Hermes, Muse, ACP registry, Fx, decision and mock logins.
+    CliNative,
+    /// The CLI owns the live login; zeron rotates a saved (non-live) slot
+    /// single-flight only after the provider rejects its access token. The
+    /// live token is never rotated by zeron. Used by Claude Code and Grok.
+    CliNativeLiveSlotSaved,
+    /// Zeron/engine owns refresh for saved Antigravity logins (Google refresh
+    /// tokens do not rotate), single-flight per slot; the CLI file is a cache.
+    ZeronSingleFlight,
+}
+
+impl LoginRefreshOwner {
+    pub(crate) fn zeron_refreshes_saved_slots(self) -> bool {
+        !matches!(self, Self::CliNative)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CliNative => "cli-native",
+            Self::CliNativeLiveSlotSaved => "cli-native-live-zeron-saved",
+            Self::ZeronSingleFlight => "zeron-single-flight",
+        }
+    }
+}
+
+pub(crate) fn login_refresh_owner(harness: HarnessId) -> LoginRefreshOwner {
+    match harness {
+        HarnessId::ClaudeCode | HarnessId::Grok => LoginRefreshOwner::CliNativeLiveSlotSaved,
+        HarnessId::Antigravity => LoginRefreshOwner::ZeronSingleFlight,
+        HarnessId::Codex
+        | HarnessId::Cursor
+        | HarnessId::Devin
+        | HarnessId::Opencode
+        | HarnessId::Pi
+        | HarnessId::Hermes
+        | HarnessId::Fx
+        | HarnessId::Muse
+        | HarnessId::DecisionModel
+        | HarnessId::Mock
+        | HarnessId::Registry(_) => LoginRefreshOwner::CliNative,
+    }
+}
 
 /// A forced list re-probes an account only when its last attempt is older
 /// than this — the page's paint-then-refresh pair and Refresh mashing must
@@ -985,8 +1036,11 @@ impl AgentAccounts {
             }
         }
         let pins = pins::PinState::load(&config.root_dir().join(pins::PINS_FILE));
+        // Vault contract parity (§4.4): never auto-follow redirects on a
+        // request that may carry a refresh/access token.
         let http = reqwest::Client::builder()
             .timeout(HTTP_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         // Last known usage from the previous run — a missing or torn file is
@@ -4216,12 +4270,20 @@ impl AgentAccounts {
                 .map(|existing| existing.profile)
                 .unwrap_or_else(|| d.profile.clone()),
         };
+        // Claude Code's CLI-native siblings (`mcpOAuth`, `pluginSecrets`, …)
+        // have exactly one owner: the live blob. Storing a copy in the slot
+        // would duplicate secrets in two files; switching accounts always
+        // composes them from the live file (`compose_claude_credentials`).
+        let mut credentials = credentials.clone();
+        if harness == HarnessId::ClaudeCode {
+            strip_claude_shared_credentials(&mut credentials);
+        }
         self.write_slot(&Slot {
             id,
             harness,
             account_key: d.account_key.clone(),
             profile,
-            credentials: credentials.clone(),
+            credentials,
             claude_config: d.claude_config.clone(),
             saved_at: now_ms(),
             created_at: None,
@@ -4236,6 +4298,9 @@ impl AgentAccounts {
         let file = self.slots_dir(harness).ok()?.join(format!("{id}.json"));
         let mut slot: Slot =
             serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+        if harness == HarnessId::ClaudeCode {
+            strip_claude_shared_credentials(&mut slot.credentials);
+        }
         self.hydrate_slot_api_key(&mut slot);
         Some(slot)
     }
@@ -4385,6 +4450,12 @@ impl AgentAccounts {
         let mut slots = self.read_slots_raw(harness);
         for slot in &mut slots {
             self.hydrate_slot_api_key(slot);
+            if harness == HarnessId::ClaudeCode
+                && strip_claude_shared_credentials(&mut slot.credentials)
+                && let Err(err) = self.write_slot(slot)
+            {
+                tracing::warn!(slot = %slot.id, error = %err, "scrubbing Claude shared keys from slot failed");
+            }
         }
         slots
     }
@@ -4397,6 +4468,9 @@ impl AgentAccounts {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok());
         let mut full = slot.clone();
+        if full.harness == HarnessId::ClaudeCode {
+            strip_claude_shared_credentials(&mut full.credentials);
+        }
         full.created_at = existing
             .and_then(|e| e.created_at.or(Some(e.saved_at)))
             .or(slot.created_at)
@@ -4571,6 +4645,7 @@ impl AgentAccounts {
             Err(ProbeError::Unauthorized { status })
                 if !is_active
                     && self.inner.endpoints.allow_slot_refresh
+                    && login_refresh_owner(HarnessId::ClaudeCode).zeron_refreshes_saved_slots()
                     && self.claude_slot_is_not_live(slot).await =>
             {
                 match self.refresh_claude_slot(slot).await? {
@@ -5455,6 +5530,21 @@ fn codex_plan(plan: Option<&str>) -> Option<String> {
 /// leave the middle gaps to the nearest label rather than guessing a plan.
 fn codex_window_label(span_seconds: i64) -> &'static str {
     zeron_proto::plan_usage::codex_window_label(span_seconds)
+}
+
+/// Remove CLI-native sibling keys (`mcpOAuth`, `pluginSecrets`, …) from a
+/// saved Claude slot blob. Returns whether anything was removed.
+fn strip_claude_shared_credentials(credentials: &mut serde_json::Value) -> bool {
+    let Some(obj) = credentials.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for key in CLAUDE_SHARED_CREDENTIAL_KEYS {
+        if obj.remove(*key).is_some() {
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Compose a target Claude login with the machine's current shared fields.
@@ -7536,6 +7626,64 @@ mod tests {
     }
 
     #[test]
+    fn every_harness_has_one_explicit_login_refresh_owner() {
+        use HarnessId::*;
+        assert_eq!(
+            login_refresh_owner(ClaudeCode),
+            LoginRefreshOwner::CliNativeLiveSlotSaved
+        );
+        assert_eq!(
+            login_refresh_owner(Grok),
+            LoginRefreshOwner::CliNativeLiveSlotSaved
+        );
+        assert_eq!(
+            login_refresh_owner(Antigravity),
+            LoginRefreshOwner::ZeronSingleFlight
+        );
+        for harness in [
+            Codex,
+            Cursor,
+            Devin,
+            Opencode,
+            Pi,
+            Hermes,
+            Fx,
+            Muse,
+            DecisionModel,
+            Mock,
+        ] {
+            assert_eq!(
+                login_refresh_owner(harness),
+                LoginRefreshOwner::CliNative,
+                "{harness:?}"
+            );
+        }
+        assert_eq!(
+            login_refresh_owner(Registry(zeron_proto::RegistryAgent::new("acme").unwrap())),
+            LoginRefreshOwner::CliNative
+        );
+        assert!(!login_refresh_owner(Codex).zeron_refreshes_saved_slots());
+        assert!(login_refresh_owner(ClaudeCode).zeron_refreshes_saved_slots());
+        assert_eq!(LoginRefreshOwner::CliNative.label(), "cli-native");
+    }
+
+    #[test]
+    fn claude_shared_keys_are_not_stored_in_a_slot() {
+        let mut credentials = serde_json::json!({
+            "claudeAiOauth": { "accessToken": "a", "refreshToken": "r" },
+            "mcpOAuth": { "github": { "accessToken": "live" } },
+            "pluginSecrets": { "live": true },
+            "trustedDeviceToken": "device",
+        });
+        assert!(strip_claude_shared_credentials(&mut credentials));
+        assert!(!strip_claude_shared_credentials(&mut credentials));
+        assert!(credentials.get("claudeAiOauth").is_some());
+        assert!(credentials.get("trustedDeviceToken").is_some());
+        assert!(credentials.get("mcpOAuth").is_none());
+        assert!(credentials.get("pluginSecrets").is_none());
+    }
+
+    #[test]
     fn compose_claude_credentials_live_mcp_wins_over_stale_slot() {
         let target = serde_json::json!({
             "claudeAiOauth": { "accessToken": "alice" },
@@ -8457,6 +8605,29 @@ mod login_tests {
             .read_slot(HarnessId::ClaudeCode, &newer.id)
             .unwrap();
         assert_eq!(slot.credentials["claudeAiOauth"]["refreshToken"], "rotated");
+    }
+
+    #[tokio::test]
+    async fn saved_claude_slots_scrub_cli_shared_credentials_on_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(config(tmp.path()));
+        let mut slot = claude_slot("acct-b", "b@example.com", "rt-b", 1);
+        slot.credentials["mcpOAuth"] = serde_json::json!({ "github": { "refreshToken": "r" } });
+        slot.credentials["pluginSecrets"] = serde_json::json!({ "old": true });
+        let file = accounts
+            .slots_dir(HarnessId::ClaudeCode)
+            .unwrap()
+            .join(format!("{}.json", slot.id));
+        write(&file, &serde_json::to_string(&slot).unwrap());
+
+        let slots = accounts.read_slots(HarnessId::ClaudeCode);
+        assert_eq!(slots.len(), 1);
+        assert!(slots[0].credentials.get("mcpOAuth").is_none());
+        assert!(slots[0].credentials.get("pluginSecrets").is_none());
+        assert!(slots[0].credentials.get("claudeAiOauth").is_some());
+        let on_disk = read_json(&file).unwrap();
+        assert!(on_disk["credentials"].get("mcpOAuth").is_none());
+        assert!(on_disk["credentials"].get("pluginSecrets").is_none());
     }
 
     #[tokio::test]

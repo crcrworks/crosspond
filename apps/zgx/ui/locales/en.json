@@ -3044,7 +3044,7 @@
     "vault": {
       "title": "Vault",
       "terms": "vault secrets api keys credentials local encrypted keychain storage kill switch audit reveal",
-      "description": "Secrets this device keeps encrypted in its Local Vault. Agents never receive the stored values; the local credential broker and managed MCP gateway inject them where needed.",
+      "description": "Secrets this device keeps encrypted in its Local Vault. Secrets saved here can be used by Crosspond on this device and by the integrations you allow; anyone using the same OS account can read the vault's files and the running engine's memory. Agents never receive the stored values; the local credential broker and managed MCP gateway inject them where needed.",
       "storage": {
         "title": "Storage",
         "terms": "storage keychain key file encrypted secure os",
@@ -3083,6 +3083,25 @@
         "deleted": "{name} deleted",
         "delete_failed": "Couldn't delete the secret",
         "reveal_label": "Reveal {name}"
+      },
+      "connections": {
+        "title": "Connections",
+        "terms": "connections integrations mcp provider oauth remove",
+        "description": "Where stored secrets may be used. Removing a connection stops future use without deleting the sealed secret.",
+        "empty": "No connections yet",
+        "kind_provider": "Provider",
+        "kind_mcp": "MCP server",
+        "kind_plugin": "Plugin",
+        "kind_integration": "Integration",
+        "status_connected": "Connected",
+        "status_needs_reconnect": "Needs reconnect",
+        "status_disabled": "Disabled",
+        "delete_label": "Remove connection {name}",
+        "remove_title": "Remove this connection?",
+        "remove_body": "Agents, MCP servers and plugins can no longer use {name}. The stored secret stays sealed until you delete it.",
+        "remove_action": "Remove",
+        "removed": "{name} removed",
+        "remove_failed": "Couldn't remove the connection"
       },
       "reveal": {
         "title": "Reveal secret",

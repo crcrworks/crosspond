@@ -943,6 +943,28 @@ local answers: { [string]: (arg: any) -> any } = {
 		vault:set(copy)
 		return settled({ deleted = true })
 	end,
+	["vault.delete_connection"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local copy = vault_copy()
+		local found = nil
+		for i, c in copy.connections do
+			if c.id == arg.id then
+				found = c
+				table.remove(copy.connections, i)
+				break
+			end
+		end
+		if not found then
+			return settled(nil, "connection not found")
+		end
+		copy.status.connections = #copy.connections
+		vault_audit(copy, { operation = "delete_connection", result = "ok" })
+		vault:set(copy)
+		return settled({ deleted = true })
+	end,
 	["vault.set_kill_switch"] = function(arg: any)
 		local r = change(nil)
 		if r.error then

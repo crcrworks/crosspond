@@ -1342,6 +1342,18 @@ impl EngineRpc {
                     .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "deleted": deleted }))
             }
+            methods::LOCAL_VAULT_DELETE_CONNECTION => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let deleted = vault
+                    .delete_connection(&p.id)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
             methods::LOCAL_VAULT_SET_KILL_SWITCH => {
                 #[derive(serde::Deserialize)]
                 struct Params {
@@ -4643,6 +4655,7 @@ impl RpcService for EngineRpc {
                 | methods::LOCAL_VAULT_LIST
                 | methods::LOCAL_VAULT_REVEAL
                 | methods::LOCAL_VAULT_DELETE
+                | methods::LOCAL_VAULT_DELETE_CONNECTION
                 | methods::LOCAL_VAULT_SET_KILL_SWITCH
                 | methods::LOCAL_VAULT_AUDIT
                 | methods::BROWSER_LOGIN_APPROVE

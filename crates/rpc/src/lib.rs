@@ -1594,6 +1594,9 @@ pub mod methods {
     pub const LOCAL_VAULT_REVEAL: &str = "LocalVaultReveal";
     /// `{id}` → `{deleted}` — forget a record and its connections.
     pub const LOCAL_VAULT_DELETE: &str = "LocalVaultDelete";
+    /// `{id}` → `{deleted}` — remove one connection while keeping its
+    /// sealed secret record (Settings → Vault).
+    pub const LOCAL_VAULT_DELETE_CONNECTION: &str = "LocalVaultDeleteConnection";
     /// `{enabled}` → `LocalVaultStatus` — kill switch blocks all decryption
     /// while keeping metadata listable.
     pub const LOCAL_VAULT_SET_KILL_SWITCH: &str = "LocalVaultSetKillSwitch";
@@ -1954,6 +1957,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::LOCAL_VAULT_LIST
             | methods::LOCAL_VAULT_REVEAL
             | methods::LOCAL_VAULT_DELETE
+            | methods::LOCAL_VAULT_DELETE_CONNECTION
             | methods::LOCAL_VAULT_SET_KILL_SWITCH
             | methods::LOCAL_VAULT_AUDIT
             | methods::BROWSER_LOGIN_APPROVE

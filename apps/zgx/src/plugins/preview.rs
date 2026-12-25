@@ -130,6 +130,7 @@ pub const BLOCKED: &[&str] = &[
     // action on the person's behalf.
     "vault.reveal",
     "vault.delete",
+    "vault.delete_connection",
     "vault.set_kill_switch",
     "vault.approve_fill",
     "vault.save_connection",

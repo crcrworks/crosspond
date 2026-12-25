@@ -477,5 +477,35 @@ Vault の操作は、次の 4 種類を混ぜない。
 
 ### 段階 3：エージェントログインの所有者整理と Cloud との揃え
 
+- `agent_accounts` の各 CLI ログインについて、Vault が refresh を持つか、CLI のネイティブ保存を唯一の所有者にするかをプロバイダーごとに決める。
+  - Claude Code と Grok：CLI の live login が唯一の live 所有者。保存済みスロットは zeron が single-flight で更新するが、live へ切り替わっているスロットの token は回さず、プロバイダーが access token を拒否した非 live スロットだけを回す。
+  - Antigravity：保存済みスロットの refresh は engine が single-flight で所有し、CLI の `antigravity-oauth-token` はキャッシュとして扱う。legacy `acp_token.json` の access token が新鮮なら refresh せず、refresh 応答をスロットへ書き戻す。
+  - Codex、Cursor、Devin、OpenCode、Pi、Hermes、Muse、ACP registry、Fx、decision、mock：CLI ネイティブ保存を唯一の所有者とし、zeron は refresh しない。
+  - ローカルには Cloud の `credentials.rs` のような管理 token endpoint がないため、ローカル CLI へ空の refresh token を渡す方式は採らない。Cloud の `credentials.rs` は従来どおり短命 access token と空の refresh token を管理ファイルへ書き、Vault の single-flight で更新する。
+- Cloud の `credentials.rs` と同じく、Vault が refresh を持つ場合は短命 access token を管理ファイルへ書き、更新を Vault の single-flight にする。CLI の Keychain や認証ファイルに refresh token が重複しないことをテストする。ローカルでは CLI ネイティブの sibling key をスロットへ複製せず live 側だけに置き、切り替え時に live 側から合成することをテストする。
+- ローカルの API キー、MCP、プラグインの接続を Vault に寄せ、既存の `mcp-servers.json` と CLI の sibling key に秘密が残らないようにする。stage 1 で `mcp-servers.json` から平文秘密を除去済みで、stage 3 の洗い出しでは `pluginSecrets` を読む Crosspond プラグインは 0 件だったため、Claude Code の sibling key は CLI ネイティブの所有者に残し、スロットには複製しない。ローカル Vault の単一接続削除と Settings の Connections 一覧・削除を追加し、秘密を消さずに接続だけ失効できるようにする。
+- MCP server URL と OAuth discovery の token / authorization / registration endpoint に Vault と同じ HTTPS・公開ホスト検証を適用し、MCP gateway と `agent_accounts` の HTTP client はリダイレクトを自動追跡しない。
+- Cloud runner は引き続き `zeron-vault` の device 鍵、署名 grant、`authorizedDevices`、kill switch を使い、ローカル Vault と契約だけを揃える。`VAULT_KEK`、DO の保存先、macOS Keychain を使わない制約は変えない。
+- デバイス間の秘密同期は実装しない。必要になった時点で、Loro やリレーとは別の暗号化同期プロトコルとして設計する。
+
+完了条件は、秘密ごとに所有者が 1 つであり、refresh token の二重管理がなく、Cloud の既存の失効と kill switch のテストが維持されていることである。
 
 [Showing lines 1-479 of 505 (50.0KB limit). Use offset=480 to continue.]
+
+## 9. 未決事項とリスク
+
+- Linux で Secret Service が使えない環境の割合と、鍵ファイルへのフォールバックをどこまで警告するかは、利用環境の調査で決める。
+- ローカル profile とデバイスのどちらを Vault の所有単位にするかは、現在の ADR 0083 に合わせてデバイスに置く。Synced profile が戻る場合の ACL は別途設計する。
+- run journal の生のコマンド出力をどこまで保存前に redaction するかは、既存のデバッグ用途と秘密保護のバランスで決める。少なくとも読み出し境界の redaction を先に維持し、段階 1 で保存前へ寄せる。
+- ブラウザの「Vault に保存」で、アプリがフォーム送信後の値をどう扱うか、パスキーや外部パスワード管理との関係をどうするかは、ブラウザ側の設計で詰める。今回の autofill は既存の sensitive フィールドを緩めない範囲に限る。
+- Mail、Google、Apple の操作分類と provider ごとの scope は、実装前に allowlist としてレビューする。送信と削除を常時許可しない方針は固定する。
+- ホストアダプターを engine 内に置くか、アプリ側の信頼されたプロセスに置くかは、ローカルで engine とアプリが分かれている現状に合わせて決める。どちらでも、秘密の復号と grant 判定を engine の Vault に集める。
+- プラグインの既存 `pluginSecrets` が実際にどのプラグインで使われているかを洗い出し、移行前に互換性の影響を確認する。
+
+## 10. 受け入れ基準との対応
+
+| 基準 | この仕様での該当箇所 |
+| --- | --- |
+| OpenBot や他ハーネスの Vault とシークレット管理の設計を踏まえ、保存先、暗号化、redaction を定義する | 1.2 の比較と採用判断、3 の Local Vault と Cloud の保存先、鍵、封筒、AAD、世代、ローテーション、6 の既知値レジストリ、holdback、境界適用と限界 |
+| インラインブラウザのログイン、エージェントとプラグインへの API キー受け渡し、将来の Mail、Google、Apple のホストプロキシの参照境界と権限、確認ルールを整理する | 2 の信頼境界、4 の参照方法と権限、4.4 の API キーと CLI 注入、5.1 の `vault.use` と接続 grant、5.2 のホストアダプターと外部作用確認、5.4 のブラウザ handoff、7 の同意と確認の種類 |
+| 既存の credential 保存、プラグイン権限、同意機構との整合と、段階的な実装計画をレビュー可能な形でまとめる | 1.1 の既存実装の整理、3.4 の Cloud 対応、4.3 の既存 grant と失効、5.5 のローカル MCP 移行、6.3 と 6.4 の既存 redaction の拡張、8 の段階 0 から 3、9 の未決事項 |
