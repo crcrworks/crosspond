@@ -2,8 +2,9 @@
 -- string this host serves, the same one `<data dir>/direct/pairing.txt`
 -- holds, with Copy and a Reveal like a password's row. It is a credential:
 -- masked until Revealed, and only ever copied — never said in a toast. Off,
--- the row says so and what to set; a loopback address warns that a phone
--- cannot reach it; an engine too old for the method says to update.
+-- the row says so; environment-controlled switches show a badge; a loopback
+-- address warns that a phone cannot reach it; an engine too old for the
+-- method says to update.
 --
 -- On the shell in ui/shell_fixture.luau, the engine's answer from
 -- ui/settings_stub.luau (whose token is an obviously fake one: a fixture
@@ -69,11 +70,11 @@ test("the pairing string shows masked, Reveal shows it, and Copy takes the real 
 	expect(shows(app, PAGE, "Copied")).to_be(false)
 end)
 
-test("off, the row says so and what to set — and nothing is copyable", function()
+test("off, the row says so — and nothing is copyable", function()
 	local app = open("Devices", { "settings_stub.direct_sync_off" })
 	expect(shows(app, PAGE, "Off")).to_be(true)
-	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC=1")).to_be(true)
-	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC_HOST")).to_be(true)
+	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC=1")).to_be(false)
+	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC_HOST")).to_be(false)
 	-- No string, no Reveal, no Copy: there is nothing to paste anywhere.
 	expect(app:has(STRING)).to_be(false)
 	expect(app:has(`{PAGE} >> role:button "Copy pairing string"`)).to_be(false)
@@ -140,7 +141,8 @@ test("an environment-controlled switch is fixed and says so", function()
 	local app = open("Devices", { "settings_stub.direct_sync_env_off" })
 	local sw = `{PAGE} >> role:switch "Direct sync"`
 	expect(app:tree(sw)).to_contain("unchecked")
-	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC turns direct sync off")).to_be(true)
+	expect(app:has(`{PAGE} >> .direct-sync-env-badge >> "ZERON_DIRECT_SYNC"`)).to_be(true)
+	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC turns direct sync off")).to_be(false)
 	app:click(sw)
 	app:frames(10)
 	expect(asked(app, "settings.set_direct_sync")).to_be(false)
@@ -193,7 +195,8 @@ test("an environment-fixed connection type locks the picker", function()
 	local picker = `{PAGE} >> #settings-direct-sync-kind`
 	expect(app:tree(picker)).to_contain("Local")
 	expect(app:tree(picker)).to_contain("disabled")
-	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC_TAILSCALE fixes")).to_be(true)
+	expect(app:has(`{PAGE} >> .direct-sync-env-badge >> "ZERON_DIRECT_SYNC"`)).to_be(true)
+	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC_TAILSCALE fixes")).to_be(false)
 	app:click(`{picker} >> role:button`)
 	app:frames(10)
 	expect(app:has('role:menuitem "Tailscale"')).to_be(false)

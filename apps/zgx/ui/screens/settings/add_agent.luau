@@ -109,15 +109,6 @@ function M.registry_page(nav: Nav): Node
 		end
 		return out
 	end)
-	local function count(): number
-		local n = 0
-		for _, a in registry.now:get().agents do
-			if not a.delisted and not a.own then
-				n += 1
-			end
-		end
-		return n
-	end
 	-- Last, one of your own: an agent that isn't in the registry.
 	local own_row = ds.Settings.Row {
 		label = ui.t("settings.providers.add.own_row"),
@@ -253,12 +244,7 @@ function M.registry_page(nav: Nav): Node
 		back(ui.t("settings.providers.title"), "agents", nav),
 		ds.Settings.Page {
 			title = ui.t("settings.providers.add.title"),
-			description = function(): string
-				local n = count()
-				return if n > 0
-					then ui.t("settings.providers.add.description", { n = n }):get()
-					else ui.t("settings.providers.add.description_none"):get()
-			end,
+			description = ui.t("settings.providers.add.description"),
 			trail = ds.SearchField {
 				value = query,
 				placeholder = ui.t("settings.providers.add.search"),

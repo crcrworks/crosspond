@@ -40,6 +40,9 @@ end
 local function calls(app: any): string
 	return app:state("calls") :: string
 end
+local function shows(app: any, scope: string, text: string): boolean
+	return app:tree(scope):find(text, 1, true) ~= nil
+end
 
 test("sessions group by when they last moved, today first", function()
 	local app = open()
@@ -71,8 +74,8 @@ test("sessions group by when they last moved, today first", function()
 	expect(app:has(`{PAGE} >> "Borealis · devbox"`)).to_be(true)
 	expect(app:tree(row("Investigate memory spike"))).to_contain('"Atlas"')
 	expect(app:tree(row("Investigate memory spike"))).never.to_contain("cloud-")
-	-- The count in the header.
-	expect(app:has(`{PAGE} >> "37 sessions, hidden from the sidebar until restored."`)).to_be(true)
+	-- The count line is gone: the heading and rows carry the state.
+	expect(shows(app, PAGE, "hidden from the sidebar until restored")).to_be(false)
 end)
 
 test("the search narrows the rows, and says when nothing matches", function()
@@ -112,7 +115,7 @@ test("a row's corner restores it; the rest stay the same nodes", function()
 	expect(calls(app)).to_contain("unarchive:ar1")
 	expect(app:has(row("Port the sidebar fold"))).to_be(false)
 	expect(id_of(app, row("Fix flaky login test"))).to_be(other)
-	expect(app:has(`{PAGE} >> "36 sessions, hidden from the sidebar until restored."`)).to_be(true)
+	expect(shows(app, PAGE, "hidden from the sidebar until restored")).to_be(false)
 end)
 
 test("its menu opens it, restores it, or deletes it once asked", function()
@@ -198,7 +201,7 @@ end)
 test("nothing archived: a quiet empty page, no Delete all or search", function()
 	local app = open("archived_none")
 	expect(app:has(`#archived-empty >> "Nothing archived"`)).to_be(true)
-	expect(app:has(`{PAGE} >> "Hidden from the sidebar until restored."`)).to_be(true)
+	expect(shows(app, PAGE, "Hidden from the sidebar until restored.")).to_be(false)
 	expect(app:has("#archived-delete-all")).to_be(false)
 	expect(app:has("#archived-search")).to_be(false)
 end)
@@ -253,7 +256,7 @@ end
 
 test("thousands archived: only the rows the page shows are built, to the very last", function()
 	local app = thousands()
-	expect(app:has(`{PAGE} >> "2037 sessions, hidden from the sidebar until restored."`)).to_be(true)
+	expect(shows(app, PAGE, "hidden from the sidebar until restored")).to_be(false)
 	-- Down the page by the state and by the wheel: never more than a window's.
 	local most = 0
 	local y = 2000
@@ -364,7 +367,7 @@ test("archived bots and subbots stand in their own cards and restore, name-level
 	-- Just a name-level row: no model, memory or read-only settings are shown.
 	expect(app:has(`#archived-subbots >> "Memory"`)).to_be(false)
 	expect(app:has(`#archived-subbots >> "Read-only"`)).to_be(false)
-	expect(app:has(`{PAGE} >> "37 sessions, 2 bots, 1 subbot, hidden from the sidebar until restored."`)).to_be(true)
+	expect(shows(app, PAGE, "hidden from the sidebar until restored")).to_be(false)
 	-- Restored from its row, as a bot or subbot, and it leaves the list.
 	app:click(`#archived-bot-oldbot >> role:button "Restore"`)
 	app:frames(30)

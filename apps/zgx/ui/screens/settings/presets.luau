@@ -455,8 +455,8 @@ local RoleEditRow = ui.component(function(props: {
 					return preset_subbot_options(props.subbot())
 				end,
 				allowSubbot = true,
-				none = ui.t("settings.presets.edit.role_undeclared"),
-				clear_label = ui.t("settings.presets.edit.role_undeclared"),
+				none = ui.t("settings.presets.not_declared"),
+				clear_label = ui.t("settings.presets.not_declared"),
 				label = ui.t("settings.presets.edit.role_model"),
 				harnesses = harnesses,
 				models = catalog_models,
@@ -766,7 +766,7 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 				return backend:get()
 			end, function(value: any?)
 				backend:set(value)
-			end, ui.t("settings.presets.edit.model_none")),
+			end, ui.t("settings.presets.not_declared")),
 		},
 		ds.Settings.Rule(),
 		ds.Settings.Row {
@@ -780,7 +780,7 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 					return threads_model:get()
 				end, function(value: any?)
 					threads_model:set(value)
-				end, ui.t("settings.presets.edit.threads_none")),
+				end, ui.t("settings.presets.not_declared")),
 				ui.row {
 					w_full = true,
 					items = "center",
@@ -944,7 +944,7 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 
 	local function role_summary(p: presets.Preset): string
 		if #p.roles == 0 then
-			return ui.t("settings.presets.summary_undeclared"):get()
+			return ""
 		end
 		local parts: { string } = {}
 		for _, r in p.roles do
@@ -1068,21 +1068,30 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 				label = ui.t("settings.presets.summary_model"),
 				description = function(): string
 					local b = live:get().backend
-					return if b then presets.binding_words(b) else ui.t("settings.presets.summary_undeclared"):get()
+					return if b then presets.binding_words(b) else ""
 				end,
+				badge = ui.show(function(): boolean
+					return live:get().backend == nil
+				end, ds.Badge { ui.t("settings.presets.not_declared"), tone = "neutral", size = "sm" }),
 			},
 			ds.Settings.Row {
 				label = ui.t("settings.presets.summary_threads"),
 				description = function(): string
 					local t = live:get().threads
-					return if t then threads_words(t) else ui.t("settings.presets.summary_undeclared"):get()
+					return if t then threads_words(t) else ""
 				end,
+				badge = ui.show(function(): boolean
+					return live:get().threads == nil
+				end, ds.Badge { ui.t("settings.presets.not_declared"), tone = "neutral", size = "sm" }),
 			},
 			ds.Settings.Row {
 				label = ui.t("settings.presets.summary_roles"),
 				description = function(): string
 					return role_summary(live:get())
 				end,
+				badge = ui.show(function(): boolean
+					return #live:get().roles == 0
+				end, ds.Badge { ui.t("settings.presets.not_declared"), tone = "neutral", size = "sm" }),
 			},
 			-- (Every preset is edited in place now (issue #1081): the bundled
 			-- Default recipe used to be read-only, and the page copied it first.)
@@ -1254,13 +1263,6 @@ function M.view(): Node
 			search.anchor("list", ui.column {
 				w_full = true,
 				gap = "$space.2",
-				ui.text {
-					ui.t("settings.models.presets.ownership"),
-					w_full = true,
-					wrap = true,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-				},
 				ui.each(rows, function(p: presets.Preset): Node
 					return PresetCard { preset = p }
 				end, {

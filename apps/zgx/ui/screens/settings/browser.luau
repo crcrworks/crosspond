@@ -110,7 +110,6 @@ function M.view(): Node
 					w_full = true,
 					row("search_engine", {
 						label = ui.t("settings.browser.search_engine.label"),
-						description = ui.t("settings.browser.search_engine.description"),
 						control = ui.div {
 							id = "settings-browser-engine",
 							ds.Select { value = data.engine, name = ui.t("settings.browser.search_engine.label"), w = SELECT_W, options = data.engine_options },

@@ -1276,7 +1276,7 @@
         "label": "Language",
         "terms": "language locale translation chinese english 中文 简体 语言",
         "system": "Follows your computer's preferred language.",
-        "chosen": "The menu bar changes the next time Crosspond opens."
+        "chosen": "Menu bar updates next launch."
       },
       "title": "General",
       "terms": "preferences composer conversations behavior",
@@ -1288,13 +1288,11 @@
       },
       "send_mode": {
         "label": "Sending while it works",
-        "description": "Where a message goes when you send it while the agent's turn is still running.",
         "terms": "steer queue send mid-turn busy while running interrupt delivery",
         "queue": "Queue it",
         "steer": "Steer it in",
-        "queue_description": "It waits in the queue, and goes when the turn ends.",
-        "steer_description": "It goes into the turn at the agent's next step. An agent that reads input only between turns gets it when the turn ends, and a message with files or a different model queues instead.",
-        "note": "Each bot can choose its own in its settings; this is the default for chats of your own."
+        "queue_description": "Waits in the queue until the turn ends.",
+        "steer_description": "At the agent's next step; files, another model, or agents that only read between turns queue instead."
       },
       "compact_mode": {
         "label": "Compact mode",
@@ -1314,7 +1312,7 @@
       "privacy": "Privacy",
       "hide_emails": {
         "label": "Hide email addresses",
-        "description": "Blurred everywhere, for screen sharing. Click one to see it.",
+        "description": "Blurred everywhere for screen sharing. Click to reveal.",
         "terms": "screen sharing recording blur blurred mosaic private censor redact"
       },
       "links_in": {
@@ -1329,8 +1327,8 @@
         "label": "Thread naming",
         "terms": "titles rename sessions model",
         "session_agent": "Session agent",
-        "auto": "Each thread is named by its own agent.",
-        "model": "A small model keeps titles fast and cheap."
+        "auto": "Its own agent.",
+        "model": "Small model."
       },
       "git": "Git",
       "git_description": "On this computer.",
@@ -1352,13 +1350,13 @@
       },
       "keep_running": {
         "label": "Keep Crosspond running after you quit",
-        "on": "Chats keep working, and other devices can reach them.",
-        "off": "When you quit, Crosspond stops once its chats are done.",
+        "on": "Chats keep working and stay reachable.",
+        "off": "Stops once its chats finish.",
         "terms": "background quit close engine agents running stop memory battery"
       },
       "async_delegation": {
         "label": "Delegate in the background",
-        "description": "Agents hand work to subagents on any provider or device, end their turn, and are woken with the results. Off, they wait for each one. Applies to each chat's next turn.",
+        "description": "Run subagents in the background on any provider or device. Off waits for each; applies next turn.",
         "terms": "subagents, orchestration, waiting, async"
       }
     },
@@ -1414,13 +1412,11 @@
       "reduce_motion": {
         "label": "Reduce motion",
         "terms": "animation accessibility movement fade spring",
-        "system_on": "On while your computer's Reduce motion is on: moves land at once and fades stay short.",
-        "description": "Moves land at once and fades stay short. On whenever your computer's Reduce motion is on."
+        "description": "Moves land at once and fades stay short. On when your computer's Reduce motion is on."
       },
       "accented": {
         "label": "Accent color throughout",
-        "terms": "accent colour color links dots highlights colorful tint",
-        "description": "Links, the working dot, find highlights, @files, list markers, quotes and inline code use your accent color."
+        "terms": "accent colour color links dots highlights colorful tint"
       },
       "glass": {
         "label": "Frosted glass",
@@ -1618,7 +1614,6 @@
     "appshots": {
       "title": "Appshots",
       "terms": "capture screenshot window app shortcut",
-      "description": "Set up once, one permission at a time. Screen Recording captures the window; Accessibility optionally adds off-screen application text.",
       "capture_section": "Capture",
       "permissions": "Permissions",
       "permissions_description": "macOS asks for these for the app that opened Crosspond: Crosspond itself, or, run from a terminal or an editor, that app. Grant them there in System Settings → Privacy & Security, then quit and reopen it once.",
@@ -1629,30 +1624,30 @@
       "press_now": "Press a shortcut…",
       "change_shortcut": "Change shortcut, now {keys}",
       "open_system_settings": "Open System Settings",
-      "changed": "Changed a permission? Check again after returning to Crosspond.",
+      "changed": "Changed a permission? Check again after returning.",
       "check_again": "Check again",
       "enabled": {
         "label": "Capture Appshots",
         "terms": "screenshot window",
-        "description": "Captures are staged for review and never sent automatically."
+        "description": "Staged for review; never sent automatically."
       },
       "sound": {
         "label": "Capture sound",
         "terms": "chime",
-        "description": "Play a sound when an Appshot is ready."
+        "description": "Play a sound when ready."
       },
       "shortcut": {
         "label": "Global shortcut",
         "terms": "hotkey keys",
-        "ready": "The shortcut works while another application has focus.",
+        "ready": "Works while another app has focus.",
         "unavailable": "This shortcut is unavailable. Choose a different key combination."
       },
       "destination": {
         "label": "Destination",
         "terms": "session composer",
-        "last_description": "Use the open session, or return to the last session used for an Appshot.",
-        "new_description": "Stage captures in a new-session composer, keeping existing drafts intact.",
-        "automatic_description": "Use the open session, or the new-session composer when no session is open.",
+        "last_description": "Open session, else last used.",
+        "new_description": "New-session composer; drafts stay intact.",
+        "automatic_description": "Open session, else new-session composer.",
         "automatic": "Automatic",
         "last": "Last session",
         "new": "New session"
@@ -1660,13 +1655,13 @@
       "capture": {
         "label": "Window capture",
         "terms": "screen recording permission",
-        "description": "Screen Recording lets Crosspond capture the frontmost window. macOS may request one restart.",
+        "description": "Screen Recording captures the frontmost window. macOS may ask for one restart.",
         "allow": "Allow window capture"
       },
       "text": {
         "label": "Application text",
         "terms": "accessibility permission",
-        "description": "Accessibility adds visible and off-screen application text. Screenshots work without it.",
+        "description": "Accessibility adds on-screen and off-screen text. Screenshots work without it.",
         "allow": "Enable text capture"
       }
     },
@@ -1705,7 +1700,7 @@
       "more": {
         "label": "More agents",
         "terms": "install add new",
-        "description": "Install one and it appears above, ready to sign in."
+        "description": "Install to add it above."
       },
       "this_mac": "this computer",
       "couldnt_update": "Couldn't update {name}",
@@ -1719,11 +1714,10 @@
         "auto_note": "On its own, once no chat runs on it.",
         "off_note": "New versions aren't looked for."
       },
-      "dialog_body": "On {device}. Changes apply as you make them.",
-      "dialog_body_cloud": "For every Cloud chat, on whichever machine runs it. Changes apply as you make them.",
+      "dialog_body": "On {device}.",
+      "dialog_body_cloud": "For every Cloud chat, on whichever machine it runs.",
       "done": "Done",
       "updates": "Updates",
-      "description": "The coding agents on a device, and the accounts they sign in with.",
       "device": "Device",
       "add": {
         "row_label": "Add another agent",
@@ -1731,8 +1725,7 @@
         "row_description_none": "Every agent in the ACP registry.",
         "back": "Back to {page}",
         "title": "Add an agent",
-        "description": "Every agent that speaks the Agent Client Protocol: {n, plural, one {# today} other {# today}}.",
-        "description_none": "Every agent that speaks the Agent Client Protocol.",
+        "description": "Every agent that speaks the Agent Client Protocol.",
         "search": "Search agents",
         "built_in": "Built in",
         "added": "Added",
@@ -1770,9 +1763,9 @@
           "npm": "Version {version} exactly, from npm, without its install scripts.",
           "pypi": "Version {version} exactly, from PyPI."
         },
-        "models": "{name}'s own, once it's added.",
-        "sign_in": "In your browser, with your account for it.",
-        "consent": "{name} runs on {device} with your access. Like any agent here, it can read and change files in your projects and run commands.",
+        "models": "From {name}, once added.",
+        "sign_in": "In your browser with your account.",
+        "consent": "{name} runs on {device} with your access: it can read and change files in your projects and run commands.",
         "add": "Add to {device}",
         "adding_hint": "This can take a minute.",
         "added_title": "{name} is ready",
@@ -1782,31 +1775,31 @@
         "failed_offline": "Crosspond can't reach {device}. Nothing was changed.",
         "failed_body": "{reason}. Nothing was changed on {device}.",
         "on_device": "On {device}",
-        "installed": "Version {version}, the registry's latest.",
-        "outdated": "Version {version}; the registry has {latest}.",
+        "installed": "Version {version}.",
+        "outdated": "Version {version}; registry has {latest}.",
         "update_to": "Update to {version}",
         "remove": "Remove",
         "remove_row": "Remove from {device}",
         "remove_title": "Remove {name} from {device}?",
-        "remove_body": "Its install goes. Chats that used it stay, and carry on once it's added again.",
+        "remove_body": "Its install goes; chats that used it stay and resume if added again.",
         "couldnt_remove": "Couldn't remove {name}",
         "own_row": "Run your own agent",
-        "own_row_description": "One you built, or one that isn't in the registry yet.",
+        "own_row_description": "An agent not in the registry.",
         "own": {
           "title": "Run your own agent",
-          "description": "One you built, or one that isn't in the registry yet. It runs on {device}, speaking the Agent Client Protocol.",
+          "description": "Runs on {device} over the Agent Client Protocol.",
           "name": "Name",
-          "name_hint": "How it shows in your providers and the composer.",
+          "name_hint": "Shown in providers and the composer.",
           "name_placeholder": "Halcyon agent",
           "command": "Command",
-          "command_hint": "The program and its arguments, as you'd run them in a terminal.",
+          "command_hint": "Program and arguments, as in a terminal.",
           "env": "Environment",
-          "env_hint": "One a line. Kept on {device}, never synced.",
+          "env_hint": "One per line. Kept on {device}, never synced.",
           "failed": "Couldn't add your agent"
         },
         "env": {
           "label": "Environment",
-          "description": "Variables it starts with, one a line. Kept on {device}, never synced."
+          "description": "One per line. Kept on {device}, never synced."
         },
         "terminal": {
           "title": "Sign in to {name}",
@@ -1818,10 +1811,10 @@
       "couldnt_switch": "Couldn't switch accounts",
       "couldnt_finish": "Couldn't finish signing in to {name}",
       "cloud": "Cloud",
-      "cloud_key_kept": "Kept in Crosspond's vault for Cloud, never on this Mac. Every Cloud machine uses it from its next turn, wherever no sign-in is in use.",
+      "cloud_key_kept": "Kept in Crosspond's vault for Cloud, never on this Mac. Cloud machines use it from their next turn.",
       "zeron_mcp_only": {
         "label": "Only Crosspond's MCP servers",
-        "description": "Hide {name}'s own MCP servers and connectors, so it uses the ones in Settings → MCP without duplicates or extra tokens.",
+        "description": "Hide {name}'s own MCP servers; use Settings → MCP instead.",
         "unavailable": "{name} can't hide its own MCP servers, so it keeps them beside Crosspond's.",
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
       }
@@ -1903,17 +1896,12 @@
         "kind_local_description": "Advertise 127.0.0.1 and listen on loopback; Tailscale is not used.",
         "kind_tailscale": "Tailscale",
         "kind_tailscale_description": "Advertise this computer's MagicDNS name and listen on the tailnet.",
-        "kind_env": "ZERON_DIRECT_SYNC_HOST or ZERON_DIRECT_SYNC_TAILSCALE fixes the connection type, so this choice follows the environment.",
         "couldnt_kind": "Couldn't change the connection type",
         "couldnt_toggle": "Couldn't change direct sync",
-        "env_on": "ZERON_DIRECT_SYNC turns direct sync on for this computer, so the switch follows the environment.",
-        "env_off": "ZERON_DIRECT_SYNC turns direct sync off for this computer. Remove it (or set it to 1) and restart Crosspond to let this switch decide.",
         "reason_port_in_use": "Direct sync couldn't start because port {port} is already in use. Quit whatever is using that port, or set ZERON_DIRECT_SYNC_PORT to another port, then restart Crosspond.",
         "reason_viewer": "Direct sync stays off because this computer already works with a paired host. Forget that host in Computers you work with first if this computer should serve its own chats.",
         "reason_edge": "Direct sync stays off because this computer works through an edge (Cloud or a development bearer), not as its own host.",
         "reason_listener_failed": "Direct sync couldn't start its listener on this computer. Check the engine log, then restart Crosspond.",
-        "off_description": "Set ZERON_DIRECT_SYNC=1 and restart Crosspond on this computer to serve its chats to devices you pair, without an account.",
-        "off_host": "Set ZERON_DIRECT_SYNC_HOST to the address those devices reach (a tailnet name or LAN IP), so the pairing string names one a phone can open.",
         "reveal": "Reveal the pairing string",
         "hide": "Hide the pairing string",
         "copy": "Copy pairing string",
@@ -1926,7 +1914,8 @@
         "loopback": "This string names 127.0.0.1, so only this computer can use it. Set ZERON_DIRECT_SYNC_HOST to an address a phone can reach, then restart Crosspond.",
         "how": "Paste it into Crosspond on the other device, in Connect to a Host, or scan its QR code.",
         "unavailable": "This computer is running an older Crosspond, which can't show the pairing string.",
-        "failed": "Couldn't read the pairing string"
+        "failed": "Couldn't read the pairing string",
+        "env_badge": "ZERON_DIRECT_SYNC"
       },
       "pairing": {
         "title": "Pairing",
@@ -2001,7 +1990,6 @@
     },
     "projects": {
       "title": "Projects",
-      "description": "The folders your sessions work in, on each of your devices.",
       "terms": "projects folders repositories repos rename remove delete forget finder icon emoji color picture",
       "yours": {
         "label": "Your projects",
@@ -2035,14 +2023,14 @@
       "remove_none": "It has no sessions.",
       "remove_running": "{n, plural, one {One of them is running now and is stopped first.} other {# of them are running now and are stopped first.}}",
       "remove_running_only": "It's running now and is stopped first.",
-      "remove_keeps_folder": "The folder {path} stays on {device} with all its files. Crosspond just forgets it.",
+      "remove_keeps_folder": "The folder {path} stays on {device} with all its files; Crosspond just forgets it.",
       "remove_keeps_repo": "Its repository on GitHub isn't touched.",
       "remove_confirm": "Remove project",
       "couldnt_remove": "Couldn't remove the project",
       "couldnt_rename": "Couldn't rename it",
       "couldnt_show": "Couldn't show the folder",
       "empty_title": "No projects yet",
-      "empty_body": "Add a folder on one of your devices to start sessions in it.",
+      "empty_body": "Add a folder on one of your devices.",
       "nothing_found": "No projects match",
       "nothing_found_body": "Try another name or folder.",
       "offline_title": "Can't show your projects"
@@ -2121,7 +2109,7 @@
       "version": {
         "label": "Version",
         "terms": "zeron engine version build about",
-        "description": "The engine on this computer."
+        "description": "Engine on this computer."
       },
       "updates": {
         "label": "Check for updates",
@@ -2129,8 +2117,7 @@
       },
       "release_notes": {
         "label": "Release notes",
-        "terms": "changelog what's new changes",
-        "description": "What changed in each version."
+        "terms": "changelog what's new changes"
       },
       "website": {
         "label": "Website",
@@ -2149,21 +2136,21 @@
       },
       "state": {
         "checking": "Checking for updates…",
-        "checking_line": "Asking for the newest release.",
+        "checking_line": "Checking the release feed.",
         "updating": "Updating the engine…",
-        "updating_line": "Downloading Crosspond {version} and putting it in place.",
+        "updating_line": "Downloading and installing {version}.",
         "updated": "Updated to Crosspond {version}",
-        "updated_running": "The engine is running the new version.",
-        "updated_starting": "The engine is starting again on it.",
+        "updated_running": "Engine running the new version.",
+        "updated_starting": "Engine restarting on it.",
         "unmanaged": "Update from the Crosspond app",
-        "unmanaged_line": "This computer's engine came with the Crosspond app, which updates it: open Crosspond and choose Check for Updates.",
+        "unmanaged_line": "This engine updates through the Crosspond app: open it and choose Check for Updates.",
         "check_again": "Check again",
         "couldnt_check": "Couldn't check for updates",
         "offline_line": "This computer seems to be offline.",
         "couldnt_update": "Couldn't update",
         "failed_line": "Something went wrong. Try again in a moment.",
         "not_connected": "Not connected to the engine",
-        "not_connected_line": "Crosspond's version shows once the engine is running.",
+        "not_connected_line": "Shows once the engine is running.",
         "check": "Check for updates",
         "available": "Crosspond {version} is available",
         "you_have": "You have {version}.",
@@ -2174,7 +2161,7 @@
         "downloading": "Downloading Crosspond {version}…",
         "downloading_line": "You can keep working.",
         "ready": "Crosspond {version} is ready",
-        "ready_line": "Restart to finish. If you don't, it installs when you quit Crosspond.",
+        "ready_line": "Restart to finish; otherwise installs on quit.",
         "restart": "Restart to update",
         "download_failed": "Couldn't download Crosspond {version}",
         "held": "Crosspond {version} can't be installed yet",
@@ -2182,7 +2169,6 @@
         "update": "Update",
         "newest": "{version} is the newest we know of."
       },
-      "description": "Which Crosspond this is, and keeping it up to date.",
       "app": {
         "label": "This app",
         "built": "Not packaged yet · built {built}",
@@ -2192,32 +2178,26 @@
       "beta": {
         "label": "Get beta updates",
         "terms": "beta early test channel stable preview next",
-        "on": "You're getting beta updates. Turn this off to go back to Stable.",
+        "on": "Beta updates on. Turn off to return to Stable.",
         "off": "Try the next Crosspond early. Needs macOS {version} or later.",
         "off_any": "Try the next Crosspond early."
       },
-      "updates_self_description": "Crosspond updates itself: a new version downloads in the background and installs when you restart.",
+      "updates_self_description": "Downloads in the background; installs when you restart.",
       "version_info": {
         "label": "Version info",
-        "description": "For a bug report: the versions and builds above.",
+        "description": "For a bug report.",
         "copied": "Version info copied"
       },
-      "updates_description": "Updates go to the engine on this computer, as the Crosspond app's do. This app isn't packaged yet, so it isn't updated here."
+      "updates_description": "Updates the engine, like the Crosspond app. This app isn't packaged yet."
     },
     "archived": {
       "title": "Archived",
-      "description": "{n, plural, one {# session, hidden from the sidebar until restored.} other {# sessions, hidden from the sidebar until restored.}}",
-      "description_none": "Hidden from the sidebar until restored.",
-      "description_items": "{items}, hidden from the sidebar until restored.",
-      "count_sessions": "{n, plural, one {# session} other {# sessions}}",
-      "count_bots": "{n, plural, one {# bot} other {# bots}}",
-      "count_subbots": "{n, plural, one {# subbot} other {# subbots}}",
       "bots_title": "Bots",
       "subbots_title": "Subbots",
       "restore_item": "Restore",
       "restore_failed": "That couldn't be restored",
       "empty_title": "Nothing archived",
-      "empty_body": "Archive a session from its menu in the sidebar, or a bot or subbot from its settings.",
+      "empty_body": "Archive sessions from the sidebar menu, or bots and subbots from settings.",
       "search": "Search archived sessions",
       "none_match": "No archived sessions match “{q}”",
       "group": {
@@ -2280,7 +2260,7 @@
     "cloud": {
       "title": "Cloud",
       "terms": "cloud sandboxes remote machines run agents github repositories usage credits",
-      "description": "Run agents on machines of their own, in your GitHub repositories.",
+      "description": "Run agents on Cloud machines in your GitHub repositories.",
       "credit": "{number} credit",
       "credits": "{number} credits",
       "range": {
@@ -2297,7 +2277,7 @@
       "usage": {
         "title": "Usage",
         "terms": "credits used spent minutes chart days range",
-        "description": "Credits Cloud chats used. A credit is a minute of a small machine.",
+        "description": "A credit is a minute of a small machine.",
         "used": "{credits} used",
         "reading": "Reading usage…",
         "failed": "Couldn't read usage. It shows once Crosspond can reach Cloud.",
@@ -2307,31 +2287,28 @@
       },
       "github": {
         "terms": "connect disconnect account clone push another reconnect organization login",
-        "description": "Cloud chats clone your repositories and push their branches through GitHub.",
         "connected": "Connected",
         "needs_reconnect": "Needs reconnecting",
         "needs_reconnect_description": "Chats using it can't push until you do.",
         "reconnect": "Reconnect",
         "disconnect": "Disconnect",
         "another": "Another GitHub account",
-        "another_description": "A work and a personal login, say. Each brings the repositories it reaches.",
+        "another_description": "Each login brings its own repositories.",
         "another_action": "Connect another",
-        "another_hint": "GitHub connects whichever account your browser is signed in to. To connect a different one, switch accounts on github.com first.",
         "already_title": "{login} is already connected",
-        "already_body": "GitHub connected the account your browser is signed in to. Switch accounts on github.com, then connect again.",
         "install": "Another account or organization",
-        "install_description": "Install the Crosspond app there, or change which repositories it covers. GitHub offers what your browser's account can install on.",
+        "install_description": "Install the Crosspond app or change its repositories on GitHub.",
         "forget_title": "Disconnect {login}?",
-        "forget_body": "Chats using this account stop with a message until you connect it again. Others keep their accounts. New chats use the accounts that are left."
+        "forget_body": "Chats using this account stop with a message until you connect it again. Others keep their accounts. New chats use the accounts that are left.",
+        "switch_accounts": "GitHub connects your browser's account. Switch accounts on github.com first, then connect again to use another."
       },
       "repos": {
         "title": "Repositories",
         "terms": "repos choose github app install private",
-        "description": "Projects on these repositories can run on Cloud. Choose which on GitHub.",
+        "description": "Repositories Cloud chats can open.",
         "refresh": "Check repositories again",
         "checking": "Checking repositories…",
         "none": "None yet",
-        "none_description": "Choose the repositories Cloud chats can open.",
         "choose": "Choose on GitHub",
         "private": "Private",
         "more": "and {n} more"
@@ -2348,13 +2325,12 @@
       "machine": {
         "title": "Default machine",
         "terms": "machine size vcpu memory disk credits rate xlarge large small standard",
-        "description": "The size new Cloud chats start on. Bigger machines use credits faster.",
+        "description": "Default size for new Cloud chats; bigger machines use credits faster.",
         "failed": "Couldn't change the default machine. Try again in a moment."
       },
       "reach": {
         "title": "New chats reach",
         "terms": "reach access devices isolated isolate remote commands security",
-        "description": "Whether new Cloud chats work with your other devices — their chats, and commands on them — or stay on their own machine. You can change it for each chat from its composer.",
         "failed": "Couldn't change what new Cloud chats reach. Try again in a moment."
       }
     },
@@ -2380,7 +2356,6 @@
       "credits": {
         "title": "Credits",
         "terms": "balance left remaining monthly extra hours",
-        "description": "What Cloud chats can spend. A credit is a minute of a small machine.",
         "none": "Choose a plan or buy credits to run Cloud chats.",
         "unit": "{n, plural, one {credit} other {credits}}",
         "split": "{plan} plan credits, {extra} extra",
@@ -2388,13 +2363,12 @@
         "no_plan": "No plan yet. Choose one below.",
         "of_resets": "Of {total} · resets {date}",
         "of": "Of {total}",
-        "extra_label": "Extra credits",
-        "extra_description": "Never expire. Used once plan credits run out."
+        "extra_label": "Extra credits"
       },
       "plan": {
         "title": "Plan",
         "terms": "subscription subscribe base pro max monthly price manage cancel renew",
-        "description": "A plan's credits come each month and run out at its end.",
+        "description": "Monthly credits; they run out at the plan's end.",
         "current_plan": "Current plan",
         "switch": "Switch",
         "choose": "Choose {plan}",
@@ -2408,7 +2382,7 @@
       "extra": {
         "title": "Extra credits",
         "terms": "buy purchase packs top up never expire",
-        "description": "Bought once, never expire, and used once a plan's credits run out.",
+        "description": "Bought once, never expire; used once plan credits run out.",
         "packs": "{n, plural, one {# pack} other {# packs}} · {hours}",
         "packs_name": "Packs",
         "buy": "Buy for {price}"
@@ -2548,16 +2522,15 @@
     },
     "browser": {
       "title": "Browser",
-      "description": "Sites you sign into stay signed in on this computer, separately for each account.",
+      "description": "Sign-ins are kept per account on this computer.",
       "terms": "browser web page website links search engine home page zoom history cookies sign in inspector",
       "search_engine": {
         "label": "Search engine",
-        "description": "Words typed in the address bar search here.",
         "terms": "search google duckduckgo bing brave kagi ecosia address bar omnibox",
         "custom": "Custom",
         "custom_label": "Search address",
         "custom_hint": "Put %s where the words go.",
-        "custom_invalid": "Use a web address with %s after the site, such as https://example.com/search?q=%s. Until then, Google searches."
+        "custom_invalid": "Use a web address with %s, like https://example.com/search?q=%s. Until then, Google searches."
       },
       "home_page": {
         "label": "New tab opens",
@@ -2568,7 +2541,7 @@
       },
       "default_zoom": {
         "label": "Page zoom",
-        "description": "Zoom a site with {zoom_in} and {zoom_out} to keep its own.",
+        "description": "Use {zoom_in}/{zoom_out} to save a site's own zoom.",
         "terms": "zoom text size scale magnify"
       },
       "site_zoom": {
@@ -2607,7 +2580,7 @@
       "developer": "Developer",
       "inspectable": {
         "label": "Allow inspecting pages",
-        "description": "Adds Inspect Page to the browser’s ⋯ menu, for pages opened from now on.",
+        "description": "Adds Inspect Page to the ⋯ menu for new pages.",
         "terms": "devtools developer tools web inspector inspect element console"
       },
       "page_title": "Browsing",
@@ -2626,27 +2599,26 @@
     "activity": {
       "title": "Activity",
       "terms": "activity inbox sidebar working sleep asleep snooze archive auto-archive idle",
-      "description": "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end.",
       "view": {
         "label": "Activity sidebar",
-        "description": "Show the sidebar as Activity instead of grouped by project or device. Also in the sidebar's … menu.",
+        "description": "Show Activity in the sidebar. Also in the sidebar's … menu.",
         "terms": "inbox view sidebar mode"
       },
       "list_section": "Activity",
       "working": {
         "label": "Fold working chats into Working",
-        "description": "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it's done or needs you.",
+        "description": "Chats here are running or waiting on work that will wake them.",
         "terms": "running agent shelf"
       },
       "sleep": {
         "label": "Sleep",
-        "description": "Right-click a chat and choose Sleep to put it in Asleep until a time you pick, on every device. It wakes early if it asks you something, needs an approval or fails, and comes back to the top.",
+        "description": "Right-click a chat to Sleep it until a chosen time on every device. It wakes early on a question, approval or failure.",
         "terms": "snooze later remind wake"
       },
       "archive_section": "Archiving",
       "archive_after": {
         "label": "Archive idle chats",
-        "description": "Chats with nothing new for this long move to Archived. Pinned, working and asleep chats stay, as do chats waiting on you.",
+        "description": "Idle chats move to Archived. Pinned, working, asleep and waiting chats stay.",
         "terms": "auto archive idle old clean up",
         "never": "Never",
         "days": "{n, plural, one {After # day} other {After # days}}"
@@ -2655,23 +2627,23 @@
     "voice": {
       "title": "Voice",
       "terms": "speech dictation microphone model parakeet cohere",
-      "description": "Speak into the composer. Transcription runs on this device; audio is never saved or sent.",
+      "description": "Dictate into the composer. Transcription stays on this device; audio is never saved or sent.",
       "couldnt": "Voice couldn't do that",
       "microphone": "Microphone",
       "system_default": "System default",
       "disconnected": "Disconnected microphone",
       "dictation": {
         "label": "Dictation",
-        "description": "Hold the microphone, speak, and let go. You edit the words before sending.",
+        "description": "Hold to speak; edit before sending.",
         "needs_download": "Turning this on downloads a {total} speech model."
       },
       "shortcut": {
         "label": "Shortcut",
-        "description": "Hold to talk, release to transcribe."
+        "description": "Hold to talk; release to transcribe."
       },
       "keep": {
         "label": "Keep the model ready",
-        "description": "While ready, {name} holds {memory} of memory. Once released, it loads again as you start speaking.",
+        "description": "Holds {memory} while {name} is ready; reloads when you speak.",
         "instant": "Instant",
         "s15": "15 seconds",
         "m1": "1 minute",
@@ -2697,8 +2669,6 @@
     "mcp": {
       "title": "MCP",
       "terms": "mcp servers model context protocol tools connectors integrations oauth vault linear notion sentry stripe vercel",
-      "description_synced": "Tools your agents can use in every chat, with any provider. Sign-ins sync to your devices and Cloud with Crosspond Vault.",
-      "description_local": "Tools your agents can use in every chat, with any provider. Kept on this device; sign in to Crosspond to sync them to your other devices.",
       "servers": {
         "title": "Your servers",
         "terms": "connected servers accounts sign in sign out enable disable work personal"
@@ -2708,14 +2678,14 @@
         "terms": "add connect custom server url command popular",
         "connect": "Connect",
         "custom": "Custom server",
-        "custom_description": "Any MCP server, by its URL or a command on this computer."
+        "custom_description": "By URL or a local command."
       },
       "row": {
         "waiting": "Waiting for sign-in…",
         "signin": "Not signed in",
         "expired": "Signed out. Sign in again to use it.",
         "client": "Needs an OAuth app to sign in",
-        "this_device": "{line} · This device only",
+        "this_device": "This device only",
         "command": "Runs {command}",
         "sign_in": "Sign in",
         "needs_attention": "Needs attention",
@@ -2767,7 +2737,7 @@
       },
       "form": {
         "add_title": "Custom server",
-        "add_body": "Connect any MCP server by its URL, or run one on this computer.",
+        "add_body": "Connect by URL or run locally.",
         "name": "Name",
         "name_placeholder": "My server",
         "kind": "Server type",
@@ -2792,9 +2762,9 @@
         "args": "Arguments",
         "env": "Environment",
         "env_kept": "Saved: {keys}. Variables you enter replace them.",
-        "local_note": "Local commands run on this computer only and aren't synced.",
+        "local_note": "Local commands aren't synced.",
         "sync": "Sync to your devices",
-        "sync_description": "Keep this server and its sign-in in Crosspond Vault, for your other devices and Cloud.",
+        "sync_description": "Keep this server and sign-in in Crosspond Vault for other devices and Cloud.",
         "save": "Save",
         "add": "Add server",
         "error_name": "Give the server a name.",
@@ -2806,8 +2776,8 @@
       },
       "remove": {
         "title": "Remove {name}?",
-        "body": "Its sign-in is deleted from Crosspond Vault and this device. You can connect it again any time.",
-        "body_all": "Removes all {n} accounts and their sign-ins from Crosspond Vault and this device. You can connect them again any time."
+        "body": "Deletes its sign-in from Crosspond Vault and this device; you can connect again any time.",
+        "body_all": "Removes all {n} accounts and their sign-ins from Crosspond Vault and this device; you can connect again any time."
       },
       "toast": {
         "added": "{name} added",
@@ -2848,7 +2818,7 @@
       },
       "requests": {
         "title": "Waiting for you",
-        "description": "Agents asked to change your MCP servers. Nothing changes until you allow it.",
+        "description": "Agents ask before changing your MCP servers.",
         "terms": "requests agent asked approve allow decline waiting",
         "add": "Add {name}",
         "remove": "Remove {name}",
@@ -2868,7 +2838,8 @@
         "notice_remove": "An agent asks to remove {name}",
         "notice_enable": "An agent asks to turn on {name}",
         "notice_disable": "An agent asks to turn off {name}"
-      }
+      },
+      "description": "Tools your agents can use in every chat."
     },
     "subbots": {
       "title": "Subbot",
@@ -2973,12 +2944,9 @@
     },
     "presets": {
       "title": "Preset",
-      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link. The Default recipe is what every new bot starts with.",
       "terms": "preset presets recipe recipes apply duplicate default",
-      "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
       "list": {
         "title": "Presets",
-        "description": "Saved recipes. The Default preset is what a new bot starts from and is edited right here; Duplicate saves a copy for another kind of bot.",
         "terms": "list preset duplicate apply",
         "empty": "No presets yet."
       },
@@ -2990,7 +2958,6 @@
       "summary_model": "Conversation model",
       "summary_threads": "Threads",
       "summary_roles": "Workflow roles",
-      "summary_undeclared": "Not declared",
       "summary_none": "None",
       "summary_threads_value": "{model} · Read-only",
       "summary_role_self": "the bot itself",
@@ -3001,18 +2968,14 @@
         "description": "Description",
         "description_placeholder": "What this recipe is for.",
         "model": "Model",
-        "model_none": "Not declared",
-        "model_description": "The main model applying this recipe sets on a bot. Leaving it undeclared leaves the bot's conversation model alone.",
-        "threads_description": "The Threads setting applying this recipe sets. Pick a model or turn read-only on to declare it.",
-        "threads_none": "Agent default",
-        "roles_description": "Workflow roles this recipe declares: who fills each role and, optionally, the model it runs.",
+        "model_description": "Model applied to a bot; undeclared leaves the bot's own.",
+        "threads_description": "Model or read-only to apply; undeclared leaves the bot's own.",
+        "roles_description": "Roles declared and their models.",
         "roles_empty": "No workflow names a role yet, so there is nothing to declare here.",
-        "role_undeclared": "Not declared",
         "role_bot_itself": "The bot itself",
         "role_model": "Role model",
-        "role_model_none": "Not declared",
         "save": "Save changes",
-        "save_description": "Saves this preset. Changing the Default preset changes what new bots start with; existing bots keep their own settings.",
+        "save_description": "Default changes apply to new bots only.",
         "saved": "Saved {name}",
         "save_failed": "The preset wasn't saved"
       },
@@ -3040,34 +3003,33 @@
     },
     "models": {
       "title": "Models",
-      "description": "The models every bot on this device shares, and the preset recipes a new bot is born from.",
+      "description": "Shared models and preset recipes.",
       "terms": "models default preset presets title decision model bot default",
       "shared": {
         "title": "For every bot",
         "terms": "common shared all bots decision title model bot default workflow titles",
-        "description": "One value for the whole app. A new bot starts from these, and every bot's judged stages and automatic titles use them.",
+        "description": "App-wide values used by every bot.",
         "bot_default": "New bot default model",
-        "bot_default_description": "What a new bot with no model of its own starts with. The Default preset below carries this and any other declared item into every new bot.",
+        "bot_default_description": "Model a new bot starts with.",
         "bot_default_none": "Agent default",
         "bot_default_failed": "The bot default wasn't changed",
         "decision_model": "Decision Model",
-        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
+        "decision_model_description": "Model judged workflow stages decide with; unset uses the role or reviewer fallback.",
         "decision_model_none": "Reviewer fallback",
         "decision_model_failed": "The decision model wasn't changed",
         "browser_decision_model": "Browser Decision Model",
-        "browser_decision_model_description": "The opt-in Decision Model fast loop for the built-in browser's click/scroll/wait goal action. Off keeps the browser on its manual verbs only; the selected model uses its key from Settings → Providers → Decision Model.",
+        "browser_decision_model_description": "Opt-in fast loop for browser click, scroll and wait; off keeps manual verbs.",
         "browser_decision_model_none": "Off",
         "browser_decision_model_failed": "The browser decision model wasn't changed",
         "title_model": "Title Model",
-        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "title_model_description": "Harness and model for automatic chat titles; unset follows Thread naming.",
         "title_model_none": "Device setting",
         "title_model_failed": "The title model wasn't changed"
       },
       "presets": {
         "title": "Presets",
         "terms": "presets recipes list default duplicate apply",
-        "description": "Saved recipes for how a bot is configured. A new bot is born from the Default preset; any other preset is applied to a bot.",
-        "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
+        "description": "Saved recipes for bot settings.",
         "default_badge": "Default",
         "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
         "empty": "No presets yet."
@@ -3356,7 +3318,7 @@
       "add_this_folder": "Add this folder",
       "add": "Add",
       "folders": "Folders",
-      "folder_failed_hint": "Go back with ←, or try another folder.",
+      "folder_failed_hint": "Go back with ← or pick another folder.",
       "no_folders_match": "No folders match",
       "no_folders_hint": "Type a path like ~/code or /mnt to jump there.",
       "in_home": "In Home",
@@ -3383,7 +3345,7 @@
       "search_repos": "Search repositories…",
       "loading_repos": "Loading your repositories…",
       "no_repos": "No repositories found",
-      "no_repos_hint": "Cloud lists the repositories the Crosspond GitHub App can reach. Add more in Settings → Cloud.",
+      "no_repos_hint": "Only repositories the Crosspond GitHub App can reach; add more in Settings → Cloud.",
       "no_repos_yet": "No repositories yet",
       "choose_repos": "Choose repositories in Settings → Cloud",
       "github_not_connected": "GitHub isn't connected",
@@ -3483,7 +3445,7 @@
     "done": {
       "local": {
         "label": "Chats stay on this computer",
-        "description": "Stored on this computer. Pair a device when you want them there too."
+        "description": "Stored on this computer; pair a device to sync."
       },
       "open_zeron": "Open Crosspond",
       "title": "You're all set",
@@ -3491,13 +3453,14 @@
       "agent_ready": "Coding agent ready",
       "agent_ready_names": "Signed in: {names}",
       "agent_missing": "No coding agent is signed in yet",
-      "agent_missing_body": "Open Settings → Providers and install one, then sign in. Bots, including Settings, need an agent to answer.",
+      "agent_missing_body": "Open Settings → Providers and install one, then sign in.",
       "agent_none": "No coding agent is installed yet",
-      "agent_none_body": "Open Settings → Providers and install one. Bots, including Settings, need an agent to answer.",
+      "agent_none_body": "Open Settings → Providers and install one.",
       "agent_off": "Every coding agent is switched off",
-      "agent_off_body": "Open Settings → Providers and turn one on. Bots, including Settings, need an agent to answer.",
+      "agent_off_body": "Open Settings → Providers and turn one on.",
       "agent_looking": "Checking for a coding agent…",
-      "agent_looking_body": "You can change this any time in Settings → Providers."
+      "agent_looking_body": "Change this any time in Settings → Providers.",
+      "agent_need": "Bots, including Settings, need an agent to answer."
     },
     "github": {
       "title": "Connect GitHub",
@@ -3541,7 +3504,7 @@
   },
   "automations": {
     "empty_title": "No automations yet",
-    "empty_body": "Ask your bot for one: \"remind me tomorrow at 8\", or a report every morning. It makes the row, and this list keeps it.",
+    "empty_body": "Ask your bot to make one, like \"remind me tomorrow at 8\".",
     "active": "Active",
     "paused": "Paused",
     "held": "Held",
@@ -3554,8 +3517,8 @@
     "waiting": "Waiting",
     "due_now": "due now",
     "in": "in {age}",
-    "blocked_why": "Blocked: the engine is still settling after a restart, so nothing fires until it is ready.",
-    "held_why": "Held while you are away. It fires again the next time you write.",
+    "blocked_why": "Blocked: engine settling after restart.",
+    "held_why": "Held while you are away; fires after your next message.",
     "ago": "{age} ago",
     "last_failed": "Last run failed {when}",
     "action_failed": "That didn't go through: {reason}",
@@ -3854,7 +3817,7 @@
       "cancelled": "Stopped",
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
-      "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
+      "archive_empty_body": "Threads this bot starts from here appear here."
     },
     "forks": {
       "fork": "Fork",
@@ -4341,11 +4304,11 @@
   },
   "bot_dashboard": {
     "conversations": "Conversations",
-    "conversations_empty": "No conversation yet — start one with the + above.",
+    "conversations_empty": "No conversations yet.",
     "open_chat": "Open {title}",
     "new_chat": "New chat",
     "threads": "Threads",
-    "threads_empty": "Nothing running and nothing settled yet.",
+    "threads_empty": "No threads yet.",
     "tasks": "Tasks",
     "tasks_empty": "No task yet.",
     "automations": "Automations",
@@ -4361,14 +4324,14 @@
       "cancelled": "Cancelled"
     },
     "missing": "This bot is gone",
-    "missing_body": "Its row left the sidebar, so its Dashboard has nothing to show.",
-    "page_broken": "This bot's own Dashboard script couldn't be drawn, so the default one is shown.",
-    "page_failed": "This bot's own Dashboard script threw, so the view it last drew is shown with the message below.",
-    "page_error": "The script's own message",
+    "missing_body": "Its bot row is gone.",
+    "page_broken": "This bot's Dashboard script couldn't be drawn; showing the default.",
+    "page_failed": "This bot's Dashboard script threw; showing its last view.",
+    "page_error": "Script error",
     "widgets": {
       "edit": "Edit layout",
       "editing": "Editing layout",
-      "edit_hint": "Drag to reorder · resize with the corner handle or S/M/L · height with −/+ · × hides a widget — Done saves",
+      "edit_hint": "Drag to reorder · corner or S/M/L resize · −/+ height · × hide",
       "height_shorter": "Make {name} shorter",
       "height_taller": "Make {name} taller",
       "add_widget": "Add widget",
@@ -4384,9 +4347,8 @@
       "move_down": "Move {name} later",
       "size_label": "Size {size} for {name}",
       "from_plugin": "From {plugin}",
-      "empty": "All widgets are hidden. Add one back in edit mode.",
+      "empty": "All widgets hidden. Add one in edit mode.",
       "kpi_caption": "At a glance",
-      "kpi_foot": "Details open from each cell and the screens around it",
       "no_next": "no next run",
       "automation_next": "Next {when}",
       "automation_last_ok": "Last run succeeded {when}",
@@ -4417,8 +4379,8 @@
         "loading": "Updating…",
         "active": "Tokens (excl. cache read)",
         "total": "Total processed {tokens} · Cached input {cached}",
-        "cost": "${usd} · USD API-equivalent estimate",
-        "no_cost": "No cost estimate (USD API-equivalent estimate)",
+        "cost": "${usd}",
+        "no_cost": "No cost estimate",
         "model_line": "Top model {model} · {tokens} tokens (excl. cache read)"
       }
     }
@@ -4735,7 +4697,7 @@
     },
     "page": {
       "title": "Plugins",
-      "description": "What plugins add to Crosspond on each of your computers, and the tools they give your agents.",
+      "description": "Add-ons for Crosspond and your agents.",
       "search": "Search plugins",
       "tabs": "Plugins",
       "installed": "Installed",
@@ -4760,19 +4722,19 @@
       "none_body": "Ask an agent to make one.",
       "show_plugins_folder": "Show plugins folder",
       "remove_title": "Remove this plugin?",
-      "remove_body": "It stops everywhere in Crosspond at once. Its folder goes to the plugins folder's removed items, in case you want it back.",
+      "remove_body": "Stops everywhere in Crosspond. Its folder moves to removed items in case you want it back.",
       "new_title": "New plugin",
-      "new_body": "A folder of your own, signed as yours. Ask an agent to fill it in, or edit init.luau yourself.",
+      "new_body": "Signed as yours; edit init.luau or ask an agent.",
       "make_it": "Make it",
       "name": "Name",
       "name_placeholder": "My plugin",
       "install_dialog_title": "Install a plugin",
-      "install_dialog_body": "Paste a link to a .zeron-plugin file, a GitHub release or a repository, or choose a file. Crosspond checks who signed it, and you allow what it asks before it runs.",
+      "install_dialog_body": "Paste a link (.zeron-plugin, GitHub release or repo) or choose a file. Crosspond checks the signer; you allow its permissions before it runs.",
       "install": "Install",
       "link": "Link",
       "choose_file": "Choose File",
       "offline_title": "Plugins aren't available right now",
-      "offline_body": "The ones you've allowed come back when Crosspond is running again.",
+      "offline_body": "Allowed plugins return when Crosspond is running.",
       "cant_reach": "Can't reach {device} right now. Try again once it's online.",
       "couldnt_switch": "Couldn't turn {name} on or off",
       "couldnt_remove": "Couldn't remove the plugin",
@@ -4780,13 +4742,13 @@
       "install_link": "Install from a link",
       "install_more": "Install",
       "device_offline_title": "{device} is offline",
-      "device_offline_body": "Its plugins show here once it's online again, with Crosspond running.",
+      "device_offline_body": "Plugins show once it's online again, with Crosspond running.",
       "try_again": "Try again",
-      "remove_body_device": "It stops everywhere in Crosspond on {device} at once. Its folder goes to the removed items in that computer's plugins folder, in case you want it back.",
+      "remove_body_device": "Stops everywhere in Crosspond on {device}. Its folder moves to removed items on that computer in case you want it back.",
       "install_dialog_title_device": "Install a plugin on {device}",
-      "install_dialog_body_device": "Paste a link to a .zeron-plugin file, a GitHub release or a repository, or choose a file on this computer. Crosspond checks who signed it, and you allow what it asks before it runs there.",
+      "install_dialog_body_device": "Paste a link (.zeron-plugin, GitHub release or repo) or choose a file on this computer. Crosspond checks the signer; you allow its permissions before it runs there.",
       "setup_title": "Finish setting up your account",
-      "setup_body": "Your plugins load as soon as you've chosen where you work."
+      "setup_body": "Plugins load once setup is done."
     },
     "consent": {
       "made_by_you": "Made by you",
@@ -4829,8 +4791,7 @@
         "title": "Accessibility",
         "description": "Lets {name} read the text in other applications' windows.",
         "grant": "Allow Accessibility"
-      },
-      "note": "macOS asks for these for the app that opened Crosspond: Crosspond itself, or, run from a terminal or an editor, that app. Grant them in System Settings → Privacy & Security, then quit and reopen it once."
+      }
     },
     "settings": {
       "granted": "Granted",
@@ -4846,14 +4807,14 @@
       "folder_title": "{plugin}: {setting}",
       "couldnt_choose_folder": "Couldn't choose that folder",
       "choose": "Choose",
-      "description": "Settings for the {name} plugin. It reads them as you change them.",
+      "description": "Settings for the {name} plugin.",
       "terms": "plugin",
       "permission_terms": "permission privacy macos allow",
       "wallpaper": {
         "label": "Use as wallpaper",
-        "on": "A new chat opens on what {name} draws, in place of Appearance's wallpaper.",
-        "off": "Open new chats on what {name} draws. Appearance's wallpaper comes back when this is off.",
-        "instead_of": "{other} is the wallpaper now. Turning this on uses {name} instead.",
+        "on": "New chats use {name} wallpaper instead of Appearance's.",
+        "off": "Off: Appearance's wallpaper returns.",
+        "instead_of": "Using {other} now. Turn on to use {name}.",
         "terms": "wallpaper background new chat effect"
       }
     },
@@ -4900,7 +4861,7 @@
   "templates": {
     "page": {
       "title": "Templates",
-      "description": "Whole interfaces for Crosspond. Anything a template leaves out comes from the default interface.",
+      "description": "Whole interfaces for Crosspond; missing parts use the default.",
       "search": "Search templates",
       "tabs": "Templates",
       "installed": "Installed",
@@ -4915,20 +4876,20 @@
       "about": {
         "broken": "Can't run, so the default interface shows: {error}",
         "errors": "Some parts show the default interface: {error}",
-        "out_of_date": "Made for Crosspond {version}. Crosspond has updated since.",
-        "out_of_date_unversioned": "Made for an earlier Crosspond. Crosspond has updated since.",
+        "out_of_date": "Made for Crosspond {version}; Crosspond has updated since.",
+        "out_of_date_unversioned": "Made for an earlier Crosspond; Crosspond has updated since.",
         "no_description": "No description."
       },
       "package_filter": "Crosspond template",
       "export_title": "Export Template",
       "couldnt_export": "Couldn't export {name}",
       "exported": "Exported {name}",
-      "exported_body": "Signed as yours: whoever installs it sees it's from you.",
+      "exported_body": "Signed as yours.",
       "import_title": "Import Template",
       "couldnt_import": "Couldn't import the template",
       "installed_toast": "Installed {name}",
       "waiting": "{name} is waiting for you",
-      "waiting_body": "A template from someone else. See who signed it before it's installed.",
+      "waiting_body": "Check who signed it before installing.",
       "review": "Review",
       "more_for": "More for {name}",
       "show_folder": "Show folder",
@@ -4939,13 +4900,13 @@
       "couldnt_use": "Couldn't use {name}",
       "in_use": "In use",
       "none_yours": "None of yours yet",
-      "none_body": "Ask an agent to make one, or start from a copy of the default.",
+      "none_body": "Ask an agent to make one, or copy the default.",
       "show_templates_folder": "Show templates folder",
       "delete_title": "Delete this template?",
-      "delete_body": "It's set aside in the templates folder, so you can get it back. If it's in use, Crosspond switches to the default interface.",
+      "delete_body": "Set aside in the templates folder; if in use, Crosspond switches to the default interface.",
       "couldnt_delete": "Couldn't delete the template",
       "new_title": "New template",
-      "new_body": "A copy of the default interface for you to change. Ask an agent to change it, or edit its files yourself.",
+      "new_body": "A copy of the default interface; edit its files or ask an agent.",
       "make_it": "Make it",
       "couldnt_make": "Couldn't make the template",
       "name": "Name",
@@ -4953,7 +4914,7 @@
       "install_more": "Install",
       "install_title": "Install Template",
       "install_dialog_title": "Install a template",
-      "install_dialog_body": "Paste a link to a .zeron-template file, a GitHub release or a repository, or choose a file. Crosspond checks who signed it, and you allow it before it's used.",
+      "install_dialog_body": "Paste a link (.zeron-template, GitHub release or repo) or choose a file. Crosspond checks the signer; you allow it before use.",
       "link": "Link",
       "install": "Install",
       "choose_file": "Choose File",
@@ -4999,7 +4960,7 @@
   "themes": {
     "page": {
       "title": "Themes",
-      "description": "Colours for Crosspond. Your theme is worn with any template.",
+      "description": "Colours for Crosspond, worn with any template.",
       "search": "Search themes",
       "tabs": "Themes",
       "all": "All",
@@ -5007,7 +4968,7 @@
       "from_templates": "From templates",
       "yours": "Yours",
       "import": "Import theme",
-      "hint": "A theme is only colours, so it works with any template, and it can't do anything else.",
+      "hint": "A theme is only colours; it can't do anything else.",
       "about": {
         "default": "The default, light and dark",
         "both": "Light and dark",
@@ -5037,9 +4998,9 @@
       "remove_title": "Remove this theme?",
       "remove_body": "It's removed from Yours. Wherever it's in use, the default comes back.",
       "none_yours": "None of yours yet",
-      "none_yours_body": "Import a VS Code colour theme: its .json file, or an extension's folder. You can drop one on this page too.",
+      "none_yours_body": "Import a VS Code theme (.json or extension folder), or drop one here.",
       "none_templates": "No template brings a theme",
-      "none_templates_body": "When a template has colours of its own, they show here, to use with any template.",
+      "none_templates_body": "Themes a template brings appear here.",
       "choose_source": "Choose Theme",
       "vscode_theme": "VS Code theme",
       "drop": "Drop to import",

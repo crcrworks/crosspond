@@ -109,7 +109,7 @@ test("connecting another shows the code beside the logins, which hold still", fu
 	app:frames(30)
 	expect(asked(app, "github.connect")).to_be(true)
 	expect(shows(app, "WDJB-MJHT")).to_be(true)
-	expect(shows(app, "switch accounts on github.com")).to_be(true)
+	expect(shows(app, "Switch accounts on github.com")).to_be(true)
 	expect(shows(app, "octo-example")).to_be(true)
 	expect(app:has(`{PAGE} >> role:button "Disconnect"`)).to_be(false)
 	expect(app:has(`{PAGE} >> role:button "Connect another"`)).to_be(false)

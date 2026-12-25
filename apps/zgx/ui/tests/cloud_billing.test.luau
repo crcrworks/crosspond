@@ -74,7 +74,7 @@ end)
 test("Cloud shows its usage, GitHub and the repositories it can open", function()
 	local app = open("Cloud")
 	expect(app:state("shell_route_path")).to_be("/settings/cloud")
-	expect(shows(app, PAGE, "Run agents on machines of their own")).to_be(true)
+	expect(shows(app, PAGE, "Run agents on Cloud machines")).to_be(true)
 	-- (No switch: Cloud is on for every account that has it.)
 	expect(app:has(`{PAGE} >> role:switch "Cloud"`)).to_be(false)
 	-- Usage over the last 30 days, asked as the page opened.

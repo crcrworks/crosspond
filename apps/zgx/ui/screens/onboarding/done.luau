@@ -54,14 +54,15 @@ local function agent_body(k: readiness.Kind): string
 			table.insert(names, a.name)
 		end
 		return ui.t("onboarding.done.agent_ready_names", { names = table.concat(names, ", ") }):get()
-	elseif k == "install" then
-		return ui.t("onboarding.done.agent_none_body"):get()
-	elseif k == "disabled" then
-		return ui.t("onboarding.done.agent_off_body"):get()
-	elseif k == "signin" then
-		return ui.t("onboarding.done.agent_missing_body"):get()
+	elseif k == "looking" or k == "unavailable" then
+		return ui.t("onboarding.done.agent_looking_body"):get()
 	end
-	return ui.t("onboarding.done.agent_looking_body"):get()
+	local body = if k == "install"
+		then ui.t("onboarding.done.agent_none_body"):get()
+		elseif k == "disabled"
+			then ui.t("onboarding.done.agent_off_body"):get()
+			else ui.t("onboarding.done.agent_missing_body"):get()
+	return `{body} {ui.t("onboarding.done.agent_need"):get()}`
 end
 
 local function agent_row(): Node

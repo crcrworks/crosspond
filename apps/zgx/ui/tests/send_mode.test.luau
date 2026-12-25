@@ -48,7 +48,7 @@ test("General offers a send mode, Steer by default, and says what it does", func
 	-- marks, and the line under it says Steer goes into the running turn.
 	expect(chosen(app, "Queue it")).to_be(false)
 	expect(chosen(app, "Steer it in")).to_be(true)
-	expect(shows(app, PAGE, "It goes into the turn at the agent's next step.")).to_be(true)
+	expect(shows(app, PAGE, "At the agent's next step;")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -61,8 +61,8 @@ test("choosing Queue writes this device's send mode through the engine", functio
 	expect(asked(app, "settings.engine:SetSendMode")).to_be(true)
 	-- The row's own line follows what the mode does: a queued message waits for
 	-- the turn to end.
-	expect(shows(app, PAGE, "It waits in the queue, and goes when the turn ends.")).to_be(true)
-	expect(shows(app, PAGE, "It goes into the turn at the agent's next step.")).to_be(false)
+	expect(shows(app, PAGE, "Waits in the queue until the turn ends.")).to_be(true)
+	expect(shows(app, PAGE, "At the agent's next step;")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -74,7 +74,7 @@ test("choosing Steer back writes it, and the row says what it does", function()
 	app:frames(20)
 	expect(chosen(app, "Steer it in")).to_be(true)
 	expect(chosen(app, "Queue it")).to_be(false)
-	expect(shows(app, PAGE, "It goes into the turn at the agent's next step.")).to_be(true)
+	expect(shows(app, PAGE, "At the agent's next step;")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
