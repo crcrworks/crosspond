@@ -44,9 +44,9 @@ M.KNOWN = {
 	accessibility = known("plugins.permissions.accessibility", "text"),
 } :: { [string]: Permission }
 
--- Said under a section with permission rows (a message, made as it's asked for).
+-- Said under a section with permission rows: Appshots' macOS attribution.
 function M.note(): Message
-	return ui.t("plugins.permissions.note")
+	return ui.t("settings.appshots.permissions_description")
 end
 
 M.state = ui.shared("appshots.state", nil :: any)

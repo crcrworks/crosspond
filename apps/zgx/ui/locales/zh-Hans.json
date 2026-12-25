@@ -1306,7 +1306,7 @@
         "label": "语言",
         "terms": "语言 区域 翻译 中文 简体 英文 language locale translation chinese english",
         "system": "跟随 电脑的首选语言。",
-        "chosen": "菜单栏将在下次打开 Crosspond 时更改。"
+        "chosen": "菜单栏将在下次启动时更新。"
       },
       "title": "通用",
       "terms": "偏好设置 输入框 对话 行为 preferences composer conversations behavior",
@@ -1318,13 +1318,11 @@
       },
       "send_mode": {
         "label": "执行中发送时",
-        "description": "智能体还在执行的时候，你发出的消息去哪里。",
         "terms": "引导 队列 执行中 发送 忙碌 steer queue send mid-turn busy running delivery",
         "queue": "排队",
         "steer": "直接引导",
-        "queue_description": "它排在队列里，这一轮结束后再发。",
-        "steer_description": "它在智能体的下一个步骤进入这一轮。只在一轮之间读输入的智能体会等到这一轮结束；带文件或换了模型的消息仍然排队。",
-        "note": "每个机器人可以在自己的设置里另选；这里是自己的对话的默认。"
+        "queue_description": "在队列中等待，直到本轮结束。",
+        "steer_description": "在代理的下一步插入；带文件、使用其他模型或只在回合间读取输入的代理会改为排队。"
       },
       "compact_mode": {
         "label": "紧凑模式",
@@ -1344,7 +1342,7 @@
       "privacy": "隐私",
       "hide_emails": {
         "label": "隐藏电子邮件地址",
-        "description": "在所有位置模糊显示，方便共享屏幕。点按即可查看。",
+        "description": "为屏幕共享在所有位置模糊。点击可显示。",
         "terms": "屏幕共享 录屏 模糊 马赛克 隐私 遮盖 screen sharing recording blur blurred mosaic private censor redact"
       },
       "links_in": {
@@ -1359,8 +1357,8 @@
         "label": "对话命名",
         "terms": "标题 重命名 会话 模型 titles rename sessions model",
         "session_agent": "会话智能体",
-        "auto": "每个对话由其智能体命名。",
-        "model": "使用小型模型快速、低成本地生成标题。"
+        "auto": "由各自的代理命名。",
+        "model": "使用小型模型。"
       },
       "git": "Git",
       "git_description": "在此电脑上。",
@@ -1382,13 +1380,13 @@
       },
       "keep_running": {
         "label": "退出后让 Crosspond 继续运行",
-        "on": "对话会继续进行，其他设备也能访问它们。",
-        "off": "退出时，Crosspond 会在对话完成后停止。",
+        "on": "聊天继续运行，并可被访问。",
+        "off": "聊天完成后停止。",
         "terms": "后台 退出 关闭 引擎 智能体 运行 停止 内存 电池 background quit close engine agents"
       },
       "async_delegation": {
         "label": "在后台委派",
-        "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
+        "description": "在任意提供方或设备上后台运行子代理。关闭时逐个等待；下一回合生效。",
         "terms": "子代理, 编排, 等待, 异步"
       }
     },
@@ -1444,13 +1442,11 @@
       "reduce_motion": {
         "label": "减弱动态效果",
         "terms": "动画 辅助功能 动态 淡入淡出 animation accessibility movement fade spring",
-        "system_on": "电脑的“减弱动态效果”开启时启用：移动立即完成，淡入淡出时间缩短。",
-        "description": "移动立即完成，淡入淡出时间缩短。电脑的“减弱动态效果”开启时始终启用。"
+        "description": "动效立即到位，淡入淡出保持短暂；当系统的“减弱动态效果”开启时自动启用。"
       },
       "accented": {
         "label": "全局强调色",
-        "terms": "强调色 颜色 链接 圆点 高亮 accent color",
-        "description": "链接、工作中的圆点、查找高亮、@ 文件、列表标记、引用和行内代码使用强调色。"
+        "terms": "强调色 颜色 链接 圆点 高亮 accent color"
       },
       "glass": {
         "label": "毛玻璃",
@@ -1648,7 +1644,6 @@
     "appshots": {
       "title": "Appshots",
       "terms": "截取 截图 窗口 应用 快捷键 capture screenshot window app shortcut",
-      "description": "逐项设置权限。屏幕录制用于截取窗口；辅助功能可选，用于添加屏幕外的应用文本。",
       "capture_section": "截取",
       "permissions": "权限",
       "permissions_description": "macOS 会向打开 Crosspond 的 App 请求这些权限：可能是 Crosspond 本身，也可能是启动它的终端或编辑器。请在“系统设置”→“隐私与安全性”中为该 App 授权，然后退出并重新打开一次。",
@@ -1659,30 +1654,30 @@
       "press_now": "按下快捷键…",
       "change_shortcut": "更改快捷键，当前为 {keys}",
       "open_system_settings": "打开系统设置",
-      "changed": "更改了权限？返回 Crosspond 后再次检查。",
+      "changed": "更改了权限？返回后请再次检查。",
       "check_again": "再次检查",
       "enabled": {
         "label": "截取 Appshots",
         "terms": "截图 窗口 screenshot window",
-        "description": "截取的内容会设为待提交，供查看，绝不会自动发送。"
+        "description": "暂存供你查看；从不自动发送。"
       },
       "sound": {
         "label": "截取声音",
         "terms": "提示音 chime",
-        "description": "Appshot 准备就绪时播放声音。"
+        "description": "准备好时播放提示音。"
       },
       "shortcut": {
         "label": "全局快捷键",
         "terms": "快捷键 按键 hotkey keys",
-        "ready": "其他应用处于前台时也可使用此快捷键。",
+        "ready": "其他应用在前台时也能使用。",
         "unavailable": "此快捷键不可用。请选择其他组合键。"
       },
       "destination": {
         "label": "目标位置",
         "terms": "会话 输入框 session composer",
-        "last_description": "使用已打开的会话，或返回上次用于 Appshot 的会话。",
-        "new_description": "在新会话的输入框中将截取内容设为待提交，保留现有草稿。",
-        "automatic_description": "使用已打开的会话；没有打开的会话时使用新会话输入框。",
+        "last_description": "打开中的会话，否则使用上次的会话。",
+        "new_description": "新建会话的输入框；现有草稿保留。",
+        "automatic_description": "打开中的会话，否则新建会话输入框。",
         "automatic": "自动",
         "last": "上次会话",
         "new": "新建会话"
@@ -1690,13 +1685,13 @@
       "capture": {
         "label": "窗口截取",
         "terms": "屏幕录制 权限 screen recording permission",
-        "description": "屏幕录制允许 Crosspond 截取最前方的窗口。macOS 可能要求重新启动一次。",
+        "description": "屏幕录制用于捕获最前方的窗口。macOS 可能要求重启一次。",
         "allow": "允许截取窗口"
       },
       "text": {
         "label": "应用文本",
         "terms": "辅助功能 权限 accessibility permission",
-        "description": "辅助功能可添加可见及屏幕外的应用文本。不启用也可以截图。",
+        "description": "辅助功能可添加屏幕内外的文字。仅截图无需此项。",
         "allow": "启用文本截取"
       }
     },
@@ -1735,7 +1730,7 @@
       "more": {
         "label": "更多智能体",
         "terms": "安装 添加 新建 install add new",
-        "description": "安装后会显示在上方，可随时登录。"
+        "description": "安装后会添加到上方。"
       },
       "this_mac": "此电脑",
       "couldnt_update": "无法更新 {name}",
@@ -1749,11 +1744,10 @@
         "auto_note": "没有对话使用它运行时自动更新。",
         "off_note": "不检查新版本。"
       },
-      "dialog_body": "位于 {device}。更改立即生效。",
-      "dialog_body_cloud": "适用于所有云端对话，无论由哪台机器运行。更改立即生效。",
+      "dialog_body": "在 {device} 上。",
+      "dialog_body_cloud": "对所有 Cloud 聊天生效，不论运行在哪台机器。",
       "done": "完成",
       "updates": "更新",
-      "description": "设备上的编码智能体及其登录账户。",
       "device": "设备",
       "add": {
         "row_label": "添加其他智能体",
@@ -1761,8 +1755,7 @@
         "row_description_none": "ACP 注册表中的所有智能体。",
         "back": "返回{page}",
         "title": "添加智能体",
-        "description": "{n, plural, other {所有支持 Agent Client Protocol 的智能体：目前共 # 个}}。",
-        "description_none": "所有支持 Agent Client Protocol 的智能体。",
+        "description": "所有兼容 Agent Client Protocol 的代理。",
         "search": "搜索智能体",
         "built_in": "内置",
         "added": "已添加",
@@ -1800,9 +1793,9 @@
           "npm": "来自 npm 的 {version} 版本，不运行其安装脚本。",
           "pypi": "来自 PyPI 的 {version} 版本。"
         },
-        "models": "添加后使用 {name} 自己的模型。",
-        "sign_in": "在浏览器中，使用你在该服务的账号登录。",
-        "consent": "{name} 会以你的权限在 {device} 上运行。与这里的其他智能体一样，它可以读取和修改项目中的文件并运行命令。",
+        "models": "添加后使用 {name} 的模型。",
+        "sign_in": "在浏览器中使用你的账户登录。",
+        "consent": "{name} 在 {device} 上以你的权限运行：可以读取和修改项目中的文件，并运行命令。",
         "add": "添加到 {device}",
         "adding_hint": "这可能需要一分钟。",
         "added_title": "{name} 已就绪",
@@ -1812,31 +1805,31 @@
         "failed_offline": "Crosspond 无法连接到 {device}。未做任何更改。",
         "failed_body": "{reason}。{device} 上未做任何更改。",
         "on_device": "位于 {device}",
-        "installed": "版本 {version}，即注册表中的最新版本。",
+        "installed": "版本 {version}。",
         "outdated": "版本 {version}；注册表中有 {latest}。",
         "update_to": "更新到 {version}",
         "remove": "移除",
         "remove_row": "从 {device} 移除",
         "remove_title": "要从 {device} 移除 {name} 吗？",
-        "remove_body": "它的安装将被删除。使用过它的对话会保留，重新添加后即可继续。",
+        "remove_body": "安装会被移除；用过它的聊天会保留，再次添加后恢复。",
         "couldnt_remove": "无法移除 {name}",
         "own_row": "运行你自己的智能体",
-        "own_row_description": "你自己构建的，或尚未收录在注册表中的智能体。",
+        "own_row_description": "不在注册表中的代理。",
         "own": {
           "title": "运行你自己的智能体",
-          "description": "你自己构建的，或尚未收录在注册表中的智能体。它在 {device} 上运行，使用 Agent Client Protocol。",
+          "description": "在 {device} 上通过 Agent Client Protocol 运行。",
           "name": "名称",
-          "name_hint": "在提供方和输入框中显示的名称。",
+          "name_hint": "显示在提供方和输入框中。",
           "name_placeholder": "Halcyon 智能体",
           "command": "命令",
-          "command_hint": "程序及其参数，与在终端中运行时相同。",
+          "command_hint": "程序及参数，与在终端中运行的一样。",
           "env": "环境变量",
-          "env_hint": "每行一个。保存在 {device} 上，不会同步。",
+          "env_hint": "每行一个。保存在 {device}，不会同步。",
           "failed": "无法添加你的智能体"
         },
         "env": {
           "label": "环境变量",
-          "description": "启动时使用的变量，每行一个。保存在 {device} 上，不会同步。"
+          "description": "每行一个。保存在 {device}，不会同步。"
         },
         "terminal": {
           "title": "登录 {name}",
@@ -1848,10 +1841,10 @@
       "couldnt_switch": "无法切换账户",
       "couldnt_finish": "无法完成 {name} 的登录",
       "cloud": "云端",
-      "cloud_key_kept": "保存在 Crosspond 的保管库中供 Cloud 使用，绝不存放在这台 Mac 上。每台 Cloud 机器从下一轮起，在未使用登录的地方使用它。",
+      "cloud_key_kept": "保存在 Crosspond 的 Cloud 保险库中，绝不保存在这台 Mac 上。Cloud 机器从下一回合起使用它。",
       "zeron_mcp_only": {
         "label": "仅使用 Crosspond 的 MCP 服务器",
-        "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
+        "description": "隐藏 {name} 自己的 MCP 服务器，改用设置 → MCP 中的服务器。",
         "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Crosspond 的一起使用。",
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
       }
@@ -1933,17 +1926,12 @@
         "kind_local_description": "广播 127.0.0.1 并在本机回环地址监听；不使用 Tailscale。",
         "kind_tailscale": "Tailscale",
         "kind_tailscale_description": "广播这台电脑的 MagicDNS 名称并在 tailnet 上监听。",
-        "kind_env": "ZERON_DIRECT_SYNC_HOST 或 ZERON_DIRECT_SYNC_TAILSCALE 固定了连接类型，因此此选项跟随环境变量。",
         "couldnt_kind": "无法更改连接类型",
         "couldnt_toggle": "无法更改直连同步",
-        "env_on": "ZERON_DIRECT_SYNC 为这台电脑开启了直连同步，因此开关跟随环境变量。",
-        "env_off": "ZERON_DIRECT_SYNC 关闭了这台电脑的直连同步。移除它（或设为 1）并重启 Crosspond，才能由这个开关决定。",
         "reason_port_in_use": "直连同步无法启动，因为端口 {port} 已被占用。请退出占用该端口的程序，或将 ZERON_DIRECT_SYNC_PORT 设为其他端口，然后重启 Crosspond。",
         "reason_viewer": "这台电脑已经连接到一个配对主机，因此直连同步保持关闭。如果希望这台电脑自己提供聊天同步，请先在“连接的电脑”中移除该主机。",
         "reason_edge": "这台电脑通过 edge（Cloud 或开发 bearer）工作，而不是作为自己的主机，因此直连同步保持关闭。",
         "reason_listener_failed": "直连同步无法在这台电脑上启动监听。请检查引擎日志，然后重启 Crosspond。",
-        "off_description": "在这台电脑上设置 ZERON_DIRECT_SYNC=1 并重启 Crosspond，即可无需账户，向配对的设备提供聊天同步。",
-        "off_host": "将 ZERON_DIRECT_SYNC_HOST 设为这些设备可访问的地址（tailnet 名称或局域网 IP），让配对字符串使用手机能访问的地址。",
         "reveal": "显示配对字符串",
         "hide": "隐藏配对字符串",
         "copy": "复制配对字符串",
@@ -1956,7 +1944,8 @@
         "loopback": "该字符串使用 127.0.0.1，只有这台电脑能使用。请将 ZERON_DIRECT_SYNC_HOST 设为手机可访问的地址，然后重启 Crosspond。",
         "how": "在另一台设备的 Crosspond 中，将它粘贴到“连接到主机”，或扫描二维码。",
         "unavailable": "这台电脑运行的 Crosspond 版本较旧，无法显示配对字符串。",
-        "failed": "无法读取配对字符串"
+        "failed": "无法读取配对字符串",
+        "env_badge": "ZERON_DIRECT_SYNC"
       },
       "pairing": {
         "title": "配对",
@@ -2031,7 +2020,6 @@
     },
     "projects": {
       "title": "项目",
-      "description": "你的会话所在的文件夹，按设备列出。",
       "terms": "项目 文件夹 仓库 重命名 移除 删除 访达 projects folders repositories repos rename remove delete forget finder 图标 表情 颜色 icon emoji color picture",
       "yours": {
         "label": "你的项目",
@@ -2065,14 +2053,14 @@
       "remove_none": "它没有会话。",
       "remove_running": "{n, plural, other {其中 # 个正在运行，会先被停止。}}",
       "remove_running_only": "它正在运行，会先被停止。",
-      "remove_keeps_folder": "文件夹 {path} 及其中所有文件会保留在 {device} 上，Crosspond 只是不再记录它。",
+      "remove_keeps_folder": "文件夹 {path} 会保留在 {device}；Crosspond 只是不再记录它。",
       "remove_keeps_repo": "它在 GitHub 上的仓库不受影响。",
       "remove_confirm": "移除项目",
       "couldnt_remove": "无法移除项目",
       "couldnt_rename": "无法重命名",
       "couldnt_show": "无法显示该文件夹",
       "empty_title": "暂无项目",
-      "empty_body": "在你的某台设备上添加一个文件夹，即可在其中开始会话。",
+      "empty_body": "在你的某台设备上添加一个文件夹。",
       "nothing_found": "没有匹配的项目",
       "nothing_found_body": "试试其他名称或文件夹。",
       "offline_title": "无法显示你的项目"
@@ -2151,7 +2139,7 @@
       "version": {
         "label": "版本",
         "terms": "引擎 版本 构建 关于 zeron engine version build about",
-        "description": "此电脑上的引擎。"
+        "description": "这台电脑上的引擎。"
       },
       "updates": {
         "label": "检查更新",
@@ -2159,8 +2147,7 @@
       },
       "release_notes": {
         "label": "版本说明",
-        "terms": "更新日志 新功能 更改 changelog what's new changes",
-        "description": "每个版本的更改内容。"
+        "terms": "更新日志 新功能 更改 changelog what's new changes"
       },
       "website": {
         "label": "网站",
@@ -2179,21 +2166,21 @@
       },
       "state": {
         "checking": "正在检查更新…",
-        "checking_line": "正在查询最新版本。",
+        "checking_line": "正在查询发布源。",
         "updating": "正在更新引擎…",
-        "updating_line": "正在下载并安装 Crosspond {version}。",
+        "updating_line": "正在下载并安装 {version}。",
         "updated": "已更新到 Crosspond {version}",
         "updated_running": "引擎正在运行新版本。",
-        "updated_starting": "引擎正在以新版本重新启动。",
+        "updated_starting": "引擎正在重启到新版本。",
         "unmanaged": "从 Crosspond App 更新",
-        "unmanaged_line": "此电脑的引擎随 Crosspond App 安装，由该 App 更新：打开 Crosspond 并选择“检查更新”。",
+        "unmanaged_line": "此引擎通过 Crosspond 应用更新：打开它并选择“检查更新”。",
         "check_again": "再次检查",
         "couldnt_check": "无法检查更新",
         "offline_line": "此电脑似乎处于离线状态。",
         "couldnt_update": "无法更新",
         "failed_line": "出错了。请稍后重试。",
         "not_connected": "未连接到引擎",
-        "not_connected_line": "引擎运行后会显示 Crosspond 版本。",
+        "not_connected_line": "引擎运行后显示。",
         "check": "检查更新",
         "available": "Crosspond {version} 可用",
         "you_have": "当前版本为 {version}。",
@@ -2204,7 +2191,7 @@
         "downloading": "正在下载 Crosspond {version}…",
         "downloading_line": "可以继续工作。",
         "ready": "Crosspond {version} 已准备好",
-        "ready_line": "重新启动即可完成。如果不重新启动，退出 Crosspond 时会自动安装。",
+        "ready_line": "重启以完成；否则退出时安装。",
         "restart": "重新启动以更新",
         "download_failed": "无法下载 Crosspond {version}",
         "held": "暂时无法安装 Crosspond {version}",
@@ -2212,7 +2199,6 @@
         "update": "更新",
         "newest": "{version} 是目前已知的最新版本。"
       },
-      "description": "查看 Crosspond 的版本并保持更新。",
       "app": {
         "label": "此 App",
         "built": "尚未打包 · 构建于 {built}",
@@ -2222,32 +2208,26 @@
       "beta": {
         "label": "获取测试版更新",
         "terms": "测试版 抢先 渠道 稳定版 beta stable",
-        "on": "正在获取测试版更新。关闭即可回到稳定版。",
+        "on": "已开启测试版更新。关闭即可回到稳定版。",
         "off": "抢先试用下一版 Crosspond。需要 macOS {version} 或更高版本。",
         "off_any": "抢先试用下一版 Crosspond。"
       },
-      "updates_self_description": "Crosspond 会自动更新：新版本在后台下载，重新启动时安装。",
+      "updates_self_description": "后台下载；重启时安装。",
       "version_info": {
         "label": "版本信息",
-        "description": "用于问题报告的上述版本和构建信息。",
+        "description": "用于错误报告。",
         "copied": "已拷贝版本信息"
       },
-      "updates_description": "更新会应用到此电脑上的引擎，与 Crosspond App 的更新一样。此 App 尚未打包，因此不会在此更新。"
+      "updates_description": "像 Crosspond 应用一样更新这台电脑上的引擎。此应用尚未打包。"
     },
     "archived": {
       "title": "已归档",
-      "description": "{n, plural, other {# 个会话，恢复前不会显示在侧边栏中。}}",
-      "description_none": "恢复前不会显示在侧边栏中。",
-      "description_items": "{items}，恢复前不会显示在侧边栏中。",
-      "count_sessions": "{n, plural, other {# 个会话}}",
-      "count_bots": "{n, plural, other {# 个机器人}}",
-      "count_subbots": "{n, plural, other {# 个子机器人}}",
       "bots_title": "机器人",
       "subbots_title": "子机器人",
       "restore_item": "恢复",
       "restore_failed": "恢复不了",
       "empty_title": "没有已归档的会话",
-      "empty_body": "在侧边栏中的会话菜单中归档会话，或在设置中归档机器人和子机器人。",
+      "empty_body": "从侧边栏菜单归档会话，或在设置中归档机器人和子机器人。",
       "search": "搜索已归档的会话",
       "none_match": "没有与“{q}”匹配的已归档会话",
       "group": {
@@ -2310,7 +2290,7 @@
     "cloud": {
       "title": "Cloud",
       "terms": "云 沙盒 远程 机器 运行 智能体 仓库 用量 额度 cloud sandboxes remote machines run agents github repositories usage credits",
-      "description": "让智能体在各自的机器上处理你的 GitHub 仓库。",
+      "description": "在云机器上、你的 GitHub 仓库中运行代理。",
       "credit": "{number} 额度",
       "credits": "{number} 额度",
       "range": {
@@ -2327,7 +2307,7 @@
       "usage": {
         "title": "用量",
         "terms": "额度 已使用 消耗 分钟 图表 天 范围 credits used spent minutes chart days range",
-        "description": "Cloud 对话使用的额度。1 额度相当于小型机器运行 1 分钟。",
+        "description": "一个积分等于小型机器的一分钟。",
         "used": "已使用 {credits}",
         "reading": "正在读取用量…",
         "failed": "无法读取用量。Crosspond 连接到 Cloud 后将显示。",
@@ -2337,31 +2317,28 @@
       },
       "github": {
         "terms": "连接 断开连接 账户 克隆 推送 connect disconnect account clone push 其他账户 重新连接 组织 another reconnect organization login",
-        "description": "Cloud 对话通过 GitHub 克隆你的仓库并推送其分支。",
         "connected": "已连接",
         "needs_reconnect": "需要重新连接",
         "needs_reconnect_description": "使用此账户的对话在重新连接前无法推送。",
         "reconnect": "重新连接",
         "disconnect": "断开连接",
         "another": "其他 GitHub 账户",
-        "another_description": "例如工作账户和个人账户。每个账户都会带来它能访问的仓库。",
+        "another_description": "每个登录都会带来自己的仓库。",
         "another_action": "连接其他账户",
-        "another_hint": "GitHub 会连接浏览器当前登录的账户。如需连接其他账户，请先在 github.com 上切换账户。",
         "already_title": "{login} 已连接",
-        "already_body": "GitHub 连接了浏览器当前登录的账户。请在 github.com 上切换账户后再次连接。",
         "install": "其他账户或组织",
-        "install_description": "在那里安装 Crosspond 应用，或更改它可访问的仓库。GitHub 会列出浏览器当前账户可以安装的位置。",
+        "install_description": "安装 Crosspond 应用或更改它可访问的仓库。",
         "forget_title": "断开 {login} 的连接？",
-        "forget_body": "使用此账户的对话会停止并显示提示，直到你重新连接它。其他对话继续使用各自的账户。新对话将使用其余账户。"
+        "forget_body": "使用此账户的对话会停止并显示提示，直到你重新连接它。其他对话继续使用各自的账户。新对话将使用其余账户。",
+        "switch_accounts": "GitHub 连接的是浏览器当前登录的账户。要使用其他账户，请先在 github.com 切换，然后重新连接。"
       },
       "repos": {
         "title": "仓库",
         "terms": "仓库 选择 GitHub App 安装 私有 repos choose github app install private",
-        "description": "这些仓库上的项目可以在 Cloud 上运行。请在 GitHub 上选择。",
+        "description": "Cloud 聊天可以打开的仓库。",
         "refresh": "再次检查仓库",
         "checking": "正在检查仓库…",
         "none": "暂无仓库",
-        "none_description": "选择 Cloud 对话可以打开的仓库。",
         "choose": "在 GitHub 上选择",
         "private": "私有",
         "more": "及另外 {n} 个"
@@ -2378,13 +2355,12 @@
       "machine": {
         "title": "默认机器",
         "terms": "machine size vcpu memory disk credits rate xlarge large small standard 机器 规格 内存 磁盘 额度",
-        "description": "新 Cloud 对话使用的规格。更大的机器消耗额度更快。",
+        "description": "新 Cloud 聊天的默认机器大小；更大的机器消耗积分更快。",
         "failed": "无法更改默认机器。请稍后再试。"
       },
       "reach": {
         "title": "新对话的访问范围",
         "terms": "reach access devices isolated isolate remote commands security 访问 范围 设备 隔离 命令 安全",
-        "description": "新的 Cloud 对话是否可与你的其他设备协作（访问它们的对话并在其上运行命令），还是仅限于其自身的机器。你可以在每个对话的输入框中单独更改。",
         "failed": "无法更改新 Cloud 对话的访问范围。请稍后再试。"
       }
     },
@@ -2410,7 +2386,6 @@
       "credits": {
         "title": "额度",
         "terms": "余额 剩余 每月 额外 小时 balance left remaining monthly extra hours",
-        "description": "Cloud 对话可使用的额度。1 额度相当于小型机器运行 1 分钟。",
         "none": "选择套餐或购买额度以运行 Cloud 对话。",
         "unit": "{n, plural, other {额度}}",
         "split": "套餐额度 {plan}，额外额度 {extra}",
@@ -2418,13 +2393,12 @@
         "no_plan": "暂无套餐。请在下方选择。",
         "of_resets": "总计 {total} · {date}重置",
         "of": "总计 {total}",
-        "extra_label": "额外额度",
-        "extra_description": "永不过期。套餐额度用完后使用。"
+        "extra_label": "额外额度"
       },
       "plan": {
         "title": "套餐",
         "terms": "订阅 基础 专业 最高级 每月 价格 管理 取消 续订 subscription subscribe base pro max monthly price manage cancel renew",
-        "description": "套餐额度每月发放，月底到期。",
+        "description": "每月发放积分，在周期结束时失效。",
         "current_plan": "当前套餐",
         "switch": "切换",
         "choose": "选择 {plan}",
@@ -2438,7 +2412,7 @@
       "extra": {
         "title": "额外额度",
         "terms": "购买 额度包 充值 永不过期 buy purchase packs top up never expire",
-        "description": "一次购买，永不过期，套餐额度用完后使用。",
+        "description": "一次购买，永不过期；计划积分用完后使用。",
         "packs": "{n, plural, other {# 个额度包}} · {hours}",
         "packs_name": "额度包",
         "buy": "以 {price} 购买"
@@ -2578,16 +2552,15 @@
     },
     "browser": {
       "title": "浏览器",
-      "description": "你登录的网站会在这台电脑上保持登录，每个账户分开保存。",
+      "description": "每个账户的登录状态分别保存在这台电脑上。",
       "terms": "浏览器 网页 网站 链接 搜索引擎 主页 缩放 历史记录 Cookie 登录 检查器 browser",
       "search_engine": {
         "label": "搜索引擎",
-        "description": "在地址栏中输入的文字会用它搜索。",
         "terms": "搜索 谷歌 必应 地址栏 google duckduckgo bing brave kagi ecosia",
         "custom": "自定义",
         "custom_label": "搜索地址",
         "custom_hint": "用 %s 表示搜索词所在的位置。",
-        "custom_invalid": "请使用在网站之后包含 %s 的网址，例如 https://example.com/search?q=%s。在此之前将使用 Google 搜索。"
+        "custom_invalid": "请使用带 %s 的网址，例如 https://example.com/search?q=%s。在此之前使用 Google 搜索。"
       },
       "home_page": {
         "label": "新标签页打开",
@@ -2598,7 +2571,7 @@
       },
       "default_zoom": {
         "label": "页面缩放",
-        "description": "用 {zoom_in} 和 {zoom_out} 缩放某个网站，即可为它保留单独的缩放。",
+        "description": "使用 {zoom_in}/{zoom_out} 保存单个网站的缩放比例。",
         "terms": "缩放 文字大小 放大 zoom"
       },
       "site_zoom": {
@@ -2637,7 +2610,7 @@
       "developer": "开发者",
       "inspectable": {
         "label": "允许检查页面",
-        "description": "在浏览器的 ⋯ 菜单中加入“检查页面”，对此后打开的页面生效。",
+        "description": "在新打开的页面 ⋯ 菜单中添加“检查页面”。",
         "terms": "开发者工具 网页检查器 检查元素 控制台 devtools"
       },
       "page_title": "浏览",
@@ -2656,27 +2629,26 @@
     "activity": {
       "title": "动态",
       "terms": "动态 收件箱 侧边栏 进行中 休眠 稍后 归档 自动归档 闲置",
-      "description": "把需要你处理的会话放在一个列表里，最新的在最上面。进行中、休眠和已归档的会话收起在列表末尾。",
       "view": {
         "label": "动态侧边栏",
-        "description": "以动态方式显示侧边栏，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。",
+        "description": "在侧边栏显示活动视图。也可从侧边栏的 … 菜单打开。",
         "terms": "收件箱 视图 侧边栏 模式"
       },
       "list_section": "动态",
       "working": {
         "label": "将进行中的会话收进“进行中”",
-        "description": "代理运行时，或在等待会唤醒它的后台任务时，会话移入“进行中”；完成或需要你时，回到列表顶部。",
+        "description": "此处的聊天正在运行，或在等待会自动唤醒它们的工作。",
         "terms": "运行 代理 分组"
       },
       "sleep": {
         "label": "休眠",
-        "description": "右键点击会话并选择“休眠”，它会在所有设备上进入“已休眠”直到你选的时间。如果它向你提问、需要批准或失败，会提前唤醒并回到顶部。",
+        "description": "右键点击聊天即可在所有设备上休眠到指定时间；遇到提问、批准或失败时会提前唤醒。",
         "terms": "稍后 提醒 唤醒"
       },
       "archive_section": "归档",
       "archive_after": {
         "label": "归档闲置会话",
-        "description": "在这段时间内没有新动态的会话会移入“已归档”。已置顶、进行中、休眠以及等待你处理的会话不受影响。",
+        "description": "闲置聊天会移到已归档；置顶、运行中、休眠中和等待你的聊天保留。",
         "terms": "自动 归档 闲置 旧 清理",
         "never": "从不",
         "days": "{n, plural, other {# 天后}}"
@@ -2685,23 +2657,23 @@
     "voice": {
       "title": "语音",
       "terms": "语音 听写 麦克风 模型 speech dictation microphone model parakeet cohere",
-      "description": "对着输入框说话。转写在本设备上完成,音频不会被保存或发送。",
+      "description": "在输入框中口述。转写在本设备进行；音频从不保存或发送。",
       "couldnt": "语音无法完成此操作",
       "microphone": "麦克风",
       "system_default": "系统默认",
       "disconnected": "麦克风已断开",
       "dictation": {
         "label": "听写",
-        "description": "按住麦克风说话,松开即可。发送前可以编辑文字。",
+        "description": "按住说话；发送前可编辑。",
         "needs_download": "开启后将下载 {total} 的语音模型。"
       },
       "shortcut": {
         "label": "快捷键",
-        "description": "按住说话,松开转写。"
+        "description": "按住说话，松开转写。"
       },
       "keep": {
         "label": "保持模型就绪",
-        "description": "就绪时，{name} 占用 {memory} 内存。释放后，会在你开始说话时重新加载。",
+        "description": "{name} 就绪时占用 {memory} 内存；释放后会在你开口时重新加载。",
         "instant": "立即释放",
         "s15": "15 秒",
         "m1": "1 分钟",
@@ -2727,8 +2699,6 @@
     "mcp": {
       "title": "MCP",
       "terms": "mcp 服务器 模型上下文协议 工具 连接器 集成 oauth 保险库 linear notion sentry stripe vercel",
-      "description_synced": "你的智能体可在每个对话、任何提供方中使用这些工具。登录信息通过 Crosspond Vault 同步到你的设备和 Cloud。",
-      "description_local": "你的智能体可在每个对话、任何提供方中使用这些工具。仅保存在此设备上；登录 Crosspond 即可同步到你的其他设备。",
       "servers": {
         "title": "你的服务器",
         "terms": "已连接 服务器 账号 登录 退出 启用 停用 工作 个人"
@@ -2738,14 +2708,14 @@
         "terms": "添加 连接 自定义 服务器 网址 命令 常用",
         "connect": "连接",
         "custom": "自定义服务器",
-        "custom_description": "任意 MCP 服务器，通过网址或此电脑上的命令。"
+        "custom_description": "通过 URL 或本地命令。"
       },
       "row": {
         "waiting": "正在等待登录…",
         "signin": "未登录",
         "expired": "已退出登录。请重新登录后使用。",
         "client": "需要 OAuth 应用才能登录",
-        "this_device": "{line} · 仅限此设备",
+        "this_device": "仅本设备",
         "command": "运行 {command}",
         "sign_in": "登录",
         "needs_attention": "需要处理",
@@ -2797,7 +2767,7 @@
       },
       "form": {
         "add_title": "自定义服务器",
-        "add_body": "通过网址连接任意 MCP 服务器，或在此电脑上运行一个。",
+        "add_body": "通过 URL 连接或在本地运行。",
         "name": "名称",
         "name_placeholder": "我的服务器",
         "kind": "服务器类型",
@@ -2822,9 +2792,9 @@
         "args": "参数",
         "env": "环境变量",
         "env_kept": "已保存：{keys}。输入的变量将替换它们。",
-        "local_note": "本地命令仅在此电脑上运行，不会同步。",
+        "local_note": "本地命令不会同步。",
         "sync": "同步到你的设备",
-        "sync_description": "将此服务器及其登录信息保存在 Crosspond Vault 中，供你的其他设备和 Cloud 使用。",
+        "sync_description": "将此服务器和登录保存在 Crosspond 保险库中，供其他设备和 Cloud 使用。",
         "save": "保存",
         "add": "添加服务器",
         "error_name": "请为服务器命名。",
@@ -2836,8 +2806,8 @@
       },
       "remove": {
         "title": "移除 {name}？",
-        "body": "它的登录信息将从 Crosspond Vault 和此设备中删除。你可以随时重新连接。",
-        "body_all": "将从 Crosspond Vault 和此设备中移除全部 {n} 个账号及其登录信息。你可以随时重新连接。"
+        "body": "从 Crosspond 保险库和本设备删除其登录；之后可随时重新连接。",
+        "body_all": "从 Crosspond 保险库和本设备移除全部 {n} 个账户及其登录；之后可随时重新连接。"
       },
       "toast": {
         "added": "已添加 {name}",
@@ -2878,7 +2848,7 @@
       },
       "requests": {
         "title": "等待你处理",
-        "description": "智能体请求更改你的 MCP 服务器。在你允许之前不会有任何更改。",
+        "description": "代理更改 MCP 服务器前会先询问你。",
         "terms": "请求 智能体 允许 拒绝 等待",
         "add": "添加 {name}",
         "remove": "移除 {name}",
@@ -2898,7 +2868,8 @@
         "notice_remove": "一个智能体请求移除 {name}",
         "notice_enable": "一个智能体请求开启 {name}",
         "notice_disable": "一个智能体请求关闭 {name}"
-      }
+      },
+      "description": "代理可在每个聊天中使用的工具。"
     },
     "subbots": {
       "title": "子机器人",
@@ -3003,12 +2974,9 @@
     },
     "presets": {
       "title": "预设",
-      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link. The Default recipe is what every new bot starts with.",
       "terms": "preset presets recipe recipes apply duplicate default",
-      "ownership": "预设是初始配方。应用时只复制它声明的项目；之后机器人拥有自己的设置。",
       "list": {
         "title": "预设",
-        "description": "Saved recipes. The Default preset is what a new bot starts from and is edited right here; Duplicate saves a copy for another kind of bot.",
         "terms": "列表 预设 复制 应用",
         "empty": "还没有预设。"
       },
@@ -3020,7 +2988,6 @@
       "summary_model": "对话模型",
       "summary_threads": "线程",
       "summary_roles": "Workflow 角色",
-      "summary_undeclared": "未声明",
       "summary_none": "无",
       "summary_threads_value": "{model} · 只读",
       "summary_role_self": "机器人自己",
@@ -3031,18 +2998,14 @@
         "description": "说明",
         "description_placeholder": "这个配方的用途。",
         "model": "模型",
-        "model_none": "未声明",
-        "model_description": "应用这个配方时设置到机器人上的主模型。未声明则不改动机器人的对话模型。",
-        "threads_description": "应用这个配方时设置的线程设置。选择模型或打开只读即可声明。",
-        "threads_none": "代理默认",
-        "roles_description": "这个配方声明的 workflow 角色：每个角色由谁填充，以及可选地它运行的模型。",
+        "model_description": "应用到机器人的模型；未声明则保留机器人自己的设置。",
+        "threads_description": "要应用的模型或只读设置；未声明则保留机器人自己的设置。",
+        "roles_description": "声明的工作流角色及其模型。",
         "roles_empty": "还没有 workflow 声明角色，所以这里没有可声明的。",
-        "role_undeclared": "未声明",
         "role_bot_itself": "机器人自己",
         "role_model": "角色模型",
-        "role_model_none": "未声明",
         "save": "保存更改",
-        "save_description": "Saves this preset. Changing the Default preset changes what new bots start with; existing bots keep their own settings.",
+        "save_description": "默认配方的更改只影响新机器人。",
         "saved": "已保存 {name}",
         "save_failed": "预设未能保存"
       },
@@ -3070,34 +3033,33 @@
     },
     "models": {
       "title": "Models",
-      "description": "The models every bot on this device shares, and the preset recipes a new bot is born from.",
+      "description": "共享模型与预设配方。",
       "terms": "models default preset presets title decision model bot default",
       "shared": {
         "title": "For every bot",
         "terms": "common shared all bots decision title model bot default workflow titles",
-        "description": "One value for the whole app. A new bot starts from these, and every bot's judged stages and automatic titles use them.",
+        "description": "所有机器人共用的应用级设置。",
         "bot_default": "New bot default model",
-        "bot_default_description": "What a new bot with no model of its own starts with. The Default preset below carries this and any other declared item into every new bot.",
+        "bot_default_description": "新机器人启动时使用的模型。",
         "bot_default_none": "Agent default",
         "bot_default_failed": "The bot default wasn't changed",
         "decision_model": "Decision Model",
-        "decision_model_description": "The model every bot's judged workflow stages decide with. Unset, each stage uses its decision role or the reviewer fallback.",
+        "decision_model_description": "判定工作流阶段使用的模型；未设置时使用角色或评审回退。",
         "decision_model_none": "Reviewer fallback",
         "decision_model_failed": "The decision model wasn't changed",
         "browser_decision_model": "Browser Decision Model",
-        "browser_decision_model_description": "The opt-in Decision Model fast loop for the built-in browser's click/scroll/wait goal action. Off keeps the browser on its manual verbs only; the selected model uses its key from Settings → Providers → Decision Model.",
+        "browser_decision_model_description": "用于浏览器点击、滚动和等待的可选快速循环；关闭时仅保留手动操作。",
         "browser_decision_model_none": "Off",
         "browser_decision_model_failed": "The browser decision model wasn't changed",
         "title_model": "Title Model",
-        "title_model_description": "The harness and model every bot's automatic chat titles use. Unset, titles follow the device's Thread naming setting, then the chat's own agent and selected model.",
+        "title_model_description": "自动生成聊天标题的代理与模型；未设置时跟随线程命名设置。",
         "title_model_none": "Device setting",
         "title_model_failed": "The title model wasn't changed"
       },
       "presets": {
         "title": "Presets",
         "terms": "presets recipes list default duplicate apply",
-        "description": "Saved recipes for how a bot is configured. A new bot is born from the Default preset; any other preset is applied to a bot.",
-        "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
+        "description": "保存的机器人设置配方。",
         "default_badge": "Default",
         "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
         "empty": "No presets yet."
@@ -3386,7 +3348,7 @@
       "add_this_folder": "添加此文件夹",
       "add": "添加",
       "folders": "文件夹",
-      "folder_failed_hint": "按 ← 返回，或尝试其他文件夹。",
+      "folder_failed_hint": "按 ← 返回，或选择其他文件夹。",
       "no_folders_match": "没有匹配的文件夹",
       "no_folders_hint": "输入 ~/code 或 /mnt 等路径以跳转。",
       "in_home": "在个人文件夹中",
@@ -3413,7 +3375,7 @@
       "search_repos": "搜索仓库…",
       "loading_repos": "正在加载你的仓库…",
       "no_repos": "没有找到仓库",
-      "no_repos_hint": "Cloud 会列出 Crosspond GitHub 应用可以访问的仓库。可在“设置 → Cloud”中添加更多。",
+      "no_repos_hint": "仅列出 Crosspond GitHub App 可访问的仓库；可在设置 → Cloud 中添加。",
       "no_repos_yet": "还没有仓库",
       "choose_repos": "在“设置 → Cloud”中选择仓库",
       "github_not_connected": "尚未连接 GitHub",
@@ -3513,7 +3475,7 @@
     "done": {
       "local": {
         "label": "对话保留在此电脑上",
-        "description": "对话保存在此电脑上。需要时可配对设备，让它们也在其他设备上使用。"
+        "description": "存储在这台电脑上；配对设备即可同步。"
       },
       "open_zeron": "打开 Crosspond",
       "title": "一切就绪",
@@ -3521,13 +3483,14 @@
       "agent_ready": "编码智能体已就绪",
       "agent_ready_names": "已登录：{names}",
       "agent_missing": "尚未登录编码智能体",
-      "agent_missing_body": "打开设置 → Providers 并安装一个，然后登录。包括设置在内的机器人需要一个智能体才能回复。",
+      "agent_missing_body": "打开设置 → 提供方并安装一个，然后登录。",
       "agent_none": "尚未安装编码智能体",
-      "agent_none_body": "打开设置 → Providers 并安装一个。包括设置在内的机器人需要一个智能体才能回复。",
+      "agent_none_body": "打开设置 → 提供方并安装一个。",
       "agent_off": "所有编码智能体均已关闭",
-      "agent_off_body": "打开设置 → Providers 并开启一个。包括设置在内的机器人需要一个智能体才能回复。",
+      "agent_off_body": "打开设置 → 提供方并开启一个。",
       "agent_looking": "正在查找编码智能体…",
-      "agent_looking_body": "你可以随时在设置 → Providers 中更改。"
+      "agent_looking_body": "可随时在设置 → 提供方中更改。",
+      "agent_need": "包括设置在内的机器人都需要代理才能回答。"
     },
     "github": {
       "title": "连接 GitHub",
@@ -3571,7 +3534,7 @@
   },
   "automations": {
     "empty_title": "还没有自动化",
-    "empty_body": "向你的 bot 要一个：“明天 8 点提醒我”，或每天早上的汇报。它建好这一行，这个列表替你留住它。",
+    "empty_body": "让机器人创建一个，例如“明天早上 8 点提醒我”。",
     "active": "运行中",
     "paused": "已暂停",
     "held": "已暂挂",
@@ -3584,8 +3547,8 @@
     "waiting": "等待中",
     "due_now": "即将运行",
     "in": "{age}后",
-    "blocked_why": "受阻：引擎重启后仍在准备，准备好之前不会触发。",
-    "held_why": "你不在时暂挂。你下次说话后它会继续。",
+    "blocked_why": "已暂停：引擎重启后仍在恢复。",
+    "held_why": "你离开期间暂停；下一条消息后重新触发。",
     "ago": "{age}前",
     "last_failed": "上次运行失败（{when}）",
     "action_failed": "没有成功：{reason}",
@@ -3884,7 +3847,7 @@
       "cancelled": "Stopped",
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
-      "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
+      "archive_empty_body": "此机器人从这里启动的线程会显示在这里。"
     },
     "forks": {
       "fork": "Fork",
@@ -4371,11 +4334,11 @@
   },
   "bot_dashboard": {
     "conversations": "对话",
-    "conversations_empty": "还没有对话 —— 用上面的 + 开始一个。",
+    "conversations_empty": "还没有会话。",
     "open_chat": "打开 {title}",
     "new_chat": "新对话",
     "threads": "会话",
-    "threads_empty": "目前没有运行中或已结束的会话。",
+    "threads_empty": "还没有线程。",
     "tasks": "任务",
     "tasks_empty": "还没有任务。",
     "automations": "自动化",
@@ -4391,14 +4354,14 @@
       "cancelled": "已取消"
     },
     "missing": "这个机器人已不存在",
-    "missing_body": "它的行已从侧栏离开，所以仪表盘没有可显示的内容。",
-    "page_broken": "这个机器人自己的仪表盘脚本无法绘制，因此显示默认的仪表盘。",
-    "page_failed": "这个机器人自己的仪表盘脚本出错了，因此显示它上次绘制的视图，并在下方给出消息。",
-    "page_error": "脚本本身的消息",
+    "missing_body": "它的机器人行已不存在。",
+    "page_broken": "此机器人自己的 Dashboard 脚本无法绘制；正在显示默认内容。",
+    "page_failed": "此机器人的 Dashboard 脚本出错；正在显示上次的视图。",
+    "page_error": "脚本错误",
     "widgets": {
       "edit": "编辑布局",
       "editing": "正在编辑布局",
-      "edit_hint": "拖动排序 · 用角标或 S/M/L 调整宽度 · 用 −/+ 调整高度上限 · × 隐藏组件——完成后保存",
+      "edit_hint": "拖动排序 · 拖动角或 S/M/L 调整大小 · −/+ 调高度 · × 隐藏",
       "height_shorter": "减小 {name} 的高度上限",
       "height_taller": "增大 {name} 的高度上限",
       "add_widget": "添加组件",
@@ -4414,9 +4377,8 @@
       "move_down": "将 {name} 后移",
       "size_label": "将 {name} 设为 {size} 尺寸",
       "from_plugin": "来自 {plugin}",
-      "empty": "所有组件都已隐藏。在编辑模式中重新添加一个。",
+      "empty": "所有组件都已隐藏。在编辑模式中添加一个。",
       "kpi_caption": "一览",
-      "kpi_foot": "点击各单元格或前往相应界面查看详情",
       "no_next": "没有下次运行",
       "automation_next": "下次 {when}",
       "automation_last_ok": "上次运行成功（{when}）",
@@ -4447,8 +4409,8 @@
         "loading": "正在更新…",
         "active": "Tokens（不含 cache read）",
         "total": "处理总量 {tokens} · Cached input {cached}",
-        "cost": "${usd} · USD API 换算推定额",
-        "no_cost": "No cost estimate（USD API 换算推定额）",
+        "cost": "${usd}",
+        "no_cost": "无费用估算",
         "model_line": "主要模型 {model} · {tokens} tokens（不含 cache read）"
       }
     }
@@ -4765,7 +4727,7 @@
     },
     "page": {
       "title": "插件",
-      "description": "插件在你每台电脑上为 Crosspond 添加的功能，以及为智能体提供的工具。",
+      "description": "Crosspond 与代理的附加组件。",
       "search": "搜索插件",
       "tabs": "插件",
       "installed": "已安装",
@@ -4790,19 +4752,19 @@
       "none_body": "请智能体创建一个。",
       "show_plugins_folder": "显示插件文件夹",
       "remove_title": "移除此插件？",
-      "remove_body": "它会立即在 Crosspond 的所有位置停止运行。其文件夹会移到插件文件夹的已移除项目中，以便日后恢复。",
+      "remove_body": "在 Crosspond 中全局停用。其文件夹会移到已移除项目，以便日后取回。",
       "new_title": "新建插件",
-      "new_body": "创建一个以你的身份签名的专属文件夹。请智能体填充内容，或自行编辑 init.luau。",
+      "new_body": "签名属于你；编辑 init.luau 或让代理来完成。",
       "make_it": "创建",
       "name": "名称",
       "name_placeholder": "我的插件",
       "install_dialog_title": "安装插件",
-      "install_dialog_body": "粘贴 .zeron-plugin 文件、GitHub 发布版本或仓库的链接，或选择文件。Crosspond 会检查签名者，你需要在插件运行前允许其请求的权限。",
+      "install_dialog_body": "粘贴链接（.zeron-plugin、GitHub 发布或仓库）或选择文件。Crosspond 会验证签名者；运行前由你允许其权限。",
       "install": "安装",
       "link": "链接",
       "choose_file": "选择文件",
       "offline_title": "插件暂不可用",
-      "offline_body": "Crosspond 重新运行后，你已允许的插件会恢复。",
+      "offline_body": "Crosspond 恢复运行后，已允许的插件会回来。",
       "cant_reach": "现在无法连接 {device}。等它上线后再试一次。",
       "couldnt_switch": "无法开启或关闭 {name}",
       "couldnt_remove": "无法移除该插件",
@@ -4810,13 +4772,13 @@
       "install_link": "从链接安装",
       "install_more": "安装",
       "device_offline_title": "{device} 已离线",
-      "device_offline_body": "等它重新上线并运行 Crosspond 后，它的插件会显示在这里。",
+      "device_offline_body": "Crosspond 运行且设备上线后，插件会显示在这里。",
       "try_again": "重试",
-      "remove_body_device": "它会立即在 {device} 上的 Crosspond 各处停止。它的文件夹会移到那台电脑插件文件夹的已移除项目中，以便你想找回。",
+      "remove_body_device": "在 {device} 的 Crosspond 中全局停用。其文件夹会移到那台电脑插件文件夹的已移除项目，以便日后取回。",
       "install_dialog_title_device": "在 {device} 上安装插件",
-      "install_dialog_body_device": "粘贴 .zeron-plugin 文件、GitHub 发布版或代码仓库的链接，或选择这台电脑上的文件。Crosspond 会检查是谁签名的，在它在那里运行前，由你允许它请求的权限。",
+      "install_dialog_body_device": "粘贴链接（.zeron-plugin、GitHub 发布或仓库）或选择这台电脑上的文件。Crosspond 会验证签名者；在那台电脑运行前由你允许其权限。",
       "setup_title": "完成账户设置",
-      "setup_body": "选择工作空间后，你的插件会立即加载。"
+      "setup_body": "完成引导后插件就会加载。"
     },
     "consent": {
       "made_by_you": "由你制作",
@@ -4859,8 +4821,7 @@
         "title": "辅助功能",
         "description": "允许 {name} 读取其他应用窗口中的文本。",
         "grant": "允许辅助功能"
-      },
-      "note": "macOS 会向打开 Crosspond 的 App 请求这些权限：可能是 Crosspond 本身，也可能是启动它的终端或编辑器。请在“系统设置”→“隐私与安全性”中为该 App 授权，然后退出并重新打开一次。"
+      }
     },
     "settings": {
       "granted": "已授权",
@@ -4876,14 +4837,14 @@
       "folder_title": "{plugin}：{setting}",
       "couldnt_choose_folder": "无法选择该文件夹",
       "choose": "选择",
-      "description": "{name}插件的设置。插件会在你更改时读取这些设置。",
+      "description": "{name} 插件的设置。",
       "terms": "插件 plugin",
       "permission_terms": "权限 隐私 允许 permission privacy macos allow",
       "wallpaper": {
         "label": "用作墙纸",
-        "on": "新建对话显示 {name} 绘制的内容，代替“外观”中的墙纸。",
-        "off": "让新建对话显示 {name} 绘制的内容。关闭后恢复“外观”中的墙纸。",
-        "instead_of": "当前墙纸来自 {other}。开启后改用 {name}。",
+        "on": "新聊天使用 {name} 的壁纸，替代外观中的壁纸。",
+        "off": "已关闭：恢复外观中的壁纸。",
+        "instead_of": "当前使用 {other}。开启后改用 {name}。",
         "terms": "墙纸 背景 新建对话 效果 wallpaper background new chat effect"
       }
     },
@@ -4930,7 +4891,7 @@
   "templates": {
     "page": {
       "title": "模板",
-      "description": "Crosspond 的完整界面。模板未包含的部分使用默认界面。",
+      "description": "Crosspond 的完整界面；未包含的部分使用默认界面。",
       "search": "搜索模板",
       "tabs": "模板",
       "installed": "已安装",
@@ -4945,20 +4906,20 @@
       "about": {
         "broken": "无法运行，已显示默认界面：{error}",
         "errors": "部分内容显示默认界面：{error}",
-        "out_of_date": "为 Crosspond {version} 制作。此后 Crosspond 已更新。",
-        "out_of_date_unversioned": "为较早版本的 Crosspond 制作。此后 Crosspond 已更新。",
+        "out_of_date": "为 Crosspond {version} 制作；Crosspond 已更新。",
+        "out_of_date_unversioned": "为较早版本的 Crosspond 制作；Crosspond 已更新。",
         "no_description": "无描述。"
       },
       "package_filter": "Crosspond 模板",
       "export_title": "导出模板",
       "couldnt_export": "无法导出 {name}",
       "exported": "已导出 {name}",
-      "exported_body": "已用你的身份签名：安装者会看到它来自你。",
+      "exported_body": "签名属于你。",
       "import_title": "导入模板",
       "couldnt_import": "无法导入模板",
       "installed_toast": "已安装 {name}",
       "waiting": "{name}正在等待你的操作",
-      "waiting_body": "这是其他人制作的模板。安装前请查看签名者。",
+      "waiting_body": "安装前查看签名者。",
       "review": "查看",
       "more_for": "{name}的更多选项",
       "show_folder": "显示文件夹",
@@ -4969,13 +4930,13 @@
       "couldnt_use": "无法使用 {name}",
       "in_use": "使用中",
       "none_yours": "你还没有模板",
-      "none_body": "请智能体创建一个，或从默认界面的副本开始。",
+      "none_body": "让代理创建一个，或复制默认界面。",
       "show_templates_folder": "显示模板文件夹",
       "delete_title": "删除此模板？",
-      "delete_body": "模板会保留在模板文件夹中，以便日后恢复。如果正在使用，Crosspond 会切换到默认界面。",
+      "delete_body": "会移到模板文件夹中；如正在使用，Crosspond 会切回默认界面。",
       "couldnt_delete": "无法删除模板",
       "new_title": "新建模板",
-      "new_body": "默认界面的副本，供你修改。请智能体修改，或自行编辑其文件。",
+      "new_body": "默认界面的副本；编辑其文件或让代理修改。",
       "make_it": "创建",
       "couldnt_make": "无法创建模板",
       "name": "名称",
@@ -4983,7 +4944,7 @@
       "install_more": "安装",
       "install_title": "安装模板",
       "install_dialog_title": "安装模板",
-      "install_dialog_body": "粘贴 .zeron-template 文件、GitHub 发布版或代码仓库的链接，或选择一个文件。Crosspond 会检查是谁签名的，在使用前由你允许。",
+      "install_dialog_body": "粘贴链接（.zeron-template、GitHub 发布或仓库）或选择文件。Crosspond 会验证签名者；使用前由你允许。",
       "link": "链接",
       "install": "安装",
       "choose_file": "选择文件",
@@ -5029,7 +4990,7 @@
   "themes": {
     "page": {
       "title": "主题",
-      "description": "Crosspond 的配色。你的主题可与任何模板搭配使用。",
+      "description": "Crosspond 的配色，适用于任何模板。",
       "search": "搜索主题",
       "tabs": "主题",
       "all": "全部",
@@ -5037,7 +4998,7 @@
       "from_templates": "来自模板",
       "yours": "你的",
       "import": "导入主题",
-      "hint": "主题只包含配色，因此适用于任何模板，也不能做其他事情。",
+      "hint": "主题只有配色，不能做其他事情。",
       "about": {
         "default": "默认主题，浅色和深色",
         "both": "浅色和深色",
@@ -5067,9 +5028,9 @@
       "remove_title": "要移除此主题吗？",
       "remove_body": "它将从“你的”中移除。使用此主题的地方将恢复为默认主题。",
       "none_yours": "还没有你的主题",
-      "none_yours_body": "导入 VS Code 配色主题：主题的 .json 文件或扩展的文件夹。也可以将其拖放到此页面。",
+      "none_yours_body": "导入 VS Code 主题（.json 或扩展文件夹），或直接拖入此处。",
       "none_templates": "没有模板带有主题",
-      "none_templates_body": "当模板带有自己的配色时，会显示在这里，可与任何模板搭配使用。",
+      "none_templates_body": "模板自带的主题会显示在这里。",
       "choose_source": "选择主题",
       "vscode_theme": "VS Code 主题",
       "drop": "拖放以导入",

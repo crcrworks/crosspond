@@ -363,7 +363,7 @@ test("About says which Crosspond this is, and that this app isn't what updates",
 	expect(shows(app, PAGE, '"0.2.131"')).to_be(true)
 	expect(shows(app, PAGE, "abcdef1 · ")).to_be(true)
 	expect(shows(app, PAGE, "Not packaged yet")).to_be(true)
-	expect(shows(app, PAGE, "Updates go to the engine on this computer")).to_be(true)
+	expect(shows(app, PAGE, "Updates the engine, like the Crosspond app")).to_be(true)
 	-- Copied for a bug report.
 	app:click(`{PAGE} >> role:button "Copy"`)
 	app:frames(6)

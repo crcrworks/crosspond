@@ -185,7 +185,7 @@ test("the device choice sits at the top right, centred on the title's line; shor
 	expect(th > 0 and ph > 0).to_be(true)
 	expect(math.abs((py + ph / 2) - (ty + th / 2)) <= 1).to_be(true)
 	-- At the far end of the title's row: past the description's measure.
-	local dx, _, dw = box(app, '"What plugins add to Crosspond on each of your computers, and the tools they give your agents."')
+	local dx, _, dw = box(app, '"Add-ons for Crosspond and your agents."')
 	expect(px + pw > dx + dw or dw == 0).to_be(true)
 	-- Narrow: under the title, as every page's trail goes.
 	app:resize(420, 900)

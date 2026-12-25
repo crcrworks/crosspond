@@ -707,12 +707,6 @@ local function kpi_widget(
 					color = "$text.secondary",
 				},
 			},
-			ui.div { grow = 1 },
-			ui.text {
-				locale.s("bot_dashboard.widgets.kpi_foot"),
-				text_size = SUB,
-				color = "$text.tertiary",
-			},
 		},
 	},
 	})

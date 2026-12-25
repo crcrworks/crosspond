@@ -171,7 +171,6 @@ M.view = ui.component(function(_: {}): Node
 	end
 	return ds.Settings.Page {
 		title = ui.t("settings.appshots.title"),
-		description = ui.t("settings.appshots.description"),
 		ds.Settings.Section {
 			title = ui.t("settings.appshots.capture_section"),
 			ds.Settings.Group {

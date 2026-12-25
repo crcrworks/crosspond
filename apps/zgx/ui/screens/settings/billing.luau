@@ -283,7 +283,7 @@ function M.view(): Node
 		end
 		return ds.Settings.Section {
 			title = ui.t("settings.billing.credits.title"),
-			description = ui.t("settings.billing.credits.description"),
+			description = ui.t("settings.cloud.usage.description"),
 			row(
 				"credits",
 				ds.Settings.Group {
@@ -305,7 +305,7 @@ function M.view(): Node
 					},
 					ds.Settings.Row {
 						label = ui.t("settings.billing.credits.extra_label"),
-						description = ui.t("settings.billing.credits.extra_description"),
+						description = ui.t("settings.billing.extra.description"),
 						control = amount(function(): string
 							return group(math.floor(math.max(0, c().extra)))
 						end),

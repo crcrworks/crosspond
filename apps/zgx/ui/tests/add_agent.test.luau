@@ -55,7 +55,7 @@ test("Add an agent: a row on Providers, the registry listed, the built-in ones s
 	app:click(`{PAGE} >> "Add another agent"`)
 	app:frames(40)
 	expect(shows(app, "Add an agent")).to_be(true)
-	expect(shows(app, "Every agent that speaks the Agent Client Protocol: 5 today.")).to_be(true)
+	expect(shows(app, "Every agent that speaks the Agent Client Protocol.")).to_be(true)
 	for _, name in { "Claude Agent", "fast-agent", "Gemini CLI", "Kimi CLI", "Poolside" } do
 		expect(shows(app, name)).to_be(true)
 	end
@@ -96,8 +96,8 @@ test("Add an agent: one agent read before it's added, then added in place and am
 		"github.com/google-gemini/gemini-cli",
 		"With Node.js, which this computer has.",
 		"Version 0.66.0 exactly, from npm",
-		"Gemini CLI's own, once it's added.",
-		"Gemini CLI runs on this computer with your access.",
+		"From Gemini CLI, once added.",
+		"Gemini CLI runs on this computer with your access",
 	} do
 		expect(shows(app, text)).to_be(true)
 	end
@@ -157,14 +157,14 @@ test("Add an agent: an added agent offers the registry's newer version, and is r
 	expect(shows(app, "Update")).to_be(true)
 	open(app, "Gemini CLI")
 	expect(shows(app, "On this computer")).to_be(true)
-	expect(shows(app, "Version 0.66.0; the registry has 0.67.0.")).to_be(true)
+	expect(shows(app, "Version 0.66.0; registry has 0.67.0.")).to_be(true)
 	app:click(`{PAGE} >> role:button "Update to 0.67.0"`)
 	app:frames(40)
 	expect(calls(app):find("registry.add:gemini,registry.load", 1, true) ~= nil or calls(app):find("registry.add:gemini", 1, true) ~= nil).to_be(true)
 	app:click(`{PAGE} >> "Add an agent"`)
 	app:frames(40)
 	open(app, "Gemini CLI")
-	expect(shows(app, "Version 0.67.0, the registry's latest.")).to_be(true)
+	expect(shows(app, "Version 0.67.0.")).to_be(true)
 	app:click(`{PAGE} >> role:button "Remove"`)
 	app:frames(30)
 	expect(app:has(`"Remove Gemini CLI from this computer?"`)).to_be(true)
@@ -199,7 +199,7 @@ end)
 test("Add an agent: one of your own, from its command, joins the providers", function()
 	local app = registry()
 	open(app, "Run your own agent")
-	expect(shows(app, "The program and its arguments")).to_be(true)
+	expect(shows(app, "Program and arguments, as in a terminal.")).to_be(true)
 	app:fill(`{PAGE} >> role:textbox "Name"`, "Halcyon agent")
 	app:fill(`{PAGE} >> role:textbox "Command"`, "/nowhere/agent --acp")
 	app:frames(10)

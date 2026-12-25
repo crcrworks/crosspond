@@ -747,14 +747,6 @@ local function direct_off(d: DirectSync): Node
 	elseif d.reason == "listener_failed" then
 		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.reason_listener_failed")))
 	end
-	if d.envOverride == false then
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.env_off")))
-	elseif d.envOverride == true then
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.env_on")))
-	elseif d.reason == nil then
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.off_description")))
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.off_host")))
-	end
 	local out: { any } = { w_full = true, gap = "$space.2" }
 	for _, line in lines do
 		table.insert(out, line)
@@ -771,9 +763,6 @@ local function direct_on(d: DirectSync, pairing: string): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.2",
-		if d.envOverride == true then
-			small_text(ui.t("settings.devices.direct_sync.env_on"))
-			else nil,
 		-- (A loopback address is the one thing to fix before pairing: a phone
 		-- cannot reach this machine by it.)
 		if d.loopback then
@@ -967,6 +956,16 @@ local DirectKindPicker = ui.component(function(_: {}): Node
 				color = "$text.secondary",
 				grow = 1,
 			},
+			ui.show(function(): boolean
+				local cur = direct_sync:get()
+				return cur ~= nil and cur.envKindOverride ~= nil
+			end, ds.Badge {
+				ui.t("settings.devices.direct_sync.env_badge"),
+				tone = "neutral",
+				size = "sm",
+				mono = true,
+				class = "direct-sync-env-badge",
+			}),
 			ui.div {
 				id = "settings-direct-sync-kind",
 				w = 220,
@@ -999,10 +998,6 @@ local DirectKindPicker = ui.component(function(_: {}): Node
 				},
 			},
 		},
-		ui.show(function(): boolean
-			local cur = direct_sync:get()
-			return cur ~= nil and cur.envKindOverride ~= nil
-		end, small_text(ui.t("settings.devices.direct_sync.kind_env"))),
 	}
 end)
 
@@ -1024,21 +1019,35 @@ local DirectToggle = ui.component(function(_: {}): Node
 		local cur = direct_sync:get()
 		return cur == nil or direct_switch_disabled(cur)
 	end
-	return ui.div {
-		opacity = function(): any
-			return if disabled() then "$zeron.disabled" else 1
-		end,
-		disabled = disabled,
-		ds.Switch {
-			value = on,
-			label = ui.t("settings.devices.direct_sync.toggle"),
-			on_change = function(v: boolean)
-				if disabled() then
-					on:set(not v)
-					return
-				end
-				set_direct_enabled(v)
+	return ui.row {
+		gap = "$space.2",
+		items = "center",
+		ui.show(function(): boolean
+			local cur = direct_sync:get()
+			return cur ~= nil and cur.envOverride ~= nil
+		end, ds.Badge {
+			ui.t("settings.devices.direct_sync.env_badge"),
+			tone = "neutral",
+			size = "sm",
+			mono = true,
+			class = "direct-sync-env-badge",
+		}),
+		ui.div {
+			opacity = function(): any
+				return if disabled() then "$zeron.disabled" else 1
 			end,
+			disabled = disabled,
+			ds.Switch {
+				value = on,
+				label = ui.t("settings.devices.direct_sync.toggle"),
+				on_change = function(v: boolean)
+					if disabled() then
+						on:set(not v)
+						return
+					end
+					set_direct_enabled(v)
+				end,
+			},
 		},
 	}
 end)
