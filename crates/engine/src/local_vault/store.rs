@@ -1630,6 +1630,51 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_connection_keeps_its_sealed_secret_and_audits_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        vault
+            .put_secret_with_id(
+                "provider:pi:openrouter:1",
+                SecretKind::ApiKey,
+                "openrouter",
+                "OpenRouter",
+                BTreeMap::new(),
+                &SecretMaterial::from_secret("sk-openrouter-secret"),
+                SecretStatus::Active,
+            )
+            .unwrap();
+        vault
+            .put_connection(Connection {
+                id: "provider:pi:openrouter:1".into(),
+                kind: ConnectionKind::Provider,
+                service: "openrouter".into(),
+                allowed_endpoints: Vec::new(),
+                auth_ref: Some("provider:pi:openrouter:1".into()),
+                scopes: Vec::new(),
+                account_label: Some("work".into()),
+                allowed_devices: Vec::new(),
+                allowed_consumers: Vec::new(),
+                status: ConnectionStatus::Connected,
+                generation: 0,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+        assert!(vault.delete_connection("provider:pi:openrouter:1").unwrap());
+        assert!(!vault.delete_connection("provider:pi:openrouter:1").unwrap());
+        assert!(vault.list_connections().unwrap().is_empty());
+        assert_eq!(
+            vault.reveal("provider:pi:openrouter:1").unwrap(),
+            "sk-openrouter-secret"
+        );
+        let audit = vault.audit().unwrap();
+        assert!(audit.iter().any(|e| e.operation == "delete_connection"
+            && e.connection_id.as_deref() == Some("provider:pi:openrouter:1")));
+        assert!(!format!("{audit:?}").contains("sk-openrouter-secret"));
+    }
+
+    #[test]
     fn fallback_provider_reports_key_file_notice_through_status() {
         struct Down;
         impl KeyProvider for Down {

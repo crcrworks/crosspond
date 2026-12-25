@@ -18,6 +18,7 @@ M.TITLE = "Vault"
 search.index(M.ID, ui.t("settings.vault.title"), ui.t("settings.vault.terms"), {
 	{ key = "storage", title = ui.t("settings.vault.storage.title"), terms = ui.t("settings.vault.storage.terms") },
 	{ key = "records", title = ui.t("settings.vault.records.title"), terms = ui.t("settings.vault.records.terms") },
+	{ key = "connections", title = ui.t("settings.vault.connections.title"), terms = ui.t("settings.vault.connections.terms") },
 	{ key = "kill_switch", title = ui.t("settings.vault.kill_switch.title"), terms = ui.t("settings.vault.kill_switch.terms") },
 	{ key = "audit", title = ui.t("settings.vault.audit.title"), terms = ui.t("settings.vault.audit.terms") },
 })
@@ -26,6 +27,7 @@ local loaded = ui.state("settings_vault_loaded", false)
 local load_failed = ui.state("settings_vault_load_failed", false)
 local status = ui.state("settings_vault_status", { storage = "owner_only_file", usingKeyFile = false, notice = "", killSwitch = false, records = 0, connections = 0 } :: any)
 local records = ui.state("settings_vault_records", {} :: { any })
+local connections = ui.state("settings_vault_connections", {} :: { any })
 local entries = ui.state("settings_vault_audit", {} :: { any })
 local kill_on = ui.state("settings_vault_kill_on", false)
 local kill_busy = ui.state("settings_vault_kill_busy", false)
@@ -40,6 +42,10 @@ local reveal_error = ui.state("settings_vault_reveal_error", "")
 local remove_open = ui.state("settings_vault_remove_open", false)
 local remove_record = ui.state("settings_vault_remove_record", nil :: any)
 local remove_busy = ui.state("settings_vault_remove_busy", false)
+
+local conn_remove_open = ui.state("settings_vault_conn_remove_open", false)
+local conn_remove_item = ui.state("settings_vault_conn_remove_item", nil :: any)
+local conn_remove_busy = ui.state("settings_vault_conn_remove_busy", false)
 
 local function message_of(err: any): string?
 	if type(err) == "string" and err ~= "" then
@@ -88,6 +94,7 @@ local function load()
 			if type(v) == "table" then
 				set_status(v.status)
 				records:set(if type(v.records) == "table" then v.records else {})
+				connections:set(if type(v.connections) == "table" then v.connections else {})
 			end
 		end)
 		load_audit()
@@ -225,6 +232,79 @@ local function do_remove()
 		end)
 		toast.show { title = ui.t("settings.vault.records.delete_failed"):get(), body = friendly(err), tone = "danger" }
 	end)
+end
+
+local function open_conn_remove(item: any)
+	ui.batch(function()
+		conn_remove_item:set(item)
+		conn_remove_open:set(true)
+	end)
+end
+
+local function connection_name(c: any): string
+	local label = c.account_label
+	if label == nil or label == "" then
+		label = c.service
+	end
+	if label == nil or label == "" then
+		label = c.id or ""
+	end
+	return label
+end
+
+local function do_conn_remove()
+	if conn_remove_busy:peek() then
+		return
+	end
+	local item = conn_remove_item:peek()
+	if not item or item.id == nil then
+		conn_remove_open:set(false)
+		return
+	end
+	conn_remove_busy:set(true)
+	host.call("vault.delete_connection", { id = item.id }):after(function()
+		ui.batch(function()
+			conn_remove_busy:set(false)
+			conn_remove_open:set(false)
+		end)
+		toast.show { title = ui.t("settings.vault.connections.removed", { name = connection_name(item) }):get(), tone = "success" }
+		load()
+	end, function(err: any)
+		ui.batch(function()
+			conn_remove_busy:set(false)
+			conn_remove_open:set(false)
+		end)
+		toast.show { title = ui.t("settings.vault.connections.remove_failed"):get(), body = friendly(err), tone = "danger" }
+	end)
+end
+
+local function connection_description(c: any): string
+	local bits: { string } = {}
+	local kind = c.kind or ""
+	if kind == "provider" then
+		table.insert(bits, ui.t("settings.vault.connections.kind_provider"):get())
+	elseif kind == "mcp" then
+		table.insert(bits, ui.t("settings.vault.connections.kind_mcp"):get())
+	elseif kind == "plugin" then
+		table.insert(bits, ui.t("settings.vault.connections.kind_plugin"):get())
+	elseif kind == "integration" then
+		table.insert(bits, ui.t("settings.vault.connections.kind_integration"):get())
+	elseif kind ~= "" then
+		table.insert(bits, kind)
+	end
+	if type(c.service) == "string" and c.service ~= "" and c.service ~= connection_name(c) then
+		table.insert(bits, c.service)
+	end
+	if c.status == "needs_reconnect" then
+		table.insert(bits, ui.t("settings.vault.connections.status_needs_reconnect"):get())
+	elseif c.status == "disabled" then
+		table.insert(bits, ui.t("settings.vault.connections.status_disabled"):get())
+	elseif c.status == "connected" then
+		table.insert(bits, ui.t("settings.vault.connections.status_connected"):get())
+	elseif type(c.status) == "string" and c.status ~= "" then
+		table.insert(bits, c.status)
+	end
+	return table.concat(bits, " · ")
 end
 
 local function record_name(r: any): string
@@ -390,6 +470,29 @@ local RecordRow = ui.component(function(props: { now: State<any> }): Node
 	}
 end)
 
+local ConnectionRow = ui.component(function(props: { now: State<any> }): Node
+	local now = props.now
+	return ds.Settings.Row {
+		label = function(): string
+			return connection_name(now:get())
+		end,
+		description = function(): string
+			return connection_description(now:get())
+		end,
+		control = ds.IconButton {
+			icon = "trash-bin-minimalistic",
+			label = function(): string
+				return ui.t("settings.vault.connections.delete_label", { name = connection_name(now:get()) }):get()
+			end,
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				open_conn_remove(now:peek())
+			end,
+		},
+	}
+end)
+
 local function storage_text(): string
 	local s = status:get()
 	if s.storage == "os_secure_store" then
@@ -456,6 +559,30 @@ local function reveal_dialog(): Node
 				}),
 			}
 		end,
+	}
+end
+
+local function conn_remove_dialog(): Node
+	return ds.Dialog {
+		open = conn_remove_open,
+		size = "sm",
+		tone = "danger",
+		title = ui.t("settings.vault.connections.remove_title"),
+		body = function(): string
+			local item = conn_remove_item:get()
+			return ui.t("settings.vault.connections.remove_body", { name = if item then connection_name(item) else "" }):get()
+		end,
+		hold = function(): boolean
+			return conn_remove_busy:get()
+		end,
+		confirm = {
+			label = ui.t("settings.vault.connections.remove_action"),
+			keep_open = true,
+			busy = function(): boolean
+				return conn_remove_busy:get()
+			end,
+			on_click = do_conn_remove,
+		},
 	}
 end
 
@@ -575,6 +702,25 @@ function M.view(): Node
 				}),
 			},
 		}),
+		search.anchor("connections", ds.Settings.Section {
+			title = ui.t("settings.vault.connections.title"),
+			description = ui.t("settings.vault.connections.description"),
+			ds.Settings.Group {
+				ui.show(function(): boolean
+					return #connections:get() == 0
+				end, ds.Settings.Row {
+					label = ui.t("settings.vault.connections.empty"),
+				}),
+				ui.each(connections, function(_c: any, _i: number, row: State<any>): Node
+					return ConnectionRow { now = row }
+				end, {
+					key = function(c: any): string
+						return tostring(c.id)
+					end,
+					w_full = true,
+				}),
+			},
+		}),
 		search.anchor("audit", ds.Settings.Section {
 			title = ui.t("settings.vault.audit.title"),
 			description = ui.t("settings.vault.audit.description"),
@@ -596,6 +742,7 @@ function M.view(): Node
 		}),
 		reveal_dialog(),
 		remove_dialog(),
+		conn_remove_dialog(),
 	}
 end
 

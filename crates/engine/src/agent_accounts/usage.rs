@@ -18,8 +18,9 @@
 //! - **Nous** (Hermes `nous`): the portal's `/api/oauth/account` credits.
 //! - **Antigravity**: Google Code Assist's `retrieveUserQuotaSummary` on the host it runs on (what
 //!   its `/usage` reads) — each group of models' 5-hour and weekly limits —
-//!   with `loadCodeAssist`'s paid tier as the plan. Google refresh tokens
-//!   don't rotate: every probe takes a fresh access token.
+//!   with `loadCodeAssist`'s paid tier as the plan. Saved logins refresh
+//!   single-flight per slot in the engine; the CLI token file is a cache, and
+//!   a fresh legacy `acp_token.json` access token is used without refreshing.
 //!
 //! None of these refresh a per-provider store's tokens: those rotate, and
 //! the agent (or Hermes' pool) owns them — a rejected token reads "switch to
@@ -86,7 +87,9 @@ impl AgentAccounts {
             // Same rule as Claude: rotate slot-owned tokens only after the
             // endpoint REJECTED them; the live pair is the CLI's.
             Err(ProbeError::Unauthorized { status })
-                if !is_active && self.inner.endpoints.allow_slot_refresh =>
+                if !is_active
+                    && self.inner.endpoints.allow_slot_refresh
+                    && login_refresh_owner(HarnessId::Grok).zeron_refreshes_saved_slots() =>
             {
                 match self.refresh_grok_slot(slot).await? {
                     Some(fresh) => self.grok_usage_request(&fresh).await,
@@ -265,6 +268,26 @@ impl AgentAccounts {
             str_field(token, "refresh_token"),
             str_field(token, "client_id"),
         ) {
+            if let Some(access_token) = antigravity_access_token(token)
+                && antigravity_token_expiry(token)
+                    .is_some_and(|exp| exp > Utc::now() + chrono::TimeDelta::minutes(2))
+            {
+                match self.antigravity_usage_with_token(token, &access_token).await {
+                    Ok(snapshot) => return Ok(snapshot),
+                    Err(ProbeError::Unauthorized { .. }) => {
+                        // Expired server-side: refresh once below.
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+            let key = format!("antigravity:{}", slot.id);
+            if !lock(&self.inner.inflight_refreshes).insert(key.clone()) {
+                return Err(ProbeError::Unauthorized { status: 401 });
+            }
+            let _release = InflightGuard {
+                set: &self.inner.inflight_refreshes,
+                keys: vec![key],
+            };
             let client_secret = str_field(token, "client_secret").unwrap_or_default();
             let refreshed = probe_json(
                 "antigravity",
@@ -284,7 +307,30 @@ impl AgentAccounts {
             })?;
             let access_token = str_field(&refreshed, "access_token")
                 .ok_or_else(|| schema_error("antigravity", &refreshed))?;
-            return self.antigravity_usage_with_token(token, &access_token).await;
+            let expires_in = refreshed
+                .get("expires_in")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(3600);
+            let mut credentials = token.clone();
+            if let Some(obj) = credentials.as_object_mut() {
+                obj.insert("access_token".into(), serde_json::json!(access_token));
+                if let Some(rotated) = str_field(&refreshed, "refresh_token") {
+                    obj.insert("refresh_token".into(), serde_json::json!(rotated));
+                }
+                obj.insert(
+                    "expiry".into(),
+                    serde_json::json!(
+                        (Utc::now() + chrono::TimeDelta::seconds(expires_in)).to_rfc3339()
+                    ),
+                );
+            }
+            let mut updated = slot.clone();
+            updated.credentials = credentials.clone();
+            updated.saved_at = now_ms();
+            if let Err(err) = self.write_slot(&updated) {
+                tracing::warn!(slot = %slot.id, error = %err, "refreshed Antigravity slot write failed");
+            }
+            return self.antigravity_usage_with_token(&credentials, &access_token).await;
         }
 
         if !is_unified_antigravity_token(token) {
@@ -323,6 +369,14 @@ impl AgentAccounts {
             .filter(|h| h.uses_unified_antigravity_cli())
         else {
             return Err(ProbeError::Unauthorized { status: 401 });
+        };
+        let key = format!("antigravity:{}", slot.id);
+        if !lock(&self.inner.inflight_refreshes).insert(key.clone()) {
+            return Err(ProbeError::Unauthorized { status: 401 });
+        }
+        let _release = InflightGuard {
+            set: &self.inner.inflight_refreshes,
+            keys: vec![key],
         };
         let refreshed_doc = acp
             .refresh_antigravity_oauth_token(&source)

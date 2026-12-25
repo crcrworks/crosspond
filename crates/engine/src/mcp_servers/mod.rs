@@ -929,6 +929,18 @@ impl McpServers {
                 if scheme != "https" && scheme != "http" {
                     return Err("MCP server URL must use http:// or https://".into());
                 }
+                if scheme == "https" {
+                    // Same SSRF/endpoint contract as the Local Vault and Cloud
+                    // `assertSafeHttpsUrl`: no userinfo, no private/literal IP,
+                    // public host only (custom ports are allowed for MCP).
+                    crate::vault_host::assert_safe_https_url(&raw_url, "MCP server URL", true)?;
+                } else {
+                    // Plain HTTP is only for a loopback MCP server on this device.
+                    let host = parsed_url.host_str().unwrap_or_default();
+                    if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+                        return Err("MCP server URL must use https:// (http:// is only allowed for localhost)".into());
+                    }
+                }
 
                 // Moved to another origin: a sign-in under way was to the old
                 // one, as was the app (client) the person gave for it.
@@ -1512,8 +1524,11 @@ fn shown_to(caller: &zeron_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mcp
 }
 
 fn build_http_client() -> reqwest::Client {
+    // Never auto-follow redirects on requests carrying credentials or reaching
+    // a server we validated (Vault §4.4 / `ssrf.ts` parity).
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -2695,6 +2710,36 @@ mod tests {
         };
         // (The keyed one has no key stored in this local test: only Personal is ready.)
         assert_eq!(route("linear_personal"), Some(ep.server_url("linear-2")));
+    }
+
+    #[tokio::test]
+    async fn remote_mcp_urls_follow_the_vault_ssrf_contract() {
+        let (_dir, mgr) = local_manager();
+        let server = |name: &str, url: &str| UpsertMcpServerRequest {
+            name: name.into(),
+            transport: McpTransport::Http,
+            url: Some(url.into()),
+            auth_kind: McpAuthKind::None,
+            local_only: true,
+            ..Default::default()
+        };
+        for (name, bad) in [
+            ("plain", "http://mcp.linear.app/mcp"),
+            ("loopback", "https://127.0.0.1/mcp"),
+            ("metadata", "https://169.254.169.254/mcp"),
+            ("userinfo", "https://user:pass@mcp.linear.app/mcp"),
+        ] {
+            assert!(
+                mgr.upsert_server(server(name, bad)).await.is_err(),
+                "{bad} must be refused"
+            );
+        }
+        mgr.upsert_server(server("local", "http://127.0.0.1:9/mcp"))
+            .await
+            .unwrap();
+        mgr.upsert_server(server("remote", "https://mcp.linear.app/mcp"))
+            .await
+            .unwrap();
     }
 
     /// A run lists the vault's servers again once its list is stale, and only

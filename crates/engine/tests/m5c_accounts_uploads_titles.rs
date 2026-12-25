@@ -490,6 +490,22 @@ async fn claude_account_switch_keeps_live_mcp_oauth() {
         .expect("alice listed")
         .id
         .clone();
+    // The saved slot must not duplicate CLI-native sibling secrets: their sole
+    // owner is the live Claude credentials blob.
+    let slot: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            config
+                .data_dir
+                .join("agent-accounts")
+                .join("claude-code")
+                .join(format!("{alice_id}.json")),
+        )
+        .expect("alice slot"),
+    )
+    .expect("alice slot json");
+    assert!(slot["credentials"].get("mcpOAuth").is_none());
+    assert!(slot["credentials"].get("pluginSecrets").is_none());
+    assert_eq!(slot["credentials"]["trustedDeviceToken"], "alice-device");
 
     // Bob becomes live; MCP tokens rotate while he is the active login.
     write_claude_login(&config, "bob@example.com", "uuid-bob", "token-bob");
