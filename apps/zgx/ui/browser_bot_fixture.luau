@@ -223,6 +223,10 @@ ui.effect(function()
 		Bot.taken_over(web, tail == "true")
 	elseif name == "shown" then
 		Bot.shown(web, tail == "true")
+	elseif name == "claim" then
+		Bot.claim(web, tail)
+	elseif name == "release" then
+		Bot.release(web, tail)
 	end
 end)
 
