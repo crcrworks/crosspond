@@ -63,8 +63,12 @@ test("Workflow lists templates and role names, and no subbot or model control", 
 	expect(app:tree(PAGE)).to_contain("implementer")
 	expect(app:tree(PAGE)).to_contain("reviewer")
 	expect(app:tree(PAGE)).to_contain("from development")
-	-- Ownership is readable: workflow owns templates and role names only.
-	expect(app:tree(PAGE)).to_contain("Templates and role names only")
+	-- Ownership is only in the page's short line, not repeated above each
+	-- template or role section.
+	expect(app:tree(PAGE)).to_contain("Templates and the roles their stages name.")
+	expect(app:tree(PAGE)).never.to_contain("Templates and role names only")
+	expect(app:tree(PAGE)).never.to_contain("A workflow owns neither")
+	expect(app:tree("#settings-workflow-template-development")).to_contain("implement")
 	-- No binding controls on the Workflow page: no select/model picker in a
 	-- role row.
 	local role = app:tree("#settings-workflow-role-implementer")

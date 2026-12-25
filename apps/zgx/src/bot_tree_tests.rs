@@ -1,13 +1,18 @@
 //! A bot chat row's tree branch stops before the highlight pill's left edge
 //! on selected and hovered rows, while a resting row keeps its full branch.
 //! (The canvas path is what is drawn; its rightmost point is the branch tip.)
+//! Also: the tree gutter is a hit band only (issue #1086): resting on it
+//! brightens the line, never a wash behind it, and the chat rows stay out
+//! from under it.
 
-use zgx::canvas::{Draw, Segment};
-use zgx::scene::{NodeKind, Rect};
+use zgx::canvas::{Brush, Draw, Segment};
+use zgx::scene::{Color, NodeKind, Rect};
 use zgx_script::{ScriptHost, testing::TestApp};
 
 const MAIN: &str = "#bot-chat-bot-umi";
 const CHAT: &str = "#bot-chat-bot-umi-2";
+const BAND: &str = "#bot-tree-umi";
+const LINE: &str = "#bot-chat-bot-umi-line";
 
 fn mount_command(command: &str) -> TestApp {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
@@ -51,6 +56,36 @@ fn branch_tip(app: &mut TestApp, target: &str) -> f32 {
                 }
             }
             return right;
+        }
+        stack.extend_from_slice(scene.children(id));
+    }
+    panic!("{target} draws no canvas");
+}
+
+/// What `target` draws its box with, as it paints now.
+fn fill(app: &mut TestApp, target: &str) -> Color {
+    let id = app.target(target).unwrap_or_else(|e| panic!("no {target}: {e}"));
+    match app.ui.scene.borrow().kind(id) {
+        NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => quad.fill,
+        _ => panic!("{target} paints no box of its own"),
+    }
+}
+
+/// The colour the tree line is drawn with now.
+fn ink(app: &mut TestApp, target: &str) -> Color {
+    let root = app.target(target).unwrap_or_else(|e| panic!("no {target}: {e}"));
+    let scene = app.ui.scene.borrow();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if let NodeKind::Canvas(canvas) = scene.kind(id) {
+            return canvas
+                .commands()
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Fill { brush: Brush::Solid(color), .. } => Some(*color),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{target} fills no tree line"));
         }
         stack.extend_from_slice(scene.children(id));
     }
@@ -101,4 +136,23 @@ fn a_hovered_bot_pager_branch_stops_before_its_wash() {
     let edge = pill_left(&mut app, "#bot-more-umi", line);
     let tip = branch_tip(&mut app, line);
     assert!(tip <= edge, "the hovered pager's branch ends at {tip}, past its wash's left edge {edge}");
+}
+
+#[test]
+fn a_bots_tree_gutter_stays_transparent_on_hover_and_brightens_only_the_line() {
+    let mut app = mount();
+    let transparent = Color(0, 0, 0, 0);
+    assert_eq!(fill(&mut app, BAND), transparent, "the band is transparent at rest");
+    let band_id = app.target(BAND).unwrap();
+    let band = app.ui.scene.borrow().bounds(band_id);
+    let rest_ink = ink(&mut app, LINE);
+
+    app.hover(BAND);
+    app.frames(30);
+    assert_eq!(fill(&mut app, BAND), transparent, "hovering the tree gutter leaves no background wash");
+    let hover_id = app.target(BAND).unwrap();
+    let hovered = app.ui.scene.borrow().bounds(hover_id);
+    assert_eq!((hovered.x, hovered.y, hovered.width, hovered.height), (band.x, band.y, band.width, band.height), "the whole 21-point hit band is unchanged");
+    assert_eq!(band.width, 21., "the gutter stays 21 points wide");
+    assert_ne!(ink(&mut app, LINE), rest_ink, "hovering brightens the line itself");
 }

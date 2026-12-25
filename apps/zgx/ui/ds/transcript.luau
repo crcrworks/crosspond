@@ -206,6 +206,10 @@ export type Props = {
 	-- speaker cards (ds/speaker_card), and the machinery that wakes it is a
 	-- quiet seam rather than something the person said (issue #55).
 	speaker: (() -> Speaker?)?,
+	-- The chat row's own bot id (the host, for a collaboration thread): a
+	-- thread that runs as a subbot has this bot's id stamped on its rows too,
+	-- and the thread's speaker wins over that host stamp (issue #1134).
+	host: (() -> string?)?,
 	-- A bot by id, named (and given a handle) from the host's bot rows
 	-- (issue #159): a collaboration thread's entries name the member who
 	-- spoke, and the transcript cannot know names by itself.
@@ -3140,8 +3144,18 @@ local function Transcript(props: Props): Node
 		-- subbot catalog that loads after the row was built renames it in place
 		-- (issue #717).
 		local function says_now(): Speaker?
+			local own = if props.speaker then props.speaker() else nil
 			if m.speaker ~= nil and m.speaker.kind == "bot" and (m.speaker.id or "") ~= "" then
 				local id = m.speaker.id :: string
+				-- (The engine stamps every assistant row of a bot chat with the chat's
+				-- own bot id. In a thread running as a subbot that is only the host,
+				-- so the thread's speaker wins over its host stamp (issue #1134); a
+				-- collaboration member's stamp is not the host and stays the row's
+				-- speaker, issue #159.)
+				local host = if props.host then props.host() else nil
+				if own ~= nil and id == host then
+					return own
+				end
 				-- (Named from the bot rows the screen holds, when it holds them.)
 				local named = if props.speaker_of then props.speaker_of(id) else nil
 				if named then
@@ -3149,13 +3163,12 @@ local function Transcript(props: Props): Node
 				end
 				-- (The conversation's own bot, when the row is its speech: that
 				-- speaker is already named.)
-				local own = if props.speaker then props.speaker() else nil
 				if own and own.id == id and (own.name or "") ~= "" then
 					return own
 				end
 				return { kind = "bot", id = id, name = m.speaker.name, handle = m.speaker.handle }
-			elseif props.speaker then
-				return props.speaker()
+			elseif own then
+				return own
 			end
 			return nil
 		end

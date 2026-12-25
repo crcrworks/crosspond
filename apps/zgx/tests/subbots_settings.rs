@@ -123,8 +123,8 @@ fn the_page_lists_live_subbots_and_says_what_they_are() {
     );
     // Whose each is, and what each runs.
     assert!(tree.contains("Umi \u{00b7} pi/plan"), "Umi's own, and the model it runs: {tree}");
-    // The one thing every row says: it is not someone you message.
-    assert!(tree.contains("Never talks to you"), "{tree}");
+    // The row no longer wears a "Never talks to you" badge.
+    assert!(!tree.contains("Never talks to you"), "{tree}");
     // Retire is gone: the action is Archive, and the page no longer opens
     // with its two long explanations.
     assert!(tree.contains("Archive"), "{tree}");

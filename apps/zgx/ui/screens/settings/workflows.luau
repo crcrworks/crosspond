@@ -271,11 +271,48 @@ local function update_card(u: workflows_store.Update): Node
 	}
 end
 
+local function stage_pills(stages: { string }): Node
+	local out: { Node } = {
+		ui.text {
+			ui.t("settings.workflows.templates.stages"),
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+	}
+	for i, stage in ipairs(stages) do
+		if i > 1 then
+			table.insert(out, ui.text { "→", shrink = 0, text_size = "$font.size.xs", color = "$text.tertiary" })
+		end
+		table.insert(out, ds.Badge { stage, tone = "neutral", size = "sm", shape = "pill" })
+	end
+	return ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true, table.unpack(out) }
+end
+
+local function role_pills(roles: { string }): Node
+	local out: { Node } = {
+		ui.text {
+			ui.t("settings.workflows.templates.roles"),
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+	}
+	if #roles == 0 then
+		table.insert(out, ui.text {
+			ui.t("settings.workflows.templates.no_roles"),
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		})
+	else
+		for _, role in ipairs(roles) do
+			table.insert(out, ds.Badge { role, tone = "accent", size = "sm", shape = "pill" })
+		end
+	end
+	return ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true, table.unpack(out) }
+end
+
 local function template_row(t: workflows_store.Template): Node
-	local roles = if #t.roles > 0
-		then ui.t("settings.workflows.templates.roles", { roles = table.concat(t.roles, ", ") }):get()
-		else ui.t("settings.workflows.templates.no_roles"):get()
-	local stages = ui.t("settings.workflows.templates.stages", { stages = table.concat(t.stages, " → ") }):get()
 	local badge = if t.bundled
 		then ds.Badge { ui.t("settings.workflows.templates.bundled"), tone = "neutral", size = "sm" }
 		elseif t.locallyModified and t.updateAvailable
@@ -288,9 +325,15 @@ local function template_row(t: workflows_store.Template): Node
 		w_full = true,
 		ds.Settings.Row {
 			label = t.title,
-			description = `{t.id} · {stages}`,
-			detail = `{roles}`,
+			description = t.id,
 			badge = badge,
+			stacked = true,
+			control = ui.column {
+				w_full = true,
+				gap = "$space.1",
+				stage_pills(t.stages),
+				role_pills(t.roles),
+			},
 		},
 	}
 end
@@ -363,17 +406,9 @@ function M.view(): Node
 		}),
 		ds.Settings.Section {
 			title = ui.t("settings.workflows.templates.title"),
-			description = ui.t("settings.workflows.templates.description"),
 			search.anchor("templates", ui.column {
 				w_full = true,
 				gap = "$space.2",
-				ui.text {
-					ui.t("settings.workflows.ownership"),
-					w_full = true,
-					wrap = true,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-				},
 				ds.Settings.Group {
 					ui.each(templates, template_row, {
 						key = function(t: workflows_store.Template): string
@@ -410,7 +445,6 @@ function M.view(): Node
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.workflows.roles.title"),
-			description = ui.t("settings.workflows.roles.description"),
 			search.anchor("roles", ds.Settings.Group {
 				ui.each(live_roles, role_row, {
 					key = function(row: subbots.RoleRow): string

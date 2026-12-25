@@ -1858,13 +1858,10 @@
     },
     "bots": {
       "title": "机器人",
-      "description": "每个机器人是谁，以及它最终运行的设置。展开一行即可在此编辑该机器人——使用与侧栏详情相同的卡片。",
       "terms": "机器人 智能体 模型 线程 设置",
       "table": {
         "title": "所有机器人",
-        "description": "每个机器人拥有自己的对话模型、线程模型和 workflow 角色绑定。展开一行查看与机器人侧栏共享的完整详情卡片。",
-        "terms": "模型 智能体 机器人 选择 批量 详情 展开",
-        "hint": "选择一个机器人来改它的模型；选择多个可以一次把同一个模型应用到它们。"
+        "terms": "模型 智能体 机器人 选择 批量 详情 展开"
       },
       "selected": "已选 {n} 个",
       "select_all": "选择所有机器人",
@@ -1881,29 +1878,11 @@
       "limits": {
         "title": "线程上限",
         "terms": "线程 上限 并发 并行 扇出 回合 任务 thread limits fan out parallel turn task",
-        "description": "一个机器人可以同时挂起多少线程、一个任务里放多少。这里是本设备的默认值：每个机器人可以在自己的侧栏里设自己的，而且没有「不限」这一档。没有每轮上限：线程结束后就交回自己的名额。",
+        "description": "设备默认值；每个机器人可以覆盖。",
         "open_per_bot": "每个机器人同时打开的线程",
-        "open_per_bot_description": "同一个机器人可以同时运行几个线程。1 到 24。",
         "max_per_task": "每个任务的线程数",
-        "max_per_task_description": "一个任务最多容纳几个线程。1 到 48。",
         "failed": "线程上限没有改成"
       },
-      "roles": {
-        "title": "Workflow 角色",
-        "description": "每个 workflow 角色（implementer、reviewer……）由哪个子机器人填充、跑哪个模型，对所有机器人生效。角色无论哪个机器人的 workflow 来跑都是同一份工作，所以整体设置只在这里设一次；需要换模型的机器人，在自己的设置里覆盖那个角色。",
-        "terms": "角色 子机器人 workflow implementer reviewer",
-        "worker": "机器人自己",
-        "unbound": "机器人自己",
-        "from": "来自 {templates}",
-        "orphan": "现在没有哪个 workflow 声明它",
-        "failed": "这个角色没有改成",
-        "note": "没有子机器人的角色，由实际运行的机器人自己跑；没有模型设置的角色，跑各机器人的线程模型。",
-        "model_threads": "模型：各机器人的线程模型",
-        "model": "模型：{model}",
-        "model_label": "角色的模型",
-        "model_none": "线程的模型"
-      },
-      "bulk_apply": "应用到所选 {n} 个",
       "expand": "显示 {name} 的设置",
       "collapse": "隐藏 {name} 的设置"
     },
@@ -2924,7 +2903,6 @@
     "subbots": {
       "title": "子机器人",
       "terms": "子机器人 worker implementer reviewer 角色 身份",
-      "never": "不会和你说话",
       "expand": "显示 {name} 的设置",
       "collapse": "隐藏 {name} 的设置",
       "archive": "归档",
@@ -2940,7 +2918,7 @@
       "list": {
         "title": "这个配置里的子机器人",
         "terms": "列表 子机器人 归档 恢复",
-        "empty": "还没有子机器人。用 + 新建一个，或在机器人的侧栏里给角色指定一个。"
+        "empty": "还没有子机器人。"
       },
       "model": {
         "label": "模型",
@@ -2975,13 +2953,12 @@
         "action": "新建"
       },
       "blurb_failed": "描述没有改成",
-      "description": "机器人的线程可以使用的专家身份。"
+      "description": "机器人的线程以这些身份运行。"
     },
     "workflows": {
       "title": "Workflow",
-      "description": "任务可以遵循的流程：模板及其阶段声明的角色。Workflow 既不拥有子机器人，也不拥有模型——这些由每个机器人在自己的设置里绑定。",
+      "description": "模板及其阶段声明的角色。",
       "terms": "workflow workflows 模板 流程 角色 阶段",
-      "ownership": "这里只有模板和角色名。子机器人是工具，由每个机器人绑定；模型也在每个机器人上设置。",
       "updates": {
         "section": "更新",
         "terms": "更新 本地修改 内置 workflow",
@@ -3007,11 +2984,10 @@
       },
       "templates": {
         "title": "模板",
-        "description": "任务经过哪些阶段，以及每个阶段交付什么。模板来自引擎或机器人主目录。",
         "terms": "模板 阶段 产出 契约",
         "empty": "没有找到 workflow 模板。",
-        "stages": "阶段：{stages}",
-        "roles": "角色：{roles}",
+        "stages": "阶段",
+        "roles": "角色",
         "no_roles": "没有声明角色",
         "bundled": "内置",
         "locally_modified": "本地已修改",
@@ -3019,7 +2995,6 @@
       },
       "roles": {
         "title": "角色",
-        "description": "模板要求的角色名。哪个子机器人填充角色、运行什么模型，由每个机器人在自己的设置里绑定。",
         "terms": "角色 implementer reviewer workflow 子机器人",
         "from": "来自 {templates}",
         "orphan": "现在没有哪个 workflow 声明它",
@@ -4172,7 +4147,6 @@
         "workflows": "工作流"
       },
       "limits": {
-        "note": "这个机器人能分出多少线程。这里设的值属于它自己；没设的项按设备默认，设备默认在「设置 → 机器人」里改。受限的是同时挂起的数量，不是一轮里启动了几个。",
         "open_per_bot": "同时打开的线程",
         "max_per_task": "每个任务的线程数",
         "from_device": "设备默认（{n}）",
@@ -4182,7 +4156,6 @@
         "failed": "线程上限没有改成"
       },
       "send_mode": {
-        "note": "执行中发送的消息在这里怎么走。这里设的值属于这个机器人自己；没设的项按设备默认，设备默认在「设置 → 通用」里改。",
         "label": "执行中发送时",
         "from_device": "设备默认（{mode}）",
         "its_own": "这个机器人自己的值",
@@ -4227,12 +4200,10 @@
       },
       "worker": {
         "summary": "线程运行的模型",
-        "note": "没有指定 workflow 角色的线程运行它——上面没有任何设置的角色也运行它。",
         "inherited": "机器人自己的模型",
         "read_only": "只读",
-        "read_only_note": "它的运行可以读工作文件，但不能写，无论线程怎么说。",
-        "failed": "线程的模型没有改成",
-        "summary_note": "上面没有任何设置的角色也运行它。它的记忆和名字都是机器人自己的。"
+        "read_only_note": "可以读文件，但不能写，无论线程怎么说。",
+        "failed": "线程的模型没有改成"
       },
       "mcp": {
         "summary": "{attached}/{total} 已附加",
@@ -4244,9 +4215,9 @@
         "failed": "MCP 服务器没有改变"
       },
       "tools": {
-        "note": "插件、模板和主题的创作工具是可选的：每次请求都要花声明 token。核心工具始终提供，只打开这个机器人需要的类别。",
+        "note": "可选类别会在每次请求中消耗声明 token。",
         "forced": "完整（固定）",
-        "forced_note": "Settings 始终保留完整的 Crosspond 工具配置，因此这些保持开启。",
+        "forced_note": "Settings 机器人保持完整配置。",
         "summary": "{n}/3 个类别",
         "summary_none": "只用核心工具",
         "failed": "Crosspond 工具配置没有改变",
@@ -4274,10 +4245,10 @@
         "unlink_failed": "项目未能取消链接",
         "gone": "一个已不存在的项目",
         "new": "新建项目…",
-        "new_note": "这个文件夹会加入应用，并链接到这个机器人。"
+        "new_note": "加入并链接该文件夹。"
       },
       "memory": {
-        "note": "MEMORY.md 是索引，主题放在 memory/，每个话题一个文件。"
+        "note": "MEMORY.md 索引 memory/ 中的文件。"
       },
       "name": {
         "placeholder": "机器人的名称",
@@ -4330,20 +4301,17 @@
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
-        "note": "角色属于这个机器人。没有子机器人的角色由机器人自己执行；模型来自角色绑定，否则用这个机器人的线程模型，再用执行子机器人自己的模型。",
-        "override": "这个机器人自己设置了这个角色。",
+        "override": "机器人覆盖",
         "account": "整体设置",
         "thread_model": "线程模型",
-        "inherited": "{layer} → {model}",
-        "inherited_unset": "{layer} → 代理自己的默认",
         "unset": "线程模型",
         "default": "机器人自己",
         "empty": "还没有 workflow 声明角色，所以这里没有可设的。",
         "failed": "这个机器人的角色没有改成",
-        "subbot_overall": "机器人自己",
         "unresolved": "尚未解析",
         "its_subbot": "子机器人自己的模型",
-        "bot_itself": "机器人自己"
+        "own": "自有",
+        "agent_default": "代理默认"
       },
       "workflows": {
         "note": "这个机器人可以附加到任务的工作流。关闭 Development 后，它不会再出现在这个机器人的模板列表和任务启动里；文件仍保留在主目录，重新打开即可恢复。",
