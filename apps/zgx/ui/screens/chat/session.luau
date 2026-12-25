@@ -442,6 +442,16 @@ local function Session(id: Id?): Node
 						side = 20,
 						fade_lead = 12,
 						messages = store.messages,
+						-- A fork's copied prefix stays in the session for the
+						-- agent, but only its own new messages show in its
+						-- lane; the transcript applies this only when the
+						-- list it was handed actually has a fork seam, so
+						-- an ordinary conversation keeps the very list state
+						-- it had (an intermediary state flickers `at_end` on
+						-- a send, #1143 follow-up).
+						filter_messages = function(list: { any }): { any }
+							return Forks.display_messages(list)
+						end,
 						offset = offset,
 						-- Made again (a reload, a template saved), it comes
 						-- back where it was.
