@@ -25,8 +25,17 @@
 //! **Nothing here listens on a port.** The engine reaches these tabs over the
 //! local door this app opens (`zeron_browser::door`, `crate::browser_host`),
 //! whose port and bearer are written into the engine's own data dir; a call's
-//! work runs on this window's thread, where the pages live, and the answer
-//! goes back the same way.
+//! work runs on the app's thread, where the pages live, and the answer goes
+//! back the same way.
+//!
+//! **The pages outlive the main window.** `screens/panel/browser_bot.luau`
+//! declares a dedicated hidden host window (`browser-host`), which the app
+//! opens (`crate::browser_host::host_window_options`) and mounts the pages no
+//! panel claims into. A panel tab showing a bot's page still mounts the same
+//! `ui.web` controller (the claim stack hands the view back and forth); the
+//! hidden window keeps the script host, the pages, the registry and the door's
+//! pump alive when the main window is hidden, minimized, on another chat or
+//! closed.
 //!
 //! **Bounded and typed.** A snapshot is `zeron_proto::browser::Snapshot`: at
 //! most `MAX_NODES` nodes with short refs; a ref that went stale is refused
@@ -236,6 +245,20 @@ pub fn page_shown(web_id: &str, shown: bool) {
     with(|host| host.registry.page_shown(web_id, shown));
 }
 
+/// The main window closed: its panel no longer shows any page, so the tiles'
+/// `visible` metadata goes back to the hidden host window's mount. (The
+/// scripts' claim stack is bypassed through [`PANEL_OPEN`], which is what
+/// makes the host window mount every page even if a panel's cleanup never
+/// ran while the window went away.)
+pub fn panel_closed() {
+    with(|host| {
+        let ids: Vec<String> = host.registry.all().into_iter().map(|tab| tab.id).collect();
+        for id in ids {
+            host.registry.set_visible(&id, false);
+        }
+    });
+}
+
 /// The person put their hands on the tab, or took them off.
 pub fn taken_over(web_id: &str, on: bool) {
     with(|host| {
@@ -251,6 +274,9 @@ pub fn taken_over(web_id: &str, on: bool) {
 pub const PAGES: &str = "browser.pages";
 pub const REQUESTS: &str = "browser.requests";
 pub const ANSWERS: &str = "browser.answers";
+/// Whether the main window's panel can hold a page's view (`false` once the
+/// main window closes): the hidden host window then mounts every bot page.
+pub const PANEL_OPEN: &str = "browser.panel_open";
 
 /// Install the browser: the registry, and the one host function a picture
 /// needs (the rest of the work is the scripts', through the shared keys).
@@ -261,6 +287,7 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     let pages = host.shared(PAGES, Value::Map(Rc::from([]))).signal();
     let requests = host.shared(REQUESTS, Value::List(Rc::from([]))).signal();
     let answers = host.shared(ANSWERS, Value::Map(Rc::from([]))).signal();
+    let _panel_open = host.shared(PANEL_OPEN, Value::Bool(true));
     // (The scripts' answers are read by id and removed as they are taken:
     // the signal is theirs to write, this side reads it.)
     let make_pages: Pages = {

@@ -22,8 +22,12 @@ if ui.shared("window", "onboarding"):peek() == "main" then
 	-- Plugins: their page in Settings, and what they're shown of Crosspond.
 	require("@app/screens/plugins")
 	-- A bot's browser tabs (issue #472): what the host asks of a page is
-	-- drained by this effect, once per window.
-	require("@app/screens/panel/browser_bot").install()
+	-- drained by this effect, once per window, and the pages no panel shows
+	-- mount in a dedicated hidden host window of their own (so they outlive
+	-- the main window's visibility and lifetime).
+	local browser_bot = require("@app/screens/panel/browser_bot")
+	browser_bot.install()
+	browser_bot.declare_host()
 	local shell = require("@app/screens/shell")
 	return shell()
 end
