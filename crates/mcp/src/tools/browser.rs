@@ -300,10 +300,18 @@ mod tests {
         let offered = tool.input_schema["properties"]["action"]["enum"]
             .as_array()
             .unwrap();
-        assert_eq!(offered.len(), ACTIONS.len());
-        for action in ACTIONS {
+        // A fill from the Vault is the person's choice in Crosspond's own
+        // screen: the tool can request `login` but never offers `autofill`.
+        let tool_actions = ACTIONS
+            .iter()
+            .copied()
+            .filter(|action| *action != "autofill")
+            .collect::<Vec<_>>();
+        assert_eq!(offered.len(), tool_actions.len());
+        for action in tool_actions {
             assert!(offered.iter().any(|value| value.as_str() == Some(action)), "{action}");
         }
+        assert!(!offered.iter().any(|value| value.as_str() == Some("autofill")));
         for field in ["scope", "role", "nameContains", "goal", "maxSteps"] {
             assert!(tool.input_schema["properties"].get(field).is_some(), "{field}");
         }
