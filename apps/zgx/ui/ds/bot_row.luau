@@ -487,8 +487,8 @@ function M.BotBranch(props: BranchProps): Node
 		collapsed:set(next)
 	end
 	-- (The line follows the pointer across the whole branch, so every row's
-	-- branch draws a breath firmer while the hit band is rested on; quiet,
-	-- as the band's own wash is, so the wide gutter does not shout.)
+	-- branch draws a breath firmer while the hit band is rested on; the band
+	-- itself stays transparent, so only the line lights.)
 	local tree_hover = ui.use_state(false)
 	local function tree_ink(): string
 		return if tree_hover:get() then "$zeron.tree_fold.ink" else "$zeron.tree"
@@ -536,6 +536,17 @@ function M.BotBranch(props: BranchProps): Node
 		local function strong(): boolean
 			local now = current(c)
 			return now.status ~= nil or is_open() or picked()
+		end
+		-- (What gives the row a highlight pill: picked out, open quieter, or
+		-- under the pointer. The branch stops at the gutter while one shows.)
+		local function selected_now(): boolean
+			if marked ~= nil and any_marked() then
+				return picked()
+			end
+			return is_open()
+		end
+		local function washed(): boolean
+			return selected_now() or is_open() or hovered:get()
 		end
 		-- (Its title, or (renamed in its row) a field over it: the title
 		-- selected, ↩ or leaving it keeps a changed name, Esc keeps the old.)
@@ -698,12 +709,7 @@ function M.BotBranch(props: BranchProps): Node
 			-- #1086.)
 			-- (Some picked out: they're what's selected, the one open quieter;
 			-- otherwise open by its own id, or because it is in the split.)
-			selected = function(): boolean
-				if marked ~= nil and any_marked() then
-					return picked()
-				end
-				return is_open()
-			end,
+			selected = selected_now,
 			current = if marked then is_open else nil,
 			on_click = function(e: any)
 				if marked ~= nil and e ~= nil and e.shift and props.mark_through then
@@ -783,7 +789,7 @@ function M.BotBranch(props: BranchProps): Node
 			return tree
 		end, function(): number
 			return MARK_LEAD
-		end, 0, `bot-chat-{c.id}-line`, tree_ink)
+		end, 0, `bot-chat-{c.id}-line`, tree_ink, washed)
 		-- (Dragged by its row: a chat joins a session tab or a split pane,
 		-- carrying `{ session = c.id }` as a session row does; its preview is
 		-- the row it lifted from.)
@@ -903,6 +909,7 @@ function M.BotBranch(props: BranchProps): Node
 		local tree = chat_tree(function(): boolean
 			return true
 		end)
+		local hovered = ui.use_state(false)
 		local body = SessionRow.Frame {
 			name = says,
 			leads = function(): boolean
@@ -911,6 +918,7 @@ function M.BotBranch(props: BranchProps): Node
 			lead = SessionRow.pager_lead(whole),
 			words = SessionRow.pager_words(says),
 			h = SessionRow.SLOT,
+			hovered = hovered,
 			center = true,
 			on_click = toggle_whole,
 			class = "bot-more-row",
@@ -926,7 +934,9 @@ function M.BotBranch(props: BranchProps): Node
 			return tree
 		end, function(): number
 			return MARK_LEAD
-		end, 0, `bot-more-{bot().id}-line`, tree_ink)
+		end, 0, `bot-more-{bot().id}-line`, tree_ink, function(): boolean
+			return hovered:get()
+		end)
 	end
 	local function chat_rows(): Node
 		return ui.column {
@@ -940,9 +950,8 @@ function M.BotBranch(props: BranchProps): Node
 			ui.show(paged, more_row),
 			-- (The trunk's hit band (issue #1086): the whole gutter beside the
 			-- chats, not the one-point line itself, so the pointer does not
-			-- have to aim at it. Rested on, the band takes a whisper of ink
-			-- and every branch draws a breath firmer; a click folds all its
-			-- chats away.)
+			-- have to aim at it. Rested on, it stays transparent and every
+			-- branch draws a breath firmer; a click folds all its chats away.)
 			ui.show(function(): boolean
 				return #listed() > 0
 			end, ui.div {
@@ -959,8 +968,6 @@ function M.BotBranch(props: BranchProps): Node
 				w = ui.raw(BOT_GUTTER, "the whole gutter around the trunk"),
 				rounded = "$radius.sm",
 				bg = "#00000000",
-				hover = { bg = "$zeron.tree_fold.hover" },
-				active = { bg = "$zeron.tree_fold.pressed" },
 				cursor = "pointer",
 				on_hover = function(inside: boolean)
 					tree_hover:set(inside)
