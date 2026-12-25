@@ -90,6 +90,46 @@ fn composer_headers_grow_and_shrink_without_replacing_or_covering_the_editor() {
 }
 
 #[test]
+fn composer_shift_enter_breaks_one_line_at_line_height() {
+    // Issue #620: a break in the composer opened a gap wider than the line
+    // height. The layout itself is one line height per hard line, and one
+    // Shift+Enter inserts one break (a list item continues its marker), on
+    // the real font stack the desktop app ships (Geist + system CJK), not
+    // only on the test scene's fallback shaper.
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/composer_fixture.luau");
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
+    let gpu = zgx_gpu::GpuRenderer::new(800, 600).expect("a GPU");
+    for font in crate::fonts() {
+        font.expect("the app's fonts").install(&mut gpu.text_system().borrow_mut());
+    }
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
+    app.ui.scene.borrow_mut().resize(700., 600.);
+    app.frames(30);
+    for (text, after) in [
+        ("abc", "abc\n"),
+        ("- abc", "- abc\n- "),
+        ("\u{30c6}\u{30b9}\u{30c8}\u{3067}\u{3059}\u{3002}", "\u{30c6}\u{30b9}\u{30c8}\u{3067}\u{3059}\u{3002}\n"),
+    ] {
+        app.fill("role:textbox", text);
+        let field = app.find("role:textbox").unwrap();
+        let editor = app.ui.editor_within(field).unwrap();
+        editor.set_selection(text.len(), text.len());
+        app.keys("shift+Enter");
+        app.frames(40);
+        assert_eq!(editor.editor.borrow().text().as_ref(), after, "one break for {text:?}");
+        assert_eq!(app.error(), None);
+        let m = editor.text_metrics(600.).unwrap();
+        assert_eq!(m.wrapped_height, 2. * m.line_height, "two lines for {after:?}");
+        let first = editor.text_area(0..0).expect("caret on line 1");
+        let second = editor.text_area(after.len()..after.len()).expect("caret on line 2");
+        assert_eq!(second.y - first.y, m.line_height, "line pitch for {after:?}");
+        assert_eq!(second.height, m.line_height, "caret height for {after:?}");
+    }
+}
+
+#[test]
 fn composer_dictation_transitions_keep_the_editors_draft_and_selection() {
     let path =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/composer_fixture.luau");

@@ -35,5 +35,6 @@ return ui.column {
 		question = ui.state("test_composer_question", nil :: Ask.Question?),
 		project = ui.state("test_composer_project", "atlas" :: string?),
 		projects = PROJECTS,
+		atoms = ui.state("test_composer_atoms", {} :: any),
 	},
 }
