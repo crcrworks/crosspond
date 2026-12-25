@@ -53,10 +53,6 @@ test("a thought shows its words as markdown, folded to four lines under Show all
 	app:resize(900, 700)
 	app:command("go_s6")
 	settle(app)
-	-- The reply footer lanes make the conversation taller; bring the first
-	-- reply (its thought) into view before opening it.
-	app:scroll("#transcript", -3000)
-	app:frames(10)
 	-- The group opens to its rows.
 	app:click('role:button ~"Thought process"')
 	settle(app)
@@ -91,8 +87,6 @@ test("opened stays opened: the chat left and come back to", function()
 	app:resize(900, 700)
 	app:command("go_s6")
 	settle(app)
-	app:scroll("#transcript", -3000)
-	app:frames(10)
 	app:click('role:button ~"Thought process"')
 	settle(app)
 	app:click('role:button ~"Show all"')

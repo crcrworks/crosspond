@@ -997,6 +997,9 @@ type View = {
 	-- What stands at the reply's foot, inside its own box: the threads its turn
 	-- handed out (issue #256).
 	footer: Node?,
+	-- Whether this reply showed a working lane in this view: its lane stays
+	-- reserved after the turn settles, so the end of a turn moves nothing.
+	lane_kept: (() -> boolean)?,
 	-- The row answered from its own lane (issue #64), and from a tool's or a
 	-- thought's line inside it (issue #293: the entry that line stands in,
 	-- quoted as the line that was answered).
@@ -1638,14 +1641,17 @@ local function reply(
 		-- (The threads its turn handed out (issue #256): at the foot of the
 		-- reply's words, where the bot announced the work.)
 		if view then view.footer else nil,
-		-- Its working line, in the lane under the words: whether or not the
-		-- turn is running the lane keeps its height, so settling moves nothing.
-		ui.overlay {
+		-- Its working line, in the lane under the words. A reply that showed
+		-- the lane keeps its height after settling, so the end of a turn moves
+		-- nothing; a reply opened from history reserves no empty lane.
+		ui.show(function(): boolean
+			return row:get().streaming == true or (view ~= nil and view.lane_kept ~= nil and view.lane_kept())
+		end, ui.overlay {
 			w_full = true,
 			h = LANE,
 			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
 			working_foot(row, view, m.id),
-		},
+		}),
 	}
 end
 
@@ -1782,6 +1788,20 @@ local function Transcript(props: Props): Node
 		local n = messages:len()
 		local last = if n > 0 then messages:at(n) else nil
 		return last ~= nil and last.streaming == true
+	end)
+	-- Replies that have shown their working lane in this view (by message id):
+	-- a reply that settles keeps the lane, a history row opened settled does
+	-- not reserve an empty one.
+	local laned = ui.state(`transcript_laned{kept}`, {} :: { [string]: boolean })
+	ui.effect(function()
+		local n = messages:len()
+		local m = if n > 0 then messages:at(n) else nil
+		local seen = laned:peek()
+		if m and m.streaming == true and not seen[m.id] then
+			local all = table.clone(seen)
+			all[m.id] = true
+			laned:set(all)
+		end
 	end)
 	local count = ui.computed(function(): number
 		return messages:len()
@@ -2930,6 +2950,9 @@ local function Transcript(props: Props): Node
 		local function hovered(): boolean
 			return hover:get() == m.id
 		end
+		local function lane_kept(): boolean
+			return laned:get()[m.id] == true
+		end
 		-- (A prompt still on its way isn't offered: it hasn't failed, and
 		-- deleting its local copy would only hide a send that still goes.)
 		local function choose_delete()
@@ -3426,7 +3449,7 @@ local function Transcript(props: Props): Node
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }, true)
+							return reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips, lane_kept = lane_kept }, true)
 						end,
 						},
 					}
@@ -3434,7 +3457,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }),
+						reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips, lane_kept = lane_kept }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it
