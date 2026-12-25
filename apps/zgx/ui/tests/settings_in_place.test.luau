@@ -431,9 +431,9 @@ test("updating the engine says so, then that it runs the new version; the app's 
 	app:frames(6)
 	expect(asked(app, "about.apply")).to_be(true)
 	expect(shows(app, PAGE, "Updated to Crosspond 0.2.140")).to_be(true)
-	expect(shows(app, PAGE, "The engine is starting again on it")).to_be(true)
+	expect(shows(app, PAGE, "Engine restarting on it.")).to_be(true)
 	about(app, { engine_version = "0.2.140", latest = "0.2.140", available = false })
-	expect(shows(app, PAGE, "The engine is running the new version")).to_be(true)
+	expect(shows(app, PAGE, "Engine running the new version.")).to_be(true)
 	-- The Crosspond app's own engine: updated from the app.
 	app:set_state("about_doing", "")
 	about(app, { engine_version = "0.2.131", latest = "0.2.140", available = true })
