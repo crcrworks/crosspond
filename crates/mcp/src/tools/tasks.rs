@@ -14,7 +14,7 @@
 //!   investigation: start it, the thread finishes, close it `done`.
 //! - **A workflow task freezes its acceptance criteria at the start.** Naming a
 //!   `workflow` (`development`: implement → review → fix loop → merge-proposal →
-//!   done) requires the criteria, and the engine freezes them with the task: the
+//!   merge → done) requires the criteria, and the engine freezes them with the task: the
 //!   goal agreed before the work started cannot quietly get easier. The task's
 //!   thread walks the stages with `workflow_state` / `advance`.
 //!
@@ -50,6 +50,9 @@ pub(super) struct StartTaskArgs {
     path: Option<String>,
     /// Required with a workflow: the acceptance criteria, frozen at the start.
     criteria: Option<Vec<String>>,
+    /// The GitHub issue this task is linked to (issue #861): its URL
+    /// (`https://github.com/owner/repo/issues/N`) or `owner/repo#N`.
+    issue: Option<String>,
     /// One of the bot's linked projects (id, unique id prefix, or its name).
     project: Option<String>,
     /// An existing worktree of that project to work in, instead of cutting a
@@ -78,8 +81,13 @@ pub(super) struct TasksArgs {
 pub(super) struct UpdateTaskArgs {
     /// The task: its id, a unique id prefix, or its exact title.
     task: String,
-    /// `open`, `inProgress`, `waitingUser`, `done` or `cancelled`.
-    status: String,
+    /// `open`, `inProgress`, `waitingUser`, `done` or `cancelled`. Omit when
+    /// only linking or clearing the task's issue.
+    status: Option<String>,
+    /// The GitHub issue to link (`https://github.com/owner/repo/issues/N` or
+    /// `owner/repo#N`), or an empty string to clear it (issue #861). Omit to
+    /// leave the link unchanged.
+    issue: Option<String>,
 }
 
 impl Tools {
@@ -112,6 +120,7 @@ impl Tools {
                     "workflow": args.workflow,
                     "path": args.path,
                     "criteria": args.criteria,
+                    "issue": args.issue,
                     "project": args.project,
                     "worktree": args.worktree,
                     "model": args.model,
@@ -124,12 +133,16 @@ impl Tools {
         } else {
             "Started: the task and its thread. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do (do not poll). Close the task with `update_task` — `done` or `cancelled` — when it is settled; closing keeps its threads."
         };
-        Ok(json!({
+        let mut result = json!({
             "task": task,
             "thread": reply.get("thread").cloned().unwrap_or(Value::Null),
             "run": reply.get("run").cloned().unwrap_or(Value::Null),
             "note": note,
-        }))
+        });
+        if let Some(warning) = reply.get("warning").filter(|warning| !warning.is_null()) {
+            result["warning"] = warning.clone();
+        }
+        Ok(result)
     }
 
     /// The tasks this bot holds, newest first: the sidepane's list, as the bot
@@ -154,25 +167,46 @@ impl Tools {
         }))
     }
 
-    /// Move a task's status; `done` and `cancelled` close it.
+    /// Move a task's status and/or its GitHub issue link; `done` and
+    /// `cancelled` close it.
     pub(super) async fn move_task(&self, args: UpdateTaskArgs) -> anyhow::Result<Value> {
         let task = args.task.trim();
         anyhow::ensure!(!task.is_empty(), "name the task: its id, or its title");
-        let status = args.status.trim();
         anyhow::ensure!(
-            !status.is_empty(),
-            "say the status it moves to: open, inProgress, waitingUser, done or cancelled"
+            args.status.is_some() || args.issue.is_some(),
+            "say what changes: a status (open, inProgress, waitingUser, done, cancelled) or an issue"
         );
-        let reply = self
-            .zeron
-            .call(
-                methods::SET_TASK_STATUS,
-                json!({ "task": task, "status": status }),
-            )
-            .await?;
+        let mut changed: Option<Value> = None;
+        if let Some(raw) = args.status.as_deref() {
+            let status = raw.trim();
+            anyhow::ensure!(
+                !status.is_empty(),
+                "say the status it moves to: open, inProgress, waitingUser, done or cancelled"
+            );
+            let reply = self
+                .zeron
+                .call(
+                    methods::SET_TASK_STATUS,
+                    json!({ "task": task, "status": status }),
+                )
+                .await?;
+            changed = Some(reply.get("task").cloned().unwrap_or(reply));
+        }
+        if let Some(raw) = args.issue.as_deref() {
+            let issue = raw.trim();
+            // (An empty string clears the link; absent leaves it alone.)
+            let reply = self
+                .zeron
+                .call(
+                    methods::SET_TASK_ISSUE,
+                    json!({ "task": task, "issue": issue }),
+                )
+                .await?;
+            changed = Some(reply.get("task").cloned().unwrap_or(reply));
+        }
         Ok(json!({
-            "task": reply.get("task").cloned().unwrap_or(reply),
-            "note": "Recorded in the ledger. `done` and `cancelled` close the task and keep its threads; a closed task does not move again.",
+            "task": changed.unwrap_or(Value::Null),
+            "note": "Recorded in the ledger. A status of `done` or `cancelled` closes the task and keeps its threads; a closed task does not move again.",
         }))
     }
 }

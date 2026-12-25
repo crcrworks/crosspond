@@ -133,7 +133,7 @@ class VoiceController(
     workspace: StateFlow<WorkspaceSnapshot?>,
 ) {
     companion object {
-        private const val TAG = "ZeronVoice"
+        private const val TAG = "CrosspondVoice"
         val capability: String by lazy { voiceHostCapability() }
 
         /** Intent action (the call notification's tap) that opens the stage. */
@@ -155,13 +155,13 @@ class VoiceController(
         }
 
         fun message(reason: VoiceEndReason, host: String): String = when (reason) {
-            VoiceEndReason.MICROPHONE_DENIED -> "Zeron needs microphone access to talk with Codex."
+            VoiceEndReason.MICROPHONE_DENIED -> "Crosspond needs microphone access to talk with Codex."
             VoiceEndReason.AUDIO_UNAVAILABLE -> "The audio connection closed. Start a new call to reconnect."
             VoiceEndReason.SIGN_IN_REQUIRED -> "Sign in to Codex with ChatGPT on $host."
             VoiceEndReason.USAGE_UNAVAILABLE -> "Codex usage is currently unavailable on $host."
             VoiceEndReason.BUSY -> "$host is already on a voice call."
             VoiceEndReason.HOST_UNAVAILABLE -> "$host isn't reachable right now."
-            VoiceEndReason.HOST_INCOMPATIBLE -> "Update Zeron on $host and enable remote voice there."
+            VoiceEndReason.HOST_INCOMPATIBLE -> "Update Crosspond on $host and enable remote voice there."
             VoiceEndReason.CONNECTION_LOST -> "The call dropped. Start a new one to reconnect."
         }
 
@@ -562,7 +562,7 @@ class VoiceController(
      * Debug (`--ez voice-selftest true`): runs this phone's half of a call
      * without a host — the microphone prompt, the WebRTC factory, the peer,
      * its audio track and `oai-events` channel, and a gathered offer — then
-     * closes it and logs the outcome under the `ZeronVoice` tag.
+     * closes it and logs the outcome under the `CrosspondVoice` tag.
      */
     fun selfTest() {
         if (!debuggable || live) return

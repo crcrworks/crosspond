@@ -63,13 +63,21 @@ struct Recorder {
     gates: Arc<Gates>,
 }
 
-/// The reply a prompt calls for: `done: <side>` and, when the prompt names one,
-/// the `SAY <words>` marker after it.
+/// The reply a prompt calls for: `done: <side>`, the `SAY <words>` marker
+/// after it when the prompt names one, and a Markdown image for every
+/// `SHOW <path>` marker.
 fn reply(prompt: &str, side: &str) -> String {
-    match prompt.lines().find_map(|line| line.trim().strip_prefix("SAY ")) {
+    let mut text = match prompt.lines().find_map(|line| line.trim().strip_prefix("SAY ")) {
         Some(marker) => format!("done: {side} — {marker}"),
         None => format!("done: {side}"),
+    };
+    for path in prompt
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("SHOW "))
+    {
+        text.push_str(&format!("\n\n![shot]({})", path.trim()));
     }
+    text
 }
 
 fn done(status: DoneStatus) -> AgentEvent {
@@ -103,6 +111,7 @@ impl Harness for Recorder {
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![Model {
+            kind: Default::default(),
             default: true,
             id: "mock-1".into(),
             label: "Mock 1".into(),
@@ -242,6 +251,7 @@ impl Harness for ParkedRecorder {
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![Model {
+            kind: Default::default(),
             default: true,
             id: "mock-1".into(),
             label: "Mock 1".into(),
@@ -306,6 +316,7 @@ impl Harness for HeldRecorder {
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![Model {
+            kind: Default::default(),
             default: true,
             id: "mock-1".into(),
             label: "Mock 1".into(),
@@ -789,6 +800,252 @@ async fn a_bot_thread_runs_and_its_result_comes_back_once() {
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0]["status"], "completed");
     assert!(threads[0]["resultTurnId"].is_string(), "reported");
+    rig.core.shutdown().await;
+}
+
+/// A child thread's final reply naming a Markdown image inside its own folder
+/// has that picture copied into the parent chat's folder and its path
+/// rewritten, so the parent can show it under its own reply-image jail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_threads_result_image_is_copied_for_the_parent() {
+    use base64::Engine as _;
+    use zeron_proto::bot_thread::BotThread;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let parent = rig.bot("ada").await;
+    let child_dir = tempfile::tempdir().unwrap();
+    let png = {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let child_image = child_dir.path().join("shot.png");
+    std::fs::write(&child_image, &png).unwrap();
+
+    let child = "child-shot".to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": child,
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+            "cwd": child_dir.path().to_string_lossy(),
+            "parentChatId": parent,
+            "childKind": "subagent",
+        }),
+    )
+    .await
+    .expect("createChat for the child thread");
+    let child_image_text = child_image.to_string_lossy().into_owned();
+    let now = chrono::Utc::now();
+    rig.core
+        .doc_host
+        .bot_threads()
+        .expect("the thread store")
+        .insert(BotThread {
+            thread_id: "t-shot".into(),
+            bot_id: "ada".into(),
+            parent_chat_id: parent.clone(),
+            parent_turn_id: "turn-1".into(),
+            chip_chat_id: None,
+            chip_turn_id: None,
+            child_chat_id: child.clone(),
+            device_id: rig.core.device_id.clone(),
+            title: "the screenshot".into(),
+            brief: format!("show the screenshot\n\nSHOW {child_image_text}"),
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            workspace: None,
+            subbot_id: None,
+            status: BotThreadStatus::Queued,
+            message_id: "m-shot".into(),
+            continued: false,
+            spawn_id: None,
+            sent_at: None,
+            created_at: now,
+            updated_at: now,
+            settled_at: None,
+            result_turn_id: None,
+            mention_id: None,
+        });
+
+    rig.wait_for("the parent is told the thread's result", |rig| {
+        rig.ran_containing("[result for the screenshot]") == 1
+    })
+    .await;
+    let result = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[result for the screenshot]"))
+        .expect("the parent's result turn");
+    let (_, at) = result.split_once("![shot](").expect("the Markdown image");
+    let (shown, _) = at.split_once(')').expect("the image path's end");
+    let shown = shown.trim().to_string();
+    assert_ne!(
+        shown, child_image_text,
+        "the child's own path is not handed to the parent: {result}"
+    );
+    // The parent's reply-image jail still refuses another folder's file.
+    let refused = rig
+        .rpc(
+            methods::READ_CHAT_IMAGE_CHUNK,
+            json!({ "chatId": parent, "path": child_image_text, "offset": 0 }),
+        )
+        .await
+        .expect_err("the child's folder stays outside the parent's jail");
+    assert!(refused.contains("outside the chat's folder"), "{refused}");
+    // The rewritten path is inside the parent's folder and shows the picture.
+    let chunk = rig
+        .rpc(
+            methods::READ_CHAT_IMAGE_CHUNK,
+            json!({ "chatId": parent, "path": shown, "offset": 0 }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("parent cannot show {shown}: {e}\n{result}"));
+    let data = chunk["data"].as_str().expect("the image chunk");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(data).unwrap(),
+        png
+    );
+    assert_eq!(chunk["mimeType"], "image/png");
+    rig.core.shutdown().await;
+}
+
+/// Abnormal image references in a child thread's result copy nothing and stay
+/// untouched: paths outside the child folder, missing files, and non-rasters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_threads_invalid_result_images_are_left_alone() {
+    use base64::Engine as _;
+    use zeron_proto::bot_thread::BotThread;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let parent = rig.bot("ada").await;
+    let child_dir = tempfile::tempdir().unwrap();
+    let outside_dir = tempfile::tempdir().unwrap();
+    let png = {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let png2 = {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(5, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    std::fs::create_dir(child_dir.path().join("shots")).unwrap();
+    std::fs::write(child_dir.path().join("shots").join("inside.png"), &png).unwrap();
+    std::fs::write(child_dir.path().join("shots").join("relative.png"), &png2).unwrap();
+    let outside_image = outside_dir.path().join("outside.png");
+    std::fs::write(&outside_image, &png).unwrap();
+    let fake = child_dir.path().join("fake.png");
+    std::fs::write(&fake, b"not a png").unwrap();
+    let missing = child_dir.path().join("missing.png");
+    let inside = child_dir.path().join("shots").join("inside.png");
+
+    let child = "child-invalid".to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": child,
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+            "cwd": child_dir.path().to_string_lossy(),
+            "parentChatId": parent,
+            "childKind": "subagent",
+        }),
+    )
+    .await
+    .expect("createChat for the child thread");
+    let brief = format!(
+        "show the images\n\nSHOW {}\nSHOW shots/relative.png\nSHOW {}\nSHOW {}\nSHOW {}",
+        inside.to_string_lossy(),
+        outside_image.to_string_lossy(),
+        fake.to_string_lossy(),
+        missing.to_string_lossy(),
+    );
+    let now = chrono::Utc::now();
+    rig.core
+        .doc_host
+        .bot_threads()
+        .expect("the thread store")
+        .insert(BotThread {
+            thread_id: "t-invalid".into(),
+            bot_id: "ada".into(),
+            parent_chat_id: parent.clone(),
+            parent_turn_id: "turn-1".into(),
+            chip_chat_id: None,
+            chip_turn_id: None,
+            child_chat_id: child.clone(),
+            device_id: rig.core.device_id.clone(),
+            title: "the invalid images".into(),
+            brief,
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            workspace: None,
+            subbot_id: None,
+            status: BotThreadStatus::Queued,
+            message_id: "m-invalid".into(),
+            continued: false,
+            spawn_id: None,
+            sent_at: None,
+            created_at: now,
+            updated_at: now,
+            settled_at: None,
+            result_turn_id: None,
+            mention_id: None,
+        });
+
+    rig.wait_for("the parent is told the thread's result", |rig| {
+        rig.ran_containing("[result for the invalid images]") == 1
+    })
+    .await;
+    let result = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[result for the invalid images]"))
+        .expect("the parent's result turn");
+    let shown: Vec<String> = result
+        .split("![shot](")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')').map(|(path, _)| path.trim().to_owned()))
+        .collect();
+    assert_eq!(shown.len(), 5, "{result}");
+    for (copied_index, expected) in [(0, &png), (1, &png2)] {
+        assert_ne!(shown[copied_index], inside.to_string_lossy(), "{result}");
+        let chunk = rig
+            .rpc(
+                methods::READ_CHAT_IMAGE_CHUNK,
+                json!({ "chatId": parent, "path": shown[copied_index], "offset": 0 }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("parent cannot show {}: {e}", shown[copied_index]));
+        let data = chunk["data"].as_str().expect("the image chunk");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(data).unwrap(),
+            *expected
+        );
+    }
+    assert_eq!(shown[2], outside_image.to_string_lossy(), "{result}");
+    assert_eq!(shown[3], fake.to_string_lossy(), "{result}");
+    assert_eq!(shown[4], missing.to_string_lossy(), "{result}");
+    // Only the two valid child-folder images were copied into the parent.
+    let parent_home = zeron_engine::bots::BotStore::new(dir.path()).home("ada");
+    let copied = std::fs::read_dir(parent_home.join("thread-images"))
+        .expect("the copied image folder")
+        .count();
+    assert_eq!(copied, 2, "only valid child images are copied");
     rig.core.shutdown().await;
 }
 

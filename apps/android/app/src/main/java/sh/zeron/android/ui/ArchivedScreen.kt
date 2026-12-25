@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sh.zeron.android.core.AppModel
+import sh.zeron.android.core.listsAmongArchived
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.SessionRow
@@ -47,7 +48,7 @@ import uniffi.zeron_core.SessionRow
 @Composable
 fun ArchivedScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val workspace by model.workspace.collectAsState()
-    val rows = workspace?.archived.orEmpty()
+    val rows = workspace?.archived.orEmpty().filter(::listsAmongArchived)
     val list = rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = list, contentPadding = PaddingValues(bottom = 32.dp), modifier = Modifier.fillMaxSize()) {
@@ -111,7 +112,6 @@ private fun ArchivedRow(model: AppModel, row: SessionRow, index: Int, count: Int
                 supportingContent = {
                     Text(row.project?.name ?: "No project", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
-                trailingContent = { Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline) },
             ) { Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             ActionMenu(
                 menu,

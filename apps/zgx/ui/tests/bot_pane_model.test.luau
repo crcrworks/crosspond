@@ -28,12 +28,13 @@ test("a bot's Model section has conversation, threads and workflow roles, each a
 	-- The threads model, under its own part.
 	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
 	expect(app:has("#panel-bot-info-worker-model")).to_be(true)
-	-- And the workflow roles (issue #387), each saying the model it resolves to
-	-- and the layer that answered — without a per-role model picker (#689).
+	-- And the workflow roles (issue #387), each with one picker (subbot tab or
+	-- direct model) and the resolved line saying the model and layer that
+	-- answered.
 	expect(app:has("#panel-bot-info-model-part-roles")).to_be(true)
 	expect(app:has("#panel-bot-info-role-implementer")).to_be(true)
-	expect(app:has("#panel-bot-info-role-model-implementer")).to_be(false)
-	expect(app:has("#panel-bot-info-role-model-reviewer")).to_be(false)
+	expect(app:has("#panel-bot-info-role-model-implementer")).to_be(true)
+	expect(app:has("#panel-bot-info-role-model-reviewer")).to_be(true)
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
 	-- The reviewer runs its own subbot's model, said with that layer.
 	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the subbot's own model → claude-code/sonnet-5")
@@ -46,5 +47,31 @@ test("a bot's Model section has conversation, threads and workflow roles, each a
 	-- Nothing in the section explains how a model is resolved.
 	expect(app:has('#panel-bot-info-model >> ~"A thread started with a purpose label"')).to_be(false)
 	expect(app:has('#panel-bot-info-model >> ~"inherited"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("Conversation and Threads pickers hide the Subbot tab", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 1800)
+	app:frames(30)
+	app:click("#panel-bot-info-gear")
+	app:frames(30)
+	app:click("#panel-bot-info-group-model")
+	app:frames(30)
+	for _, id in { "panel-bot-info-model", "panel-bot-info-worker-model" } do
+		app:click(`#{id} >> role:button`)
+		app:frames(20)
+		if app:has(`#{id} >> .folded`) then
+			app:click(`#{id} >> .folded`)
+			app:frames(20)
+		end
+		local tree = app:tree(`#{id}`)
+		expect(tree).to_contain("tab")
+		expect(tree).never.to_contain('tab "Subbot"')
+		app:key("Escape")
+		app:frames(10)
+		app:key("Escape")
+		app:frames(10)
+	end
 	expect(app:error()).to_be(nil)
 end)

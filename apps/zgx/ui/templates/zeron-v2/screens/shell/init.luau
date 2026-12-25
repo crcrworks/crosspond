@@ -604,6 +604,10 @@ return function(): Node
 								local c = chat()
 								return if c then c.title else ""
 							end,
+							summary = function(): string?
+								local c = chat()
+								return if c then c.summary else nil
+							end,
 							time = function(): number?
 								local c = chat()
 								return if c then c.updated else nil

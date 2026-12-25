@@ -432,10 +432,10 @@ async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
         );
         assert!(background.contains("has no background mode"), "{background}");
         assert!(
-            background.contains("`zeron_run_command` with `background: true`"),
+            background.contains("`crosspond_run_command` with `background: true`"),
             "{background}"
         );
-        assert!(background.contains("`zeron_command_output`"), "{background}");
+        assert!(background.contains("`crosspond_command_output`"), "{background}");
         assert!(background.contains("`wait_secs`"), "{background}");
         // A `sleep` is named as the thing not to wait with.
         assert!(
@@ -443,6 +443,39 @@ async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
             "{background}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_run_loads_the_bash_default_timeout_guard_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, tx, _) = controls();
+    drop(tx);
+    let stream = harness()
+        .with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "hello"), c)
+        .await
+        .unwrap();
+    let events: Vec<_> =
+        tokio::time::timeout(Duration::from_secs(5), stream.map(Result::unwrap).collect())
+            .await
+            .unwrap();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, AgentEvent::Done { status, .. } if *status == DoneStatus::Completed)
+        ),
+        "{events:?}"
+    );
+    let extensions: Vec<String> = serde_json::from_slice(
+        &std::fs::read(dir.path().join("extensions.json"))
+            .expect("the fixture records every --extension argument"),
+    )
+    .unwrap();
+    assert!(
+        extensions
+            .iter()
+            .any(|ext| ext.ends_with("zeron-bash-timeout.mjs")),
+        "a run with no MCP server still loads the bash timeout guard: {extensions:?}"
+    );
 }
 
 #[tokio::test]

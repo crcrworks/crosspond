@@ -72,6 +72,27 @@ fn ref_at(page_ref: &str, generation: u64) -> String {
     format!("{page_ref}@{generation}")
 }
 
+/// Whether a string is shaped like one of this registry's refs (`e12` or
+/// `e12@3`), rather than a landmark name such as `main`.
+fn ref_shaped(value: &str) -> bool {
+    let (page_ref, generation) = match value.split_once('@') {
+        Some((page_ref, generation)) => (page_ref, Some(generation)),
+        None => (value, None),
+    };
+    let Some(number) = page_ref.strip_prefix('e') else {
+        return false;
+    };
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match generation {
+        Some(generation) => {
+            !generation.is_empty() && generation.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => true,
+    }
+}
+
 /// The generation a ref names, when it is shaped like one of this registry's.
 fn generation_of(reference: &str) -> Option<u64> {
     let (page_ref, generation) = reference.rsplit_once('@')?;
@@ -283,6 +304,12 @@ impl Registry {
                 });
             }
             "open" => return self.open(owner, &call, &action).await,
+            "goal" => {
+                return Err(BrowserError::Refused {
+                    why: "`goal` is the engine's Decision Model fast loop; the host only runs the manual verbs"
+                        .into(),
+                });
+            }
             _ if !ACTIONS.contains(&action.as_str()) => {
                 return Err(BrowserError::Refused {
                     why: format!(
@@ -312,7 +339,7 @@ impl Registry {
         match action.as_str() {
             "close" => self.close(&id, &action),
             "navigate" => self.navigate(&id, &call, &action).await,
-            "snapshot" => self.snapshot(&id, &action).await,
+            "snapshot" => self.snapshot(&id, &call, &action).await,
             "click" | "fill" | "press" | "scroll" => self.act(&id, &call, &action).await,
             "wait" => self.wait(&id, &call, &action).await,
             "back" | "forward" | "reload" => self.go(&id, &call, &action).await,
@@ -448,7 +475,7 @@ impl Registry {
         }
         page.settle(Duration::from_secs(5)).await;
         let snapshot = if call.include_snapshot.unwrap_or(false) {
-            Some(self.take_snapshot(id).await?)
+            Some(self.take_snapshot(id, call).await?)
         } else {
             None
         };
@@ -463,8 +490,13 @@ impl Registry {
         })
     }
 
-    async fn snapshot(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
-        let snapshot = self.take_snapshot(id).await?;
+    async fn snapshot(
+        &self,
+        id: &str,
+        call: &BrowserCall,
+        action: &str,
+    ) -> Result<BrowserReply, BrowserError> {
+        let snapshot = self.take_snapshot(id, call).await?;
         self.touch(id);
         Ok(BrowserReply {
             action: action.to_owned(),
@@ -478,17 +510,42 @@ impl Registry {
     /// Read the page and keep its refs for the tab. The caller holds the
     /// tab's queue; this is the same read `snapshot` and `includeSnapshot`
     /// make.
-    async fn take_snapshot(&self, id: &str) -> Result<Snapshot, BrowserError> {
+    async fn take_snapshot(&self, id: &str, call: &BrowserCall) -> Result<Snapshot, BrowserError> {
         self.check_page(id)?;
+        let script = self.snapshot_script(id, call)?;
         let page = self.page(id)?;
         page.evaluate(BASE)
             .await
             .map_err(|why| BrowserError::Refused { why })?;
         let answer = page
-            .evaluate(SNAPSHOT)
+            .evaluate(&script)
             .await
             .map_err(|why| BrowserError::Refused { why })?;
         self.read(id, &answer)
+    }
+
+    /// A snapshot's script with its filters quoted as JSON. `scope` may name a
+    /// ref (checked against the live snapshot and resolved to the page's own
+    /// ref) or a landmark name; nothing a caller says becomes script text.
+    fn snapshot_script(&self, id: &str, call: &BrowserCall) -> Result<String, BrowserError> {
+        let quoted = |value: Option<&str>| match value {
+            Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into()),
+            None => "null".into(),
+        };
+        let scope = call
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty());
+        let page_scope = match scope {
+            Some(scope) if ref_shaped(scope) => Some(self.held(id, scope)?.page_ref),
+            Some(scope) => Some(scope.to_owned()),
+            None => None,
+        };
+        Ok(SNAPSHOT
+            .replace("%SCOPE%", &quoted(page_scope.as_deref()))
+            .replace("%ROLE%", &quoted(call.role.as_deref()))
+            .replace("%NAME_CONTAINS%", &quoted(call.name_contains.as_deref())))
     }
 
     /// Read an answer into a snapshot and keep its refs for the tab.
@@ -749,7 +806,7 @@ impl Registry {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         let snapshot = if call.include_snapshot.unwrap_or(false) {
-            Some(self.take_snapshot(id).await?)
+            Some(self.take_snapshot(id, call).await?)
         } else {
             None
         };
@@ -879,7 +936,7 @@ impl Registry {
         .map_err(|why| BrowserError::Refused { why })?;
         self.changed(id);
         let snapshot = if call.include_snapshot.unwrap_or(false) {
-            Some(self.take_snapshot(id).await?)
+            Some(self.take_snapshot(id, call).await?)
         } else {
             None
         };

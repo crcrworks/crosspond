@@ -19,29 +19,35 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +63,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -96,13 +103,57 @@ fun ZeronRoot(model: AppModel) {
 @Composable
 private fun SignInHostsGate(model: AppModel) {
     var hosts by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = hosts) { hosts = false }
-    if (hosts) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            DirectHostsScreen(model, onBack = { hosts = false }, onPaired = { hosts = false })
+    var scanning by remember { mutableStateOf(false) }
+    var pasteOnOpen by remember { mutableStateOf(false) }
+    var prefill by remember { mutableStateOf("") }
+    fun leaveHosts() {
+        hosts = false
+        pasteOnOpen = false
+        prefill = ""
+    }
+    androidx.activity.compose.BackHandler(enabled = scanning) { scanning = false }
+    androidx.activity.compose.BackHandler(enabled = hosts && !scanning) { leaveHosts() }
+    LaunchedEffect(model.launch.route) {
+        when (model.launch.route) {
+            "scan" -> scanning = true
+            "pair" -> {
+                hosts = true
+                pasteOnOpen = true
+                prefill = model.launch.scanCode ?: ""
+            }
         }
-    } else {
-        SignInScreen(model, onConnectToHost = { hosts = true })
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        when {
+            scanning -> PairingScannerScreen(
+                onClose = { scanning = false },
+                onManual = {
+                    scanning = false
+                    prefill = ""
+                    pasteOnOpen = true
+                    hosts = true
+                },
+                onScanned = { pairing ->
+                    scanning = false
+                    prefill = pairing
+                    pasteOnOpen = true
+                    hosts = true
+                },
+                simulatedCode = model.launch.scanCode,
+            )
+            hosts -> DirectHostsScreen(
+                model,
+                onBack = ::leaveHosts,
+                onPaired = ::leaveHosts,
+                initialSheet = if (pasteOnOpen) HostsSheet.Paste else null,
+                initialPaste = prefill,
+            )
+            else -> SignInScreen(
+                model,
+                onConnectToHost = { hosts = true },
+                onScanPairing = { scanning = true },
+            )
+        }
     }
 }
 
@@ -124,6 +175,8 @@ object Routes {
     const val WELCOME = "welcome?step={step}"
     const val TERMINAL = "terminal/{chat}?id={id}"
     const val SUBAGENT = "subagent/{parent}/{doc}?title={title}&running={running}"
+    const val BOT = "bot/{id}"
+    const val BOT_INFO = "bot-info/{bot}?chat={chat}"
     fun chat(id: String) = "chat/$id"
     fun providers(target: String?) = "providers" + (target?.let { "?target=${Uri.encode(it)}" } ?: "")
     fun accounts(target: String, signIn: Boolean) = "accounts/${Uri.encode(target)}?signin=$signIn"
@@ -131,6 +184,9 @@ object Routes {
     fun terminal(chat: String, id: String?) = "terminal/${Uri.encode(chat)}" + (id?.let { "?id=${Uri.encode(it)}" } ?: "")
     fun subagent(parent: String, doc: String, title: String, running: Boolean) =
         "subagent/${Uri.encode(parent)}/${Uri.encode(doc)}?title=${Uri.encode(title)}&running=$running"
+    fun bot(id: String) = "bot/${Uri.encode(id)}"
+    fun botInfo(botId: String, chatId: String?) =
+        "bot-info/${Uri.encode(botId)}" + (chatId?.let { "?chat=${Uri.encode(it)}" } ?: "")
 }
 
 @Composable
@@ -145,7 +201,15 @@ private fun MainNav(model: AppModel) {
     val roomy = maxWidth >= 1100.dp
     val sidebarWidth = if (maxWidth < 1000.dp) 320.dp else 380.dp
     val shell = remember { TabletShellState() }
-    val open: (String) -> Unit = { id -> if (wide) shell.select(id) else nav.navigate(Routes.chat(id)) }
+    val open: (String) -> Unit = { id -> if (wide) { shell.settings = null; shell.select(id) } else nav.navigate(Routes.chat(id)) }
+    // Notification taps open the chat once the shell is up (a tap that launched
+    // the app waits until here; one while open goes straight through).
+    val latestOpen by rememberUpdatedState(open)
+    DisposableEffect(Unit) {
+        model.push.openChat = { id -> latestOpen(id); true }
+        model.push.shellReady()
+        onDispose { model.push.openChat = null }
+    }
     // Folding back to a phone keeps the open chat, full screen; unfolding brings it beside the list.
     LaunchedEffect(wide) {
         if (!wide) {
@@ -171,6 +235,12 @@ private fun MainNav(model: AppModel) {
             "archived" -> nav.navigate(Routes.ARCHIVED)
             "chat" -> open(route.removePrefix("chat:"))
             "welcome" -> nav.navigate(Routes.welcome(parts.getOrNull(1)))
+            "bot" -> nav.navigate(Routes.bot(route.removePrefix("bot:")))
+            "bot-info" -> {
+                val rest = route.removePrefix("bot-info:")
+                val (botId, chatId) = rest.split(':', limit = 2).let { it[0] to it.getOrNull(1) }
+                nav.navigate(Routes.botInfo(botId, chatId))
+            }
             // Cloud pages straight away (screenshots, tests): `cloud` · `cloud:billing` ·
             // `cloud:repos` · `billing` · `providers[:cloud|:<device id>]` · `accounts:<target>`.
             "cloud", "billing", "providers", "accounts" -> {
@@ -210,8 +280,6 @@ private fun MainNav(model: AppModel) {
             model,
             id,
             onBack = onBack,
-            onOpenVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
-            onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
             onOpenSideChat = { side -> if (beside) shell.push(id, InspectorPage.SideChat(side)) else nav.navigate(Routes.chat(side)) },
             // On the phone the sender's chat goes over this one, so Back returns
             // here; beside the sidebar it takes the main column (as on iPad).
@@ -225,6 +293,7 @@ private fun MainNav(model: AppModel) {
             onOpenAccounts = { target, signIn -> nav.navigate(Routes.accounts(target.encode(), signIn)) },
             onOpenBilling = { if (wide) shell.settings = Routes.BILLING else nav.navigate(Routes.BILLING) },
             onShowCompanions = if (beside) ({ section -> shell.toggleCompanions(id, section) }) else null,
+            onOpenBotInfo = { botId, chatId -> nav.navigate(Routes.botInfo(botId, chatId)) },
         )
     }
 
@@ -253,6 +322,7 @@ private fun MainNav(model: AppModel) {
                 Home(
                     model,
                     open,
+                    onOpenBot = { botId -> nav.navigate(Routes.bot(botId)) },
                     onSettings = { nav.navigate(Routes.SETTINGS) },
                     onSearch = { nav.navigate(Routes.SEARCH) },
                     onNew = { nav.navigate(Routes.NEW) },
@@ -277,6 +347,7 @@ private fun MainNav(model: AppModel) {
                             Home(
                                 model,
                                 open,
+                                onOpenBot = { botId -> nav.navigate(Routes.bot(botId)) },
                                 selected = shell.selected,
                                 onSettings = { shell.settings = Routes.SETTINGS },
                                 onSearch = { shell.searching = true },
@@ -308,6 +379,32 @@ private fun MainNav(model: AppModel) {
         composable(Routes.CHAT) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
             Session(id, onBack = { nav.popBackStack() })
+        }
+        composable(Routes.BOT, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val botId = entry.arguments?.getString("id") ?: return@composable
+            BotDashboardScreen(
+                model = model,
+                botId = botId,
+                onBack = { nav.popBackStack() },
+                onOpenChat = { chat -> open(chat) },
+                onOpenInfo = { bot, chat -> nav.navigate(Routes.botInfo(bot, chat)) },
+            )
+        }
+        composable(
+            Routes.BOT_INFO,
+            arguments = listOf(
+                navArgument("bot") { type = NavType.StringType },
+                navArgument("chat") { type = NavType.StringType; nullable = true },
+            ),
+        ) { entry ->
+            val botId = entry.arguments?.getString("bot") ?: return@composable
+            BotInfoScreen(
+                model = model,
+                botId = botId,
+                chatId = entry.arguments?.getString("chat"),
+                onBack = { nav.popBackStack() },
+                onOpenChat = { chat -> open(chat) },
+            )
         }
         composable(
             Routes.TERMINAL,
@@ -507,7 +604,48 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
         Routes.WELCOME -> 120.dp
         else -> 16.dp
     }
-    SnackbarHost(host, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset))
+    SnackbarHost(host, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset)) { data ->
+        val actionLabel = data.visuals.actionLabel
+        val action: (@Composable () -> Unit)? = if (actionLabel != null) {
+            @Composable {
+                TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+                    onClick = { data.performAction() },
+                    content = { Text(actionLabel) },
+                )
+            }
+        } else {
+            null
+        }
+        val dismissAction: (@Composable () -> Unit)? = if (data.visuals.withDismissAction) {
+            @Composable {
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                    tooltip = { PlainTooltip { Text("Dismiss") } },
+                    state = rememberTooltipState(),
+                ) {
+                    IconButton(onClick = { data.dismiss() }) {
+                        ZIcon(ZIcons.Close, "Dismiss")
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        Snackbar(
+            modifier = Modifier.padding(12.dp),
+            action = action,
+            dismissAction = dismissAction,
+            content = {
+                Text(
+                    data.visuals.message,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+        )
+    }
 }
 
 /**
@@ -521,6 +659,7 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
 private fun Home(
     model: AppModel,
     open: (String) -> Unit,
+    onOpenBot: (String) -> Unit = {},
     selected: String? = null,
     onSettings: () -> Unit,
     onSearch: () -> Unit,
@@ -544,6 +683,7 @@ private fun Home(
             SessionsScreen(
                 model,
                 onOpen = open,
+                onOpenBot = onOpenBot,
                 onArchived = onArchived,
                 selected = selected,
                 onSearch = onSearch,

@@ -21,7 +21,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zeron_desktop::supervisor::DesktopError;
-use zeron_desktop::{Desktop, DesktopSettings, NamedMount, StartOptions, Supervisor};
+use zeron_desktop::{
+    Desktop, DesktopSettings, Isolation, MachineOptions, NamedMount, Profile, Supervisor,
+};
 use zeron_rpc::{RpcError, RpcReply, methods};
 
 use super::{EngineRpc, parse_params};
@@ -154,6 +156,17 @@ impl EngineRpc {
         }
         let own = chat.as_deref().and_then(|chat| self.owner_of_chat(chat));
         if let Some(owner) = named {
+            if let Some(bot) = owner.strip_prefix("bot:") {
+                let my_bot = own
+                    .as_ref()
+                    .and_then(|(mine, is_task)| self.bot_of_owner(mine, *is_task));
+                if agent && my_bot.as_deref() != Some(bot) {
+                    return Err(RpcError::Failed(format!(
+                        "`{owner}` is not this chat's VM: a chat reaches only its own bot's persistent VM, never another's"
+                    )));
+                }
+                return Ok((owner.to_owned(), false));
+            }
             if let Some((mine, _)) = own.as_ref()
                 && agent
                 && mine != owner
@@ -175,6 +188,114 @@ impl EngineRpc {
                 "a GUI machine belongs to a task or a thread: name `owner`, or call from a chat"
                     .to_owned(),
             )),
+        }
+    }
+
+    /// The bot whose VM a chat belongs to (issue #1098): a task's `bot_id`,
+    /// a task conversation's bot, or the chat row's bot. `None` for a plain
+    /// person chat with no bot.
+    fn bot_of_chat(&self, chat: &str) -> Option<String> {
+        if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.of_chat(chat))
+            && !task.bot_id.trim().is_empty()
+        {
+            return Some(task.bot_id);
+        }
+        if let Some(task) = self
+            .doc_host
+            .tasks()
+            .and_then(|tasks| tasks.of_parent(chat, false).into_iter().next())
+            && !task.bot_id.trim().is_empty()
+        {
+            return Some(task.bot_id);
+        }
+        self.workspace
+            .chat(chat)
+            .ok()
+            .flatten()
+            .and_then(|chat| chat.bot_id)
+            .filter(|bot| !bot.trim().is_empty())
+    }
+
+    /// The bot an owner names/resolves to.
+    fn bot_of_owner(&self, owner: &str, is_task: bool) -> Option<String> {
+        if let Some(bot) = owner.strip_prefix("bot:") {
+            return Some(bot.to_owned());
+        }
+        if is_task {
+            self.doc_host
+                .tasks()
+                .and_then(|tasks| tasks.get(owner))
+                .map(|task| task.bot_id)
+                .filter(|bot| !bot.trim().is_empty())
+        } else {
+            self.bot_of_chat(owner)
+        }
+    }
+
+    /// Resolve the target machine for a `Desktop` action (issue #1098):
+    /// explicit `isolation`, or persistent per-bot by default in bot contexts
+    /// when no legacy task/chat row exists for the base owner.
+    async fn desktop_target(
+        &self,
+        desktop: &Supervisor,
+        action: &str,
+        named: Option<&str>,
+        chat_id: Option<&str>,
+        requested_isolation: Option<&str>,
+    ) -> Result<(String, bool, Option<String>, Isolation), RpcError> {
+        let (base, is_task) = self.desktop_owner(named, chat_id)?;
+        if let Some(bot) = base.strip_prefix("bot:") {
+            return Ok((base.clone(), false, Some(bot.to_owned()), Isolation::Bot));
+        }
+        let bot = self.bot_of_owner(&base, is_task);
+        let explicit = requested_isolation
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let isolation = match explicit {
+            Some("isolated") => Isolation::Isolated,
+            Some("bot") => Isolation::Bot,
+            Some(other) => {
+                return Err(RpcError::Failed(format!(
+                    "`{other}` is not a machine isolation (use `bot` for the persistent per-bot VM or `isolated` for a disposable task/chat VM)"
+                )));
+            }
+            None => {
+                if bot.is_some() {
+                    let base_row = desktop.has_row(&base).await;
+                    let bot_owner = format!("bot:{}", bot.as_deref().unwrap_or_default());
+                    let bot_row = desktop.has_row(&bot_owner).await;
+                    let prefer_bot = if base_row {
+                        false
+                    } else {
+                        match action {
+                            "start" | "ensure" | "exec" | "run" => true,
+                            "status" | "stop" | "reset" => {
+                                bot_row || action == "status" || action == "reset"
+                            }
+                            _ => bot_row,
+                        }
+                    };
+                    if prefer_bot {
+                        Isolation::Bot
+                    } else {
+                        Isolation::Isolated
+                    }
+                } else {
+                    Isolation::Isolated
+                }
+            }
+        };
+        match isolation {
+            Isolation::Bot => {
+                let bot = bot.ok_or_else(|| {
+                    RpcError::Failed(
+                        "this chat has no bot owner for a persistent VM; use `isolation: \"isolated\"` for a disposable VM"
+                            .to_owned(),
+                    )
+                })?;
+                Ok((format!("bot:{bot}"), false, Some(bot), Isolation::Bot))
+            }
+            Isolation::Isolated => Ok((base, is_task, None, Isolation::Isolated)),
         }
     }
 
@@ -533,13 +654,48 @@ impl EngineRpc {
             /// `run`: a shell command inside the machine.
             #[serde(default)]
             command: Option<String>,
-            /// `run`: how long it may take, in seconds.
+            /// `run`/`exec`: how long it may take, in seconds.
             #[serde(default)]
             timeout_secs: Option<u64>,
+            /// `start`: `bot` (persistent per-bot) or `isolated` (the existing
+            /// disposable task/chat VM).
+            #[serde(default)]
+            isolation: Option<String>,
+            /// `start`: `headless` or `desktop`.
+            #[serde(default)]
+            profile: Option<String>,
+            /// `exec`: working directory inside the guest.
+            #[serde(default)]
+            cwd: Option<String>,
+            /// `exec`: stdin text to pipe into the command.
+            #[serde(default)]
+            stdin: Option<String>,
         }
         let call: Call = parse_params(params)?;
-        let (owner, is_task) =
-            self.desktop_owner(call.owner.as_deref(), call.chat_id.as_deref())?;
+        let (owner, is_task, bot_id, isolation) = self
+            .desktop_target(
+                desktop,
+                call.action.as_str(),
+                call.owner.as_deref(),
+                call.chat_id.as_deref(),
+                call.isolation.as_deref(),
+            )
+            .await?;
+        let requested_profile = match call
+            .profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            None => None,
+            Some("headless") => Some(Profile::Headless),
+            Some("desktop") => Some(Profile::Desktop),
+            Some(other) => {
+                return Err(RpcError::Failed(format!(
+                    "`{other}` is not a machine profile (use `headless` or `desktop`)"
+                )));
+            }
+        };
         match call.action.as_str() {
             "start" | "ensure" => {
                 if let Some(worktree) = call.worktree.as_deref() {
@@ -553,18 +709,22 @@ impl EngineRpc {
                         .await
                         .map_err(failed)?;
                 }
+                let options = MachineOptions {
+                    recipe: call.recipe.clone(),
+                    mounts: call.mounts.clone().unwrap_or_default(),
+                    isolation,
+                    profile: requested_profile.unwrap_or(Profile::Desktop),
+                    bot_id: bot_id.clone(),
+                };
                 let machine = desktop
-                    .ensure_with(
-                        &owner,
-                        call.is_task.unwrap_or(is_task),
-                        StartOptions {
-                            recipe: call.recipe.clone(),
-                            mounts: call.mounts.clone().unwrap_or_default(),
-                        },
-                    )
+                    .ensure_machine(&owner, call.is_task.unwrap_or(is_task), options)
                     .await
                     .map_err(failed)?;
-                let helper = desktop.probe_helper(&owner).await.ok();
+                let helper = if machine.profile == Profile::Desktop {
+                    desktop.probe_helper(&owner).await.ok()
+                } else {
+                    None
+                };
                 if let Some(version) = helper.as_deref()
                     && version != desktop.helper_version()
                 {
@@ -587,7 +747,7 @@ impl EngineRpc {
                 RpcReply::value(&summary)
             }
             "status" => {
-                let machine = desktop.get(&owner).await;
+                let machine = desktop.row(&owner).await;
                 RpcReply::value(&machine.map(|m| m.summary()))
             }
             "list" => {
@@ -601,6 +761,65 @@ impl EngineRpc {
                     .await
                     .map_err(failed)?;
                 RpcReply::value(&json!({ "ok": true, "owner": owner }))
+            }
+            "reset" => {
+                desktop.reset(&owner).await.map_err(failed)?;
+                RpcReply::value(&json!({ "ok": true, "owner": owner, "reset": true }))
+            }
+            "exec" => {
+                let command = call
+                    .command
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|command| !command.is_empty())
+                    .ok_or_else(|| RpcError::Failed("`exec` needs `command`".to_owned()))?;
+                let timeout =
+                    std::time::Duration::from_secs(call.timeout_secs.unwrap_or(60).clamp(1, 600));
+                if let Some(worktree) = call.worktree.as_deref() {
+                    if !std::path::Path::new(worktree).is_dir() {
+                        return Err(RpcError::Failed(format!(
+                            "`worktree` names no folder on this device: {worktree}"
+                        )));
+                    }
+                    desktop
+                        .share_worktree(&owner, worktree)
+                        .await
+                        .map_err(failed)?;
+                }
+                if desktop.get(&owner).await.is_none() {
+                    desktop
+                        .ensure_machine(
+                            &owner,
+                            call.is_task.unwrap_or(is_task),
+                            MachineOptions {
+                                recipe: call.recipe.clone(),
+                                mounts: call.mounts.clone().unwrap_or_default(),
+                                isolation,
+                                profile: requested_profile.unwrap_or(Profile::Headless),
+                                bot_id: bot_id.clone(),
+                            },
+                        )
+                        .await
+                        .map_err(failed)?;
+                }
+                let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+                let mut shell = command.to_owned();
+                if let Some(cwd) = call.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                    shell = format!("cd {} && {}", quote(cwd), shell);
+                }
+                if let Some(stdin) = call.stdin.as_deref() {
+                    shell = format!("printf '%s' {} | {{ {}; }}", quote(stdin), shell);
+                }
+                let output = desktop
+                    .exec(&owner, &shell, timeout)
+                    .await
+                    .map_err(failed)?;
+                RpcReply::value(&json!({
+                    "owner": owner,
+                    "stdout": output.stdout,
+                    "stderr": output.stderr,
+                    "exitCode": output.exit_code,
+                }))
             }
             "screenshot" => {
                 let mut crop = call.crop;
@@ -750,6 +969,9 @@ mod tests {
             mounts: Vec::new(),
             snapshot: None,
             snapshot_hit: false,
+            isolation: zeron_desktop::Isolation::Isolated,
+            profile: zeron_desktop::Profile::Desktop,
+            bot_id: None,
         };
         let summary = machine.summary();
         assert_eq!(summary["state"], "ready");

@@ -21,7 +21,7 @@
 //!
 //! Run: cargo run --release -- [intro | onboarding | main | gallery] [--inspect]
 //! `ZERON_ZGX_STEP=<step>` starts onboarding at a step (appearance, github,
-//! providers, done).
+//! providers, preset, done).
 //! `ZERON_ZGX_REPLAY=1` shows every page, as if none were finished.
 //! `--inspect` (or `ZGX_INSPECT_SOCKET=1`) serves devtools to `zgx inspect`.
 
@@ -138,6 +138,8 @@ mod drop_tests;
 #[cfg(test)]
 #[cfg(test)]
 mod picker_settle_tests;
+#[cfg(test)]
+mod mark_assets_tests;
 #[cfg(test)]
 mod fit_tests;
 #[cfg(test)]
@@ -980,14 +982,14 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         cloud::install(cx, &host);
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
-        // The device's shared bot default (src/models.rs): Settings → Bots'
-        // Defaults card.
+        // The app-wide models (src/models.rs): Settings → Models' shared card.
         models::install(&host);
         // Subbots, and which one fills which workflow role (src/subbots.rs,
         // ADR 0046): Settings → Subbots and the bot's own pane.
         subbots::install(&host);
-        // Preset recipes (src/presets.rs) for Settings → Preset, and workflow
-        // templates (src/workflows.rs) for Settings → Workflow (issue #642).
+        // Preset recipes (src/presets.rs) for Settings → Models → Presets, and
+        // workflow templates (src/workflows.rs) for Settings → Workflow
+        // (issues #642 and #1081).
         presets::install(&host);
         workflows::install(&host);
         // What there is to update, on every device (src/updates.rs).

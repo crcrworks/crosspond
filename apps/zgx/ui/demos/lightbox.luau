@@ -42,7 +42,7 @@ local function cargo_images(): ({ Item }, { [string]: number })
 	return out, at
 end
 
--- A message's thumbnail: Zeron's size and corner, a hairline over its edge.
+-- A message's thumbnail: Crosspond's size and corner, a hairline over its edge.
 local function thumb(group: string, items: { Item }, i: number, w: string, h: string, radius: string): Node
 	local r = ui.theme.get(string.sub(radius, 2)) :: number
 	return Lightbox.Thumb {

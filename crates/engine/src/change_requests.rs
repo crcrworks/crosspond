@@ -25,11 +25,11 @@ use crate::fs_watch::{FsWatch, FsWatchHub};
 use crate::repos::{CheckoutIdentity, Repos};
 use crate::source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestResolver, CheckoutChangeRequestLookup,
-    CheckoutSourceContext, parse_git_remote,
+    CheckoutSourceContext, GitHubCli, parse_git_remote,
 };
 
-const WITH_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(2 * 60);
-const WITHOUT_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(45);
+const WITH_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
+const WITHOUT_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
 const FAILURE_INITIAL_BACKOFF: Duration = Duration::from_secs(20);
 const FAILURE_MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 /// How often a checkout whose git directories aren't watched (the watch
@@ -57,15 +57,17 @@ pub struct ChangeRequestCacheKey {
     pub remote: String,
 }
 
+/// Refresh schedule for [`CheckoutChangeRequests`]. Public so tests can script
+/// fast refreshes through the same seam production uses.
 #[derive(Debug, Clone, Copy)]
-struct Timing {
-    with_change_request_ttl: Duration,
-    without_change_request_ttl: Duration,
-    failure_initial_backoff: Duration,
-    failure_max_backoff: Duration,
-    context_poll_interval: Duration,
-    default_branch_ttl: Duration,
-    git_event_settle: Duration,
+pub struct Timing {
+    pub with_change_request_ttl: Duration,
+    pub without_change_request_ttl: Duration,
+    pub failure_initial_backoff: Duration,
+    pub failure_max_backoff: Duration,
+    pub context_poll_interval: Duration,
+    pub default_branch_ttl: Duration,
+    pub git_event_settle: Duration,
 }
 
 impl Default for Timing {
@@ -80,6 +82,29 @@ impl Default for Timing {
             git_event_settle: GIT_EVENT_SETTLE,
         }
     }
+}
+
+/// Spread refreshes of checkouts that share a branch TTL, so they do not all
+/// ask GitHub at the same instant. Additive (0.1%–10%), keeping no-PR TTLs at
+/// or above the configured base.
+fn jittered_ttl(base: Duration, key: &ChangeRequestCacheKey) -> Duration {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::sync::atomic::AtomicU64;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    SEQUENCE.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0)
+        .hash(&mut hasher);
+    // Additive 0.1%–10%: always spreads checkouts, never shortens a TTL.
+    let weight = 1 + hasher.finish() % 1000;
+    let extra = base.as_nanos().saturating_mul(weight as u128) / 10_000;
+    base + Duration::from_nanos(extra.min(u64::MAX as u128) as u64)
 }
 
 struct CacheEntry {
@@ -275,6 +300,16 @@ impl CheckoutChangeRequests {
         Self::new(repos, device_id, Arc::new(ChangeRequestResolver::new()))
     }
 
+    /// Start the checkout badge cache over a GitHub client shared with the
+    /// board and the forge, so readiness and rate-limit pauses are one.
+    pub fn start_with_github(repos: Repos, device_id: &str, github: GitHubCli) -> Self {
+        Self::new(
+            repos,
+            device_id,
+            Arc::new(ChangeRequestResolver::with_github(github)),
+        )
+    }
+
     pub fn new(
         repos: Repos,
         device_id: &str,
@@ -283,7 +318,7 @@ impl CheckoutChangeRequests {
         Self::with_timing(repos, device_id, lookup, Timing::default())
     }
 
-    fn with_timing(
+    pub fn with_timing(
         repos: Repos,
         device_id: &str,
         lookup: Arc<dyn CheckoutChangeRequestLookup>,
@@ -579,13 +614,16 @@ impl CheckoutChangeRequests {
             Ok(change_request) => {
                 let on_default_branch = source.default_branch.as_deref()
                     == Some(source.branch.head_branch.as_str());
-                let ttl = if on_default_branch {
-                    self.inner.timing.default_branch_ttl
-                } else if change_request.is_some() {
-                    self.inner.timing.with_change_request_ttl
-                } else {
-                    self.inner.timing.without_change_request_ttl
-                };
+                let ttl = jittered_ttl(
+                    if on_default_branch {
+                        self.inner.timing.default_branch_ttl
+                    } else if change_request.is_some() {
+                        self.inner.timing.with_change_request_ttl
+                    } else {
+                        self.inner.timing.without_change_request_ttl
+                    },
+                    key,
+                );
                 let snapshot = CheckoutChangeRequestStatus {
                     checkout_id: String::new(),
                     device_id: self.inner.device_id.clone(),
@@ -859,6 +897,7 @@ mod tests {
             state: ChangeRequestState::Open,
             base_ref: "main".into(),
             head_ref: "feature/status".into(),
+            head_ref_oid: String::new(),
             signals: None,
         }
     }
@@ -1082,6 +1121,31 @@ mod tests {
         assert_eq!(after_auth, first);
         assert_eq!(after_rate_limit, first);
         assert_eq!(lookup.resolve_count(), 3);
+    }
+
+    #[test]
+    fn checkout_badge_ttls_are_five_minutes_and_jittered() {
+        let timing = Timing::default();
+        let five_minutes = Duration::from_secs(5 * 60);
+        assert!(timing.without_change_request_ttl >= five_minutes);
+        assert!(timing.without_change_request_ttl <= Duration::from_secs(6 * 60));
+        assert!(timing.with_change_request_ttl >= five_minutes);
+        assert!(timing.with_change_request_ttl <= Duration::from_secs(6 * 60));
+
+        let key = ChangeRequestCacheKey {
+            scope: String::new(),
+            branch: "feature/status".into(),
+            upstream_ref: "origin/feature/status".into(),
+            remote: "github.com/acme/zeron".into(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..32 {
+            let ttl = jittered_ttl(five_minutes, &key);
+            assert!(ttl >= five_minutes, "jitter never shortens the base TTL: {ttl:?}");
+            assert!(ttl <= five_minutes + five_minutes / 10);
+            seen.insert(ttl);
+        }
+        assert!(seen.len() > 1, "jitter spreads refreshes across checkouts");
     }
 
     #[test]

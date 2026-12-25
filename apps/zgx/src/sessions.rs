@@ -11,7 +11,7 @@
 //!     devices = { { id, name, platform, here, online, seen? (while away), version? } },
 //!     projects = { { id, name, device, path, git, github?, repository?, created?,
 //!                    icon? = { emoji?, image?, hue? } } },
-//!     chats = { { id, title, project?, device, branch?, cwd?, status?,
+//!     chats = { { id, title, summary?, project?, device, branch?, cwd?, status?,
 //!                 updated, created, harness?, agent?, model?,
 //!                 running_subagents, side_chats, working_side_chats } },
 //!     children = { [parent id] = { { id, parent, title, device, status?,
@@ -58,9 +58,10 @@
 //!                                  `advance` finishes the task, `loopBack` asks
 //!                                  for another round, `escalate` leaves it
 //!                                  undecided (ADR 0058)
-//!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
-//!                                  `source` (`ForkSideChat`): its id, or the
-//!                                  engine's words for why not
+//!   sessions.fork({ source, parent?, id?, boundary? })  a side chat starting
+//!                                  as a copy of `source` (`ForkSideChat`), up
+//!                                  to its latest finished reply or `boundary`:
+//!                                  its id, or the engine's words for why not
 //!   sessions.archive(id), sessions.unarchive(id)
 //!   sessions.set_bot_archived(bot, archived)  archive a bot or bring it back
 //!                                  (`SetBotArchived`): it leaves the @ bots
@@ -69,6 +70,14 @@
 //!   sessions.set_bot_mcp_servers({ bot, mcpServers })
 //!                                  the MCP servers attached to a bot, whole
 //!                                  (`SetBotMcpServers`)
+//!   sessions.set_bot_development_workflow({ bot, enabled })
+//!                                  whether a bot offers the `development`
+//!                                  workflow (`SetBotDevelopmentWorkflow`)
+//!   sessions.set_bot_decision_model({ bot, clear? | harness, model?, reasoning? })
+//!                                  the dedicated model a bot's workflow
+//!                                  judged stages decide with
+//!                                  (`SetBotDecisionModel`, ADR 0091); `clear`
+//!                                  returns to the reviewer fallback
 //!   sessions.set_bot_tool_profile({ bot, profile?, categories? })
 //!                                  the bot's optional zeron tool categories
 //!                                  (`SetBotToolProfile`), or a whole
@@ -241,7 +250,11 @@ struct RowWith {
     /// a review thread is made under the implement thread that started it
     /// (issue #351).
     working_side_chats: u32,
-    known_project: bool,
+    /// The project the row shows: its space, while that space is known (a
+    /// project not known leaves the chat among those with none). The id
+    /// itself, not just that some project is known: moving between two
+    /// known projects still rebuilds the row.
+    project: Option<String>,
     agent_icon: Option<String>,
     /// The last turn its agent finished, as its session row marks it
     /// (`lastCompletedTurn`): what a "finished" chime rings on moving.
@@ -249,6 +262,14 @@ struct RowWith {
     /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
     /// `+` opens instead of making another empty one (issue #212).
     empty: bool,
+    /// The chat that opened this one, when a bot did (`createdByChatId`,
+    /// engine-stamped): nil for a chat the person made. An empty chat a bot
+    /// opened still takes a row — the person must be able to find the
+    /// conversation the bot told them about (issue #894).
+    created_by_chat: Option<String>,
+    /// The chat's short 1-2 sentence summary, when the auto-titler has written
+    /// one (issue #796): shown on the sidebar's hover card.
+    summary: Option<String>,
 }
 
 /// A session row's finished turn, and whether the row is fresh: written in
@@ -777,6 +798,10 @@ fn child_row(
         at,
     );
     let harness = c["config"]["harness"].as_str();
+    let project = c["spaceId"]
+        .as_str()
+        .filter(|space| known.contains(space))
+        .map(str::to_owned);
     let with = RowWith {
         status,
         waiting: None,
@@ -786,14 +811,18 @@ fn child_row(
             .map(|since| since.timestamp()),
         sleep: None,
         running_subagents: 0,
-        unread: 0,
+        unread: unread(c),
         side_chats: 0,
         working_side_chats: 0,
-        known_project: false,
+        project: project.clone(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
         // (A child is made to be briefed: nothing empty about it.)
         empty: false,
+        // (A child row does not expose who opened it; only a bot's own
+        // conversation lists need `created_by_chat`, issue #894.)
+        created_by_chat: None,
+        summary: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -827,10 +856,7 @@ fn child_row(
         // its pull request and checks be watched where it lives (issue #787).
         (
             "project",
-            c["spaceId"]
-                .as_str()
-                .filter(|space| known.contains(space))
-                .map_or(Value::Nil, Value::from),
+            project.as_deref().map_or(Value::Nil, Value::from),
         ),
         ("branch", opt(c["branch"].as_str())),
         ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
@@ -883,6 +909,8 @@ fn child_row(
             "since",
             with.since.map_or(Value::Nil, |at| Value::from(at as f64)),
         ),
+        // How many of its messages the person has not read (a lane chip's badge).
+        ("unread", Value::from(with.unread as f64)),
     ]);
     rows.insert(
         id.to_owned(),
@@ -1077,10 +1105,19 @@ fn top_row(
         unread: unread(c),
         side_chats,
         working_side_chats,
-        known_project: project.is_some(),
+        project: project.map(str::to_owned),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
         empty: c["lastMessageAt"].is_null(),
+        created_by_chat: c["createdByChatId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        summary: c["summary"]
+            .as_str()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .map(str::to_owned),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -1094,6 +1131,12 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        // (The short summary the auto-titler writes beside the title; absent
+        // until it has, so an older engine's rows stay as they were.)
+        (
+            "summary",
+            with.summary.as_deref().map_or(Value::Nil, Value::from),
+        ),
         // (The bot its row is badged with: a chat the person talks to the
         // bot in and a thread it started both carry its id — ADR 0009.)
         ("bot", opt(c["botId"].as_str())),
@@ -1131,6 +1174,13 @@ fn top_row(
         // (Nothing said in it yet: the chat a bot's `+` opens rather than
         // making another empty one, issue #212.)
         ("empty", Value::from(with.empty)),
+        // (The chat that opened this one, when a bot did (`createdByChatId`):
+        // a bot-opened empty chat is shown like any other, unlike the
+        // person's own empty `+` chats (issue #894).)
+        (
+            "created_by_chat",
+            with.created_by_chat.as_deref().map_or(Value::Nil, Value::from),
+        ),
         ("updated", Value::from(updated as f64)),
         ("created", Value::from(created as f64)),
         ("harness", opt(harness)),
@@ -1216,6 +1266,16 @@ pub(crate) fn delete_action_for_tests(host: &ScriptHost) {
     delete_action(host, SESSIONS.with(Rc::clone));
 }
 
+/// `SetBotDevelopmentWorkflow`'s params from the bot settings switch: the bot
+/// and whether it offers the engine's `development` workflow.
+fn bot_development_workflow_params(args: &Value) -> Json {
+    let enabled = args.field("enabled").map(text).as_deref() == Some("true");
+    json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+        "enabled": enabled,
+    })
+}
+
 /// `SetBotMcpServers`'s params from the pane's args: the bot and its whole
 /// attachment list (`mcpServers`), defaulting to none rather than all.
 fn bot_mcp_servers_params(args: &Value) -> Json {
@@ -1234,6 +1294,57 @@ fn bot_mcp_servers_params(args: &Value) -> Json {
         "botId": args.field("bot").map(text).unwrap_or_default(),
         "mcpServers": servers,
     })
+}
+
+/// `SetBotDecisionModel`'s params from the settings card's Decision Model
+/// picker: `clear` takes the dedicated decision model away (`clearModel`), so
+/// judged stages fall back to their decision role/reviewer; a pick names the
+/// harness with its model and effort, as every bot binding does.
+fn bot_decision_model_params(args: &Value) -> Json {
+    let mut params = json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+    });
+    if args.field("clear").map(text).as_deref() == Some("true") {
+        params["clearModel"] = Json::from(true);
+        return params;
+    }
+    let mut model = serde_json::Map::new();
+    model.insert(
+        "harness".into(),
+        Json::from(args.field("harness").map(text).unwrap_or_default()),
+    );
+    for key in ["model", "reasoning"] {
+        if let Some(v) = args.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+            model.insert(key.into(), Json::from(v));
+        }
+    }
+    params["model"] = Json::Object(model);
+    params
+}
+
+/// `SetBotTitleModel`'s params from the settings card's Title Model picker:
+/// `clear` removes the bot override (`clearModel`), inheriting the device's
+/// title settings then Auto; a pick names harness/model/effort as a bot binding.
+fn bot_title_model_params(args: &Value) -> Json {
+    let mut params = json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+    });
+    if args.field("clear").map(text).as_deref() == Some("true") {
+        params["clearModel"] = Json::from(true);
+        return params;
+    }
+    let mut model = serde_json::Map::new();
+    model.insert(
+        "harness".into(),
+        Json::from(args.field("harness").map(text).unwrap_or_default()),
+    );
+    for key in ["model", "reasoning"] {
+        if let Some(v) = args.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+            model.insert(key.into(), Json::from(v));
+        }
+    }
+    params["model"] = Json::Object(model);
+    params
 }
 
 /// `SetBotToolProfile`'s params from the pane's args. `profile` and
@@ -1470,6 +1581,21 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("SetBotThreads", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
+    // The dedicated model a bot's workflow judged stages decide with (ADR
+    // 0091): `SetBotDecisionModel`. A pick names the harness/model/effort; a
+    // clear takes it back to the stage's decision role or reviewer fallback.
+    host.async_action("sessions.set_bot_decision_model", move |args| async move {
+        let params = bot_decision_model_params(&args);
+        let answer = engine::get().call("SetBotDecisionModel", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // The bot's own title harness/model override. A pick pins it; a clear
+    // removes it so the device's title settings then Auto apply.
+    host.async_action("sessions.set_bot_title_model", move |args| async move {
+        let params = bot_title_model_params(&args);
+        let answer = engine::get().call("SetBotTitleModel", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
     // A bot's own thread limits (issue #406, revised by #453), from its
     // settings pane: `SetBotThreadLimits` takes the caps whole, and a field the
     // person left on the device's default is sent as nil rather than a copied
@@ -1533,6 +1659,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("sessions.set_bot_mcp_servers", move |args| async move {
         let params = bot_mcp_servers_params(&args);
         let answer = engine::get().call("SetBotMcpServers", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // Whether a bot offers the engine's `development` workflow (issue #999):
+    // the bot settings switch writes `SetBotDevelopmentWorkflow`, and the
+    // updated row arrives through `WatchBots`.
+    host.async_action("sessions.set_bot_development_workflow", move |args| async move {
+        let params = bot_development_workflow_params(&args);
+        let answer = engine::get().call("SetBotDevelopmentWorkflow", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
     // The optional zeron MCP tool categories a bot is offered (issue #659):
@@ -1813,6 +1947,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         .flatten()
                         .map(|c| Value::from(c.as_str().unwrap_or_default()))
                         .collect();
+                    // The GitHub issue linked to the task (issue #861), when
+                    // one is: the task row and detail draw it beside its PRs.
+                    let issue = if t["issue"].is_object() {
+                        Value::record([
+                            ("url", Value::from(t["issue"]["url"].as_str().unwrap_or_default())),
+                            ("number", Value::from(t["issue"]["number"].as_u64().unwrap_or(0) as f64)),
+                        ])
+                    } else {
+                        Value::Nil
+                    };
                     // The run a workflow task walks (issue #341): where it
                     // stands, who says done, and what the last judgment was —
                     // what the detail reads to ask the person for their word on
@@ -1837,6 +1981,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("open", Value::from(t["open"].as_bool().unwrap_or(false))),
                         ("workflow", opt("workflow")),
                         ("stage", opt("stage")),
+                        ("issue", issue),
                         ("criteria", Value::List(criteria.into())),
                         ("threads", Value::List(threads.into())),
                         ("run", run),
@@ -2802,9 +2947,62 @@ impl Sessions {
                         Value::Nil
                     },
                 ),
+                // The dedicated model its workflow judged stages decide
+                // with (ADR 0091): nil means the stage's decision role or
+                // the reviewer role resolves as before.
+                (
+                    "decisionModel",
+                    if b["decisionModel"].is_object() {
+                        Value::from_json(&b["decisionModel"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
+                // This bot's pinned title harness/model: nil inherits the
+                // device's title settings, then Auto.
+                (
+                    "titleModel",
+                    if b["titleModel"].is_object() {
+                        Value::from_json(&b["titleModel"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
                 // How a message sent while one of its turns runs reaches
                 // it (issue #428): nil means this device's default holds.
                 ("sendMode", send_mode_of(&b["sendMode"])),
+                // The MCP servers attached to this bot (issue #659, #871),
+                // as its row keeps them: their ids. Absent on a row with no
+                // attachment — said as an empty list here (as `projects`
+                // above), so the settings pane reads one shape and a flip
+                // writes back the whole list it saw, never an empty guess
+                // that drops the servers already attached.
+                (
+                    "mcpServers",
+                    Value::from_json(
+                        &Json::Array(b["mcpServers"].as_array().cloned().unwrap_or_default())
+                            .to_string(),
+                    )
+                    .unwrap_or(Value::List(vec![].into())),
+                ),
+                // The optional zeron tool profile this bot is offered
+                // (issue #659, #871): `{profile?, categories?}`, nil for the
+                // default core-only profile (as `threads` above reads).
+                (
+                    "toolProfile",
+                    if b["toolProfile"].is_object() {
+                        Value::from_json(&b["toolProfile"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
+                // Whether this bot offers the `development` workflow (issue
+                // #999): absent on older rows and peers means enabled, said as
+                // a boolean so the settings switch reads one shape.
+                (
+                    "developmentWorkflow",
+                    Value::Bool(b["developmentWorkflow"].as_bool().unwrap_or(true)),
+                ),
                 (
                     "archived_at",
                     archived_at.map_or(Value::Nil, |at| Value::from(at as f64)),
@@ -3120,11 +3318,15 @@ impl Sessions {
         // (The caller's id, where its tab shows "Forking…" first: the same id
         // tried again is the same fork.)
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
+        let boundary = field("boundary")
+            .or_else(|| field("entry"))
+            .or_else(|| field("boundary_entry_id"));
         let params = fork_params(
             &self.chats.borrow(),
             &id,
             &source,
             field("parent").as_deref(),
+            boundary.as_deref(),
         );
         engine::get().call("ForkSideChat", params).await?;
         Ok(Value::from(id.as_str()))
@@ -3359,18 +3561,40 @@ fn target_device(chats: &Json, bots: &Json, chat: &str, bot: &str) -> Option<Str
 }
 
 /// `ForkSideChat`'s params: the copy `id` of `source`, under `parent` (the
-/// source by default), made on the source's device.
-fn fork_params(chats: &Json, id: &str, source: &str, parent: Option<&str>) -> Json {
-    let device = chats
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|c| c["id"].as_str() == Some(source))
-        .and_then(|c| c["deviceId"].as_str());
-    let mut params =
-        json!({ "chatId": id, "sourceChatId": source, "parentChatId": parent.unwrap_or(source) });
+/// source's root conversation by default, so forks stay flat), cut at
+/// `boundary` when named, made on the source's device.
+fn fork_params(
+    chats: &Json,
+    id: &str,
+    source: &str,
+    parent: Option<&str>,
+    boundary: Option<&str>,
+) -> Json {
+    let rows = chats.as_array().map(Vec::as_slice).unwrap_or_default();
+    let source_row = rows.iter().find(|c| c["id"].as_str() == Some(source));
+    let device = source_row.and_then(|c| c["deviceId"].as_str());
+    let root_of = |start: &str| -> String {
+        let mut at = start.to_owned();
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(at.clone()) {
+            let Some(row) = rows.iter().find(|c| c["id"].as_str() == Some(at.as_str())) else {
+                break;
+            };
+            let Some(next) = row["parentChatId"].as_str().filter(|p| !p.is_empty()) else {
+                break;
+            };
+            at = next.to_owned();
+        }
+        at
+    };
+    let parent = parent.filter(|p| !p.trim().is_empty()).map(str::to_owned);
+    let parent = parent.map_or_else(|| root_of(source), |p| root_of(&p));
+    let mut params = json!({ "chatId": id, "sourceChatId": source, "parentChatId": parent });
     if let Some(device) = device {
         params["targetDeviceId"] = Json::from(device);
+    }
+    if let Some(boundary) = boundary.map(str::trim).filter(|b| !b.is_empty()) {
+        params["boundaryEntryId"] = Json::from(boundary);
     }
     params
 }
@@ -3967,15 +4191,17 @@ pub(crate) fn rfc3339(secs: i64) -> String {
 /// stage it is in, and what the last move's forge writes produced (the pull
 /// request's address is what the person opens before deciding).
 ///
-/// The engine's own `workflow_view` is the source, and only the parts a person
-/// reads before giving the run their word are kept: the whole row carries the
-/// template, every artifact and every thread, which the detail does not draw.
-/// `Value::Nil` for a plain task, and for a run whose stage is already the
-/// terminal one — there is nothing to decide on a finished run.
+/// The engine's own `workflow_view` is the source, narrowed to what the pane
+/// draws: the decision section's fields, and the frozen template, route and
+/// history the task detail's workflow graph needs. The whole row also carries
+/// every artifact and every thread, which the detail does not draw.
+/// `Value::Nil` for a plain task; a finished run still carries its graph, with
+/// `finished` so the decision section stays closed.
 fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value) -> Value {
-    if !run.is_object() || run["finished"].as_bool().unwrap_or(false) {
+    if !run.is_object() {
         return Value::Nil;
     }
+    let finished = run["finished"].as_bool().unwrap_or(false);
     let words = |value: &serde_json::Value, key: &str| {
         value[key]
             .as_str()
@@ -3994,6 +4220,74 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
                 .into(),
         )
     };
+    // (The frozen template, in the shape the task detail's workflow graph reads:
+    // its stages, named paths and transitions, without the contracts and
+    // procedure text the graph never draws. `workflow_view` fills the template
+    // even for a row written before templates were data.)
+    let template = if run["template"].is_object() {
+        let template = &run["template"];
+        let paths = Value::List(
+            template["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|path| path.is_object())
+                .map(|path| {
+                    Value::record([
+                        ("name", words(path, "name")),
+                        ("entry", words(path, "entry")),
+                        ("stages", strings(path, "stages")),
+                    ])
+                })
+                .collect::<Vec<Value>>()
+                .into(),
+        );
+        let transitions = Value::List(
+            template["transitions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|step| step.is_object())
+                .map(|step| {
+                    Value::record([
+                        ("from", words(step, "from")),
+                        ("to", words(step, "to")),
+                        ("on", words(step, "on")),
+                        ("outcome", words(step, "outcome")),
+                        ("path", words(step, "path")),
+                    ])
+                })
+                .collect::<Vec<Value>>()
+                .into(),
+        );
+        Value::record([
+            ("id", words(template, "id")),
+            ("title", words(template, "title")),
+            ("entry", words(template, "entry")),
+            ("terminal", words(template, "terminal")),
+            ("stages", strings(template, "stages")),
+            ("paths", paths),
+            ("transitions", transitions),
+        ])
+    } else {
+        Value::Nil
+    };
+    // The route's crossed stages: the graph only needs where each move went.
+    let history = Value::List(
+        run["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|step| step.is_object())
+            .map(|step| {
+                Value::record([
+                    ("from", words(step, "from")),
+                    ("to", words(step, "to")),
+                ])
+            })
+            .collect::<Vec<Value>>()
+            .into(),
+    );
     let verdict = |value: &serde_json::Value| {
         if !value.is_object() {
             return Value::Nil;
@@ -4101,10 +4395,25 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
         })
         .unwrap_or(Value::Nil);
     let attention = &run["attention"];
+    let decisions = if finished {
+        Value::record([
+            ("advance", Value::from(false)),
+            ("loopBack", Value::from(false)),
+            ("escalate", Value::from(false)),
+        ])
+    } else {
+        decisions
+    };
     Value::record([
         ("id", words(run, "id")),
         ("stage", words(run, "stage")),
         ("summary", words(run, "summary")),
+        ("finished", Value::from(finished)),
+        // (The route and template the workflow graph draws, and the stages it
+        // crossed.)
+        ("path", words(run, "path")),
+        ("history", history),
+        ("template", template),
         // Who says done (ADR 0058): `confirm` waits for the person's own word
         // before the run enters its terminal stage, and `auto` takes the
         // reviewer's.
@@ -4279,6 +4588,209 @@ mod tests {
         );
     }
 
+    /// Issue #999: the bot settings switch mirrors `SetBotDevelopmentWorkflow`
+    /// with the bot id and a boolean `enabled`, false unless explicitly true.
+    #[test]
+    fn bot_development_workflow_action_builds_the_engine_params() {
+        use serde_json::json;
+
+        let off = Value::from_json(r#"{"bot":"ada","enabled":"false"}"#).expect("args");
+        assert_eq!(
+            super::bot_development_workflow_params(&off),
+            json!({ "botId": "ada", "enabled": false })
+        );
+        let on = Value::from_json(r#"{"bot":"ada","enabled":"true"}"#).expect("args");
+        assert_eq!(
+            super::bot_development_workflow_params(&on),
+            json!({ "botId": "ada", "enabled": true })
+        );
+        let missing = Value::from_json(r#"{"bot":"ada"}"#).expect("args");
+        assert_eq!(
+            super::bot_development_workflow_params(&missing),
+            json!({ "botId": "ada", "enabled": false })
+        );
+    }
+
+    /// Issue #999: a bot row carries its development workflow setting as a
+    /// boolean; an older row that omits it reads as enabled.
+    #[test]
+    fn a_bot_row_keeps_its_development_workflow_setting() {
+        use serde_json::json;
+
+        let s = super::Sessions::default();
+        s.heard(
+            Slot::Bots,
+            json!([
+                { "id": "ada", "name": "Ada", "deviceId": "mac", "developmentWorkflow": false },
+                { "id": "bob", "name": "Bob", "deviceId": "mac" },
+            ]),
+        );
+        let (bots, _) = s.bots_values();
+        let rows = bots.list();
+        assert!(matches!(
+            rows[0].field("developmentWorkflow"),
+            Some(Value::Bool(false))
+        ));
+        assert!(matches!(
+            rows[1].field("developmentWorkflow"),
+            Some(Value::Bool(true))
+        ));
+    }
+
+    /// A bot row as scripts read it keeps the MCP servers attached to it
+    /// and its tool profile (issue #871): dropping either made the bot
+    /// settings pane show every switch off again on return, and the next
+    /// flip write back a list built from that empty view. An absent
+    /// attachment reads as an empty list, an absent profile as nil, and
+    /// an empty-but-present profile as itself.
+    #[test]
+    fn a_bot_row_keeps_its_mcp_servers_and_tool_profile() {
+        use serde_json::json;
+
+        let s = super::Sessions::default();
+        s.heard(
+            Slot::Bots,
+            json!([
+                {
+                    "id": "ada", "name": "Ada", "deviceId": "mac",
+                    "mcpServers": ["linear", "plugin-git"],
+                    "toolProfile": { "profile": "default", "categories": ["themes"] }
+                },
+                { "id": "bob", "name": "Bob", "deviceId": "mac" },
+                {
+                    "id": "cid", "name": "Cid", "deviceId": "mac",
+                    "mcpServers": [], "toolProfile": {}
+                },
+            ]),
+        );
+        let (bots, archived) = s.bots_values();
+        assert!(archived.list().is_empty());
+        let rows = bots.list();
+        assert_eq!(rows.len(), 3);
+        let ids = |row: &Value, key: &str| -> Vec<String> {
+            row.field(key)
+                .expect(key)
+                .list()
+                .iter()
+                .map(super::text)
+                .collect()
+        };
+        // The attached servers and the profile come through whole.
+        assert_eq!(ids(&rows[0], "mcpServers"), ["linear", "plugin-git"]);
+        let profile = rows[0].field("toolProfile").expect("toolProfile");
+        assert_eq!(profile.field("profile").map(super::text).as_deref(), Some("default"));
+        assert_eq!(ids(&profile, "categories"), ["themes"]);
+        // Absent on the engine row: no servers (an empty list, never every
+        // server) and no profile — the default, said as nil.
+        assert!(ids(&rows[1], "mcpServers").is_empty());
+        assert!(matches!(rows[1].field("toolProfile"), Some(Value::Nil)));
+        // Present but empty: the empty list stays, and the profile is the
+        // empty object (also the default, but as written).
+        assert!(ids(&rows[2], "mcpServers").is_empty());
+        let empty = rows[2].field("toolProfile").expect("toolProfile");
+        assert!(matches!(&empty, Value::Map(_)), "an empty profile stays an object");
+    }
+
+    /// A bot row keeps its dedicated decision model (ADR 0091) as the
+    /// settings card reads it: the binding comes through whole, and an
+    /// absent one is nil (the reviewer fallback).
+    #[test]
+    fn a_bot_row_keeps_its_decision_model() {
+        use serde_json::json;
+
+        let s = super::Sessions::default();
+        s.heard(
+            Slot::Bots,
+            json!([
+                {
+                    "id": "ada", "name": "Ada", "deviceId": "mac",
+                    "decisionModel": {
+                        "harness": "claude-code", "model": "sonnet-5", "reasoning": "high"
+                    },
+                    "titleModel": {
+                        "harness": "pi", "model": "plan", "reasoning": "low"
+                    }
+                },
+                { "id": "bob", "name": "Bob", "deviceId": "mac" },
+            ]),
+        );
+        let (bots, _) = s.bots_values();
+        let rows = bots.list();
+        let decision = rows[0].field("decisionModel").expect("decisionModel");
+        assert_eq!(decision.field("harness").map(super::text).as_deref(), Some("claude-code"));
+        assert_eq!(decision.field("model").map(super::text).as_deref(), Some("sonnet-5"));
+        assert_eq!(decision.field("reasoning").map(super::text).as_deref(), Some("high"));
+        assert!(matches!(rows[1].field("decisionModel"), Some(Value::Nil)));
+        let title = rows[0].field("titleModel").expect("titleModel");
+        assert_eq!(title.field("harness").map(super::text).as_deref(), Some("pi"));
+        assert_eq!(title.field("model").map(super::text).as_deref(), Some("plan"));
+        assert_eq!(title.field("reasoning").map(super::text).as_deref(), Some("low"));
+        assert!(matches!(rows[1].field("titleModel"), Some(Value::Nil)));
+    }
+
+    /// The Decision Model picker's host action builds `SetBotDecisionModel`'s
+    /// params: a pick carries the harness with its model and effort, and a
+    /// clear takes the setting away without a model.
+    #[test]
+    fn bot_decision_model_action_builds_the_engine_params() {
+        use serde_json::json;
+
+        let args = Value::from_json(
+            r#"{"bot":"ada","harness":"claude-code","model":"sonnet-5","reasoning":"high"}"#,
+        )
+        .expect("args");
+        assert_eq!(
+            super::bot_decision_model_params(&args),
+            json!({
+                "botId": "ada",
+                "model": {
+                    "harness": "claude-code",
+                    "model": "sonnet-5",
+                    "reasoning": "high",
+                },
+            })
+        );
+        let bare = Value::from_json(r#"{"bot":"ada","harness":"pi"}"#).expect("args");
+        assert_eq!(
+            super::bot_decision_model_params(&bare),
+            json!({ "botId": "ada", "model": { "harness": "pi" } }),
+            "a binding with no model pinned names only its harness"
+        );
+        let clear = Value::from_json(r#"{"bot":"ada","clear":"true"}"#).expect("args");
+        assert_eq!(
+            super::bot_decision_model_params(&clear),
+            json!({ "botId": "ada", "clearModel": true })
+        );
+    }
+
+    /// The Title Model picker's host action builds `SetBotTitleModel`'s params
+    /// the same way: pick carries harness/model/effort, clear carries no model.
+    #[test]
+    fn bot_title_model_action_builds_the_engine_params() {
+        use serde_json::json;
+
+        let args = Value::from_json(
+            r#"{"bot":"ada","harness":"claude-code","model":"sonnet-5","reasoning":"high"}"#,
+        )
+        .expect("args");
+        assert_eq!(
+            super::bot_title_model_params(&args),
+            json!({
+                "botId": "ada",
+                "model": {
+                    "harness": "claude-code",
+                    "model": "sonnet-5",
+                    "reasoning": "high",
+                },
+            })
+        );
+        let clear = Value::from_json(r#"{"bot":"ada","clear":"true"}"#).expect("args");
+        assert_eq!(
+            super::bot_title_model_params(&clear),
+            json!({ "botId": "ada", "clearModel": true })
+        );
+    }
+
     /// "Delete session?" counts what the engine's `deleteChat` takes: its
     /// children on computers and theirs, archived ones too (the lists show
     /// none of those); a Cloud chat's Cloud children; never a computer's
@@ -4420,6 +4932,21 @@ mod tests {
             "id": "workflow-r1",
             "stage": "merge-proposal",
             "summary": "merge-proposal (development)",
+            "finished": false,
+            "path": null,
+            "history": [],
+            "template": {
+                "id": null,
+                "title": null,
+                "entry": null,
+                "terminal": "done",
+                "stages": [],
+                "paths": [],
+                "transitions": [
+                    { "from": "merge-proposal", "to": "done", "on": "advance", "outcome": null, "path": null },
+                    { "from": "merge-proposal", "to": "fix", "on": "loopBack", "outcome": null, "path": null }
+                ]
+            },
             "mergeMode": "confirm",
             "terminal": "done",
             "nextStages": ["done", "fix"],
@@ -4509,12 +5036,34 @@ mod tests {
             json!(null)
         );
 
-        // (A plain task, a finished run and no run at all draw nothing: there is
-        // no decision to offer.)
+        // (A plain task and no run at all draw nothing.)
         assert_eq!(super::task_run(&json!(null), &secs), Value::Nil);
+        // (A finished run carries no decision, but its task detail still draws
+        // the graph: the template, route and history stay in the row.)
         let mut done = run.clone();
         done["finished"] = json!(true);
-        assert_eq!(super::task_run(&done, &secs), Value::Nil);
+        done["path"] = json!("feature");
+        done["history"] = json!([{ "from": "implement", "to": "review", "verdict": "verdict-1" }]);
+        done["template"]["id"] = json!("development");
+        done["template"]["stages"] = json!(["triage", "implement", "review", "done"]);
+        done["template"]["paths"] = json!([
+            { "name": "feature", "entry": "triage", "stages": ["triage", "implement", "review", "done"] }
+        ]);
+        let finished = super::task_run(&done, &secs);
+        assert_eq!(read(&finished, "finished"), json!(true));
+        assert_eq!(read(&finished, "path"), json!("feature"));
+        assert_eq!(read(&finished, "history"), json!([{ "from": "implement", "to": "review" }]));
+        assert_eq!(read(&finished, "template")["id"], json!("development"));
+        assert_eq!(
+            read(&finished, "template")["stages"],
+            json!(["triage", "implement", "review", "done"])
+        );
+        assert_eq!(
+            read(&finished, "template")["paths"][0]["name"],
+            json!("feature")
+        );
+        assert_eq!(read(&finished, "decisions")["advance"], json!(false));
+        assert_eq!(read(&finished, "decisions")["loopBack"], json!(false));
     }
 
     /// The connection line says what production's pill says, a chat's
@@ -4813,7 +5362,7 @@ mod tests {
     fn with_children(subagents_at: &str) -> super::Sessions {
         let s = super::Sessions::default();
         s.set_chats(serde_json::json!([
-            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
+            { "id": "p", "title": "Parent", "summary": "A parent chat.", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
             { "id": "a", "parentChatId": "p", "title": "", "lastMessagePreview": "Looking at the tests", "deviceId": "d",
               "createdAt": "2026-11-01T10:05:00Z", "lastMessageAt": "2026-11-01T10:06:00Z", "config": { "harness": "codex" },
               "childKind": "subagent" },
@@ -4949,6 +5498,10 @@ mod tests {
                 .is_none_or(|k| matches!(k, zgx_script::Value::Nil))
         );
         let p = chat(&v, "p");
+        assert_eq!(
+            p.field("summary").map(crate::auth::text).as_deref(),
+            Some("A parent chat.")
+        );
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
         assert_eq!(
             p.field("working_side_chats").and_then(|n| n.as_f64()),
@@ -4961,6 +5514,39 @@ mod tests {
         // (Nothing said in it yet — no `lastMessageAt`: the chat a bot's `+`
         // opens rather than making another empty one, issue #212.)
         assert!(p.field("empty").is_some_and(zgx_script::Value::truthy));
+    }
+
+    /// A chat a bot opened (`new_bot_conversation`) carries its opener on
+    /// its row — `createdByChatId`, engine-stamped — so the lists can show
+    /// it even while empty (issue #894); a person's own chat records none.
+    #[test]
+    fn a_bot_opened_chat_row_carries_its_opener() {
+        let now = super::now_seconds();
+        let at = |ago: i64| super::rfc3339(now - ago);
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "main", "title": "Main", "deviceId": "d", "createdAt": at(100), "lastMessageAt": at(90),
+              "botId": "umi", "botChatKind": "chat", "config": { "harness": "claude-code" } },
+            { "id": "opened", "title": "Opened by the bot", "deviceId": "d", "createdAt": at(50),
+              "botId": "umi", "botChatKind": "chat", "createdByChatId": "main", "config": { "harness": "claude-code" } },
+            { "id": "mine", "title": "Opened by the person", "deviceId": "d", "createdAt": at(40),
+              "botId": "umi", "botChatKind": "chat", "config": { "harness": "claude-code" } },
+        ]));
+        let v = s.value();
+        let opened = chat(&v, "opened");
+        // (Nothing said in it yet, but the bot opened it.)
+        assert!(opened.field("empty").is_some_and(zgx_script::Value::truthy));
+        assert_eq!(
+            opened.field("created_by_chat").map(crate::auth::text).as_deref(),
+            Some("main")
+        );
+        let mine = chat(&v, "mine");
+        assert!(mine.field("empty").is_some_and(zgx_script::Value::truthy));
+        assert!(
+            mine.field("created_by_chat")
+                .is_none_or(|f| matches!(f, zgx_script::Value::Nil)),
+            "a person's chat records no opener"
+        );
     }
 
     /// A chat under a chat under another counts where the work came from: the
@@ -5102,6 +5688,20 @@ mod tests {
             Some("Renamed")
         );
         assert!(same(&kid(&first, 0), &kid(&after, 0)));
+        // A summary landing on this chat alone builds its row again.
+        let before_summary = s.value();
+        let mut with_summary = s.chats.borrow().clone();
+        with_summary[0]["summary"] = serde_json::json!("A fresh summary.");
+        s.heard(super::Slot::Chats, with_summary);
+        let after_summary = s.value();
+        assert!(!same(chat(&before_summary, "p"), chat(&after_summary, "p")));
+        assert_eq!(
+            chat(&after_summary, "p")
+                .field("summary")
+                .map(crate::auth::text)
+                .as_deref(),
+            Some("A fresh summary.")
+        );
         // Its live state's change shows, whatever its entry.
         s.heard(
             super::Slot::Live,
@@ -5331,13 +5931,26 @@ mod tests {
         );
         assert!(super::where_parent_is(&chats, "nope").is_none());
         assert_eq!(
-            super::fork_params(&chats, "new", "p", None),
+            super::fork_params(&chats, "new", "p", None, None),
             serde_json::json!({ "chatId": "new", "sourceChatId": "p", "parentChatId": "p", "targetDeviceId": "mac" })
         );
         // A side chat's own fork hangs beside it, under its parent.
         assert_eq!(
-            super::fork_params(&chats, "new", "p", Some("top"))["parentChatId"],
+            super::fork_params(&chats, "new", "p", Some("top"), None)["parentChatId"],
             "top"
+        );
+        // Without an explicit parent, a fork of a child lands under the root.
+        let nested = serde_json::json!([
+            { "id": "p", "deviceId": "mac" },
+            { "id": "child", "deviceId": "mac", "parentChatId": "p" },
+            { "id": "grand", "deviceId": "mac", "parentChatId": "child" },
+        ]);
+        assert_eq!(
+            super::fork_params(&nested, "new", "grand", None, Some("a1")),
+            serde_json::json!({
+                "chatId": "new", "sourceChatId": "grand", "parentChatId": "p",
+                "targetDeviceId": "mac", "boundaryEntryId": "a1"
+            })
         );
     }
 
