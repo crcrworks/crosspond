@@ -98,6 +98,34 @@ ui.command {
 }
 
 ui.command {
+	id = "forks_lanes_nav.setup_tall",
+	title = "Fixture: Write the docs with a tall transcript and two fork lanes",
+	run = function()
+		seed(nil)
+		local chats = table.clone(ui.shared("fixture.chats", {} :: any):peek() or {})
+		local root = table.clone(chats.a2)
+		local msgs = clone_messages(PREFIX)
+		for i = 1, 24 do
+			local prompt = `tall-{i}-user`
+			local reply = `tall-{i}-reply`
+			local text = `Vertical scrolling stays in the transcript, row {i}. This reply is long enough to give the conversation plenty of height to scroll through.`
+			table.insert(msgs, {
+				id = prompt, role = "user", text = `Prompt {i}: scroll this conversation vertically.`, at = "11:43 AM",
+				copy = `Prompt {i}: scroll this conversation vertically.`, ms = NOW * 1000 + i * 1000,
+			})
+			table.insert(msgs, {
+				id = reply, role = "assistant", text = text, model = "Opus", at = "11:43 AM", copy = text,
+				ms = NOW * 1000 + i * 1000 + 1, answers = prompt,
+				blocks = { { id = `{reply}:t`, kind = "text", text = text } },
+			})
+		end
+		root.messages = msgs
+		chats.a2 = root
+		ui.shared("fixture.chats", {} :: any):set(chats)
+	end,
+}
+
+ui.command {
 	id = "forks_lanes_nav.setup_populated_left",
 	title = "Fixture: Write the docs with the left fork populated",
 	run = function()
