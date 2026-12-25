@@ -429,17 +429,6 @@ local function pressing(sessions: { Session }): status.Kind?
 	end
 	return best
 end
--- The more pressing of two states (nil: neither), by the sidebar's own
--- URGENCY order: approval > input > failed > … (a tab's badge, issue #748).
-local function pressing_of(best: status.Kind?, kind: status.Kind?): status.Kind?
-	if kind == nil then
-		return best
-	end
-	if best == nil or (URGENCY[kind] or 99) < (URGENCY[best] or 99) then
-		return kind
-	end
-	return best
-end
 -- A Live list of bots, as a plain table (the prop may be a computed, a
 -- state or a list).
 local function listed_bots(bots: any): { any }
@@ -784,11 +773,12 @@ end
 
 -- The sidebar's Bots / Chats tabs (issue #748): which side shows, the
 -- automatic move to a chat's side when a chat is opened from elsewhere, and
--- each side's unread / state badge (the Chats state dot only while Chats is
--- not the one showing; the Bots tab keeps only its unread count, shown even
--- while Bots is active, issues #890 and #947). Kept out of the sidebar's own
--- function so its locals stay within Luau's limit; the sidebar keeps only
--- what it builds and the three predicates it asks.
+-- each side's unread badge (neither tab shows a state indicator: the Bots
+-- tab keeps only its unread count, shown even while Bots is active, issues
+-- #890 and #947; the Chats tab follows it, keeping its unread pill to the
+-- inactive side). Kept out of the sidebar's own function so its locals stay
+-- within Luau's limit; the sidebar keeps only what it builds and the three
+-- predicates it asks.
 local function SidebarTabs(
 	props: Props,
 	index: any,
@@ -868,98 +858,60 @@ local function SidebarTabs(
 			tab_state:set("chats")
 		end
 	end)
-	-- What each side says: its unread total (every row's count added up) and
-	-- its most pressing state, in the sidebar's URGENCY order (approval >
-	-- input > failed > …). A row running threads is working, even when its
-	-- own state is at rest. The Chats side shows both only while it is not
-	-- the one showing; the Bots side always shows its unread count (issue
-	-- #947) and no state indicator (issue #890).
-	type TabBadge = { unread: number, status: status.Kind? }
-	local function add_badge(seen: { [string]: boolean }, unread: number, best: status.Kind?, s: any): (number, status.Kind?)
+	-- What each side says: its unread total (every row's count added up).
+	-- Neither tab carries a state indicator (the Bots side dropped its own in
+	-- issue #890; Chats follows): a row's state or running threads never puts
+	-- a dot on a tab. The Bots side shows its unread count even while active
+	-- (issue #947); Chats shows its own only while inactive.
+	type TabBadge = { unread: number }
+	local function add_unread(seen: { [string]: boolean }, unread: number, s: any): number
 		if s.id ~= nil then
 			if seen[s.id] then
-				return unread, best
+				return unread
 			end
 			seen[s.id] = true
 		end
-		best = pressing_of(best, s.status)
-		if (tonumber(s.subagents) or 0) > 0 then
-			best = pressing_of(best, "working")
-		end
-		return unread + (tonumber(s.unread) or 0), best
+		return unread + (tonumber(s.unread) or 0)
 	end
 	local bot_badge = ui.computed(function(): TabBadge
-		local unread, best = 0, nil :: status.Kind?
+		local unread = 0
 		local seen: { [string]: boolean } = {}
 		for _, b in bot_list:get() do
-			best = pressing_of(best, b.status)
-			-- (A bot's chats carry its states, unread counts and running threads;
-			-- the bot row itself has no counts of its own — issue #575.)
+			-- (A bot's chats carry its unread counts; the bot row itself has
+			-- none of its own — issue #575.)
 			for _, c in b.chats or {} do
-				unread, best = add_badge(seen, unread, best, c)
+				unread = add_unread(seen, unread, c)
 			end
 		end
-		return { unread = unread, status = best }
+		return { unread = unread }
 	end)
 	local chat_badge = ui.computed(function(): TabBadge
-		local unread, best = 0, nil :: status.Kind?
+		local unread = 0
 		local seen: { [string]: boolean } = {}
 		local ix = index:get()
 		for _, s in ix.everything do
-			unread, best = add_badge(seen, unread, best, s)
+			unread = add_unread(seen, unread, s)
 		end
 		for _, id in ix.pinned_ids do
 			local s = ix.by_id[id]
 			if s then
-				unread, best = add_badge(seen, unread, best, s)
+				unread = add_unread(seen, unread, s)
 			end
 		end
-		return { unread = unread, status = best }
+		return { unread = unread }
 	end)
-	-- A tab's trailing marks: its state's dot (the sidebar row's hue and
-	-- pulse, its long name a tooltip; Chats only) and its unread count in the
-	-- accent pill, only while each has something to say. The Bots tab keeps
-	-- only its unread count (issue #890) and shows it even while Bots is
-	-- active (issue #947); Chats keeps its unread pill to the inactive side.
-	local function tab_trail(badge_state: any, which: string, with_state: boolean, unread_active: boolean): Node
-		local function away(): boolean
-			return tab_choice() ~= which
-		end
-		local function unread_shown(): boolean
+	-- A tab's trailing mark: its unread count in the accent pill, only while
+	-- it has something to say. The Bots tab shows it even while active (issue
+	-- #947); Chats keeps its own to the inactive side. Neither tab shows a
+	-- state dot.
+	local function tab_trail(badge_state: any, which: string, unread_active: boolean): Node
+		local function shown(): boolean
 			local b = badge_state:get()
-			return b.unread > 0 and (unread_active or away())
+			return b.unread > 0 and (unread_active or tab_choice() ~= which)
 		end
-		local function has_any(): boolean
-			local b = badge_state:get()
-			return unread_shown() or (away() and with_state and b.status ~= nil)
-		end
-		return ui.show(has_any, ui.row {
-			shrink = 0,
-			items = "center",
-			gap = "$zeron.space.tight",
-			if with_state
-				then ui.presence(function(): string?
-					local kind = if away() then badge_state:get().status else nil
-					return kind or nil
-				end, function(kind: string): Node
-					local k = status.KINDS[kind :: status.Kind]
-					return ui.div {
-						class = `sidebar-tab-{which}-state`,
-						shrink = 0,
-						w = 16,
-						h = 16,
-						items = "center",
-						justify = "center",
-						label = k.long,
-						tooltip = k.long,
-						status.StatusDot { kind = kind :: status.Kind, size = 6 },
-					}
-				end)
-				else nil,
-			ui.show(unread_shown, SessionRow.unread(function(): number
-				return badge_state:get().unread
-			end)),
-		})
+		return ui.show(shown, SessionRow.unread(function(): number
+			return badge_state:get().unread
+		end))
 	end
 	local bar: Node = Segmented {
 		id = "sidebar-tabs",
@@ -967,8 +919,8 @@ local function SidebarTabs(
 		fill = true,
 		label = locale.t("ds.sidebar.tabs"),
 		options = {
-			{ value = "bots", label = locale.t("ds.sidebar.tab_bots"), trail = tab_trail(bot_badge, "bots", false, true) },
-			{ value = "chats", label = locale.t("ds.sidebar.tab_chats"), trail = tab_trail(chat_badge, "chats", true, false) },
+			{ value = "bots", label = locale.t("ds.sidebar.tab_bots"), trail = tab_trail(bot_badge, "bots", true) },
+			{ value = "chats", label = locale.t("ds.sidebar.tab_chats"), trail = tab_trail(chat_badge, "chats", false) },
 		},
 	}
 	local function bar_shown(): boolean
