@@ -1131,7 +1131,10 @@ async fn queued_text_waits_for_a_steerable_turn_even_with_legacy_policy() {
 
     harness.finish.send(()).unwrap();
     wait_for(
-        || user_messages(&core).iter().any(|m| m == "first queued"),
+        || {
+            user_messages(&core).iter().any(|m| m == "first queued")
+                && prompts.lock().unwrap().iter().any(|p| p == "first queued")
+        },
         "first queued turn",
     )
     .await;
