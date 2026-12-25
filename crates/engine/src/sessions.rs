@@ -2936,7 +2936,6 @@ impl SessionsEngine {
     /// message) gets an entry of its own, as does a revival that fails to start.
     pub fn recover_stale(&self) -> Result<usize, EngineError> {
         const MAX_AUTO_RESUME: u32 = 3;
-        const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
 
         // chat → `Some(shutdown time)` for a shutdown's mark, `None` for a
         // crash. A stale journal wins: the engine died before its shutdown
@@ -3127,10 +3126,10 @@ impl SessionsEngine {
             else {
                 continue;
             };
-            let attempt =
-                self.inner
-                    .journal
-                    .note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS);
+            // The try is only recorded once a launch actually starts (see
+            // `drive_run`'s started-ok arm), so a start failure does not spend
+            // the revival budget before it ever reached the provider.
+            let attempt = attempts + 1;
             // The provider's resumed session already holds this turn when it
             // streamed output for it and the transcript kept that output
             // under this message (an unconfirmed steer below a streaming
@@ -5666,6 +5665,9 @@ fn revival_prompt(original: &str) -> String {
 /// The note a turn the engine's own shutdown cut off ends with.
 const SHUTDOWN_NOTE: &str = "Run interrupted by engine shutdown";
 
+/// How recent a revival chain must be to count against the auto-resume budget.
+const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
+
 /// The note a reply opens with when the provider no longer had the session
 /// the run asked to resume.
 const FRESH_START_NOTICE: &str = "The provider no longer has this chat's earlier session, \
@@ -5693,7 +5695,8 @@ fn transient_start_failure(err: &zeron_harness::HarnessError, cli_just_replaced:
     };
     match err.kind() {
         ErrorKind::PermissionDenied => cli_just_replaced,
-        ErrorKind::ResourceBusy
+        ErrorKind::NotFound
+        | ErrorKind::ResourceBusy
         | ErrorKind::ExecutableFileBusy
         | ErrorKind::WouldBlock
         | ErrorKind::Interrupted => true,
@@ -6887,8 +6890,18 @@ async fn drive_run(
         }
         _ => false,
     };
+    let revival_turn = resume_state.revival.is_some();
     let mut stream = match started {
         Ok(stream) => {
+            if !resume_state.idle
+                && revival_turn
+                && !resume_state.startup_retry
+            {
+                let now = now_ms();
+                inner
+                    .journal
+                    .note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS);
+            }
             resume_state
                 .started
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -6905,7 +6918,7 @@ async fn drive_run(
         Err(err)
             if !resume_state.idle
                 && usize::from(resume_state.spawn_attempt) < SPAWN_RETRY_DELAYS.len()
-                && transient_start_failure(&err, cli_just_replaced) =>
+                && (transient_start_failure(&err, cli_just_replaced) || revival_turn) =>
         {
             let delay = SPAWN_RETRY_DELAYS[usize::from(resume_state.spawn_attempt)];
             tracing::warn!(
@@ -6916,6 +6929,13 @@ async fn drive_run(
                 delay_ms = delay.as_millis() as u64,
                 "run failed to start; retrying (transient)"
             );
+            // A revived turn that has not started yet still needs picking up
+            // if this engine goes away during the backoff: keep (or restore)
+            // its shutdown mark until the retry starts, without spending its
+            // attempt budget.
+            if revival_turn {
+                inner.journal.note_shutdown_interrupt(&chat_id, now_ms());
+            }
             let stopped = *cancel_rx.borrow()
                 || tokio::select! {
                     _ = tokio::time::sleep(delay) => false,
@@ -6956,6 +6976,11 @@ async fn drive_run(
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
             inner.remove_run(&chat_id, &run_id);
             if stopped {
+                if revival_turn && !cut {
+                    // A user Stop cancels the revival for good: drop the mark
+                    // added for the backoff.
+                    inner.journal.clear_shutdown_interrupt(&chat_id);
+                }
                 inner.publish(
                     &chat_id,
                     &AgentEvent::Done {
@@ -7009,8 +7034,15 @@ async fn drive_run(
             return;
         }
         Err(err) => {
-            let message = err.to_string();
-            tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
+            let message = if revival_turn {
+                format!(
+                    "Run interrupted by engine restart, and couldn't be resumed ({err}). \
+                     Send a message to continue."
+                )
+            } else {
+                err.to_string()
+            };
+            tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %err, "run failed to start");
             // The journal alone is live-only: without an entry the transcript
             // shows "Run failed" with no reason (an OpenCode server that never
             // booted looked exactly like that).
@@ -7039,23 +7071,51 @@ async fn drive_run(
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "start failure entry failed");
             }
-            inner.publish(
-                &chat_id,
-                &AgentEvent::Error {
-                    message: message.clone(),
-                },
-            );
-            inner.publish(
-                &chat_id,
-                &AgentEvent::Done {
-                    status: DoneStatus::Errored,
-                    result: None,
-                    error: Some(message),
-                    session_id: None,
-                },
-            );
-            inner.remove_run(&chat_id, &run_id);
-            inner.set_status(&chat_id, SessionStatus::Errored, false);
+            if revival_turn {
+                // Out of retries: end as an interrupted revive, with the way
+                // forward in the transcript instead of a bare os error.
+                inner.journal.clear_shutdown_interrupt(&chat_id);
+                inner.publish(
+                    &chat_id,
+                    &AgentEvent::Done {
+                        status: DoneStatus::Interrupted,
+                        result: None,
+                        error: Some(message.clone()),
+                        session_id: None,
+                    },
+                );
+                inner.remove_run(&chat_id, &run_id);
+                inner.set_status_with_completion(
+                    &chat_id,
+                    SessionStatus::Idle,
+                    false,
+                    None,
+                    Some(DoneStatus::Interrupted),
+                );
+                SessionsEngine { inner: inner.clone() }.note_collaboration_turn_failure(
+                    &chat_id,
+                    TurnFailureKind::Failed,
+                    &message,
+                );
+            } else {
+                inner.publish(
+                    &chat_id,
+                    &AgentEvent::Error {
+                        message: message.clone(),
+                    },
+                );
+                inner.publish(
+                    &chat_id,
+                    &AgentEvent::Done {
+                        status: DoneStatus::Errored,
+                        result: None,
+                        error: Some(message),
+                        session_id: None,
+                    },
+                );
+                inner.remove_run(&chat_id, &run_id);
+                inner.set_status(&chat_id, SessionStatus::Errored, false);
+            }
             return;
         }
     };
@@ -8425,6 +8485,7 @@ async fn drive_run(
                 // A cleanly completed turn resets the auto-resume revival
                 // budget: only consecutive crash-revive-crash cycles spend it.
                 inner.journal.clear_resume_attempts(&chat_id);
+                inner.journal.clear_shutdown_interrupt(&chat_id);
             }
             // Exchange completed on an untitled chat → name it (fire-and-forget;
             // interrupted/errored turns never trigger naming).
@@ -10488,6 +10549,20 @@ mod tests {
         assert!(!transient_start_failure(
             &HarnessError::Protocol("bad frame".into()),
             true
+        ));
+        // A temp/scratch parent that vanished surfaces as Io(NotFound) (raw
+        // ENOENT); retry it. A missing executable is NotInstalled and final.
+        assert!(transient_start_failure(
+            &HarnessError::Io(Error::from_raw_os_error(2)),
+            false
+        ));
+        assert!(transient_start_failure(
+            &HarnessError::Io(Error::from(ErrorKind::NotFound)),
+            false
+        ));
+        assert!(!transient_start_failure(
+            &HarnessError::NotInstalled("claude".into()),
+            false
         ));
         // A sharing violation (antivirus scanning a just-updated CLI).
         assert_eq!(
