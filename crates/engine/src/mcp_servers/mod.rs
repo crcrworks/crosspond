@@ -548,6 +548,7 @@ impl McpServers {
                 self.publish_snapshot();
             }
             let local = result?;
+            register_upstream_secrets(&local.headers);
             return Ok(ResolvedUpstream {
                 url: local.url,
                 headers: local.headers,
@@ -570,11 +571,14 @@ impl McpServers {
             .is_some_and(|c| c.auth_kind == "oauth");
 
         match vault.grant_connection(server_id, force_refresh).await {
-            Ok(grant) => Ok(ResolvedUpstream {
-                url: grant.url,
-                headers: grant.headers,
-                is_oauth,
-            }),
+            Ok(grant) => {
+                register_upstream_secrets(&grant.headers);
+                Ok(ResolvedUpstream {
+                    url: grant.url,
+                    headers: grant.headers,
+                    is_oauth,
+                })
+            }
             Err(err) => {
                 if err.is_needs_reconnect() {
                     self.mark_vault_reauth_required(server_id, err.message.clone());
@@ -1493,6 +1497,21 @@ fn to_unary<T: serde::Serialize>(value: &T) -> Result<RpcReply, RpcError> {
 
 pub(crate) fn is_remote_ready(view: &McpServerView) -> bool {
     view.enabled && (view.status == McpServerStatus::Connected || view.auth_kind == McpAuthKind::None)
+}
+
+/// Put the credential values of a resolved upstream into the engine's
+/// known-secret registry, so responses, tool results, docs, and logs redact
+/// them even when they do not look like a token. Header values and the bare
+/// bearer token are registered; header names are not secret.
+fn register_upstream_secrets(headers: &std::collections::BTreeMap<String, String>) {
+    for value in headers.values() {
+        crate::secret_redaction::register_known_secret(value);
+        if let Some((scheme, token)) = value.split_once(' ')
+            && scheme.eq_ignore_ascii_case("bearer")
+        {
+            crate::secret_redaction::register_known_secret(token);
+        }
+    }
 }
 
 fn build_gateway_mcp_server(

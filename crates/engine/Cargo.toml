@@ -53,6 +53,8 @@ chrono-tz.workspace = true
 notify.workspace = true
 portable-pty.workspace = true
 base64 = "0.22"
+# Local Vault envelope (docs/design/vault.md §3.3); already in Cargo.lock via rtc.
+aes-gcm = "0.10"
 # Cloud runner identity: Ed25519 device key (already in the tree via rustls).
 ring = "0.17"
 # Direct sync's pinned TLS config rides `EdgeConfig` (ADR 0017).

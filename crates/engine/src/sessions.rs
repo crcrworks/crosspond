@@ -7640,6 +7640,15 @@ async fn drive_run(
 
     let mut final_completed_turn = None;
     let mut final_outcome = None;
+    // Known-secret registry streaming state for the top-level transcript.
+    // With no registered secrets it is a pass-through; when a secret is
+    // registered, it holds back the longest value minus one byte so a delta
+    // split cannot leak the value.
+    let mut secret_stream = crate::secret_redaction::StreamingRedactor::global();
+    let mut sub_secret_streams: std::collections::HashMap<
+        String,
+        crate::secret_redaction::StreamingRedactor,
+    > = std::collections::HashMap::new();
     let final_status = loop {
         let event: AgentEvent = if let Some(event) = prepared_events.pop_front() {
             event
@@ -8029,6 +8038,29 @@ async fn drive_run(
             };
             event
         };
+        let mut event = event;
+        // Before Done closes the turn, flush any held-back tail as its own
+        // TextDelta so the full redacted text still reaches the transcript.
+        if matches!(event, AgentEvent::Done { .. }) && secret_stream.is_pending() {
+            if let Some(tail) = crate::secret_redaction::flush_stream_event(&mut secret_stream) {
+                prepared_events.push_front(event);
+                event = tail;
+            }
+        }
+        if let AgentEvent::Subagent { parent_tool_use_id, event: sub_event } = &mut event {
+            let stream = sub_secret_streams
+                .entry(parent_tool_use_id.clone())
+                .or_insert_with(crate::secret_redaction::StreamingRedactor::global);
+            crate::secret_redaction::redact_event_in_place(sub_event.as_mut(), stream);
+        } else {
+            crate::secret_redaction::redact_event_in_place(&mut event, &mut secret_stream);
+            // A delta whose whole content was held back by the streaming
+            // redactor folds nothing; drop it instead of minting an empty
+            // text part. The held tail is flushed before Done.
+            if matches!(&event, AgentEvent::TextDelta { text } if text.is_empty()) {
+                continue;
+            }
+        }
         // Scheduled wake-ups and session crons live in the agent's process.
         self_scheduled.observe(&event, tokio::time::Instant::now());
 
@@ -8147,6 +8179,14 @@ async fn drive_run(
                 }
             }
             let done = matches!(sub_event.as_ref(), AgentEvent::Done { .. });
+            let sub_tail = if done {
+                sub_secret_streams
+                    .remove(parent_tool_use_id)
+                    .map(|mut stream| stream.finish())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             if done {
                 settled_subagents.insert(parent_tool_use_id.clone());
                 if !chip_streaming {
@@ -8169,6 +8209,12 @@ async fn drive_run(
                     continue;
                 }
                 let was_clean = !sink.dirty;
+                if !sub_tail.is_empty() {
+                    zeron_doc::fold_event_into_parts(
+                        &mut sink.folded,
+                        &AgentEvent::TextDelta { text: sub_tail.clone() },
+                    );
+                }
                 zeron_doc::fold_event_into_parts(&mut sink.folded, sub_event);
                 sink.dirty = true;
                 // A sink waking on its own must arm the same commit window

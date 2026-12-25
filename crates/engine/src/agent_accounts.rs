@@ -2102,7 +2102,7 @@ impl AgentAccounts {
                 &format!(
                     "<!doctype html><title>Sign-in failed</title><p>{}</p>\
                      <p>Return to Crosspond to try again.</p>",
-                    html_escape(&zeron_harness::redact::redact_output(&error.to_string()))
+                    html_escape(&crate::secret_redaction::redact_output(&error.to_string()))
                 ),
             ),
         };
@@ -3624,7 +3624,7 @@ impl AgentAccounts {
             return Ok(AgentLoginPoll {
                 code: None,
                 status: AgentLoginStatus::Error,
-                message: Some(zeron_harness::redact::redact_output(&message)),
+                message: Some(crate::secret_redaction::redact_output(&message)),
                 url: None,
                 callback_port: None,
             });
@@ -3698,7 +3698,7 @@ impl AgentAccounts {
                 Some(Err(message)) => AgentLoginPoll {
                 code: None,
                     status: AgentLoginStatus::Error,
-                    message: Some(zeron_harness::redact::redact_output(message)),
+                    message: Some(crate::secret_redaction::redact_output(message)),
                     url: None,
                     callback_port: None,
                 },
@@ -6333,7 +6333,7 @@ fn login_child_failure(code: Option<i32>, output: &Mutex<String>) -> String {
         .last()
         .unwrap_or("sign-in failed")
         .to_string();
-    zeron_harness::redact::redact_output(&last)
+    crate::secret_redaction::redact_output(&last)
 }
 
 /// Wait for a captured `codex login` to write a ChatGPT token set into its

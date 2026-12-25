@@ -62,7 +62,10 @@ pub fn read(
     };
     let result = exchange.result.ok_or(ToolOutputError::NotFinished)?;
     let whole = result.output.as_deref().and_then(|output| {
-        zeron_doc::command_output_end(command, output, usize::MAX, TOOL_OUTPUT_MAX_BYTES)
+        // Known-secret values are removed before the generic doc redaction
+        // and before the tail is cut (docs/design/vault.md §6.2).
+        let known_redacted = crate::secret_redaction::redact_known(output);
+        zeron_doc::command_output_end(command, &known_redacted, usize::MAX, TOOL_OUTPUT_MAX_BYTES)
     });
     let (text, lines, trimmed) = match whole {
         Some(end) => (end.text, end.lines, end.truncated),
