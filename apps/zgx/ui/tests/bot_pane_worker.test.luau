@@ -26,8 +26,10 @@ test("a bot's Model card reads what its threads run, as a setting rather than an
 	expect(app:has("#panel-bot-info-group-model-body")).to_be(true)
 	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
 	expect(app:has("#panel-bot-info-group-worker")).to_be(false)
-	-- It says what it runs as a setting (no entity's rules to read).
-	expect(app:has('#panel-bot-info-group-model-body >> ~"Threads that name no workflow role run this"')).to_be(true)
+	-- It says what it runs as a setting (no entity's rules to read, and no
+	-- stacked fallback paragraph).
+	expect(app:has('#panel-bot-info-group-model-body >> ~"Threads that name no workflow role run this"')).to_be(false)
+	expect(app:has('#panel-bot-info-group-model-body >> ~"A workflow role nothing above it sets"')).to_be(false)
 	expect(app:has("#panel-bot-info-worker-memory")).to_be(false)
 	expect(app:has("#panel-bot-info-worker-name")).to_be(false)
 	expect(app:has("#panel-bot-info-worker-done")).to_be(false)
@@ -75,7 +77,8 @@ test("a threads model already configured shows, and what its rows write stays af
 	-- (The bug #371: the account's list holds no worker, so a pane that read
 	-- only that list showed nothing configured at all — the picker said the
 	-- inherited model and the switch stood off. The Model card now holds it.)
-	expect(app:tree("#panel-bot-info-worker-model")).to_contain("Follows the bot's model")
+	expect(app:tree("#panel-bot-info-worker-model")).to_contain("The bot's model")
+	expect(app:tree("#panel-bot-info-worker-model")).never.to_contain("Follows the bot's model")
 	-- A model picked: the write lands, and the card reads it back — the listing
 	-- that follows the write answers with the row as written, so the group says
 	-- the model it now runs rather than the inherited one.

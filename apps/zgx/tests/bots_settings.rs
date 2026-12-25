@@ -361,8 +361,8 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
         app.tree()
     );
     assert!(
-        app.tree().contains("Apply to 2 selected"),
-        "{}",
+        !app.tree().contains("Apply to 2 selected"),
+        "the redundant bulk action label is still there: {}",
         app.tree()
     );
     app.click("#settings-bots-bulk");

@@ -35,9 +35,12 @@ test("a bot's Model section has conversation, threads and workflow roles, each a
 	expect(app:has("#panel-bot-info-role-implementer")).to_be(true)
 	expect(app:has("#panel-bot-info-role-model-implementer")).to_be(true)
 	expect(app:has("#panel-bot-info-role-model-reviewer")).to_be(true)
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
-	-- The reviewer runs its own subbot's model, said with that layer.
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the subbot's own model → claude-code/sonnet-5")
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("Threads model")
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("claude-code/fusion")
+	-- The reviewer runs its own subbot's model, with the bot's Own badge.
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Subbot's own model")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("claude-code/sonnet-5")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("Own")
 	-- No thread-default row, no purpose labels: a thread's model is its
 	-- subbot's configuration, not a setting of the bot's.
 	expect(app:has("#panel-bot-info-thread-default")).to_be(false)

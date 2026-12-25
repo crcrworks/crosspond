@@ -396,11 +396,6 @@ local function subbot_rows(s: subbots.Subbot): Node
 						local hint = subbots.hint(now)
 						return if hint then `{hint} · {said}` else said
 					end,
-					badge = ds.Badge {
-						ui.t("settings.subbots.never"),
-						tone = "neutral",
-						size = "sm",
-					},
 					control = ui.div {
 						-- (The old Retire button's id stays on the wrapper: a caller
 						-- that still reaches the row by it finds the Archive button.)

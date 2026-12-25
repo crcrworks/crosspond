@@ -774,13 +774,6 @@ local ThreadLimits = ui.component(function(props: { bot: string }): Node
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.limits.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 		row("openPerBot", "panel-bot-info-limits-open", locale.s("panel.bot_info.limits.open_per_bot")),
 		row("maxPerTask", "panel-bot-info-limits-task", locale.s("panel.bot_info.limits.max_per_task")),
 	}
@@ -904,13 +897,6 @@ local SendMode = ui.component(function(props: { bot: string }): Node
 				end,
 			}),
 		},
-		ui.text {
-			locale.t("panel.bot_info.send_mode.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 	}
 end)
 
@@ -988,13 +974,6 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.worker.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 		ui.div {
 			id = "panel-bot-info-worker-model",
 			w_full = true,
@@ -1038,19 +1017,6 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 					write(sessions.set_bot_threads({ bot = now.id, model = { inherit = true } }))
 				end,
 			},
-			ui.show(function(): boolean
-				local now = live:get()
-				return now ~= nil and threads_model().inherit
-			end, ui.text {
-				function(): string
-					local s = threads_subbot()
-					return if s then subbots.describe(s) else ""
-				end,
-				w_full = true,
-				wrap = true,
-				text_size = SUB,
-				color = "$text.tertiary",
-			}),
 		},
 		ui.row {
 			w_full = true,
@@ -1090,14 +1056,6 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 					end,
 				},
 			},
-		},
-		ui.text {
-			locale.t("panel.bot_info.worker.summary_note"),
-			w_full = true,
-			wrap = true,
-			py = "$space.1",
-			text_size = SUB,
-			color = "$text.tertiary",
 		},
 	}
 end)
@@ -1213,33 +1171,42 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 		end
 		return out
 	end
-	local function layer_words(row: subbots.RoleRow): string
-		if row.override_model then
-			return locale.s("panel.bot_info.roles.override")
-		end
+	local function resolution(row: subbots.RoleRow): Node
 		local r = row.resolved
-		if r == nil then
+		if r == nil and row.override_model == nil then
 			-- (No resolution to read — a role this device could not resolve yet.)
-			return locale.s("panel.bot_info.roles.unresolved")
+			return badge.Badge {
+				locale.s("panel.bot_info.roles.unresolved"),
+				tone = "neutral",
+				size = "sm",
+				shape = "pill",
+			}
 		end
-		local words = if r.layer == "its subbot"
+		local layer = if r ~= nil and r.layer == "its subbot"
 			then locale.s("panel.bot_info.roles.its_subbot")
-			else locale.s("panel.bot_info.roles.thread_model")
+			elseif row.override_model ~= nil or (r ~= nil and r.layer == "bot override")
+				then locale.s("panel.bot_info.roles.override")
+				else locale.s("panel.bot_info.roles.thread_model")
 		local model = subbots.resolved_model(row)
-		return if model == ""
-			then locale.s("panel.bot_info.roles.inherited_unset", { layer = words })
-			else locale.s("panel.bot_info.roles.inherited", { layer = words, model = model })
+		if model == "" and row.override_model ~= nil and row.override_model.model ~= nil then
+			local harness = row.override_model.harness or ""
+			model = if harness == "" then row.override_model.model else `{harness}/{row.override_model.model}`
+		end
+		return ui.row {
+			w_full = true,
+			gap = "$space.1",
+			items = "center",
+			flex_wrap = true,
+			badge.Badge { layer, tone = "neutral", size = "sm", shape = "pill" },
+			ui.text { "→", text_size = SUB, color = "$text.tertiary" },
+			if model ~= ""
+				then badge.Badge { model, tone = "accent", size = "sm", shape = "pill", mono = true }
+				else badge.Badge { locale.s("panel.bot_info.roles.agent_default"), tone = "neutral", size = "sm", shape = "pill" },
+		}
 	end
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.roles.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 		ui.each(rows, function(row: subbots.RoleRow): Node
 			return ui.column {
 				w_full = true,
@@ -1259,6 +1226,9 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 						weight = "$font.weight.medium",
 						color = "$text.primary",
 					},
+					if row.override_subbot ~= nil or row.override_model ~= nil
+						then badge.Badge { locale.t("panel.bot_info.roles.own"), tone = "accent", size = "sm", shape = "pill" }
+						else nil,
 				},
 				-- Who fills the role and what it runs: one picker whose opt-in
 				-- Subbot tab chooses a specialist (its own model configuration
@@ -1283,8 +1253,8 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 							return subbot_options(row)
 						end,
 						allowSubbot = true,
-						none = locale.s("panel.bot_info.roles.bot_itself"),
-						clear_label = locale.s("panel.bot_info.roles.bot_itself"),
+						none = locale.s("panel.bot_info.roles.default"),
+						clear_label = locale.s("panel.bot_info.roles.default"),
 						label = locale.s("panel.bot_info.field.model"),
 						harnesses = function(): { ds.Harness }
 							return chat_store.catalog_for(device()).harnesses or {}
@@ -1323,15 +1293,7 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 						end,
 					},
 				},
-				ui.text {
-					function(): string
-						return layer_words(row)
-					end,
-					w_full = true,
-					wrap = true,
-					text_size = SUB,
-					color = "$text.tertiary",
-				},
+				resolution(row),
 			}
 		end, {
 			key = function(row: subbots.RoleRow): string
