@@ -39,33 +39,41 @@ test("a bot's reply is a speaker card, named by its header", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("a card's time sits in its header beside the name, with no bottom Copy button", function()
+test("a card's time sits beside the name only on hover, with no bottom Copy button", function()
 	local app = open()
-	local tree: string = app:tree(".message-bot-speech[1]")
-	local function y_in(text: string, needle: string): number?
+	local function at(text: string, needle: string): (number?, number?)
 		for line in string.gmatch(text, "[^\n]+") do
 			if string.find(line, needle, 1, true) then
-				local _, y = line:match(" ([%d%.%-]+),([%d%.%-]+) (%d+)x(%d+)")
-				return tonumber(y)
+				local x, y = line:match(" (%-?[%d%.]+),(%-?[%d%.]+) %d+x%d+")
+				return tonumber(x), tonumber(y)
 			end
 		end
-		return nil
+		return nil, nil
 	end
-	local stamp = y_in(tree, '"9:05 AM"')
-	local name = y_in(tree, '"Ada"')
-	local body = y_in(tree, '"The parser fix is in')
-	expect(stamp ~= nil and name ~= nil and body ~= nil).to_be(true)
-	expect((stamp :: number) >= (name :: number)).to_be(true)
-	expect((stamp :: number) < (body :: number)).to_be(true)
+	-- The card's time is hidden at rest, and the prompt's too.
+	expect(app:has('#transcript >> "9:05 AM"')).to_be(false)
+	expect(app:has('#transcript >> "9:02 AM"')).to_be(false)
+	-- Hovering the card shows its time, right of the name and above the words.
 	app:hover('~"The parser fix is in"')
 	app:frames(10)
+	local tree: string = app:tree(".message-bot-speech[1]")
+	local stamp_x, stamp = at(tree, '"9:05 AM"')
+	local name_x, name = at(tree, '"Ada"')
+	local _, body = at(tree, '"The parser fix is in')
+	expect(stamp ~= nil and name ~= nil and body ~= nil).to_be(true)
+	expect((stamp :: number) >= (name :: number)).to_be(true)
+	expect((stamp_x :: number) > (name_x :: number)).to_be(true)
+	expect((stamp :: number) < (body :: number)).to_be(true)
 	expect(app:count('role:button "Copy message"')).to_be(0)
 	-- The action row keeps its class for plugins, in the header band.
 	expect(app:has('.message-bot-speech >> .message-actions')).to_be(true)
-	-- The person's prompt has its time above its bubble.
+	-- The person's prompt has its time above its bubble on hover.
+	app:hover('~"Morning, Ada"')
+	app:frames(10)
 	expect(app:has('#transcript >> "9:02 AM"')).to_be(true)
-	local prompt = y_in(app:tree("#transcript"), '"Morning, Ada')
-	local prompt_stamp = y_in(app:tree("#transcript"), '"9:02 AM"')
+	local prompt_tree: string = app:tree("#transcript")
+	local _, prompt = at(prompt_tree, '"Morning, Ada')
+	local _, prompt_stamp = at(prompt_tree, '"9:02 AM"')
 	expect(prompt ~= nil and prompt_stamp ~= nil and prompt_stamp < prompt).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
@@ -78,6 +86,23 @@ test("its work and its status are inside the card, and it is one working state",
 	-- below the activity stream (the work it is doing is in there too).
 	expect(app:count('"Working"')).to_be(1)
 	expect(app:has('.message-bot-speech >> "Working"')).to_be(true)
+	-- It sits under the work at the card's foot, not beside the name.
+	local card: string = app:tree(".message-bot-speech[1]")
+	local function y_of(text: string, needle: string): number?
+		for line in string.gmatch(text, "[^\n]+") do
+			if string.find(line, needle, 1, true) then
+				local _, y = line:match(" (%-?[%d%.]+),(%-?[%d%.]+) %d+x%d+")
+				return tonumber(y)
+			end
+		end
+		return nil
+	end
+	local name_y = y_of(card, '"Ada"')
+	local work_y = y_of(card, '"Thought process"')
+	local working_y = y_of(card, '"Working"')
+	expect(name_y ~= nil and work_y ~= nil and working_y ~= nil).to_be(true)
+	expect((working_y :: number) > (work_y :: number)).to_be(true)
+	expect((working_y :: number) > (name_y :: number)).to_be(true)
 	-- One card each (Ada's five replies, Umi's answer posted back, and Pond's two
 	-- mails): its work isn't a speaker, and neither is the machinery's traffic.
 	expect(app:count('.message-bot-speech')).to_be(9)

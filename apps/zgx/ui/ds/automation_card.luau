@@ -32,7 +32,7 @@ export type Message = {
 	bot_name: string?,
 }
 
-return ui.component(function(props: { m: Message, time: (() -> string?)? }): Node
+return ui.component(function(props: { m: Message, time: (() -> string?)?, hovered: (() -> boolean)? }): Node
 	local function time(): string?
 		if not props.time then
 			return nil
@@ -170,7 +170,7 @@ return ui.component(function(props: { m: Message, time: (() -> string?)? }): Nod
 				color = "$text.primary",
 			},
 			ui.show(function(): boolean
-				return time() ~= nil
+				return time() ~= nil and (props.hovered == nil or props.hovered())
 			end, ui.text {
 				function(): string
 					return time() or ""

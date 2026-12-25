@@ -466,9 +466,10 @@ local function trace(what: string, ...: any)
 	end
 end
 
--- A message reserves no bottom lane: its time (and, while a reply is being
--- written, its compact working state) sits in the header, and its actions are
--- in the right-click menu.
+-- A reply keeps its working line under its words in a reserved lane, so the
+-- end of a turn moves nothing; its time sits in the header on hover, and its
+-- actions are in the right-click menu.
+local LANE = 32
 
 -- The entry a reply just took the reader back to, marked a moment so it's
 -- found as it comes into view: one map, as the copied one, not a state per
@@ -511,11 +512,12 @@ local function unread_separator(): Node
 	}
 end
 
--- A message's time, quiet, where the message's header carries it.
-local function stamp(time: () -> string?): Node
+-- A message's time, quiet beside its name, shown only while the message is
+-- under the pointer.
+local function stamp(time: () -> string?, hovered: (() -> boolean)?): Node
 	return ui.show(function(): boolean
 		local at = time()
-		return at ~= nil and at ~= ""
+		return at ~= nil and at ~= "" and (hovered == nil or hovered())
 	end, ui.text {
 		function(): string
 			local at = time()
@@ -686,7 +688,7 @@ end
 -- over its bubble (Crosspond's `render_agent_sender`). The chat's title as it is
 -- now, and a click opens it in the panel; one that isn't listed reads as it
 -- did when sent.
-local function sender_line(m: Message, props: Props, time: () -> string?): Node
+local function sender_line(m: Message, props: Props, time: () -> string?, hovered: () -> boolean): Node
 	local from = m.sender :: { chat: string, title: string }
 	local function now(): { title: string, mark: Mark.Name? }?
 		return if props.chat_of then props.chat_of(from.chat) else nil
@@ -744,9 +746,9 @@ local function sender_line(m: Message, props: Props, time: () -> string?): Node
 					props.open_link(`zeron-chat:{from.chat}`)
 				end
 			end
-			return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.button(line), stamp(time) }
+			return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.button(line), stamp(time, hovered) }
 		end
-		return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.row(line), stamp(time) }
+		return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.row(line), stamp(time, hovered) }
 	end, { w_full = true, pb = ui.raw(6, "Crosspond's USER_CAPTION_GAP") })
 end
 
@@ -934,11 +936,10 @@ local function turn_line(line: () -> TurnLine?, compact: boolean?): Node
 	}
 end
 
--- While a reply is being written, its header row carries the compact working
--- state in the time's place: the lane under the words is gone, and the row
--- keeps the same height when the turn settles and the time appears, so the
--- words never move as a turn ends.
-local function working_in_header(row: State<Message>, view: View?, seed: string): Node
+-- While a reply is being written, its working state sits under its words in
+-- the reserved lane, as before: the lane keeps its height when the turn
+-- settles, so the words never move as a turn ends.
+local function working_foot(row: State<Message>, view: View?, seed: string): Node
 	return ui.show(function(): boolean
 		return row:get().streaming == true
 	end, ui.presence(function()
@@ -946,17 +947,24 @@ local function working_in_header(row: State<Message>, view: View?, seed: string)
 		return if said then "said" else "working"
 	end, function(kind: string): Node
 		if kind == "said" then
-			return turn_line(function(): TurnLine?
-				return view and view.turn_state and view.turn_state(row:get(), false)
-			end, true)
+			return ui.column {
+				mt = ui.raw(8, "the block gap less the indicator's own line spacing"),
+				turn_line(function(): TurnLine?
+					return view and view.turn_state and view.turn_state(row:get(), false)
+				end),
+			}
 		end
-		return Working {
-			compact = true,
-			since = function(): number
-				local m = row:get()
-				return m.turn_from or m.started or ui.now() / 1000
-			end,
-			seed = seed_of(seed),
+		return ui.column {
+			-- (Where it stood as a slot of its own: the block gap less
+			-- the 4 its own line height already gives.)
+			mt = ui.raw(8, "the block gap less the indicator's own line spacing"),
+			Working {
+				since = function(): number
+					local m = row:get()
+					return m.turn_from or m.started or ui.now() / 1000
+				end,
+				seed = seed_of(seed),
+			},
 		}
 	end, { exit = { opacity = 0, duration = 160 } }))
 end
@@ -980,8 +988,10 @@ type View = {
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
 	-- When it was said, for a message that is not drawn as a speaker card (an
-	-- ordinary chat's reply): shown above its words at its right.
+	-- ordinary chat's reply): shown above its words at its right on hover.
 	time: (() -> string?)?,
+	-- Whether the row is under the pointer: its time shows only then.
+	hovered: (() -> boolean)?,
 	-- A message text's find (its key: `<id>:u`, `<id>:<block>`, `<id>:r`).
 	find: ((key: string) -> any)?,
 	-- What stands at the reply's foot, inside its own box: the threads its turn
@@ -1548,12 +1558,12 @@ local function reply(
 			then ui.row {
 				class = "message-actions",
 				w_full = true,
+				h = 16,
 				justify = "end",
 				items = "center",
 				gap = "$space.2",
 				selectable = false,
-				working_in_header(row, view, m.id),
-				stamp(view.time),
+				stamp(view.time, view.hovered),
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 			else nil,
@@ -1628,6 +1638,14 @@ local function reply(
 		-- (The threads its turn handed out (issue #256): at the foot of the
 		-- reply's words, where the bot announced the work.)
 		if view then view.footer else nil,
+		-- Its working line, in the lane under the words: whether or not the
+		-- turn is running the lane keeps its height, so settling moves nothing.
+		ui.overlay {
+			w_full = true,
+			h = LANE,
+			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
+			working_foot(row, view, m.id),
+		},
 	}
 end
 
@@ -2909,6 +2927,9 @@ local function Transcript(props: Props): Node
 			local now = state:get()
 			return if now.streaming then nil else now.at
 		end
+		local function hovered(): boolean
+			return hover:get() == m.id
+		end
 		-- (A prompt still on its way isn't offered: it hasn't failed, and
 		-- deleting its local copy would only hide a send that still goes.)
 		local function choose_delete()
@@ -3315,6 +3336,7 @@ local function Transcript(props: Props): Node
 					elseif m.role == "bot" then BotMessage {
 						m = m,
 						time = when,
+						hovered = hovered,
 						open_chat = props.open_sender,
 					}
 					-- (The machinery that woke it: backstage coordination, a compact
@@ -3324,6 +3346,7 @@ local function Transcript(props: Props): Node
 					elseif m.role == "automation" then AutomationCard {
 						m = m,
 						time = when,
+						hovered = hovered,
 					}
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
@@ -3343,6 +3366,7 @@ local function Transcript(props: Props): Node
 						BotMessage {
 							m = m,
 							time = when,
+							hovered = hovered,
 							open_chat = props.open_sender,
 						},
 						-- (Until its reply begins, the only word on the turn.)
@@ -3355,7 +3379,7 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
-						if m.sender then sender_line(m, props, when) else nil,
+						if m.sender then sender_line(m, props, when, hovered) else nil,
 						-- (A prompt with no words has no bubble to hold its
 						-- reference (issue #111): it stands over the row.)
 						if m.text == "" then reference() else nil,
@@ -3372,6 +3396,7 @@ local function Transcript(props: Props): Node
 								return state:get()
 							end,
 							time = if m.sender then nil else when,
+							hovered = hovered,
 							open = props.open_link,
 							link_menu = props.link_menu,
 							pictures = props.sent_pictures,
@@ -3395,15 +3420,13 @@ local function Transcript(props: Props): Node
 						speaker = says_now,
 						id = m.id,
 						time = when,
-						working = function(): Node
-							return working_in_header(state, { turn_state = props.turn_state }, m.id)
-						end,
+						hovered = hovered,
 						-- (Still a reply to a plugin's selector: the card is what a
 						-- reply is now.)
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, props.compact, { time = when, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }, true)
+							return reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }, true)
 						end,
 						},
 					}
@@ -3411,7 +3434,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, props.compact, { time = when, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }),
+						reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it

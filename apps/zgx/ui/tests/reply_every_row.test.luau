@@ -53,6 +53,10 @@ end)
 
 test("a thought's line offers Reply, quoted as its words", function()
 	local app = open("s6")
+	-- The reply footer lanes make the conversation taller; bring the first
+	-- reply (its thought process) into view before opening it.
+	app:scroll("#transcript", -3000)
+	app:frames(10)
 	app:click('role:button ~"Thought process"')
 	app:frames(30)
 	expect(app:error()).to_be(nil)
