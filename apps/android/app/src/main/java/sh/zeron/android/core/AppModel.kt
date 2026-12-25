@@ -688,7 +688,12 @@ class AppModel(private val app: Application) {
         return r.botId?.let { _client.value?.bot(it) }
     }
 
-    /** One more conversation of the bot, reusing an empty one on its device. */
+    /**
+     * One more conversation of the bot, reusing an empty one on its device.
+     * The client mints and holds the new row before the host call, so this
+     * returns at once and the chat opens without waiting for connection or
+     * registry sync (issue #1126).
+     */
     suspend fun newBotConversation(botId: String): String? {
         val client = _client.value ?: return null
         val bot = client.bot(botId) ?: return null
@@ -696,15 +701,7 @@ class AppModel(private val app: Application) {
         newestEmptyChat(bot.botId, bot.deviceId, chats)?.let { return it.id }
         return try {
             val conversation = client.newBotConversation(bot.deviceId, bot.botId, null)
-            // The client holds the row from the reply, so the first look finds
-            // it. The wait only covers an older host that answers `chatId`
-            // alone and leaves the row to registry sync.
             refreshWorkspace()
-            for (i in 0 until 12) {
-                if (client.sessionRow(conversation.chatId) != null) break
-                delay(250)
-                refreshWorkspace()
-            }
             conversation.chatId
         } catch (e: Exception) {
             Log.w("Zeron", "new bot conversation failed", e)

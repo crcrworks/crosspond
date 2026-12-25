@@ -33,6 +33,39 @@ pub fn bot_home_in(dir: &str) -> Option<&str> {
     (!name.is_empty() && !name.contains(['/', '\\'])).then(|| dir.trim_end_matches('/'))
 }
 
+/// A bot id as a directory name: ids are minted by clients, so the mapping has
+/// to be total, harmless (no separators, no `.`/`..`) and one-to-one — two bots
+/// that share a directory would read and write each other's `BOTS.md`.
+pub fn bot_dir_name(id: &str) -> String {
+    if id.is_empty() {
+        // No id at all: one fallback home, and ids are never empty in practice.
+        return "bot".to_string();
+    }
+    let mut out = String::with_capacity(id.len());
+    for c in id.chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_') {
+            out.push(c);
+        } else {
+            out.push('~');
+            for byte in (c as u32).to_be_bytes().iter().skip_while(|b| **b == 0) {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            out.push('~');
+        }
+    }
+    out
+}
+
+/// The same folder as a chat cwd: home-relative, `~/.zeron/bots/<name>`.
+///
+/// A row's cwd is stored this way because the creating device cannot know the
+/// host's home; the host resolves it under its own data dir
+/// (`repos::resolve_chat_cwd`). It is the bot's conversation's cwd and the
+/// default cwd of the threads it starts — the home is the working folder.
+pub fn bot_home_cwd(bot_id: &str) -> String {
+    format!("{BOTS_DIR}/{}", bot_dir_name(bot_id))
+}
+
 /// Whether `cwd` is inside a bot home: the home itself or anything the bot
 /// made under it.
 pub fn is_in_bot_home(cwd: &str) -> bool {

@@ -1269,6 +1269,34 @@ impl EngineRpc {
                     bot.id
                 )));
             }
+            // A phone may have held an optimistic row before this call
+            // (issue #1126); complete what it could not know (the bot's
+            // binding, home and placeholder) without rewriting what it set.
+            if existing.config.is_none() && !self.sessions.turn_in_flight(&chat_id) {
+                let config = Self::conversation_config(&self.conversation_binding_for(bot));
+                self.workspace
+                    .set_chat_config(&chat_id, &config)
+                    .map_err(failed)?;
+            }
+            self.adopt_home_cwd(&chat_id, bot)?;
+            if existing.bot_chat_kind != Some(zeron_proto::BotChatKind::Chat) {
+                self.workspace
+                    .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
+                    .map_err(failed)?;
+            }
+            if existing.title.is_none() {
+                match title {
+                    Some(title) if !title.trim().is_empty() => {
+                        self.workspace
+                            .rename_chat_auto(&chat_id, title.trim())
+                            .map_err(failed)?;
+                    }
+                    _ => {
+                        let number = self.next_bot_chat_number(bot, &chat_id)?;
+                        self.name_bot_chat_placeholder(bot, &chat_id, number)?;
+                    }
+                }
+            }
             return Ok(chat_id);
         }
         if chat_id.starts_with("bot-inbox-") {

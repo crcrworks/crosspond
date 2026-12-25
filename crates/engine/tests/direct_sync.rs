@@ -865,8 +865,24 @@ async fn a_direct_paired_phone_creates_a_bot_chat_and_is_refused_local_only_meth
     let made = client
         .new_bot_conversation(&host_device, "ada", Some("From iPhone"))
         .await
-        .expect("NewBotChat crosses the direct link");
+        .expect("the local bot chat opens at once");
     assert!(made.created, "the chat was newly made: {made:?}");
+    // The host call runs behind the open screen now (issue #1126); wait for
+    // the same named chat to be created and completed on the host.
+    wait_for(
+        || {
+            runtime
+                .core()
+                .workspace
+                .chat(&made.chat_id)
+                .expect("read host chat row")
+                .is_some_and(|row| {
+                    row.title.as_deref() == Some("From iPhone") && row.config.is_some()
+                })
+        },
+        "the host has completed the bot chat",
+    )
+    .await;
     let row = runtime
         .core()
         .workspace
