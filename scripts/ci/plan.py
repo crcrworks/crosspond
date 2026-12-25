@@ -415,8 +415,8 @@ def main() -> int:
             else:
                 # A fork's earlier runs could have recorded a pass for any fingerprint
                 # (its own edited workflows write the cache), including the one of the
-                # commit it asks to merge: forks reuse main's passes only, until the
-                # merge queue (which reuses nothing) is the required gate and
+                # commit it asks to merge: forks reuse main's passes only, unless the
+                # merge queue (which reuses nothing) is made the required gate and
                 # CI_FORK_REUSE=own turns this back on.
                 own = not fork or os.environ.get("CI_FORK_REUSE", "") == "own"
                 trusted = {ref, "refs/heads/main"} if own else {"refs/heads/main"}

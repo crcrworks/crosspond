@@ -282,6 +282,15 @@ class PhysicalPoolTests(unittest.TestCase):
 class PriorityAndLockTests(unittest.TestCase):
     BIG = {"total": 50, "macos": 10, "windows": 16}
 
+    def test_a_post_merge_main_push_goes_ahead_of_ordinary_pull_requests(self):
+        snap = Snapshot([waiter(1, 1, pr=77, linux=3), waiter(2, 2, linux=3)],
+                        [held_(linux=5)], priority={77})
+        snap.waiters[1].main_push = True
+        self.assertTrue(decide(2, need(linux=3), snap, BUDGET).admit)
+        first = decide(1, need(linux=3), snap, BUDGET)
+        self.assertFalse(first.admit)
+        self.assertEqual(first.position, 1)
+
     def test_priority_goes_first(self):
         snap = Snapshot([waiter(1, 1, linux=2, macos=3), waiter(2, 2, pr=77, linux=2, macos=3)],
                         [held_(macos=6)], priority={77})
@@ -428,6 +437,18 @@ class SchedulerTests(unittest.TestCase):
         runs[0]["updated_at"] = "b"
         scheduler.snapshot()
         self.assertEqual(len(api.calls), 7)
+
+    def test_snapshot_marks_a_main_push_as_post_merge(self):
+        runs = [{"id": 4, "updated_at": "a", "event": "push", "head_branch": "main"},
+                {"id": 5, "updated_at": "a", "event": "pull_request", "head_branch": "feature"}]
+        jobs = {
+            4: [dict(job("admit [linux=2]", "ubuntu-24.04", "in_progress", None),
+                     created_at="2026-10-27T00:00:01Z", id=40)],
+            5: [dict(job("admit [linux=2]", "ubuntu-24.04", "in_progress", None),
+                     created_at="2026-10-27T00:00:02Z", id=50)],
+        }
+        snap = admit.Scheduler(self.FakeApi(runs, jobs), "o/r", 9).snapshot()
+        self.assertEqual([(w.run_id, w.main_push) for w in snap.waiters], [(4, True), (5, False)])
 
 
 if __name__ == "__main__":

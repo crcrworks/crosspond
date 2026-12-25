@@ -45,6 +45,10 @@ MAX_WAIT_MINUTES timeout.
 
 Priority and locks (labels; adding a label needs the triage role or above):
 
+  - a post-merge `push` to `main` goes ahead of ordinary pull request runs
+    (after locked ones and before `ci:priority`): a broken main is the
+    fastest thing to find out about and revert, since main is now integrated
+    directly (ff-only) without a pre-merge pull request CI wait.
   - `ci:priority` on a pull request puts its runs at the front of the queue
     (after locked ones): the runners that free up go to it first, since nobody
     behind it may take what it waits for.
@@ -198,6 +202,7 @@ class Waiter:
     running: bool  # its admit job holds a runner
     pr: int | None = None  # its pull request, when verified
     ignored: bool = False  # does not take its turn (mark_unresponsive): nobody waits for it
+    main_push: bool = False  # a post-merge push to main: prioritized over ordinary PR runs
 
 
 @dataclass
@@ -233,18 +238,21 @@ def bigger(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
 
 
 def rank(w: Waiter, snapshot: Snapshot) -> tuple:
-    """Queue order: locked runs (oldest lock first), then ci:priority, then everyone, each first come first served."""
+    """Queue order: locked runs (oldest lock first), post-merge main pushes,
+    ci:priority, then everyone, each first come first served."""
     if w.pr in snapshot.locked:
         return (0, snapshot.lock_times.get(w.pr, ""), w.key)
-    return (1 if w.pr in snapshot.priority else 2, "", w.key)
+    if w.main_push:
+        return (1, "", w.key)
+    return (2 if w.pr in snapshot.priority else 3, "", w.key)
 
 
 def decide(me: int, mine: dict[str, int], snapshot: Snapshot, budget: dict[str, int]) -> Decision:
     """Whether run `me` may start.
 
     Every wait points forward in one order (locked runs by lock age, then
-    ci:priority, then first come first served), so no cycle, and so no deadlock,
-    can form:
+    post-merge main pushes, then ci:priority, then first come first served), so
+    no cycle, and so no deadlock, can form:
       - a waiting run's admit job holds a runner until it is admitted, so a run
         counts the admit runners of the runs *ahead* of it, never of those
         behind it (they wait for it; counting them was a circular wait);
@@ -447,8 +455,10 @@ class Scheduler:
                 continue
             pr = self.verified_pr(admit["name"], run, special)
             if admit["status"] != "completed":
+                main_push = run.get("event") == "push" and run.get("head_branch") == "main"
                 snap.waiters.append(Waiter(run["id"], (admit["created_at"], admit["id"]),
-                                           need_of(declared), admit["status"] == "in_progress", pr))
+                                           need_of(declared), admit["status"] == "in_progress", pr,
+                                           main_push=main_push))
             elif admit["conclusion"] == "success":
                 since = seconds_since(admit.get("completed_at"))
                 snap.holding.append(Holding(need_of(held(declared, jobs, since)), pr, stalled_for(jobs)))
