@@ -352,10 +352,11 @@ export type Props = {
 	-- Fork this chat from a message (the message menu's Fork): the message's
 	-- entry id. Without it, no message offers Fork.
 	on_fork: ((id: string) -> ())?,
-	-- Where each mounted message row lies inside the viewport (its top and
-	-- height), as the view lays out and scrolls: the horizontal fork lanes
-	-- align their branch to the fork-point message's height.
-	on_row_pos: ((id: string, y: number, h: number) -> ())?,
+	-- Where each mounted message row lies inside the viewport (its outer top
+	-- and height, plus its inner message card's top and height), as the view
+	-- lays out and scrolls: the horizontal fork lanes anchor their branch arrow
+	-- at the fork-point card's vertical center.
+	on_row_pos: ((id: string, y: number, h: number, card_y: number, card_h: number) -> ())?,
 	-- The threads a turn started (issue #234, #256): a chip each, at the foot
 	-- of the bot's own message — the turn's reply (`turn` is the entry that
 	-- reply answers, as a thread's `parentTurnId` is the turn it was spawned
@@ -1900,7 +1901,13 @@ local function Transcript(props: Props): Node
 		for id, r in rows do
 			local el = r.outer:peek()
 			if el and el.y ~= nil and el.height ~= nil then
-				report(id, (el.y :: number) - top, el.height)
+				local inner = r.inner:peek()
+				local row_y, row_h = (el.y :: number) - top, el.height
+				local card_y, card_h = row_y, row_h
+				if inner and inner.y ~= nil and inner.height ~= nil then
+					card_y, card_h = (inner.y :: number) - top, inner.height
+				end
+				report(id, row_y, row_h, card_y, card_h)
 			end
 		end
 	end

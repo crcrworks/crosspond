@@ -531,8 +531,8 @@ local function Session(id: Id?): Node
 								lanes.fork(s, message)
 							end
 						end,
-						on_row_pos = function(message: string, y: number, h: number)
-							Forks.note_row(which(), message, y, h)
+						on_row_pos = function(message: string, y: number, h: number, card_y: number, card_h: number)
+							Forks.note_row(which(), message, y, h, card_y, card_h)
 						end,
 						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)

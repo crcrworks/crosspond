@@ -114,36 +114,87 @@ fn connector(app: &mut TestApp, id: &str) -> Connector {
     }
 }
 
+fn close(got: f32, want: f32) -> bool {
+    (got - want).abs() <= 0.51
+}
+
+const EMPTY_POINT: &str = "1428d533-d5b7-425b-ae6c-f959aa8a1541";
+
+fn active_lane(command: &str) -> &'static str {
+    match command {
+        "forks_real.open_left" => FULL,
+        "forks_real.open_right" => EMPTY,
+        _ => ROOT,
+    }
+}
+
 #[test]
-fn a_populated_forks_connector_starts_beside_the_source_row_and_ends_at_the_first_new_rows_top() {
+fn fork_lanes_match_the_composer_width_and_center_every_active_lane() {
     let mut failures = Vec::new();
     for (width, height) in [(1240.0, 800.0), (1800.0, 1000.0)] {
-        let mut app = open(width, height, "forks_real.open_root");
+        for command in ["forks_real.open_root", "forks_real.open_left", "forks_real.open_right"] {
+            let mut app = open(width, height, command);
+            let composer = bounds(&mut app, "#chat-composer");
+            let active = bounds(&mut app, &format!("#fork-lane-{}", active_lane(command)));
+            for (name, id) in [("root", ROOT), ("full", FULL), ("empty", EMPTY)] {
+                let lane = bounds(&mut app, &format!("#fork-lane-{id}"));
+                if !close(lane.width, composer.width) {
+                    failures.push(format!(
+                        "{width}x{height} {command}: {name} lane width {:.1} != composer width {:.1}",
+                        lane.width, composer.width
+                    ));
+                }
+            }
+            if !close(active.x, composer.x) {
+                failures.push(format!(
+                    "{width}x{height} {command}: active lane x {:.1} != composer x {:.1}",
+                    active.x, composer.x
+                ));
+            }
+            if !close(active.x + active.width / 2.0, composer.x + composer.width / 2.0) {
+                failures.push(format!(
+                    "{width}x{height} {command}: active lane center {:.1} != composer center {:.1}",
+                    active.x + active.width / 2.0,
+                    composer.x + composer.width / 2.0
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_populated_forks_connector_starts_at_the_source_cards_center_and_ends_at_the_first_new_cards_top_center() {
+    let mut failures = Vec::new();
+    for (width, height, command) in [
+        (1800.0, 1000.0, "forks_real.open_root"),
+        (1800.0, 1000.0, "forks_real.open_left"),
+    ] {
+        let mut app = open(width, height, command);
         let source = bounds(&mut app, &format!("#{SOURCE_POINT}"));
         let source_lane = bounds(&mut app, &format!("#fork-lane-{ROOT}"));
         let first = bounds(&mut app, &format!("#{FIRST_NEW}"));
-        let target_lane = bounds(&mut app, &format!("#fork-lane-{FULL}"));
+        let lane = bounds(&mut app, &format!("#fork-lane-{FULL}"));
         let con = connector(&mut app, FULL);
+        let label = format!("{width}x{height} {command} FULL");
+        let source_center = source.y + source.height / 2.0;
+        let lane_center = lane.x + lane.width / 2.0;
         eprintln!(
-            "{width}x{height}: lane y={:.1}..{:.1}; anchor=({:.1},{:.1}) source row y={:.1}..{:.1} lane x={:.1}..{:.1}; tip=({:.1},{:.1}) base y={:.1} first row y={:.1}..{:.1}",
-            target_lane.y,
-            target_lane.y + target_lane.height,
+            "{label}: anchor=({:.1},{:.1}) source center y={:.1}; tip=({:.1},{:.1}) lane center x={:.1} first top y={:.1}; base y={:.1}",
             con.anchor.0,
             con.anchor.1,
-            source.y,
-            source.y + source.height,
-            source_lane.x,
-            source_lane.x + source_lane.width,
+            source_center,
             con.tip.0,
             con.tip.1,
-            con.base_y,
+            lane_center,
             first.y,
-            first.y + first.height,
+            con.base_y,
         );
-        if !(con.anchor.1 >= source.y && con.anchor.1 <= source.y + source.height) {
+        if !close(con.anchor.1, source_center) {
             failures.push(format!(
-                "{width}x{height}: the connector starts at y {:.1}, off the source fork-point row {:.1}..{:.1}",
+                "{label}: connector tail y {:.1} is not the source card's vertical center {:.1} ({:.1}..{:.1})",
                 con.anchor.1,
+                source_center,
                 source.y,
                 source.y + source.height,
             ));
@@ -152,24 +203,28 @@ fn a_populated_forks_connector_starts_beside_the_source_row_and_ends_at_the_firs
             && con.anchor.0 <= source_lane.x + source_lane.width + 12.0)
         {
             failures.push(format!(
-                "{width}x{height}: the connector starts at x {:.1}, not beside the source lane {:.1}..{:.1}",
+                "{label}: connector tail x {:.1} is not beside the source lane {:.1}..{:.1}",
                 con.anchor.0,
                 source_lane.x,
                 source_lane.x + source_lane.width,
             ));
         }
-        if !(con.tip.1 > con.base_y) {
+        if !(con.tip.1 > con.base_y && con.tip.1 > con.anchor.1 + 8.0) {
             failures.push(format!(
-                "{width}x{height}: the arrowhead points up (tip y {:.1}, base y {:.1})",
-                con.tip.1, con.base_y,
+                "{label}: arrow does not travel downward (anchor y {:.1}, tip y {:.1}, base y {:.1})",
+                con.anchor.1, con.tip.1, con.base_y,
             ));
         }
-        if !(con.tip.1 <= first.y) {
+        if !close(con.tip.0, lane_center) {
             failures.push(format!(
-                "{width}x{height}: the arrow tip at y {:.1} overlaps the first new message row {:.1}..{:.1} instead of stopping at its top",
-                con.tip.1,
-                first.y,
-                first.y + first.height,
+                "{label}: arrowhead x {:.1} is not the target lane's horizontal center {:.1}",
+                con.tip.0, lane_center,
+            ));
+        }
+        if !close(con.tip.1, first.y) {
+            failures.push(format!(
+                "{label}: arrowhead y {:.1} is not the first new card's top {:.1}",
+                con.tip.1, first.y,
             ));
         }
     }
@@ -177,99 +232,104 @@ fn a_populated_forks_connector_starts_beside_the_source_row_and_ends_at_the_firs
 }
 
 #[test]
-fn an_empty_forks_connector_ends_at_the_composer_top_when_its_lane_is_visible() {
-    let mut app = open(1240.0, 800.0, "forks_real.open_root");
-    let composer = bounds(&mut app, "#chat-composer");
-    let lane = bounds(&mut app, &format!("#fork-lane-{EMPTY}"));
-    let con = connector(&mut app, EMPTY);
-    eprintln!(
-        "empty: lane x={:.1}..{:.1}, composer y={:.1}, tip=({:.1},{:.1})",
-        lane.x,
-        lane.x + lane.width,
-        composer.y,
-        con.tip.0,
-        con.tip.1,
-    );
-    assert!(con.tip.1 > con.base_y, "the empty fork's arrow points up");
-    assert!(
-        con.tip.1 <= composer.y && con.tip.1 >= composer.y - 12.0,
-        "the empty fork's arrow tip at y {:.1} is not at the composer's top {:.1}",
-        con.tip.1,
-        composer.y,
-    );
-    assert!(
-        con.tip.0 >= lane.x && con.tip.0 <= lane.x + lane.width,
-        "the empty fork's arrow tip at x {:.1} is outside its lane {:.1}..{:.1}",
-        con.tip.0,
-        lane.x,
-        lane.x + lane.width,
-    );
-    assert!(
-        con.tip.0 >= composer.x && con.tip.0 <= composer.x + composer.width,
-        "the empty fork's arrow tip at x {:.1} is outside the composer {:.1}..{:.1}",
-        con.tip.0,
-        composer.x,
-        composer.x + composer.width,
-    );
-}
-
-#[test]
-fn a_fork_connector_is_not_drawn_into_empty_space_when_its_lane_is_offscreen() {
-    // Left populated active at 1240: the right empty fork is entirely offscreen.
-    let mut app = open(1240.0, 800.0, "forks_real.open_left");
-    let viewport = bounds(&mut app, "#fork-lanes");
-    let right = bounds(&mut app, &format!("#fork-lane-{EMPTY}"));
-    let offscreen = right.x >= viewport.x + viewport.width || right.x + right.width <= viewport.x;
-    assert!(offscreen, "fixture expectation: the right empty lane is offscreen");
-    if in_tree(&mut app, &format!("#fork-connector-{EMPTY}")) {
+fn an_empty_forks_connector_starts_at_the_source_cards_center_and_ends_at_the_composer_top_center_of_its_lane() {
+    let mut failures = Vec::new();
+    for (width, height, command) in [
+        (1240.0, 800.0, "forks_real.open_right"),
+        (1800.0, 1000.0, "forks_real.open_right"),
+        (1800.0, 1000.0, "forks_real.open_root"),
+    ] {
+        let mut app = open(width, height, command);
+        let source = bounds(&mut app, &format!("#{EMPTY_POINT}"));
+        let source_lane = bounds(&mut app, &format!("#fork-lane-{ROOT}"));
+        let composer = bounds(&mut app, "#chat-composer");
+        let lane = bounds(&mut app, &format!("#fork-lane-{EMPTY}"));
         let con = connector(&mut app, EMPTY);
-        assert!(
-            con.tip.0 >= right.x && con.tip.0 <= right.x + right.width,
-            "the offscreen empty fork's connector is drawn pointing at ({:.1},{:.1}) outside its lane {:.1}..{:.1}",
+        let label = format!("{width}x{height} {command} EMPTY");
+        let source_center = source.y + source.height / 2.0;
+        let lane_center = lane.x + lane.width / 2.0;
+        eprintln!(
+            "{label}: anchor=({:.1},{:.1}) source center y={:.1}; tip=({:.1},{:.1}) lane center x={:.1} composer top y={:.1}; base y={:.1}",
+            con.anchor.0,
+            con.anchor.1,
+            source_center,
             con.tip.0,
             con.tip.1,
-            right.x,
-            right.x + right.width,
+            lane_center,
+            composer.y,
+            con.base_y,
         );
+        if !close(con.anchor.1, source_center) {
+            failures.push(format!(
+                "{label}: connector tail y {:.1} is not the source card's vertical center {:.1} ({:.1}..{:.1})",
+                con.anchor.1,
+                source_center,
+                source.y,
+                source.y + source.height,
+            ));
+        }
+        if !(con.anchor.0 >= source_lane.x - 12.0
+            && con.anchor.0 <= source_lane.x + source_lane.width + 12.0)
+        {
+            failures.push(format!(
+                "{label}: connector tail x {:.1} is not beside the source lane {:.1}..{:.1}",
+                con.anchor.0,
+                source_lane.x,
+                source_lane.x + source_lane.width,
+            ));
+        }
+        if !(con.tip.1 > con.base_y && con.tip.1 > con.anchor.1 + 8.0) {
+            failures.push(format!(
+                "{label}: arrow does not travel downward (anchor y {:.1}, tip y {:.1}, base y {:.1})",
+                con.anchor.1, con.tip.1, con.base_y,
+            ));
+        }
+        if !close(con.tip.0, lane_center) {
+            failures.push(format!(
+                "{label}: arrowhead x {:.1} is not the target lane's horizontal center {:.1}",
+                con.tip.0, lane_center,
+            ));
+        }
+        if !close(con.tip.1, composer.y) {
+            failures.push(format!(
+                "{label}: arrowhead y {:.1} is not the composer top {:.1}",
+                con.tip.1, composer.y,
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
 
-    // Right empty active at 1240: the left populated fork is entirely offscreen.
-    let mut app = open(1240.0, 800.0, "forks_real.open_right");
-    let viewport = bounds(&mut app, "#fork-lanes");
-    let left = bounds(&mut app, &format!("#fork-lane-{FULL}"));
-    let offscreen = left.x >= viewport.x + viewport.width || left.x + left.width <= viewport.x;
-    assert!(offscreen, "fixture expectation: the left populated lane is offscreen");
-    if in_tree(&mut app, &format!("#fork-connector-{FULL}")) {
-        let con = connector(&mut app, FULL);
-        assert!(
-            con.tip.0 >= left.x && con.tip.0 <= left.x + left.width,
-            "the offscreen populated fork's connector is drawn pointing at ({:.1},{:.1}) outside its lane {:.1}..{:.1}",
-            con.tip.0,
-            con.tip.1,
-            left.x,
-            left.x + left.width,
-        );
+#[test]
+fn a_fork_connector_is_not_drawn_when_the_target_lane_center_is_offscreen() {
+    for command in ["forks_real.open_root", "forks_real.open_left", "forks_real.open_right"] {
+        let mut app = open(1240.0, 800.0, command);
+        let viewport = bounds(&mut app, "#fork-lanes");
+        for (id, name) in [(FULL, "FULL"), (EMPTY, "EMPTY")] {
+            let lane = bounds(&mut app, &format!("#fork-lane-{id}"));
+            let center = lane.x + lane.width / 2.0;
+            let center_visible = center >= viewport.x + 4.0 && center <= viewport.x + viewport.width - 4.0;
+            let drawn = in_tree(&mut app, &format!("#fork-connector-{id}"));
+            if !center_visible {
+                assert!(
+                    !drawn,
+                    "{command}: {name} target center x {center:.1} is outside the viewport {:.1}..{:.1} but its connector is drawn",
+                    viewport.x,
+                    viewport.x + viewport.width,
+                );
+            }
+        }
     }
 }
 
 #[test]
-fn connectors_stay_anchored_to_the_source_card_and_land_right_in_every_active_lane_state() {
+fn connectors_stay_anchored_to_the_source_card_and_land_centered_in_every_active_lane_state() {
     let mut failures = Vec::new();
     for (width, height) in [(1240.0, 800.0), (1800.0, 1000.0)] {
         for command in ["forks_real.open_root", "forks_real.open_left", "forks_real.open_right"] {
             let mut app = open(width, height, command);
             let composer = bounds(&mut app, "#chat-composer");
             let viewport = bounds(&mut app, "#fork-lanes");
-            let root_lane = bounds(&mut app, &format!("#fork-lane-{ROOT}"));
-
-            let full_visible = {
-                let b = bounds(&mut app, &format!("#fork-lane-{FULL}"));
-                b.x + b.width > viewport.x && b.x < viewport.x + viewport.width
-            };
-            let empty_visible = {
-                let b = bounds(&mut app, &format!("#fork-lane-{EMPTY}"));
-                b.x + b.width > viewport.x && b.x < viewport.x + viewport.width
-            };
 
             if in_tree(&mut app, &format!("#fork-connector-{FULL}")) {
                 let source = bounds(&mut app, &format!("#{SOURCE_POINT}"));
@@ -277,71 +337,75 @@ fn connectors_stay_anchored_to_the_source_card_and_land_right_in_every_active_la
                 let lane = bounds(&mut app, &format!("#fork-lane-{FULL}"));
                 let con = connector(&mut app, FULL);
                 let at = format!("{width}x{height} {command} FULL");
-                if !(con.anchor.1 >= source.y && con.anchor.1 <= source.y + source.height) {
+                if !close(con.anchor.1, source.y + source.height / 2.0) {
                     failures.push(format!(
-                        "{at}: anchor y {:.1} is not beside the source card {:.1}..{:.1}",
+                        "{at}: anchor y {:.1} is not the source card center {:.1}",
                         con.anchor.1,
-                        source.y,
-                        source.y + source.height,
+                        source.y + source.height / 2.0,
                     ));
                 }
-                if !(con.anchor.0 >= root_lane.x - 12.0
-                    && con.anchor.0 <= root_lane.x + root_lane.width + 12.0)
-                {
+                if !close(con.tip.0, lane.x + lane.width / 2.0) {
                     failures.push(format!(
-                        "{at}: anchor x {:.1} is not beside the root lane {:.1}..{:.1}",
-                        con.anchor.0,
-                        root_lane.x,
-                        root_lane.x + root_lane.width,
+                        "{at}: arrowhead x {:.1} is not the lane center {:.1}",
+                        con.tip.0,
+                        lane.x + lane.width / 2.0,
                     ));
                 }
-                if !(con.tip.1 > con.base_y && con.tip.1 > con.anchor.1 + 8.0) {
+                if !close(con.tip.1, first.y) {
                     failures.push(format!(
-                        "{at}: arrow does not travel downward (anchor y {:.1}, tip y {:.1}, base y {:.1})",
-                        con.anchor.1, con.tip.1, con.base_y,
-                    ));
-                }
-                if !(con.tip.1 <= first.y && first.y - con.tip.1 <= 1.0) {
-                    failures.push(format!(
-                        "{at}: arrow tip y {:.1} does not stop at the first new row top {:.1}",
+                        "{at}: arrowhead y {:.1} is not the first new card top {:.1}",
                         con.tip.1, first.y,
                     ));
                 }
-                if !(con.tip.0 >= lane.x && con.tip.0 <= lane.x + lane.width) {
+                if !(con.tip.1 > con.base_y && con.tip.1 > con.anchor.1 + 8.0) {
                     failures.push(format!(
-                        "{at}: arrow tip x {:.1} is outside its lane {:.1}..{:.1}",
-                        con.tip.0,
-                        lane.x,
-                        lane.x + lane.width,
+                        "{at}: arrow does not travel downward (anchor y {:.1}, tip y {:.1}, base y {:.1})",
+                        con.anchor.1, con.tip.1, con.base_y,
                     ));
                 }
-            } else if full_visible {
-                failures.push(format!(
-                    "{width}x{height} {command}: the visible populated fork has no connector"
-                ));
+            } else {
+                let lane = bounds(&mut app, &format!("#fork-lane-{FULL}"));
+                let center = lane.x + lane.width / 2.0;
+                let center_visible =
+                    center >= viewport.x + 4.0 && center <= viewport.x + viewport.width - 4.0;
+                if center_visible {
+                    let source = bounds(&mut app, &format!("#{SOURCE_POINT}"));
+                    let first = bounds(&mut app, &format!("#{FIRST_NEW}"));
+                    let source_center = source.y + source.height / 2.0;
+                    // When the target lane is centered in view, the connector
+                    // is only omitted if the first new card is already at or
+                    // above the fork tail (so there is no downward leg left).
+                    if first.y > source_center + 8.0 {
+                        failures.push(format!(
+                            "{width}x{height} {command}: FULL target center is visible and the first new card is below the tail, but its connector is missing"
+                        ));
+                    }
+                }
             }
 
             if in_tree(&mut app, &format!("#fork-connector-{EMPTY}")) {
-                let source = bounds(&mut app, &format!("#1428d533-d5b7-425b-ae6c-f959aa8a1541"));
+                let source = bounds(&mut app, &format!("#{EMPTY_POINT}"));
                 let lane = bounds(&mut app, &format!("#fork-lane-{EMPTY}"));
                 let con = connector(&mut app, EMPTY);
                 let at = format!("{width}x{height} {command} EMPTY");
-                if !(con.anchor.1 >= source.y && con.anchor.1 <= source.y + source.height) {
+                if !close(con.anchor.1, source.y + source.height / 2.0) {
                     failures.push(format!(
-                        "{at}: anchor y {:.1} is not beside the source card {:.1}..{:.1}",
+                        "{at}: anchor y {:.1} is not the source card center {:.1}",
                         con.anchor.1,
-                        source.y,
-                        source.y + source.height,
+                        source.y + source.height / 2.0,
                     ));
                 }
-                if !(con.anchor.0 >= root_lane.x - 12.0
-                    && con.anchor.0 <= root_lane.x + root_lane.width + 12.0)
-                {
+                if !close(con.tip.0, lane.x + lane.width / 2.0) {
                     failures.push(format!(
-                        "{at}: anchor x {:.1} is not beside the root lane {:.1}..{:.1}",
-                        con.anchor.0,
-                        root_lane.x,
-                        root_lane.x + root_lane.width,
+                        "{at}: arrowhead x {:.1} is not the lane center {:.1}",
+                        con.tip.0,
+                        lane.x + lane.width / 2.0,
+                    ));
+                }
+                if !close(con.tip.1, composer.y) {
+                    failures.push(format!(
+                        "{at}: arrowhead y {:.1} is not the composer top {:.1}",
+                        con.tip.1, composer.y,
                     ));
                 }
                 if !(con.tip.1 > con.base_y && con.tip.1 > con.anchor.1 + 8.0) {
@@ -350,38 +414,14 @@ fn connectors_stay_anchored_to_the_source_card_and_land_right_in_every_active_la
                         con.anchor.1, con.tip.1, con.base_y,
                     ));
                 }
-                if !(con.tip.1 <= composer.y && composer.y - con.tip.1 <= 1.0) {
+            } else {
+                let lane = bounds(&mut app, &format!("#fork-lane-{EMPTY}"));
+                let center = lane.x + lane.width / 2.0;
+                let center_visible =
+                    center >= viewport.x + 4.0 && center <= viewport.x + viewport.width - 4.0;
+                if center_visible {
                     failures.push(format!(
-                        "{at}: arrow tip y {:.1} does not stop at the composer top {:.1}",
-                        con.tip.1, composer.y,
-                    ));
-                }
-                if !(con.tip.0 >= lane.x && con.tip.0 <= lane.x + lane.width) {
-                    failures.push(format!(
-                        "{at}: arrow tip x {:.1} is outside its lane {:.1}..{:.1}",
-                        con.tip.0,
-                        lane.x,
-                        lane.x + lane.width,
-                    ));
-                }
-                if !(con.tip.0 >= composer.x && con.tip.0 <= composer.x + composer.width) {
-                    failures.push(format!(
-                        "{at}: arrow tip x {:.1} is outside the composer {:.1}..{:.1}",
-                        con.tip.0,
-                        composer.x,
-                        composer.x + composer.width,
-                    ));
-                }
-            } else if empty_visible {
-                // An empty fork's connector points at the composer, so it is
-                // only drawn when the visible slice of the lane overlaps the
-                // composer's horizontal span.
-                let lane_box = bounds(&mut app, &format!("#fork-lane-{EMPTY}"));
-                let visible_l = lane_box.x.max(viewport.x);
-                let visible_r = (lane_box.x + lane_box.width).min(viewport.x + viewport.width);
-                if visible_r > composer.x && visible_l < composer.x + composer.width {
-                    failures.push(format!(
-                        "{width}x{height} {command}: the visible empty fork has no connector"
+                        "{width}x{height} {command}: EMPTY target center is visible but its connector is missing"
                     ));
                 }
             }

@@ -140,11 +140,21 @@ test("a populated fork's first new row sits below the source fork-point row with
 	expect(source_point).never.to_be_nil()
 	expect(fork_first).never.to_be_nil()
 	assert(lane and peek and source_point and fork_first)
-	-- The lane opens at the fork-point card's top (16px below the row's top),
-	-- and the first new row opens one transcript gap below that, so the arrow
-	-- has a real downward leg instead of collapsing onto the source row.
-	local leg = lane[2] + fork_first.y - (peek[2] + source_point.y)
+	local function card(row: any): (number, number)
+		local y = row.card_y or (row.y + 16)
+		local h = row.card_h or (row.h - 16)
+		return y, h
+	end
+	local source_card_y, source_card_h = card(source_point)
+	local source_center = source_card_y + source_card_h / 2
+	local first_card_y = card(fork_first)
+	-- The lane opens at the source fork-point card's vertical center, and the
+	-- first new card opens one transcript gap below that, so the arrow has a
+	-- real downward leg instead of collapsing onto the source row.
+	local lane_offset = lane[2] - peek[2]
+	expect(math.abs(lane_offset - source_center) <= 1).to_be(true)
+	local leg = lane[2] + first_card_y - (peek[2] + source_center)
 	expect(leg >= 12).to_be(true)
-	expect(leg <= 40).to_be(true)
+	expect(leg <= 24).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

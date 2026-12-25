@@ -7,6 +7,19 @@ local ROOT = "06abc626-3e9f-4796-9120-fbd1db47c2bc"
 local EMPTY = "e6caf5a9-a33a-49d5-968d-253adc307c7c"
 local FULL = "f16aa69e-22d3-44ec-9bec-61f223e2cffa"
 
+local function box(app: any, target: string): { number }?
+	if not app:has(target) then
+		return nil
+	end
+	for line in app:tree(target):gmatch("[^\n]+") do
+		local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+		if x then
+			return { tonumber(x) :: number, tonumber(y) :: number, tonumber(w) :: number, tonumber(h) :: number }
+		end
+	end
+	return nil
+end
+
 local function open(w: number, h: number): any
 	local app = mount(FIXTURE)
 	app:resize(w, h)
@@ -17,6 +30,32 @@ local function open(w: number, h: number): any
 	app:frames(40)
 	return app
 end
+
+test("real fork lanes match the composer width, step by the full lane pitch and center the active lane", function()
+	for _, size in { { 1240, 800 }, { 1800, 1000 } } do
+		local app = open(size[1], size[2])
+		local composer = box(app, "#chat-composer")
+		expect(composer).never.to_be_nil()
+		assert(composer)
+		local expected = {
+			{ open = `#fork-chip-{ROOT}`, lane = ROOT, offset = 668 },
+			{ open = `#fork-chip-{EMPTY}`, lane = EMPTY, offset = 1336 },
+			{ open = `#fork-chip-{FULL}`, lane = FULL, offset = 0 },
+		}
+		for _, step in expected do
+			app:click(step.open)
+			app:frames(30)
+			expect(app:state("chat_forks_scroll_offset")).to_be(step.offset)
+			local lane = box(app, `#fork-lane-{step.lane}`)
+			expect(lane).never.to_be_nil()
+			assert(lane)
+			expect(lane[3]).to_be(composer[3])
+			expect(lane[1]).to_be(composer[1])
+			expect(lane[1] + lane[3] / 2).to_be(composer[1] + composer[3] / 2)
+		end
+		expect(app:error()).to_be(nil)
+	end
+end)
 
 test("real fork chips switch across root, empty and populated forks and stay", function()
 	for _, size in { { 1240, 800 }, { 1800, 1000 } } do

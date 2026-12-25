@@ -65,11 +65,16 @@ test("an empty fork lane sits a fixed compact gap away, hides the copied prefix 
 		expect(app:has('#fork-lane-a2 >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(true)
 		expect(app:has('#fork-lane-fa >> ~"Sure — fork any message you like. Ask me if you need anything else."')).to_be(false)
 		expect(app:has("#fork-lane-fa >> #m2")).to_be(false)
-		-- The connector arrow points to the composer/input area for a fresh
-		-- empty fork.
-		expect(app:has("#fork-connector-fa")).to_be(true)
-		expect(app:has(".fork-connector-to-input")).to_be(true)
-		expect(app:has(".fork-connector-to-message")).to_be(false)
+		-- The connector arrow points to the composer/input top-center at the
+		-- target lane's horizontal center; at a narrow width the peeking
+		-- fork's center is offscreen, so it is not drawn into view.
+		local center = fork[1] + fork[3] / 2
+		local centered = center >= view[1] + 4 and center <= view[1] + view[3] - 4
+		expect(app:has("#fork-connector-fa")).to_be(centered)
+		if centered then
+			expect(app:has(".fork-connector-to-input")).to_be(true)
+			expect(app:has(".fork-connector-to-message")).to_be(false)
+		end
 		expect(app:error()).to_be(nil)
 	end
 end)
@@ -120,10 +125,16 @@ test("a populated fork lane shows only new messages and its arrow points at the 
 		expect(app:has("#fork-lane-fa >> .message-fork-seam")).to_be(false)
 		expect(app:has('#fork-lane-fa >> ~"Follow up on the fork"')).to_be(true)
 		expect(app:has('#fork-lane-fa >> ~"This new reply lives only in the fork branch."')).to_be(true)
-		-- The connector arrow points at the first new message.
-		expect(app:has("#fork-connector-fa")).to_be(true)
-		expect(app:has(".fork-connector-to-message")).to_be(true)
-		expect(app:has(".fork-connector-to-input")).to_be(false)
+		-- The connector arrow points at the first new message's top-center
+		-- at the target lane's horizontal center, while that center is on
+		-- screen.
+		local center = fork[1] + fork[3] / 2
+		local centered = center >= view[1] + 4 and center <= view[1] + view[3] - 4
+		expect(app:has("#fork-connector-fa")).to_be(centered)
+		if centered then
+			expect(app:has(".fork-connector-to-message")).to_be(true)
+			expect(app:has(".fork-connector-to-input")).to_be(false)
+		end
 		expect(app:error()).to_be(nil)
 	end
 end)
