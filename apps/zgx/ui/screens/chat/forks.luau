@@ -353,11 +353,20 @@ end
 -- lane renders just its own new messages.
 function M.display_messages(list: { any }): { any }
 	local start = 1
+	local seam: number? = nil
 	for i, m in list do
 		if m.role == "fork" then
+			seam = i
 			start = i + 1
 			break
 		end
+	end
+	-- No seam: the list is already what shows, returned as-is. A copy made
+	-- here would hand the transcript a new list identity on every read
+	-- (issue #1143 follow-up: a bot conversation's send then moved instead
+	-- of appending in place).
+	if not seam then
+		return list
 	end
 	local out: { any } = {}
 	for i = start, #list do

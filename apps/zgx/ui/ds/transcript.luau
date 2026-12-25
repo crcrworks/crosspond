@@ -201,6 +201,15 @@ export type Message = {
 
 export type Props = {
 	messages: State<{ Message }>,
+	-- Which of `messages` show, decided by the host per list: a fork lane
+	-- hides its copied prefix (chat/forks' `display_messages`, which
+	-- returns the list itself when there is nothing to hide). Applied
+	-- only when it would change the list (see `List`), so a conversation
+	-- with nothing to hide keeps `messages` itself as its data state:
+	-- an intermediary state between the host's list and this one flickers
+	-- `at_end` for a frame on a send, putting `Jump to latest` up in a
+	-- bot conversation that should simply append (#1143 follow-up).
+	filter_messages: ((list: { any }) -> { any })?,
 	-- The bot whose own conversation this is (the chat row's `botId`, resolved
 	-- to its name and handle), nil in the person's own chat: its replies are
 	-- speaker cards (ds/speaker_card), and the machinery that wakes it is a
@@ -1699,7 +1708,27 @@ local named_sending: { [string]: (push: () -> (), landing: string?) -> () } = {}
 
 local function Transcript(props: Props): Node
 	opened_at = ui.now()
+	-- The host's list as handed over; `messages` is it, unless `List`
+	-- finds this showing needs the host's `filter_messages` applied.
+	local all_messages = props.messages
 	local messages = props.messages
+	-- The list this showing renders: the host's own state whenever its
+	-- filter would leave the list untouched (the common case, and the one
+	-- a send's append-in-place depends on), a computed over it only when
+	-- the filter actually hides rows (a fork lane's copied prefix).
+	local function effective_messages(): State<{ Message }>
+		local filter = props.filter_messages
+		if not filter then
+			return all_messages
+		end
+		local raw = all_messages:peek()
+		if filter(raw) == raw then
+			return all_messages
+		end
+		return ui.computed(function(): { Message }
+			return filter(all_messages:get()) :: any
+		end)
+	end
 	-- (Its own kept states, by its name: a side chat's beside the chat
 	-- page's never shares the chat page's glide, runway or hover.)
 	local kept = if props.name then `.{props.name}` else ""
@@ -3489,6 +3518,7 @@ local function Transcript(props: Props): Node
 	-- for each chat shown (`fresh` first), the rest of the transcript staying.
 	local list_id = props.id or "transcript"
 	local function List(): Node
+		messages = effective_messages()
 		return ui.list {
 			id = list_id,
 			ref = list,
