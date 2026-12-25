@@ -431,40 +431,47 @@ async fn a_goal_runs_through_the_existing_browser_door_and_uses_the_saved_provid
 
     let door_calls: Arc<Mutex<Vec<String>>> = Arc::default();
     let heard = door_calls.clone();
+    let clicked = Arc::new(Mutex::new(false));
+    let page_clicked = clicked.clone();
     let _app = zeron_browser::door::serve(
         Some(dir.path().to_path_buf()),
         "test",
         move |owner, call| {
             heard.lock().unwrap().push(format!("{owner}:{}:{}", call.verb(), call.ref_id.clone().unwrap_or_default()));
-            let (nodes, marker) = if call.verb() == "click" {
-                (
-                    json!([{
-                        "ref": "e4@3",
-                        "role": "link",
-                        "name": "Continue",
-                        "inView": true,
-                        "depth": 1
-                    }]),
-                    "After the click the goal is complete",
-                )
+            let tab = Some(TabInfo {
+                id: "tab-1".into(),
+                owner: owner.to_string(),
+                url: "https://example.test/page".into(),
+                ..Default::default()
+            });
+            if call.verb() == "wait" {
+                return Ok(BrowserReply {
+                    action: "wait".into(),
+                    tab,
+                    said: Some("the page settled".into()),
+                    ..Default::default()
+                });
+            }
+            let after_click = *page_clicked.lock().unwrap() || call.verb() == "click";
+            if call.verb() == "click" {
+                *page_clicked.lock().unwrap() = true;
+            }
+            let marker = if after_click {
+                "After the click the goal is complete"
             } else {
-                (
-                    json!([{
-                        "ref": "e4@3",
-                        "role": "link",
-                        "name": "Continue",
-                        "inView": true,
-                        "depth": 1
-                    }]),
-                    "Before the click",
-                )
+                "Before the click"
             };
+            let nodes = json!([{
+                "ref": "e4@3",
+                "role": "link",
+                "name": "Continue",
+                "inView": true,
+                "depth": 1
+            }]);
             let snapshot: zeron_proto::browser::Snapshot = match call.verb().as_str() {
                 "snapshot" | "click" => {
-                    let snap = snapshot(&owner, marker, nodes);
-                    // The page's generation moves after the click.
-                    let mut snap = snap;
-                    if call.verb() == "click" {
+                    let mut snap = snapshot(&owner, marker, nodes);
+                    if after_click {
                         snap["generation"] = json!(2);
                         snap["pageGeneration"] = json!(2);
                     }
@@ -474,12 +481,7 @@ async fn a_goal_runs_through_the_existing_browser_door_and_uses_the_saved_provid
             };
             Ok(BrowserReply {
                 action: call.verb(),
-                tab: Some(TabInfo {
-                    id: "tab-1".into(),
-                    owner: owner.to_string(),
-                    url: "https://example.test/page".into(),
-                    ..Default::default()
-                }),
+                tab,
                 snapshot: Some(snapshot),
                 said: Some(format!("did {}", call.verb())),
                 changed: call.verb() == "click",
@@ -505,6 +507,8 @@ async fn a_goal_runs_through_the_existing_browser_door_and_uses_the_saved_provid
     let calls = door_calls.lock().unwrap().clone();
     assert_eq!(calls[0], "chat-a:snapshot:", "{calls:?}");
     assert_eq!(calls[1], "chat-a:click:e4@3", "{calls:?}");
+    assert_eq!(calls[2], "chat-a:wait:", "{calls:?}");
+    assert_eq!(calls[3], "chat-a:snapshot:", "{calls:?}");
     let requests = requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2, "{requests:?}");
     assert_eq!(requests[0]["key"], "AIza-test-key", "the Settings → Providers key is used: {requests:?}");
