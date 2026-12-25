@@ -15,7 +15,7 @@
 -- it does and if it can't. (A photo is a swap of its own: a new one
 -- crossfades in.)
 
-local palette = require("@self/palette")
+local AvatarSeed = require("@self/avatar_seed")
 
 export type Props = {
 	seed: string,
@@ -26,14 +26,6 @@ export type Props = {
 	-- (Its node id, where a caller (a bot row's test) reads its box.)
 	id: string?,
 }
-
--- The hues it draws from, round the wheel (no gray), and the steps it takes
--- them at: a light, a middle and a deep, so the waves have depth.
-local WHEEL = {
-	"red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal",
-	"cyan", "sky", "blue", "indigo", "violet", "purple", "fuchsia", "pink", "rose",
-}
-local STEPS = { "300", "500", "600" }
 
 -- params[0..2]: its three colours (their alphas, the cut: its centre and
 -- radius as fractions of the width, and whether there is one); [3]: the
@@ -56,47 +48,10 @@ fn fill(input:FillInput)->vec4<f32> {
 }
 ]])
 
--- FNV-1a over the id's bytes, then a little generator off it.
-local function hash(s: string): number
-	local h = 2166136261
-	for i = 1, #s do
-		h = bit32.bxor(h, string.byte(s, i))
-		-- × 16777619 (2^24 + 403), mod 2^32, exactly (a plain multiply would
-		-- pass 2^53 and round).
-		h = (bit32.lshift(h, 24) + h * 403) % 4294967296
-	end
-	return h
-end
-
--- One channel of a "#rrggbb", 0 to 1 (the palette's own colours: a bad
--- one is an error, as ever).
-local function channel(hex: string, at: number): number
-	local n = tonumber(string.sub(hex, at, at + 1), 16)
-	assert(n, "not a #rrggbb colour")
-	return n / 255
-end
-
-local function rgb(hex: string): { number }
-	return { channel(hex, 2), channel(hex, 4), channel(hex, 6), 1 }
-end
-
 local function waves(props: Props): Node
 	local size = props.size or 20
-	local state = hash(props.seed)
-	local function next(): number
-		state = (state * 1664525 + 1013904223) % 4294967296
-		return state / 4294967296
-	end
-	-- A base hue, and its neighbours either side.
-	local base = math.floor(next() * #WHEEL)
-	local function hue(offset: number): string
-		return WHEEL[(base + offset) % #WHEEL + 1]
-	end
-	local colors = {
-		rgb((palette :: any)[hue(0)][STEPS[1]]),
-		rgb((palette :: any)[hue(1)][STEPS[2]]),
-		rgb((palette :: any)[hue(-1)][STEPS[3]]),
-	}
+	local seeded = AvatarSeed.seed(props.seed)
+	local colors = seeded.colors
 	-- (The cut rides in the colours' alphas, which the waves don't use.)
 	local cut = props.cut
 	colors[1][4] = if cut then cut.x / size else 0
@@ -111,7 +66,7 @@ local function waves(props: Props): Node
 		overflow = "hidden",
 		label = props.label,
 		bg_shader = WAVES,
-		shader_params = { colors[1], colors[2], colors[3], { next(), next(), next(), next() } },
+		shader_params = { colors[1], colors[2], colors[3], seeded.params },
 	}
 end
 
