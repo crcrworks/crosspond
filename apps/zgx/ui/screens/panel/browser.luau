@@ -489,7 +489,13 @@ Page = ui.component(function(props: Props): Node
 		if connection_id and connection_id ~= "" then
 			arg.connectionId = connection_id
 		end
-		ui.call("vault.approve_fill", arg):after(function()
+		local ok, promise = pcall(ui.call, "vault.approve_fill", arg)
+		if not ok or not promise or not promise.after then
+			fill_busy:set(false)
+			fill_error:set(true)
+			return
+		end
+		promise:after(function()
 			close_fill()
 		end, function()
 			fill_busy:set(false)
@@ -503,8 +509,10 @@ Page = ui.component(function(props: Props): Node
 			if not alive then
 				return
 			end
-			local promise = ui.call("vault.pending_fills", {})
-			if not promise or not promise.after then
+			-- (A host without the action — a fixture, or an engine from before
+			-- Vault fills — answers nothing: there are no fills to show.)
+			local ok, promise = pcall(ui.call, "vault.pending_fills", {})
+			if not ok or not promise or not promise.after then
 				return
 			end
 			promise:after(function(reply: any)
