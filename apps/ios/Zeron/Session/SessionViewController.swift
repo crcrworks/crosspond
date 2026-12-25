@@ -446,7 +446,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if parentId != nil, navigationItem.subtitle == nil {
             let parent = parentId.flatMap { app.row($0)?.title } ?? ""
             navigationItem.titleView = nil
-            navigationItem.title = app.row(chatId)?.delegated == true ? "Subagent" : "Side chat"
+            navigationItem.title = app.row(chatId)?.delegated == true ? "Thread" : "Side chat"
             navigationItem.subtitle = parent
         }
     }
