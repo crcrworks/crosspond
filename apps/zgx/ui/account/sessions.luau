@@ -214,9 +214,9 @@ export type Bot = {
 	-- here is the engine's, unchanged.
 	threadLimits: { openPerBot: number?, maxPerTask: number? }?,
 	-- What its threads run when they run as the bot itself (issue #639): the
-	-- thread model binding (absent: follows `backend`) and whether they are
-	-- read-only. The setting lives on the bot row, not a subbot.
-	threads: { model: BotBinding?, readOnly: boolean? }?,
+	-- thread model binding (absent: follows `backend`). The setting lives on
+	-- the bot row, not a subbot.
+	threads: { model: BotBinding? }?,
 	-- The dedicated model its workflow judged stages decide with (ADR 0091):
 	-- absent means the stage's decision role, else the reviewer role, else the
 	-- bot itself resolves as before.
@@ -433,13 +433,12 @@ function M.set_bot_binding(req: { bot: string, harness: string, model: string?, 
 end
 
 -- What a bot's threads run when they run as the bot itself (issue #639):
--- `{ bot, model?: { inherit, harness?, model?, reasoning? }, readOnly? }`,
--- written through `SetBotThreads`. A model with `inherit = true` clears the
--- thread binding so it follows the bot's own; readOnly sets the clamp.
+-- `{ bot, model?: { inherit, harness?, model?, reasoning? } }`, written
+-- through `SetBotThreads`. A model with `inherit = true` clears the thread
+-- binding so it follows the bot's own.
 function M.set_bot_threads(req: {
 	bot: string,
 	model: { inherit: boolean, harness: string?, model: string?, reasoning: string? }?,
-	readOnly: boolean?,
 }): any
 	return ui.call("sessions.set_bot_threads", {
 		bot = req.bot,
@@ -447,7 +446,6 @@ function M.set_bot_threads(req: {
 		harness = if req.model ~= nil then req.model.harness else nil,
 		model = if req.model ~= nil then req.model.model else nil,
 		reasoning = if req.model ~= nil then req.model.reasoning else nil,
-		readOnly = if req.readOnly ~= nil then (if req.readOnly then "true" else "false") else nil,
 	})
 end
 

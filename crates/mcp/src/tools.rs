@@ -501,7 +501,8 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
                     "memory": { "type": "string", "description": "`off` (none, the default), `inherit` (the bot's own memory), or `own` (a memory of its own)." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "Shared skill ids (list_shared_skills) it holds; the bot's own set is the ceiling." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." },
+                    "readOnly": { "type": "boolean", "description": "A reviewer that cannot write. Default false." }
                 },
                 "required": ["name"]
             }),
@@ -512,7 +513,7 @@ fn subbot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "subbot": { "type": "string", "description": "The subbot to change: its id or unique name (or the legacy `worker` alias for the bot itself, to change its threads model/readOnly)." },
+                    "subbot": { "type": "string", "description": "The subbot to change: its id or unique name (or the legacy `worker` alias for the bot itself, to change its threads model)." },
                     "bot": { "type": "string", "description": "For a bare `worker`: the bot whose worker it is, by id or exact name." },
                     "name": { "type": "string", "description": "A new display name: one line, line breaks collapsed to spaces." },
                     "description": { "type": "string", "description": "When to use it, one sentence and one line (line breaks are collapsed to spaces). Omit to keep the one it has." },
@@ -523,7 +524,8 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "inheritModel": { "type": "boolean", "description": "Hand it back to the bot's model: the bot's binding on every turn. Omit harness, model and reasoning with it." },
                     "memory": { "type": "string", "description": "`off` (none, the default), `inherit` or `own`." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "The shared skills it holds, whole list; empty detaches all." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." },
+                    "readOnly": { "type": "boolean", "description": "Whether it may only read." }
                 },
                 "required": ["subbot"]
             }),
@@ -594,14 +596,14 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: CREATE_PRESET,
-            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?, readOnly}`), its optional Crosspond tool profile (`toolProfile`: `{profile?, categories?}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
+            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?}`), its optional Crosspond tool profile (`toolProfile`: `{profile?, categories?}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "Its display name, one line." },
                     "description": { "type": "string", "description": "One line saying what the recipe is for." },
                     "backend": { "type": "object", "description": "The bot's main model to declare: `{harness, model?, reasoning?}`. Omit to leave the bot's backend untouched when applied." },
-                    "threads": { "type": "object", "description": "The bot's Threads setting to declare: `{model?: {harness, model?, reasoning?}, readOnly?: boolean}`. Omit to leave the bot's threads setting untouched when applied." },
+                    "threads": { "type": "object", "description": "The bot's Threads setting to declare: `{model?: {harness, model?, reasoning?}}`. Omit to leave the bot's threads setting untouched when applied." },
                     "toolProfile": { "type": "object", "description": "The optional Crosspond tool categories to declare: `{profile?: \"default\"|\"full\", categories?: [\"plugins\"|\"templates\"|\"themes\"]}`. Omit to leave the bot's profile untouched." },
                     "roles": { "type": "array", "items": { "type": "object" }, "description": "Workflow role bindings to declare: `{role, subbotId?, model?: {harness, model?, reasoning?}}`. Roles not listed are untouched when applied." }
                 },
@@ -620,7 +622,7 @@ fn preset_tools() -> Vec<ToolDef> {
                     "clearDescription": { "type": "boolean", "description": "Take the description away." },
                     "backend": { "type": "object", "description": "Declare/modify the main model `{harness, model?, reasoning?}`." },
                     "clearBackend": { "type": "boolean", "description": "Undeclare the main model." },
-                    "threads": { "type": "object", "description": "Declare/modify the Threads setting `{model?, readOnly?}`." },
+                    "threads": { "type": "object", "description": "Declare/modify the Threads setting `{model?}`." },
                     "clearThreads": { "type": "boolean", "description": "Undeclare the Threads setting." },
                     "toolProfile": { "type": "object", "description": "Declare/modify the Crosspond tool profile `{profile?, categories?}`." },
                     "clearToolProfile": { "type": "boolean", "description": "Undeclare the tool profile." },
@@ -1655,16 +1657,16 @@ Create a subbot: an identity a bot's threads may run as, one of the roles a work
 (implementer, reviewer, …). `own` (the default) answers only for the bot named in `owner`; `shared` \
 may be bound by any bot. Say in `description` when to use it, in the person's words: it is the line \
 the bot reads beside the name when it decides which specialist a piece of work belongs to. It runs the bot's own model unless a harness is named, keeps no memory unless \
-`memory` says otherwise, and its skills and MCP servers are clamped to the bot's at run time. \
+`memory` says otherwise, and its skills and MCP servers are clamped to the bot's at run time — `readOnly` narrows further, which is what a reviewer wants. \
 Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
 person before making it, and never make a second subbot to correct the first.";
 
 const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
 Change a subbot: its name, description (`clearDescription` takes it away), model (harness/model/\
-reasoning, or `inheritModel`), memory policy, skills or MCP servers. Only named fields \
-change. A running thread keeps its identity; the next runs this. Its skills and servers stay \
-clamped to the bot's. Naming the legacy `worker` alias configures the bot's threads model/readOnly \
-instead.";
+reasoning, or `inheritModel`), memory policy, skills, MCP servers or readOnly. Only named \
+fields change. A running thread keeps its identity; the next runs this. Its skills and servers \
+stay clamped to the bot's. Naming the legacy `worker` alias configures the bot's threads model \
+instead; readOnly belongs to a named subbot.";
 
 const SET_ROLE_BINDING_DESCRIPTION: &str = "\
 Say who fills a workflow role (`implementer`, `reviewer`, …) and what it runs. Without `bot` the \
@@ -1681,11 +1683,11 @@ Omitted fields mean inherited, not cleared.";
 
 const GET_SUBBOT_DESCRIPTION: &str = "\
 Read one named subbot's row (id, name, description, scope, owner, device, model, memory, skills, \
-MCP servers, retired) by id or unique name. Read-only.";
+MCP servers, readOnly, retired) by id or unique name. Read-only.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 A bot's named subbots, own then shared (id, name, description, scope, owner, device, model, \
-memory, skills, MCP servers, retired). Omitted `bot`: the caller's list, or Settings' \
+memory, skills, MCP servers, readOnly, retired). Omitted `bot`: the caller's list, or Settings' \
 profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
@@ -1699,7 +1701,7 @@ Every bot's model binding in one light read: id, name, archived, deviceId, backe
 pinned:false lets its harness choose (the shared bot default was copied only at birth).";
 
 const READ_BOT_SETTINGS_DESCRIPTION: &str = "\
-One bot's configuration, light by default: binding, threads (model and readOnly for threads running \
+One bot's configuration, light by default: binding, threads (the model for threads running \
 as the bot itself), toolProfile (which optional plugin/template/theme categories it is offered), \
 projects, threadLimits (bot overrides, device defaults and resolved numbers), \
 sendMode (bot, device and resolved), archived/archivedAt, skills and MCP servers it holds. Thread limits, send mode and archive are read-only here — they are the \
@@ -4931,7 +4933,7 @@ mod tests {
                       "description": "Reviews a diff, never the author.",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
-                    { "id": "ada:worker", "name": "Worker", "scope": "own",
+                    { "id": "sub-worker", "name": "Worker", "scope": "own",
                       "ownerBotId": "ada", "skills": [], "readOnly": false,
                       "mcpServers": [], "doneAt": null },
                     ]}))
@@ -5101,7 +5103,7 @@ mod tests {
                         "local": true,
                         "settings": id == "settings",
                         "backend": { "harness": "mock", "model": "mock-1" },
-                        "threads": { "model": null, "readOnly": false },
+                        "threads": { "model": null },
                         "toolProfile": { "profile": "default", "categories": [] },
                         "conversationChatId": format!("{id}-chat"),
                         "projects": [],
@@ -5153,7 +5155,6 @@ mod tests {
                             } else {
                                 params.get("model").cloned().unwrap_or(Value::Null)
                             },
-                            "readOnly": params.get("readOnly").cloned().unwrap_or(json!(false)),
                         },
                     }))
                 }
@@ -6649,6 +6650,7 @@ mod tests {
                     "name": "Reviewer",
                     "owner": "Ada",
                     "description": "Reviews a diff, never the author.",
+                    "readOnly": true,
                     "skills": ["review"],
                 }),
             )
@@ -6667,6 +6669,7 @@ mod tests {
                 "the tool mints the id the engine reads: {params}"
             );
             assert_eq!(params["scope"], json!("own"));
+            assert_eq!(params["readOnly"], json!(true));
             assert_eq!(
                 params["description"],
                 json!("Reviews a diff, never the author."),
@@ -6702,7 +6705,11 @@ mod tests {
         tools
             .call(
                 CONFIGURE_SUBBOT,
-                json!({ "subbot": "Tester", "description": "Checks a patch." }),
+                json!({
+                    "subbot": "Tester",
+                    "description": "Checks a patch.",
+                    "readOnly": false,
+                }),
             )
             .await
             .expect("configure_subbot");
@@ -6714,7 +6721,7 @@ mod tests {
                 .expect("ConfigureSubbot");
             assert_eq!(params["subbotId"], json!("sub-reviewer"));
             assert_eq!(params["description"], json!("Checks a patch."));
-            assert!(params.get("readOnly").is_none(), "{params}");
+            assert_eq!(params["readOnly"], json!(false));
         }
         let error = tools
             .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester" }))
@@ -6759,14 +6766,27 @@ mod tests {
             .expect("its own name, in another case");
 
         // Naming the legacy `worker` alias configures the bot's own threads
-        // setting instead of a subbot row (issue #639).
-        tools
+        // model instead of a subbot row (issue #639). Bot-level read-only was
+        // removed: the alias refuses a readOnly request rather than routing it.
+        let refused = tools
             .call(
                 CONFIGURE_SUBBOT,
                 json!({ "subbot": "Ada:worker", "readOnly": true }),
             )
             .await
-            .expect("configure the bot's threads through the legacy alias");
+            .unwrap_err();
+        assert!(refused.to_string().contains("named subbot"), "{refused}");
+        tools
+            .call(
+                CONFIGURE_SUBBOT,
+                json!({
+                    "subbot": "Ada:worker",
+                    "harness": "mock",
+                    "model": "mock-narrow",
+                }),
+            )
+            .await
+            .expect("configure the bot's threads model through the legacy alias");
         {
             let writes = world.writes.lock().unwrap();
             let (method, params) = writes
@@ -6776,7 +6796,8 @@ mod tests {
                 .expect("SetBotThreads");
             assert_eq!(method, methods::SET_BOT_THREADS);
             assert_eq!(params["botId"], json!("ada"), "{params}");
-            assert_eq!(params["readOnly"], json!(true), "{params}");
+            assert_eq!(params["model"]["model"], json!("mock-narrow"), "{params}");
+            assert!(params.get("readOnly").is_none(), "{params}");
         }
 
         // Bind a role by the name the person uses; naming a bot's `worker` (its

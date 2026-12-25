@@ -51,7 +51,6 @@ local WORKER: any = {
 	deviceId = "mac",
 	model = { inheritParent = true },
 	memory = "inherit",
-	readOnly = false,
 }
 
 ui.actions {
@@ -80,7 +79,7 @@ ui.actions {
 	["sessions.set_bot_threads"] = function(arg: any)
 		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
 		local said = {}
-		for _, field in { "modelInherit", "harness", "model", "reasoning", "readOnly" } do
+		for _, field in { "modelInherit", "harness", "model", "reasoning" } do
 			local value = if type(arg) == "table" then arg[field] else nil
 			if value ~= nil then
 				table.insert(said, `{field}={value}`)
@@ -92,9 +91,6 @@ ui.actions {
 			local row = table.clone(b)
 			if row.id == bot then
 				local t = table.clone(row.threads or {})
-				if arg.readOnly ~= nil then
-					t.readOnly = arg.readOnly == "true"
-				end
 				if arg.modelInherit ~= nil then
 					t.model = if arg.modelInherit == "false"
 						then { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }

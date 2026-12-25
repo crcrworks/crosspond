@@ -714,13 +714,13 @@ impl EngineRpc {
         // placement: that row is what makes another device's engine execute it
         // (the command plane gates execution on the row's device), while the
         // result still comes back here, to the conversation it reports to.
-        // A read-only bot's threads are narrowed here as well as at dispatch
+        // A read-only subbot's thread is narrowed here as well as at dispatch
         // (ADR 0046): the chat row is born with the least capability, so a
         // steer that rebuilds its request from the row — or a device that reads
         // the row and runs it there — starts from `ReadOnly` rather than from
-        // the bot's.
+        // the chat's default.
         let mut config = crate::bots::conversation_config(&binding);
-        if crate::subbots::actor_read_only(subbot.as_ref(), &bot) {
+        if crate::subbots::actor_read_only(subbot.as_ref()) {
             config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         }
         self.workspace
@@ -1135,6 +1135,7 @@ mod placement_tests {
             memory: Default::default(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            read_only: false,
             done_at: None,
             created_at: chrono::Utc::now(),
             updated_at: None,

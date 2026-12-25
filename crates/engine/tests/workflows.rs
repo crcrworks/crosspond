@@ -4531,6 +4531,7 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
             "ownerBotId": "ada",
             "model": { "inheritParent": false, "binding": { "harness": "mock", "model": "mock-2", "reasoning": "high" } },
             "memory": "off",
+            "readOnly": true,
         }),
     )
     .await
@@ -4793,6 +4794,7 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
             memory: zeron_proto::SubbotMemory::Off,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            read_only: true,
             done_at: None,
             created_at: chrono::Utc::now(),
             updated_at: None,

@@ -7,7 +7,8 @@
 -- and one difference this page says plainly rather than leaving implied: it
 -- never talks to you. It acts in threads, under the bot it answers for, and
 -- that bot stays the ceiling (its skills and MCP servers are clamped to the
--- bot's at every run).
+-- bot's at every run, and a read-only subbot cannot write whatever its chat row
+-- says).
 --
 -- What a role runs is not decided here (issue #642): each bot binds the subbot
 -- and model for its workflow roles in its own detail card, shared by the bot
@@ -129,7 +130,8 @@ local expanded = ui.state("settings_subbots_expanded", {} :: { [string]: boolean
 -- Whether the add form is open (the plus button above the list toggles it).
 local add_open = ui.state("settings_subbots_add_open", false)
 -- The add form's fields: its name, whose it is ("" every bot's, else a bot's
--- id) and the model it follows ("" the parent bot's, else a picker value).
+-- id), the model it follows ("" the parent bot's, else a picker value) and
+-- whether every run of it is read-only.
 local new_name = ui.state("settings_subbots_new_name", "")
 -- When to use it, in the person's words (issue #452): the line a bot reads
 -- beside the name when it decides where a piece of work belongs.
@@ -138,6 +140,7 @@ local new_scope = ui.state("settings_subbots_new_scope", "")
 local new_owner = ui.state("settings_subbots_new_owner", "")
 local new_model = ui.state("settings_subbots_new_model", "")
 local new_effort = ui.state("settings_subbots_new_effort", nil :: string?)
+local new_read_only = ui.state("settings_subbots_new_read_only", true)
 local adding = ui.state("settings_subbots_adding", false)
 local add_error = ui.state("settings_subbots_add_error", "")
 
@@ -325,6 +328,34 @@ local function memory_picker(id: string, fallback: subbots.Subbot): Node
 	end)({})
 end
 
+-- Whether every run of a subbot is read-only: it may not write to the files it
+-- reads, whatever the chat row it runs in says (the bot's ceiling and this both
+-- hold).
+local function read_only_switch(id: string, fallback: subbots.Subbot): Node
+	return ui.component(function(): Node
+		local function stored(): boolean
+			local now = subbots.get(id)
+			return if now then now.readOnly else fallback.readOnly
+		end
+		local on = ui.use_state(stored())
+		local seen = ui.use_state(stored())
+		holding(on, seen, stored)
+		return ui.div {
+			id = `settings-subbots-read-only-{id}`,
+			shrink = 0,
+			ds.Switch {
+				value = on,
+				label = ui.t("settings.subbots.read_only.label"),
+				on_change = function(value: boolean)
+					write(subbots.configure(id, { readOnly = value }), ui.t("settings.subbots.read_only.failed"):get(), function()
+						on:set(stored())
+					end)
+				end,
+			},
+		}
+	end)({})
+end
+
 -- One subbot: the row at the top of its card (opening it grows that same card
 -- with the settings below, as the Bot page's rows do), and the way to archive
 -- it (kept as reference, starting no run).
@@ -476,6 +507,12 @@ local function subbot_rows(s: subbots.Subbot): Node
 							label = ui.t("settings.subbots.memory.label"),
 							control = memory_picker(s.id, s),
 						},
+						ds.Settings.Rule(),
+						ds.Settings.Row {
+							label = ui.t("settings.subbots.read_only.label"),
+							description = ui.t("settings.subbots.read_only.description"),
+							control = read_only_switch(s.id, s),
+						},
 					}
 				end),
 			},
@@ -587,6 +624,24 @@ local function add_form(): Node
 						end,
 					},
 				},
+				ui.row {
+					gap = "$space.2",
+					items = "center",
+					shrink = 0,
+					ui.text {
+						ui.t("settings.subbots.read_only.label"),
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					},
+					ui.div {
+						id = "settings-subbots-add-read-only",
+						shrink = 0,
+						ds.Switch {
+							value = new_read_only,
+							label = ui.t("settings.subbots.read_only.label"),
+						},
+					},
+				},
 				ds.Button {
 					id = "settings-subbots-add",
 					ui.t("settings.subbots.add.action"),
@@ -604,8 +659,8 @@ local function add_form(): Node
 	}
 end
 
--- Make a subbot from the form: its name, whose it is and the model it follows.
--- The engine refuses a name already taken by name.
+-- Make a subbot from the form: its name, whose it is, the model it follows and
+-- whether its runs may write. The engine refuses a name already taken by name.
 function M.add()
 	if adding:get() or new_name:get() == "" then
 		return
@@ -622,6 +677,7 @@ function M.add()
 		scope = if new_scope:get() == "bot" then "own" else "shared",
 		bot = if new_scope:get() == "bot" then new_owner:get() else nil,
 		model = if pick == "" then { inherit = true } else model_of_pick(pick, new_effort:get(), nil, nil),
+		readOnly = new_read_only:get(),
 	})
 	made:after(function()
 		adding:set(false)

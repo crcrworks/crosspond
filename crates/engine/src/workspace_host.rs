@@ -606,8 +606,9 @@ impl WorkspaceHost {
             tracing::info!(lifted, "lifted saved role bindings into the account's list");
         }
         // A workspace saved before issue #639 may have configured a bot's
-        // implicit `worker` as a subbot row: move its model and read-only flag
-        // onto the bot's own `threads` setting and tombstone the row.
+        // implicit `worker` as a subbot row: move its model onto the bot's own
+        // `threads` setting, drop the removed read-only flag, and tombstone the
+        // row.
         let moved = doc.migrate_worker_subbots();
         if moved > 0 {
             tracing::info!(
@@ -1525,8 +1526,8 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_subbot_description(subbot_id, description))??)
     }
 
-    /// The model binding and read-only capability of this bot's threads when
-    /// they run as the bot itself (issue #639), written whole.
+    /// The model binding of this bot's threads when they run as the bot itself
+    /// (issue #639), written whole.
     pub fn set_bot_threads(
         &self,
         bot_id: &str,
@@ -1598,6 +1599,14 @@ impl WorkspaceHost {
         servers: &[String],
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_subbot_mcp_servers(subbot_id, servers))??)
+    }
+
+    pub fn set_subbot_read_only(
+        &self,
+        subbot_id: &str,
+        read_only: bool,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_read_only(subbot_id, read_only))??)
     }
 
     pub fn set_subbot_home(&self, subbot_id: &str, home: &str) -> Result<bool, EngineError> {

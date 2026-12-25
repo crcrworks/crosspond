@@ -28,7 +28,7 @@ local M = {}
 M.DEFAULT_ID = "default"
 
 export type Binding = { harness: string, model: string?, reasoning: string? }
-export type Threads = { model: Binding?, readOnly: boolean? }
+export type Threads = { model: Binding? }
 export type RoleBinding = { role: string, subbotId: string?, model: Binding? }
 export type Preset = {
 	id: string,
@@ -76,7 +76,6 @@ local function threads(raw: any): Threads?
 	end
 	return {
 		model = binding(raw.model),
-		readOnly = if type(raw.read_only) == "boolean" then raw.read_only elseif type(raw.readOnly) == "boolean" then raw.readOnly else nil,
 	}
 end
 
@@ -174,7 +173,6 @@ local function encoded(input: any): { [string]: any }
 	if input.threads ~= nil then
 		out.threads = {
 			model = raw_binding(input.threads.model),
-			readOnly = input.threads.readOnly == true or input.threads.read_only == true,
 		}
 	end
 	if input.roles ~= nil then

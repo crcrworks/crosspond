@@ -196,8 +196,8 @@ test("a preset's declared items are editable with pickers, and save through pres
 	app:frames(10)
 	app:click('#settings-preset-model-my-recipe >> role:option ~"Opus 4.5"')
 	app:frames(20)
-	-- Threads: read-only off (the model stays declared).
-	app:click("#settings-preset-threads-readonly-my-recipe >> role:switch")
+	-- Threads: the model stays declared; bot-level read-only has no switch.
+	expect(app:has("#settings-preset-threads-readonly-my-recipe")).to_be(false)
 	app:frames(10)
 	-- Workflow roles: give reviewer a subbot from the picker's Subbot tab.
 	app:click("#settings-preset-role-model-my-recipe-reviewer >> role:button")

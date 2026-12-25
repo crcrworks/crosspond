@@ -56,7 +56,7 @@ impl EngineRpc {
             // something the person chooses, not something birth guesses.
             thread_limits: zeron_proto::BotThreadLimits::default(),
             // Its threads run as the bot itself with its own binding until
-            // somebody gives them their own model or read-only flag (#639).
+            // somebody gives them their own model (#639).
             threads: zeron_proto::BotThreads::default(),
             // And how a mid-turn message reaches it (issue #428): this device's
             // default, like the limits.
@@ -1475,11 +1475,11 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "hits": hits, "topics": topics }))
     }
 
-    /// `SetBotThreads {botId, model?, clearModel?, readOnly?}` → the bot row:
-    /// the model binding and read-only capability a bot's threads run with
-    /// when they run as the bot itself (issue #639). `model` replaces the
-    /// thread binding (checked exactly as a bot's own), `clearModel` hands it
-    /// back to the bot's binding, and `readOnly` sets the capability flag.
+    /// `SetBotThreads {botId, model?, clearModel?}` → the bot row: the model
+    /// binding a bot's threads run with when they run as the bot itself (issue
+    /// #639). `model` replaces the thread binding (checked exactly as a bot's
+    /// own), and `clearModel` hands it back to the bot's binding. A legacy
+    /// `readOnly` parameter is ignored.
     pub(super) async fn set_bot_threads(
         &self,
         params: serde_json::Value,
@@ -1492,8 +1492,6 @@ impl EngineRpc {
             model: Option<BotBinding>,
             #[serde(default)]
             clear_model: bool,
-            #[serde(default)]
-            read_only: Option<bool>,
         }
         let p: Params = super::parse_params(params)?;
         let bot = self
@@ -1515,9 +1513,6 @@ impl EngineRpc {
             threads.model = Some(model);
         } else if p.clear_model {
             threads.model = None;
-        }
-        if let Some(read_only) = p.read_only {
-            threads.read_only = read_only;
         }
         self.workspace
             .set_bot_threads(&bot.id, &threads)

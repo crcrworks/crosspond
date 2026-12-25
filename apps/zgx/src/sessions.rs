@@ -1552,8 +1552,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("SetBotBinding", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
-    // The model binding and read-only flag a bot's threads run with when they
-    // run as the bot itself (issue #639): `SetBotThreads`.
+    // The model binding a bot's threads run with when they run as the bot
+    // itself (issue #639): `SetBotThreads`. Bot-level read-only was removed.
     host.async_action("sessions.set_bot_threads", move |args| async move {
         let mut params = json!({ "botId": args.field("bot").map(text).unwrap_or_default() });
         match args.field("modelInherit").map(text).as_deref() {
@@ -1574,9 +1574,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 params["model"] = Json::Object(model);
             }
             _ => {}
-        }
-        if let Some(read_only) = args.field("readOnly").map(text) {
-            params["readOnly"] = Json::from(read_only == "true");
         }
         let answer = engine::get().call("SetBotThreads", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
@@ -2936,9 +2933,9 @@ impl Sessions {
                 // (an empty record when nothing is overridden), so the
                 // pane's steppers read one thing.
                 ("threadLimits", thread_limits_of(&b["threadLimits"])),
-                // The model and read-only flag its threads run with when they
-                // run as the bot itself (issue #639). Nil on a row before the
-                // setting existed, which means "follow the bot and write".
+                // The model its threads run with when they run as the bot
+                // itself (issue #639). Nil on a row before the setting existed,
+                // which means "follow the bot".
                 (
                     "threads",
                     if b["threads"].is_object() {

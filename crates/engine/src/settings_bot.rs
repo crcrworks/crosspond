@@ -156,8 +156,8 @@ the rest of this file is what a person may ask you about while they do.
   person before `apply_preset`.
 - **Make a bot's subbots** (`create_subbot`, `configure_subbot`,
   `get_subbot`, `list_subbots`, `list_role_bindings`, `set_role_binding`): a
-  workflow role that must not be the bot itself — a reviewer with its own
-  hands comes first — needs a subbot, and a subbot nobody bound never runs. A role binding
+  workflow role that must not be the bot itself — a read-only reviewer comes
+  first — needs a subbot, and a subbot nobody bound never runs. A role binding
   on a bot is that bot's own; an account-level binding is only the seed copied
   onto new bots at birth. Read `list_subbots` before making one and
   `list_role_bindings` before changing a role; `get_subbot` reads one row
@@ -823,9 +823,10 @@ job. Make the bot first (`create-bot`), then:
    bot itself unless the person wants extra skills only for implementation. A
    `reviewer` is worth making: name it plainly, run it on the bot's own model
    unless there is a reason not to (leave the model out; to hand one back later,
-   `configure_subbot` with `inheritModel`), attach the skills it needs, and
-   keep its memory at the default `off` unless it should carry knowledge
-   between tasks. Say in its `description` when to use it, in the person's
+   `configure_subbot` with `inheritModel`), attach the skills it needs, set
+   `readOnly: true` — a reviewer that can write is not a reviewer — and keep
+   its memory at the default `off` unless it should carry knowledge between
+   tasks. Say in its `description` when to use it, in the person's
    words (`Reviews a diff, never the author`) — one sentence on one line, since
    the bot reads exactly that line beside the name when it decides where a
    piece of work belongs; a name alone leaves it guessing. The name is one line
@@ -845,7 +846,8 @@ job. Make the bot first (`create-bot`), then:
    changes nothing; clearing an identity or model is explicit with `clearSubbot`
    / `clearModel`.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's
-   (or \"the bot's own\"), what it is for, and any assumption you made.
+   (or \"the bot's own\"), what it is for, which is read-only, and any
+   assumption you made.
 
 ## What not to do
 

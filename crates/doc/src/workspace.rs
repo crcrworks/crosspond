@@ -948,9 +948,9 @@ pub(crate) struct RawBot {
     /// does not know it: the device's default, then the built-in one.
     #[serde(default)]
     thread_limits: zeron_proto::BotThreadLimits,
-    /// The model its threads run as the bot itself, and whether they are
-    /// read-only (issue #639). Absent on rows written before the setting
-    /// existed, where a legacy worker row is migrated into it.
+    /// The model its threads run as the bot itself (issue #639). Absent on
+    /// rows written before the setting existed, where a legacy worker row is
+    /// migrated into it; an older row's removed `readOnly` field is ignored.
     #[serde(default)]
     threads: zeron_proto::BotThreads,
     /// The dedicated model for this bot's workflow judged stages. Absent is
@@ -1018,7 +1018,7 @@ impl From<RawPreset> for zeron_proto::Preset {
             name: raw.name.unwrap_or_default(),
             description: raw.description.filter(|text| !text.trim().is_empty()),
             backend: raw.backend,
-            threads: raw.threads,
+            threads: raw.threads.filter(|threads| !threads.is_empty()),
             tool_profile: raw.tool_profile,
             roles: raw.roles,
             bundled: raw.bundled,
@@ -1100,9 +1100,9 @@ pub(crate) struct RawSubbot {
     skills: Vec<String>,
     #[serde(default)]
     mcp_servers: Vec<String>,
-    /// Legacy rows written before the subbot capability flag was removed:
-    /// kept only so the one-time worker migration can carry its old read-only
-    /// setting onto the bot's threads setting. New rows never write it.
+    /// A capability of the identity (ADR 0046, issue #239): every run that
+    /// resolves to this subbot is clamped to `ReadOnly`, whatever the chat row
+    /// or the call asked for. New rows write it when set.
     #[serde(default)]
     pub(crate) read_only: bool,
     #[serde(default)]
@@ -1127,6 +1127,7 @@ impl From<RawSubbot> for zeron_proto::Subbot {
             memory: raw.memory,
             skills: raw.skills,
             mcp_servers: raw.mcp_servers,
+            read_only: raw.read_only,
             done_at: raw.done_at.map(dt),
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),

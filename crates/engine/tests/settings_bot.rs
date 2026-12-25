@@ -1081,22 +1081,29 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
                 "scope": "own",
                 "ownerBotId": builder,
                 "description": "Reviews a diff.",
+                "readOnly": true,
             }),
         )
         .await
         .expect("createSubbot");
     assert_eq!(subbot["description"], json!("Reviews a diff."));
+    assert_eq!(subbot["readOnly"], json!(true));
 
     // Configure the row it made for Builder: same surface, same conversation.
     let saved = rig
         .as_agent(
             &settings_chat,
             methods::CONFIGURE_SUBBOT,
-            json!({ "subbotId": "builder-reviewer", "description": "Reviews a plan." }),
+            json!({
+                "subbotId": "builder-reviewer",
+                "description": "Reviews a plan.",
+                "readOnly": false,
+            }),
         )
         .await
         .expect("the settings surface configures what it made");
     assert_eq!(saved["description"], json!("Reviews a plan."));
+    assert_eq!(saved["readOnly"], json!(false));
 
     // And bind it to the role the workflow will fill.
     let bound = rig
@@ -1140,7 +1147,11 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
         .as_agent(
             &builder_chat,
             methods::CONFIGURE_SUBBOT,
-            json!({ "subbotId": "builder-reviewer", "name": "Reviewer Two" }),
+            json!({
+                "subbotId": "builder-reviewer",
+                "name": "Reviewer Two",
+                "readOnly": true,
+            }),
         )
         .await
         .expect_err("not the settings surface");
@@ -1703,8 +1714,7 @@ async fn the_settings_bot_makes_a_new_bot_from_a_preset() {
                 "name": "Agent Starter",
                 "backend": { "harness": "mock", "model": "mock-narrow" },
                 "threads": {
-                    "model": { "harness": "mock", "model": "mock-1" },
-                    "readOnly": true
+                    "model": { "harness": "mock", "model": "mock-1" }
                 },
                 "roles": [
                     { "role": "implementer", "subbotId": "implementer" },
@@ -1729,7 +1739,8 @@ async fn the_settings_bot_makes_a_new_bot_from_a_preset() {
         .await
         .expect("newBot with preset");
     assert_eq!(made["backend"]["model"], json!("mock-narrow"), "{made}");
-    assert_eq!(made["threads"]["readOnly"], json!(true), "{made}");
+    assert_eq!(made["threads"]["model"]["model"], json!("mock-1"), "{made}");
+    assert!(made["threads"].get("readOnly").is_none(), "{made}");
     let id = made["id"].as_str().unwrap();
     let roles = rig.core.workspace.read_role_bindings().unwrap();
     assert!(

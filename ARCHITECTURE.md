@@ -200,8 +200,8 @@ never speaks to the person (no row in the person's bot list, no chat anyone type
 in; it acts in threads, and those threads report back to the bot). Its
 capability is an intersection, not a grant: `Subbot::skills_for` /
 `mcp_servers_for` clamp its list to the acting bot's, so a shared subbot can
-never reach past the bot it runs for; a bot whose threads are configured
-read-only has every run clamped to `ReadOnly`, whichever identity acts. A subbot's home is bot-shaped and
+never reach past the bot it runs for, and `readOnly` builds its runs read-only —
+a reviewer is least capability by construction. A subbot's home is bot-shaped and
 lives in the same root (`{data}/bots/<id>`: `BOTS.md`, `MEMORY.md`, `memory/`),
 so the memory index, the home-relative chat cwd and the skill sync work for it
 unchanged; a subbot's id may not collide with a bot's, refused when the row is
@@ -210,7 +210,7 @@ subbot's) and for the `<botId>:worker` shape, which is a bot's reserved worker.
 
 The row is a registry row (`subbots`, `crates/doc/src/registry.rs`), so it syncs
 and survives a restart with the chats: `{id, name, description?, scope,
-ownerBotId?, deviceId, home?, model, memory, skills, mcpServers,
+ownerBotId?, deviceId, home?, model, memory, skills, mcpServers, readOnly,
 doneAt?, createdAt, updatedAt}`.
 
 `description` (issue #452) says **when to use it**, in the person's words — one
@@ -226,8 +226,9 @@ a stray newline is still the name.
 It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
 subbots a bot may run (its own and the shared ones, retired ones left out;
 there is no synthetic worker) in its own conversation's prompt, with each one's
-`name` and `description`, the same way skills introduce themselves — so a bot can
-name a specialist on `create_thread` instead of guessing from a name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
+`name`, `description` and `readOnly`, the same way skills introduce themselves —
+so a bot can name a specialist on `create_thread` instead of guessing from a
+name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
 away.
 
 `SubbotScope` is ownership: `own` means the bot `ownerBotId` names may use it,
@@ -246,8 +247,9 @@ there is no synthetic `worker` identity, no `Subbot::worker`, and no worker row
 in any subbot listing. A thread that names no subbot, or a workflow role that
 binds none, runs as the bot itself. What its threads run then is the bot's own
 `threads` setting (`Bot.threads`: an optional model binding that follows
-`bot.backend` when absent, and a `readOnly` flag), migrated once from any stored
-legacy `<botId>:worker` row's model/read-only fields and tombstoned. The
+`bot.backend` when absent; bot-level read-only was removed, so its own threads
+are write-capable), migrated once from any stored legacy `<botId>:worker` row's
+model and tombstoned. The
 `worker` name stays reserved as a **legacy alias for the bot itself**:
 `subbot: "worker"` (any case) and `<botId>:worker` resolve to no subbot in a
 spawn, clear a role binding's identity, and a worker id on an old chat reads as
@@ -265,15 +267,16 @@ of a workflow run is the exception: it stands where the run works (ADR 0057), so
 a reviewer reads the checkout the work was done in, while its identity, skills
 and memory are still read from its home by path. A subbot's home
 is made on its own device, and a thread placed elsewhere is refused by name.
-A bot's `threads.readOnly` is enforced, not merely stored: every dispatch
-clamps the run (`DocHost::harness_for_turn` → `apply_subbot_capability`,
-`crates/engine/src/doc_host.rs`), whether the bot itself or a named subbot acts,
-so a chat row loosened later — or a run rebuilt from the row after another
-device takes it over — is still narrowed. The clamp only ever moves toward less
-capability, and nothing that reaches a chat can widen a read-only bot's run. A
-legacy `worker` row has no fields of its own to edit: issue #639 moved its
-model/read-only into `Bot.threads` and tombstoned it, and the reserved `worker`
-name is a legacy alias for the bot itself rather than a configurable row.
+A subbot's `readOnly` is enforced, not merely stored: the child chat is born with
+`SandboxLevel::ReadOnly` as its config *and* every dispatch clamps the run
+(`DocHost::harness_for_turn` → `apply_subbot_capability`, `crates/engine/src/
+doc_host.rs`), so a chat row loosened later — or a run rebuilt from the row after
+another device takes it over — is still narrowed. The clamp only ever moves
+toward less capability, and nothing that reaches a chat can widen a read-only
+subbot's run. A legacy `worker` row has no fields of its own to edit: issue #639
+moved its model into `Bot.threads`, dropped its removed read-only flag, and
+tombstoned it, and the reserved `worker` name is a legacy alias for the bot
+itself rather than a configurable row.
 **Memory is part of the definition, not a property of its folder** (ADR 0046,
 amendment 2026-12-03): `SubbotMemory` is `off` (nothing at all, the default: a
 subbot's home is made without a memory index and its prompt says so rather than
@@ -524,11 +527,12 @@ bindings (`ListRoleBindings`), and both write through the engine's own calls
 **A bot's thread model is the bot's own `threads` setting, not a subbot**
 (issues #307, #316 and #639). `ListSubbots {botId}` lists only the named
 subbots that bot may run, never a synthetic worker. The bot's pane shows the
-threads model and its read-only switch in its Model card (issue #365), reading
-and writing `SetBotThreads` on the bot row; no retire, name, memory, skill or
+threads model in its Model card (issue #365), reading and writing
+`SetBotThreads` on the bot row; bot-level read-only was removed (read-only is a
+capability of a named subbot only), and no retire, name, memory, skill or
 MCP-server fields exist for it because it is a setting on the bot, not an
 entity. `Bot.threads` is migrated once from a stored legacy `<botId>:worker`
-row's model/read-only fields, and the row is tombstoned.
+row's model, and the row is tombstoned.
 
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and over the account's
@@ -598,8 +602,8 @@ values, ADR 0034). Its Model group is one section in three parts, each a label a
 a value:
 
 - **Conversation** — `SetBotBinding`, what the bot's own chat runs;
-- **Threads** — the model a thread that names no role runs (`Bot.threads.model`
-  and `readOnly`), which is the layer a role falls back to;
+- **Threads** — the model a thread that names no role runs
+  (`Bot.threads.model`), which is the layer a role falls back to;
 - **Workflow roles** — the same items Settings → Bots shows for the account, per
   role, with the value a run of *this bot* resolves to and the layer that
   answered when the bot did not override. A row the bot overrode writes only this

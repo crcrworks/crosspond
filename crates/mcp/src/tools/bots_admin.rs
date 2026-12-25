@@ -21,8 +21,9 @@
 //! The skills the settings bot ships with (`create-bot`, `configure-model`,
 //! `delete-bot`, `create-subbot`, under its home's `.agents/skills/`) are where
 //! the *discipline* lives — make a first version and say what you assumed,
-//! never guess a model id, confirm a delete in the person's words, and bind the
-//! roles. These descriptions only say what the tool does.
+//! never guess a model id, confirm a delete in the person's words, give a
+//! reviewer `readOnly` and bind the roles. These descriptions only say what the
+//! tool does.
 
 use anyhow::anyhow;
 use serde::Deserialize;
@@ -169,6 +170,7 @@ pub(super) struct CreateSubbotArgs {
     memory: Option<String>,
     skills: Option<Vec<String>>,
     mcp_servers: Option<Vec<String>>,
+    read_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -194,7 +196,6 @@ pub(super) struct ConfigureSubbotArgs {
     memory: Option<String>,
     skills: Option<Vec<String>>,
     mcp_servers: Option<Vec<String>>,
-    /// Only for the legacy `worker` alias: the bot's threads read-only setting.
     read_only: Option<bool>,
 }
 
@@ -802,6 +803,9 @@ impl Tools {
         if let Some(servers) = args.mcp_servers {
             params["mcpServers"] = json!(servers);
         }
+        if let Some(read_only) = args.read_only {
+            params["readOnly"] = json!(read_only);
+        }
         let made = self.subbot_call(methods::CREATE_SUBBOT, params).await?;
         Ok(json!({
             "subbot": made,
@@ -817,13 +821,20 @@ impl Tools {
         args: ConfigureSubbotArgs,
     ) -> anyhow::Result<Value> {
         // The legacy `worker` name is the bot itself (issue #639), not a
-        // subbot: its thread model and read-only flag are the bot's
-        // `threads` setting (`SetBotThreads`). Keep old callers working by
-        // routing those two fields there, and refuse anything a subbot owns.
+        // subbot: its thread model is the bot's `threads` setting
+        // (`SetBotThreads`). Keep old callers working by routing the model
+        // there, and refuse anything a subbot owns — including read-only,
+        // which is a capability of a named subbot only.
         let raw = args.subbot.trim();
         if raw.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
             || raw.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
         {
+            if args.read_only.is_some() {
+                anyhow::bail!(
+                    "readOnly is a capability of a named subbot, not the bot's own threads: \
+                     name the subbot whose read-only flag you mean"
+                );
+            }
             if args.name.is_some()
                 || args.description.is_some()
                 || args.clear_description
@@ -877,13 +888,10 @@ impl Tools {
                     "reasoning": args.reasoning,
                 });
             }
-            if let Some(read_only) = args.read_only {
-                params["readOnly"] = json!(read_only);
-            }
             anyhow::ensure!(
                 params.as_object().is_some_and(|fields| fields.len() > 1),
                 "nothing to change: name a threads model (harness/model/reasoning or \
-                 inheritModel) or readOnly"
+                 inheritModel)"
             );
             let saved = self
                 .zeron
@@ -947,16 +955,20 @@ impl Tools {
         if let Some(servers) = args.mcp_servers {
             params["mcpServers"] = json!(servers);
         }
+        if let Some(read_only) = args.read_only {
+            params["readOnly"] = json!(read_only);
+        }
         anyhow::ensure!(
             params.as_object().is_some_and(|fields| fields.len() > 1),
             "nothing to change: name at least one field (name, description, \
-             harness/model/reasoning, inheritModel, memory, skills or mcpServers)"
+             harness/model/reasoning, inheritModel, memory, skills, mcpServers or readOnly)"
         );
         let saved = self.subbot_call(methods::CONFIGURE_SUBBOT, params).await?;
         Ok(json!({
             "subbot": saved,
             "note": "Saved. A running thread keeps the identity it started with; the next one runs \
-                     this. Its skills and servers are clamped to the bot's at run time.",
+                     this. Its skills and servers are clamped to the bot's at run time, and \
+                     readOnly narrows further.",
         }))
     }
 
@@ -1140,7 +1152,7 @@ impl Tools {
         anyhow::ensure!(
             !(named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
                 || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)),
-            "`{named}` is the legacy alias for the bot itself, not a subbot: its threads model and readOnly live on the bot row (read_bot_settings shows them)"
+            "`{named}` is the legacy alias for the bot itself, not a subbot: its threads model lives on the bot row (read_bot_settings shows it); read-only is a capability of a named subbot"
         );
         let mut params = json!({});
         let mut scoped_bot = None;
@@ -1164,7 +1176,7 @@ impl Tools {
         let row = find_subbot_row(&rows, named, scoped_bot.as_deref())?;
         Ok(json!({
             "subbot": row,
-            "note": "One subbot's current row: model, memory policy, skills, MCP servers and whether it is retired. Its skills and servers are clamped to the bot's at run time.",
+            "note": "One subbot's current row: model, memory policy, skills, MCP servers, readOnly and whether it is retired. Its skills and servers are clamped to the bot's at run time.",
         }))
     }
 

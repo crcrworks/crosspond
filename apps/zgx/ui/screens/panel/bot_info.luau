@@ -902,34 +902,19 @@ end)
 
 -- What **threads** run (issues #307, #316, #365, #387 and #639). This is the
 -- bot's own `threads` setting — the model its threads run when they run as the
--- bot itself, and whether they are read-only — not a subbot entity. It stands
--- in the Model group beside the bot's own conversation model, and it is the
--- layer a workflow role falls back to.
+-- bot itself — not a subbot entity. It stands in the Model group beside the
+-- bot's own conversation model, and it is the layer a workflow role falls back
+-- to.
 --
--- Its model and read-only capability are the person's to set through
--- `SetBotThreads`. A thread either runs as the bot itself or as a named subbot,
--- so there is no worker entity to read or configure.
+-- Its model is the person's to set through `SetBotThreads`. A thread either
+-- runs as the bot itself or as a named subbot, so there is no worker entity to
+-- read or configure, and read-only is a capability of a named subbot only.
 local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local live = ui.computed(function(): sessions.Bot?
 		return live_bot(props.bot)
 	end)
-	-- The switch is its own until the engine's row answers (a pick on its way),
-	-- as the page's controls are.
-	local read_only = ui.use_state(false)
-	local seen = ui.use_state("")
-	ui.effect(function()
-		local now = live:get()
-		local want = if now == nil or now.threads == nil then "" else tostring(now.threads.readOnly == true)
-		if want == seen:peek() then
-			return
-		end
-		seen:set(want)
-		read_only:set(now ~= nil and now.threads ~= nil and now.threads.readOnly == true)
-	end)
 	local function failed(): (any) -> ()
 		return function(err: any)
-			local now = live_bot(props.bot)
-			read_only:set(now ~= nil and now.threads ~= nil and now.threads.readOnly == true)
 			toast.show {
 				title = locale.s("panel.bot_info.worker.failed"),
 				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
@@ -959,7 +944,7 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 			device = now.device,
 			model = threads_model(),
 			memory = "inherit",
-			readOnly = now.threads ~= nil and now.threads.readOnly == true,
+			readOnly = false,
 			done = false,
 			worker = false,
 		} :: any
@@ -1018,44 +1003,13 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 				end,
 			},
 		},
-		ui.row {
+		ui.text {
+			locale.t("panel.bot_info.worker.summary_note"),
 			w_full = true,
-			items = "center",
-			gap = "$space.2",
-			py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
-			ui.column {
-				grow = 1,
-				min_w = 0,
-				gap = "$zeron.space.hair",
-				ui.text {
-					locale.t("panel.bot_info.worker.read_only"),
-					w_full = true,
-					text_size = SUB,
-					color = "$text.tertiary",
-				},
-				ui.text {
-					locale.t("panel.bot_info.worker.read_only_note"),
-					w_full = true,
-					wrap = true,
-					text_size = SUB,
-					color = "$text.secondary",
-				},
-			},
-			ui.div {
-				id = "panel-bot-info-worker-read-only",
-				shrink = 0,
-				ds.Switch {
-					value = read_only,
-					label = locale.t("panel.bot_info.worker.read_only"),
-					on_change = function(value: boolean)
-						local now = live:peek()
-						if now == nil then
-							return
-						end
-						write(sessions.set_bot_threads({ bot = now.id, readOnly = value }))
-					end,
-				},
-			},
+			wrap = true,
+			py = "$space.1",
+			text_size = SUB,
+			color = "$text.tertiary",
 		},
 	}
 end)

@@ -162,7 +162,7 @@ local preset_rows: { any } = {
 		name = "My recipe",
 		description = "My own combination.",
 		backend = { harness = "claude-code", model = "sonnet-5" },
-		threads = { model = { harness = "pi", model = "plan" }, readOnly = true },
+		threads = { model = { harness = "pi", model = "plan" } },
 		roles = { { role = "implementer", subbotId = "s1", model = { harness = "claude-code", model = "opus-4.5" } } },
 		bundled = false,
 	},

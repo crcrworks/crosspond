@@ -286,9 +286,10 @@ pub mod methods {
     /// with. Refuses a model or effort the backend does not declare (native
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
-    /// `SetBotThreads {botId, model?, clearModel?, readOnly?}` → the bot row:
+    /// `SetBotThreads {botId, model?, clearModel?}` → the bot row:
     /// what its threads run when they run as the bot itself — the thread model
-    /// binding and the read-only capability flag (issue #639).
+    /// binding (issue #639). Bot-level read-only was removed; a legacy
+    /// `readOnly` parameter is ignored.
     pub const SET_BOT_THREADS: &str = "SetBotThreads";
     /// `SetBotDecisionModel {botId, model?, clearModel?}` → the bot row: the
     /// dedicated model a bot's workflow judged stages run on. Omitted/cleared
@@ -299,11 +300,11 @@ pub mod methods {
     /// inherits the device's title settings, then Auto.
     pub const SET_BOT_TITLE_MODEL: &str = "SetBotTitleModel";
     /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
-    /// deviceId?, model?, memory?, skills?, mcpServers?}` → the subbot row
-    /// (ADR 0046): an identity that acts in threads and never talks to the
+    /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
+    /// row (ADR 0046): an identity that acts in threads and never talks to the
     /// person, with its own home directory, model configuration, memory and
-    /// skills/servers. `description` says when to use it, in the person's words:
-    /// the one line a parent bot reads beside its name in its own prompt (issue
+    /// capability. `description` says when to use it, in the person's words: the
+    /// one line a parent bot reads beside its name in its own prompt (issue
     /// #452), so it can tell which specialist a piece of work belongs to.
     ///
     /// `scope` is `own` (the subbot answers only for `ownerBotId`, which is then
@@ -315,7 +316,8 @@ pub mod methods {
     /// tasks: `off` (the default — nothing read, nothing written, and a search
     /// says so by name), `inherit` (the parent bot's `MEMORY.md` and `memory/`),
     /// or `own` (a memory of its own, kept across tasks, with one bot's site
-    /// knowledge filed per bot when the subbot is shared).
+    /// knowledge filed per bot when the subbot is shared). `readOnly` narrows
+    /// every run of it to a read-only sandbox.
     ///
     /// `name` and `description` are each one line: whitespace in either — a
     /// newline, a blank line before a heading — is collapsed to a single space
@@ -338,8 +340,8 @@ pub mod methods {
     /// `doneAt` says so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
     /// `ConfigureSubbot {subbotId, name?, description?, clearDescription?,
-    /// model?, memory?, skills?, mcpServers?}` → the subbot row, each field
-    /// applied only when named (one call may change several).
+    /// model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot row, each
+    /// field applied only when named (one call may change several).
     /// `description` (issue #452) says when to use it, and `clearDescription`
     /// takes one away — a description left out is the one it keeps. `name` and
     /// `description` are written as one line, whitespace collapsed, for the same
@@ -352,13 +354,13 @@ pub mod methods {
     /// is the policy [`CREATE_SUBBOT`] describes (`inherit` / `own` / `off`).
     /// Skills and MCP servers are written whole, like a bot's, and are clamped to
     /// the acting bot's own set at run time: a subbot is never wider than the bot
-    /// it runs for. A bot whose threads are configured read-only has every run
-    /// clamped to a read-only sandbox, whichever identity acts.
+    /// it runs for. `readOnly` narrows further still (a reviewer's least
+    /// capability), and every run of it is executed read-only.
     ///
-    /// The `worker` may be configured too — its model and capability — but not
-    /// its name, skills or MCP servers: the name is the bot's reserved identity
-    /// and the rest are its parent bot's, so configuring them is configuring the
-    /// bot. Refused by name: an unknown subbot, the reserved `worker` name, a
+    /// The `worker` alias may configure the bot's threads model too — but not a
+    /// capability (read-only belongs to a named subbot) nor its name, skills or
+    /// MCP servers: the name is the bot's reserved identity and the rest are its
+    /// parent bot's, so configuring them is configuring the bot. Refused by name: an unknown subbot, the reserved `worker` name, a
     /// rename of a bot's `worker`, a shared subbot's owner, another bot's own
     /// subbot, a device other than the one holding the subbot's home, a skill or
     /// server this device does not offer, and a model configuration that names

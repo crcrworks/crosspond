@@ -7,7 +7,8 @@
 -- The entity's own rules (it cannot be retired, its name is reserved, its memory
 -- is the bot's) are no longer rows here: the pane is about what threads run, so
 -- nothing names an entity a person cannot change. What it allows — the model its
--- runs use and whether they may write — stays a control.
+-- runs use — stays a control; bot-level read-only is gone, so there is no write
+-- switch.
 --
 -- On ui/bot_pane_fixture.luau: Ada carries a configured worker — its row is
 -- what the bot's own listing answers (`subbots.list {bot}`), not a row of the
@@ -26,21 +27,21 @@ test("a bot's Model card reads what its threads run, as a setting rather than an
 	expect(app:has("#panel-bot-info-group-model-body")).to_be(true)
 	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
 	expect(app:has("#panel-bot-info-group-worker")).to_be(false)
-	-- It says what it runs as a setting (no entity's rules to read, and no
-	-- stacked fallback paragraph).
+	-- It says what it runs as a setting (no entity's rules to read: one short
+	-- summary note, not the old long one).
 	expect(app:has('#panel-bot-info-group-model-body >> ~"Threads that name no workflow role run this"')).to_be(false)
-	expect(app:has('#panel-bot-info-group-model-body >> ~"A workflow role nothing above it sets"')).to_be(false)
+	expect(app:has('#panel-bot-info-group-model-body >> ~"A workflow role nothing above it sets runs this too"')).to_be(true)
 	expect(app:has("#panel-bot-info-worker-memory")).to_be(false)
 	expect(app:has("#panel-bot-info-worker-name")).to_be(false)
 	expect(app:has("#panel-bot-info-worker-done")).to_be(false)
 	expect(app:has('#panel-bot-info-group-model-body >> ~"cannot be retired"')).to_be(false)
 	-- What the engine allows is the person's to set.
 	expect(app:has("#panel-bot-info-worker-model >> role:button")).to_be(true)
-	expect(app:has("#panel-bot-info-worker-read-only >> role:switch")).to_be(true)
+	expect(app:has("#panel-bot-info-worker-read-only")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
-test("the threads model and its read-only switch write that row, and nothing else", function()
+test("the threads model writes that row, and nothing else", function()
 	local app = mount("bot_pane_fixture.luau")
 	-- Tall enough for the whole settings stack, so the card's controls are
 	-- where a pointer reaches them (the card follows the Model group).
@@ -58,10 +59,7 @@ test("the threads model and its read-only switch write that row, and nothing els
 	app:click('#panel-bot-info-worker-model >> role:option ~"Sonnet 5"')
 	app:frames(20)
 	expect(app:state("test_bot_pane_calls")).to_contain("threads:Ada:modelInherit=false:harness=claude-code:model=sonnet-5")
-	-- Read-only: the same setting, the one field the switch owns.
-	app:click("#panel-bot-info-worker-read-only >> role:switch")
-	app:frames(20)
-	expect(app:state("test_bot_pane_calls")).to_contain("threads:Ada:readOnly=true")
+	expect(app:state("test_bot_pane_calls")).never.to_contain("readOnly=")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -76,7 +74,7 @@ test("a threads model already configured shows, and what its rows write stays af
 	app:frames(30)
 	-- (The bug #371: the account's list holds no worker, so a pane that read
 	-- only that list showed nothing configured at all — the picker said the
-	-- inherited model and the switch stood off. The Model card now holds it.)
+	-- inherited model. The Model card now holds it.)
 	expect(app:tree("#panel-bot-info-worker-model")).to_contain("The bot's model")
 	expect(app:tree("#panel-bot-info-worker-model")).never.to_contain("Follows the bot's model")
 	-- A model picked: the write lands, and the card reads it back — the listing
@@ -90,16 +88,8 @@ test("a threads model already configured shows, and what its rows write stays af
 	-- the listing answers, and the inherited note goes with the inheritance.)
 	expect(app:tree("#panel-bot-info-worker-model")).to_contain("Sonnet 5")
 	expect(app:tree("#panel-bot-info-worker-model")).never.to_contain("Follows the bot's model")
-	-- Read-only: off on this row as the listing answers it, then on — and it
-	-- stays on after the write's re-read, which is where a card that lost its
-	-- worker (the bug) would fall back to off.
-	local switch = "#panel-bot-info-worker-read-only >> role:switch"
-	expect(app:tree(switch)).to_contain("unchecked")
-	app:click(switch)
-	app:frames(20)
-	expect(app:tree(switch)).never.to_contain("unchecked")
-	expect(app:state("test_bot_pane_calls")).to_contain("threads:Ada:readOnly=true")
-	app:frames(20)
-	expect(app:tree(switch)).never.to_contain("unchecked")
+	-- The removed bot-level read-only capability has no switch here.
+	expect(app:has("#panel-bot-info-worker-read-only")).to_be(false)
+	expect(app:state("test_bot_pane_calls")).never.to_contain("readOnly=")
 	expect(app:error()).to_be(nil)
 end)

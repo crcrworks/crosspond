@@ -2905,6 +2905,11 @@
         "off": "不记",
         "failed": "记忆没有改成"
       },
+      "read_only": {
+        "label": "只读",
+        "description": "它的运行可以读工作的文件，但不能写，无论线程怎么说。",
+        "failed": "这个子机器人没有改成"
+      },
       "name": {
         "label": "名字",
         "placeholder": "implementer",
@@ -2989,7 +2994,6 @@
       "summary_threads": "线程",
       "summary_roles": "Workflow 角色",
       "summary_none": "无",
-      "summary_threads_value": "{model} · 只读",
       "summary_role_self": "机器人自己",
       "summary_role_model": "使用 {model}",
       "edit": {
@@ -2999,7 +3003,7 @@
         "description_placeholder": "这个配方的用途。",
         "model": "模型",
         "model_description": "应用到机器人的模型；未声明则保留机器人自己的设置。",
-        "threads_description": "要应用的模型或只读设置；未声明则保留机器人自己的设置。",
+        "threads_description": "要应用的线程模型；未声明则保留机器人自己的设置。",
         "roles_description": "声明的工作流角色及其模型。",
         "roles_empty": "还没有 workflow 声明角色，所以这里没有可声明的。",
         "role_bot_itself": "机器人自己",
@@ -4164,9 +4168,8 @@
       "worker": {
         "summary": "线程运行的模型",
         "inherited": "机器人自己的模型",
-        "read_only": "只读",
-        "read_only_note": "可以读文件，但不能写，无论线程怎么说。",
-        "failed": "线程的模型没有改成"
+        "failed": "线程的模型没有改成",
+        "summary_note": "上面没有任何设置的角色也运行它。它的记忆和名字都是机器人自己的。"
       },
       "mcp": {
         "summary": "{attached}/{total} 已附加",

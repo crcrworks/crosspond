@@ -13,9 +13,9 @@ use zgx_script::{ScriptHost, Value, testing::TestApp};
 /// own. A `worker` is not here: the account's list holds no worker (issue
 /// #316), and a bot's own listing is the bot pane's.
 const ROWS: &str = r#"{"subbots":[
-    {"id":"s1","name":"implementer","description":"Builds the change and runs the tests.","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"own"},
-    {"id":"s2","name":"Umi's reviewer","scope":"own","ownerBotId":"Umi","deviceId":"mac","model":{"inheritParent":false,"binding":{"harness":"pi","model":"plan"}},"memory":"inherit"},
-    {"id":"s3","name":"draft","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"off","doneAt":"2026-12-01T00:00:00Z"}
+    {"id":"s1","name":"implementer","description":"Builds the change and runs the tests.","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"own","readOnly":true},
+    {"id":"s2","name":"Umi's reviewer","scope":"own","ownerBotId":"Umi","deviceId":"mac","model":{"inheritParent":false,"binding":{"harness":"pi","model":"plan"}},"memory":"inherit","readOnly":true},
+    {"id":"s3","name":"draft","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"off","readOnly":false,"doneAt":"2026-12-01T00:00:00Z"}
 ]}"#;
 
 /// What the host was asked: the action's name and its arguments, in order.
@@ -132,8 +132,6 @@ fn the_page_lists_live_subbots_and_says_what_they_are() {
     assert!(!tree.contains("1 retired"), "{tree}");
     assert!(!tree.contains("The identities a bot's threads run as"), "{tree}");
     assert!(!tree.contains("Every subbot this profile knows"), "{tree}");
-    // The read-only capability is gone from the page and its words are gone.
-    assert!(!tree.contains("Read-only"), "{tree}");
     // Cards start closed: the header is there, the detail is not.
     assert!(app.find("#settings-subbots-detail-s1").is_none(), "{tree}");
     assert!(app.find("#settings-subbots-toggle-s1").is_some(), "{tree}");
@@ -144,6 +142,8 @@ fn the_page_lists_live_subbots_and_says_what_they_are() {
         "the shared one's model: {:?}",
         app.tree()
     );
+    // The read-only capability is a switch on the opened card.
+    assert!(app.find("#settings-subbots-read-only-s1").is_some(), "{:?}", app.tree());
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -176,9 +176,17 @@ fn the_page_holds_the_subbots_people_made_and_no_worker() {
 fn a_row_s_controls_are_the_subbot_s_own() {
     let (mut app, calls) = page();
     open_card(&mut app, "s1");
-    // No read-only capability remains in the card or its writes.
-    assert!(app.find("#settings-subbots-read-only-s1").is_none(), "{:?}", app.tree());
-    assert!(!app.tree().contains("Read-only"), "{:?}", app.tree());
+    // The read-only capability: a switch, whose flip is written.
+    app.click("#settings-subbots-read-only-s1 >> role:switch");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "subbots.configure", 1),
+        "the capability was not written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "subbots.configure");
+    assert_eq!(wrote[0]["subbot"], "s1");
+    assert_eq!(wrote[0]["readOnly"], "false");
     // Its memory: the choices are the bot's, its own, or none, and a pick is
     // written as the policy's own name.
     app.click("#settings-subbots-memory-s1");
@@ -186,14 +194,13 @@ fn a_row_s_controls_are_the_subbot_s_own() {
     app.click("#settings-subbots-memory-s1 >> role:menuitem ~\"Its own\"");
     app.frames(20);
     assert!(
-        waited(&mut app, &calls, "subbots.configure", 1),
+        waited(&mut app, &calls, "subbots.configure", 2),
         "the memory was not written: {:?}",
         calls.borrow()
     );
     let wrote = called(&calls, "subbots.configure");
-    assert_eq!(wrote[0]["subbot"], "s1");
-    assert_eq!(wrote[0]["memory"], "own");
-    assert!(wrote[0].get("readOnly").is_none(), "{:?}", wrote[0]);
+    assert_eq!(wrote[1]["subbot"], "s1");
+    assert_eq!(wrote[1]["memory"], "own");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -329,7 +336,7 @@ fn a_name_is_changed_in_place_and_a_new_subbot_is_made_from_the_form() {
     let form = app.bounds("#settings-subbots-add");
     let first = app.bounds("#settings-subbots-card-s1");
     assert!(form.y < first.y, "the form sits above the cards: form {form:?} / card {first:?}");
-    assert!(app.find("#settings-subbots-add-read-only").is_none(), "{:?}", app.tree());
+    assert!(app.find("#settings-subbots-add-read-only").is_some(), "{:?}", app.tree());
     // The form makes one of the account's: a name, whose it is (every bot's,
     // while nobody is picked), and the model it follows.
     // (The description first: a field's commit is the form's own submit, so
@@ -346,16 +353,16 @@ fn a_name_is_changed_in_place_and_a_new_subbot_is_made_from_the_form() {
     assert_eq!(wrote[0]["description"], "Watches the build.", "{wrote:?}");
     assert_eq!(wrote[0]["scope"], "shared");
     assert!(wrote[0].get("bot").is_none(), "a shared subbot has no owner: {:?}", wrote[0]);
-    assert!(wrote[0].get("readOnly").is_none(), "no read-only capability: {:?}", wrote[0]);
+    assert_eq!(wrote[0]["readOnly"], "true");
     assert!(wrote[0].get("memory").is_none(), "memory defaults to none on the engine: {:?}", wrote[0]);
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
 /// Cards collapse like the Bot page's: closed at first, the header stays, and
 /// opening grows the same card with the settings in Name, Description, Model,
-/// Memory order.
+/// Memory, Read-only order.
 #[test]
-fn a_subbot_card_collapses_and_its_settings_run_name_description_model_memory() {
+fn a_subbot_card_collapses_and_its_settings_run_name_description_model_memory_read_only() {
     let (mut app, _calls) = page();
     let closed = app.bounds("#settings-subbots-card-s1");
     assert!(app.find("#settings-subbots-detail-s1").is_none(), "{:?}", app.tree());
@@ -366,9 +373,11 @@ fn a_subbot_card_collapses_and_its_settings_run_name_description_model_memory() 
     let description = app.bounds("#settings-subbots-description-s1");
     let model = app.bounds("#settings-subbots-model-s1");
     let memory = app.bounds("#settings-subbots-memory-s1");
+    let read_only = app.bounds("#settings-subbots-read-only-s1");
     assert!(name.y < description.y, "Name above Description: {name:?} / {description:?}");
     assert!(description.y < model.y, "Description above Model: {description:?} / {model:?}");
     assert!(model.y < memory.y, "Model above Memory: {model:?} / {memory:?}");
+    assert!(memory.y < read_only.y, "Memory above Read-only: {memory:?} / {read_only:?}");
     let opened = app.bounds("#settings-subbots-card-s1");
     assert!(opened.height > closed.height + 100.0, "closed {closed:?} / open {opened:?}");
     // Each row names the field once: the row's own label, not a second

@@ -2875,6 +2875,11 @@
         "off": "None",
         "failed": "The memory wasn't changed"
       },
+      "read_only": {
+        "label": "Read-only",
+        "description": "Its runs may read the files they work on but not write them, whatever the thread says.",
+        "failed": "That subbot wasn't changed"
+      },
       "name": {
         "label": "Name",
         "placeholder": "implementer",
@@ -2959,7 +2964,6 @@
       "summary_threads": "Threads",
       "summary_roles": "Workflow roles",
       "summary_none": "None",
-      "summary_threads_value": "{model} · Read-only",
       "summary_role_self": "the bot itself",
       "summary_role_model": "on {model}",
       "edit": {
@@ -2969,7 +2973,7 @@
         "description_placeholder": "What this recipe is for.",
         "model": "Model",
         "model_description": "Model applied to a bot; undeclared leaves the bot's own.",
-        "threads_description": "Model or read-only to apply; undeclared leaves the bot's own.",
+        "threads_description": "Threads model to apply; undeclared leaves the bot's own.",
         "roles_description": "Roles declared and their models.",
         "roles_empty": "No workflow names a role yet, so there is nothing to declare here.",
         "role_bot_itself": "The bot itself",
@@ -4134,9 +4138,8 @@
       "worker": {
         "summary": "What threads run",
         "inherited": "The bot's model",
-        "read_only": "Read-only",
-        "read_only_note": "Reads files but never writes them, whatever the thread says.",
-        "failed": "The threads' model wasn't changed"
+        "failed": "The threads' model wasn't changed",
+        "summary_note": "A workflow role nothing above it sets runs this too. Its memory and name are the bot's."
       },
       "mcp": {
         "summary": "{attached} of {total} attached",

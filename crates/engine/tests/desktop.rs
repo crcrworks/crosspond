@@ -1116,6 +1116,7 @@ async fn a_bot_defaults_to_its_persistent_headless_vm_and_can_cut_out_an_isolate
                     workflow: None,
                     path: None,
                     criteria: vec![],
+                    issue: None,
                     threads: vec![zeron_proto::task::TaskThread {
                         thread_id: format!("thread-{bot_id}"),
                         chat_id: chat_id.into(),

@@ -19,7 +19,8 @@
 //! that binds it (one identity and one memory across those bots). The parent
 //! bot stays the ceiling — the runner intersects a subbot's skills and MCP
 //! servers with the acting bot's, so a shared subbot can never reach past the
-//! bot it is running for.
+//! bot it is running for. A read-only subbot's runs are clamped to
+//! `SandboxLevel::ReadOnly`; the bot's own threads carry no such capability.
 //!
 //! Retiring is a lifecycle, not a delete: [`Subbot::done_at`] keeps the row,
 //! its home and its memory readable as reference, and a run that names a done
@@ -282,6 +283,15 @@ pub struct Subbot {
     /// clamped to the acting bot's set at run time, like the skills.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
+    /// The narrowest capability this subbot may be given: a read-only subbot
+    /// builds its runs in a read-only sandbox (a reviewer's least capability,
+    /// ADR 0025/0046). A subbot may be narrower than its parent, never wider.
+    ///
+    /// Enforced where the run is made (`DocHost::harness_for_turn`), not read
+    /// hopefully: the thread it acts in is born `ReadOnly` and every turn is
+    /// clamped to it, so nothing that reaches the chat can widen it.
+    #[serde(default)]
+    pub read_only: bool,
     /// Retired: kept as reference (row, home and memory readable), never a
     /// fallback. A run that names it is refused by name (ADR 0046 §1, #239).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,6 +476,7 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -496,6 +507,7 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -521,6 +533,7 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: vec!["rust".into(), "go".into()],
             mcp_servers: vec!["github".into(), "jira".into()],
+            read_only: true,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -552,6 +565,7 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -636,18 +650,20 @@ mod tests {
             memory: SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            read_only: true,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
         };
         let value = serde_json::to_value(&subbot).unwrap();
         assert_eq!(value["scope"], serde_json::json!("own"));
+        assert_eq!(value["readOnly"], serde_json::json!(true));
         assert!(value.get("doneAt").is_none());
         assert!(
             value.get("description").is_none(),
             "an undescribed row says nothing"
         );
-        // A row from before `model`/`memory` existed still decodes.
+        // A row from before `readOnly`/`model`/`memory` existed still decodes.
         let old: Subbot = serde_json::from_value(serde_json::json!({
             "id": "reviewer",
             "name": "reviewer",
@@ -657,6 +673,7 @@ mod tests {
         }))
         .unwrap();
         assert!(old.model.inherit_parent);
+        assert!(!old.read_only);
         assert_eq!(old.memory, SubbotMemory::Off);
         assert!(old.owner_bot_id.is_none());
         assert!(

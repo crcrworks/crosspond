@@ -65,9 +65,12 @@ fn clean_binding(mut binding: BotBinding) -> BotBinding {
     binding
 }
 
-fn clean_threads(mut threads: BotThreads) -> BotThreads {
+/// Clean a declared threads setting. An empty declaration — including a legacy
+/// payload carrying only the removed `readOnly` field — is no declaration at
+/// all, so applying the preset leaves the bot's threads setting alone.
+fn clean_threads(mut threads: BotThreads) -> Option<BotThreads> {
     threads.model = threads.model.map(clean_binding);
-    threads
+    (!threads.is_empty()).then_some(threads)
 }
 
 fn clean_tool_profile(mut profile: zeron_proto::BotToolProfile) -> Result<zeron_proto::BotToolProfile, String> {
@@ -311,7 +314,7 @@ impl EngineRpc {
         let description =
             recipes::clean_description(p.description.as_deref()).map_err(RpcError::BadParams)?;
         let backend = p.backend.map(clean_binding);
-        let threads = p.threads.map(clean_threads);
+        let threads = p.threads.and_then(clean_threads);
         let tool_profile = p
             .tool_profile
             .map(clean_tool_profile)
@@ -457,10 +460,10 @@ impl EngineRpc {
             changed = true;
         } else if let Some(threads) = p.threads {
             let threads = clean_threads(threads);
-            if let Some(model) = threads.model.as_ref() {
+            if let Some(model) = threads.as_ref().and_then(|threads| threads.model.as_ref()) {
                 self.check_binding(model).await?;
             }
-            preset.threads = Some(threads);
+            preset.threads = threads;
             changed = true;
         }
         if p.clear_tool_profile {

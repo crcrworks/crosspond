@@ -77,12 +77,7 @@ local function threads_words(raw: any): string
 	if type(raw) ~= "table" then
 		return ui.t("settings.presets.summary_none"):get()
 	end
-	local model = binding_words(raw.model)
-	local read_only = raw.read_only == true or raw.readOnly == true
-	if read_only then
-		return ui.t("settings.presets.summary_threads_value", { model = model }):get()
-	end
-	return model
+	return binding_words(raw.model)
 end
 
 local function role_binding_words(raw: any): string
@@ -488,7 +483,6 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 	local description = ui.use_state(preset.description or "")
 	local backend = ui.use_state(raw_binding(preset.backend) :: any?)
 	local threads_model = ui.use_state(raw_binding(if preset.threads then preset.threads.model else nil) :: any?)
-	local threads_read_only = ui.use_state(preset.threads ~= nil and preset.threads.readOnly == true)
 	local roles_state = ui.use_state(clone_roles(preset.roles) :: { any })
 	local saving = ui.use_state(false)
 
@@ -603,9 +597,8 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		saving:set(true)
 		local backend_value = raw_binding(backend:peek())
 		local thread_model_value = raw_binding(threads_model:peek())
-		local read_only = threads_read_only:peek() == true
-		local threads_value = if thread_model_value ~= nil or read_only
-			then { model = thread_model_value, readOnly = read_only }
+		local threads_value = if thread_model_value ~= nil
+			then { model = thread_model_value }
 			else nil
 		local roles_value: { any } = {}
 		for _, entry in roles_state:peek() do
@@ -773,35 +766,11 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 			label = ui.t("settings.presets.summary_threads"),
 			description = ui.t("settings.presets.edit.threads_description"),
 			stacked = true,
-			control = ui.column {
-				w_full = true,
-				gap = "$space.2",
-				model_control(`settings-preset-threads-model-{id}`, function()
-					return threads_model:get()
-				end, function(value: any?)
-					threads_model:set(value)
-				end, ui.t("settings.presets.not_declared")),
-				ui.row {
-					w_full = true,
-					items = "center",
-					gap = "$space.2",
-					ui.text {
-						ui.t("panel.bot_info.worker.read_only"),
-						grow = 1,
-						min_w = 0,
-						text_size = "$font.size.sm",
-						color = "$text.secondary",
-					},
-					ui.div {
-						id = `settings-preset-threads-readonly-{id}`,
-						shrink = 0,
-						ds.Switch {
-							value = threads_read_only,
-							label = ui.t("panel.bot_info.worker.read_only"),
-						},
-					},
-				},
-			},
+			control = model_control(`settings-preset-threads-model-{id}`, function()
+				return threads_model:get()
+			end, function(value: any?)
+				threads_model:set(value)
+			end, ui.t("settings.presets.not_declared")),
 		},
 		ds.Settings.Rule(),
 		ds.Settings.Row {

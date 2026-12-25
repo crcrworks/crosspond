@@ -1925,8 +1925,7 @@ impl RegistryDoc {
             // The thread limits are a whole setting too (issue #406): an upsert
             // re-asserts them, so a bot with nothing overridden keeps nothing.
             ("threadLimits", serde_json::to_value(bot.thread_limits)?),
-            // The model and capability of the threads that run as the bot
-            // itself (issue #639).
+            // The model of the threads that run as the bot itself (issue #639).
             ("threads", serde_json::to_value(&bot.threads)?),
             // And so is what a mid-turn send does (issue #428): whole, so a
             // bot with no choice of its own keeps following the device.
@@ -2203,9 +2202,8 @@ impl RegistryDoc {
         Ok(true)
     }
 
-    /// The model binding and read-only capability of this bot's threads when
-    /// they run as the bot itself (issue #639), written whole. `false` when no
-    /// such row.
+    /// The model binding of this bot's threads when they run as the bot itself
+    /// (issue #639), written whole. `false` when no such row.
     pub fn set_bot_threads(
         &mut self,
         id: &str,
@@ -2415,18 +2413,6 @@ impl RegistryDoc {
         Ok(true)
     }
 
-    /// Move every stored legacy `worker` subbot row's model and read-only
-    /// capability onto its bot's `threads` setting, then tombstone the row
-    /// (issue #639). Idempotent: after the row is gone it does nothing, and a
-    /// bot whose row already carries a `threads` field keeps it (a newer peer
-    /// may have written it).
-    ///
-    /// A worker row's `model` was `{inheritParent, binding?}`. Inheriting the
-    /// parent becomes `threads.model = None` (which follows `bot.backend`);
-    /// an explicit binding becomes `Some(binding)`. A malformed row that
-    /// refused its parent and named no binding cannot be represented by a
-    /// binding option; it migrates to `None` with a warning rather than
-    /// leaving the row as a phantom identity.
     /// Reclassify retired background inbox chats (`bot-inbox-<botId>`, or any
     /// row stored with `botChatKind = "background"`) as ordinary user-facing
     /// chats, preserving the row, transcript and child relationships (issue
@@ -2464,8 +2450,21 @@ impl RegistryDoc {
         moved
     }
 
+    /// Move every stored legacy `worker` subbot row's model onto its bot's
+    /// `threads` setting, then tombstone the row (issue #639). Idempotent:
+    /// after the row is gone it does nothing, and a bot whose row already
+    /// carries a `threads` field keeps it (a newer peer may have written it).
+    /// The row's `readOnly` belonged to the removed bot-level setting and is
+    /// not migrated; named subbots keep their own capability.
+    ///
+    /// A worker row's `model` was `{inheritParent, binding?}`. Inheriting the
+    /// parent becomes `threads.model = None` (which follows `bot.backend`);
+    /// an explicit binding becomes `Some(binding)`. A malformed row that
+    /// refused its parent and named no binding cannot be represented by a
+    /// binding option; it migrates to `None` with a warning rather than
+    /// leaving the row as a phantom identity.
     pub fn migrate_worker_subbots(&mut self) -> usize {
-        let mut worker_rows: Vec<(String, zeron_proto::Subbot, bool)> = Vec::new();
+        let mut worker_rows: Vec<(String, zeron_proto::Subbot)> = Vec::new();
         for row in self.overlay_rows(KIND_SUBBOTS) {
             if row.deleted {
                 continue;
@@ -2473,16 +2472,15 @@ impl RegistryDoc {
             let Some(raw) = row_to::<crate::workspace::RawSubbot>(&row) else {
                 continue;
             };
-            let legacy_read_only = raw.read_only;
             let subbot = zeron_proto::Subbot::from(raw);
             if !subbot.is_worker() {
                 continue;
             }
-            worker_rows.push((row.id.clone(), subbot, legacy_read_only));
+            worker_rows.push((row.id.clone(), subbot));
         }
         worker_rows.sort_by(|a, b| a.0.cmp(&b.0));
         let mut moved = 0usize;
-        for (row_id, row, legacy_read_only) in worker_rows {
+        for (row_id, row) in worker_rows {
             let bot_id = row
                 .owner_bot_id
                 .clone()
@@ -2513,10 +2511,7 @@ impl RegistryDoc {
                     };
                     converted = Some((
                         bot.id.clone(),
-                        zeron_proto::BotThreads {
-                            model,
-                            read_only: legacy_read_only,
-                        },
+                        zeron_proto::BotThreads { model },
                     ));
                 }
             }
@@ -2685,6 +2680,7 @@ impl RegistryDoc {
             // subbot with nothing attached does not keep an old peer's list.
             ("skills", serde_json::to_value(&subbot.skills)?),
             ("mcpServers", serde_json::to_value(&subbot.mcp_servers)?),
+            ("readOnly", json!(subbot.read_only)),
             ("createdAt", json!(subbot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(subbot.updated_at)),
             ("doneAt", opt_ms(subbot.done_at)),
@@ -2720,6 +2716,24 @@ impl RegistryDoc {
             id,
             OpKind::Update,
             fields([("name", json!(name)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// The one capability flag (ADR 0046, issue #239): a read-only subbot's
+    /// every run is clamped to `ReadOnly` at dispatch. `false` when no such row.
+    pub fn set_subbot_read_only(&mut self, id: &str, read_only: bool) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("readOnly", json!(read_only)),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
         );
         Ok(true)
     }

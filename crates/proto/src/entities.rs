@@ -480,13 +480,13 @@ pub struct BotBinding {
 }
 
 /// How a bot's threads run when they run as the bot itself (issue #639):
-/// the model binding its threads use instead of the bot's own binding, and
-/// whether those runs are clamped read-only.
+/// the model binding its threads use instead of the bot's own binding.
 ///
 /// It is a setting on the bot, not a subbot: a thread runs either as the bot
-/// itself or as a named subbot. Absent fields are the defaults — follow the
-/// bot's `backend` (then the harness's own; the device's shared default is a
-/// creation-time value since issue #641), and write-capable.
+/// itself or as a named subbot. An absent model follows the bot's `backend`
+/// (then the harness's own; the device's shared default is a creation-time
+/// value since issue #641). A bot's own threads are write-capable; read-only
+/// is a capability of a named subbot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotThreads {
@@ -494,14 +494,11 @@ pub struct BotThreads {
     /// [`Bot::backend`]. A binding that pins no model lets its harness choose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<BotBinding>,
-    /// Whether a thread running as the bot itself is clamped read-only.
-    #[serde(default)]
-    pub read_only: bool,
 }
 
 impl BotThreads {
     pub fn is_empty(&self) -> bool {
-        self.model.is_none() && !self.read_only
+        self.model.is_none()
     }
 }
 
@@ -781,10 +778,9 @@ pub struct Bot {
     /// exactly as it behaved, and a bot never has an "unlimited".
     #[serde(default, skip_serializing_if = "crate::BotThreadLimits::is_empty")]
     pub thread_limits: crate::BotThreadLimits,
-    /// What its threads run as the bot itself: the thread model binding and
-    /// the read-only capability (issue #639). Absent on rows written before
-    /// the setting existed, where a configured legacy `worker` row is migrated
-    /// into it.
+    /// What its threads run as the bot itself: the thread model binding
+    /// (issue #639). Absent on rows written before the setting existed, where
+    /// a configured legacy `worker` row is migrated into it.
     #[serde(default, skip_serializing_if = "crate::BotThreads::is_empty")]
     pub threads: crate::BotThreads,
     /// The legacy per-bot Decision Model that decides this bot's workflow
@@ -3538,6 +3534,34 @@ mod child_kind_tests {
                     .is_none()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod bot_threads_tests {
+    use super::{BotThreads, HarnessId};
+
+    #[test]
+    fn legacy_readonly_is_ignored_and_never_serialized() {
+        let legacy: BotThreads = serde_json::from_value(serde_json::json!({ "readOnly": true }))
+            .expect("a row from before bot-level read-only was removed still decodes");
+        assert!(legacy.is_empty());
+        assert_eq!(serde_json::to_value(&legacy).unwrap(), serde_json::json!({}));
+
+        let with_model: BotThreads = serde_json::from_value(serde_json::json!({
+            "model": { "harness": "mock", "model": "mock-narrow" },
+            "readOnly": true,
+        }))
+        .expect("the model survives beside the stale field");
+        assert_eq!(
+            with_model.model.as_ref().map(|m| (m.harness, m.model.as_deref())),
+            Some((HarnessId::Mock, Some("mock-narrow")))
+        );
+        let out = serde_json::to_value(&with_model).unwrap();
+        assert!(out.get("readOnly").is_none(), "{out}");
+        assert_eq!(out, serde_json::json!({
+            "model": { "harness": "mock", "model": "mock-narrow" }
+        }));
     }
 }
 

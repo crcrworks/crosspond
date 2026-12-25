@@ -2,10 +2,10 @@
 //! of #634).
 //!
 //! A preset is a synced registry row. It declares only the things it wants to
-//! set — a bot's main model (`backend`), its `threads` setting, and workflow
-//! role bindings (including each role's model). Applying a preset overwrites
-//! exactly the items it declares and leaves every undeclared item alone; a
-//! preview says what would change before anything is written.
+//! set — a bot's main model (`backend`), its `threads` model setting, and
+//! workflow role bindings (including each role's model). Applying a preset
+//! overwrites exactly the items it declares and leaves every undeclared item
+//! alone; a preview says what would change before anything is written.
 //!
 //! The **Default** preset ships with the engine and is the one every new bot is
 //! born from (issue #1081). It is editable: what it declares is what a new bot
@@ -69,8 +69,8 @@ pub struct Preset {
     /// applying the preset leaves the bot's backend untouched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<BotBinding>,
-    /// The bot's Threads setting (model binding + read-only clamp). Absent
-    /// means the preset does not declare it and leaves the bot's setting alone.
+    /// The bot's Threads model setting. Absent means the preset does not
+    /// declare it and leaves the bot's setting alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads: Option<BotThreads>,
     /// Optional zeron MCP tool categories this preset enables (issue #659).
