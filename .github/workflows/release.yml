@@ -51,8 +51,13 @@ jobs:
           fi
           echo "version=$workspace" >>"$GITHUB_OUTPUT"
 
+  # Release-time verification gate: cursor-compatibility.yml's Rust half runs
+  # the Linux core suite (rust-tests defaults true; passed explicitly so the
+  # contract is visible). publish and the tag's TestFlight upload wait on it.
   cursor-compatibility:
     uses: ./.github/workflows/cursor-compatibility.yml
+    with:
+      rust-tests: true
 
   zgx:
     needs: version

@@ -1,7 +1,8 @@
 # The credential vault, CI/deploy configuration, and everything that runs with
 # signing or deploy credentials are security-sensitive: changes need an
-# owner's review (docs/design/cloud-device.md). Enforced by the "Protect main"
-# ruleset's "require review from Code Owners".
+# owner's review (docs/design/cloud-device.md). External pull requests get that
+# review through the "Protect main" ruleset's Code Owners requirement; the
+# owner and bots land directly on main ff-only (docs/reference/ci.md).
 #
 # Workflows, composite actions, and this file itself.
 /.github/ @SinaKhalili @wingleeio
