@@ -1040,6 +1040,10 @@ impl McpServer {
     /// value (`zeron_mcp::offered`), so the two never disagree.
     pub const HARNESS_ENV: &'static str = "ZERON_HARNESS";
 
+    /// The local directory where oversized tool results are persisted whole
+    /// and from which their previews point (`zeron_proto::tool_output`).
+    pub const TOOL_OUTPUT_DIR_ENV: &'static str = crate::tool_output::TOOL_OUTPUT_DIR_ENV;
+
     /// The named zeron tool profile this run is offered (issue #659):
     /// `default` for the core surface, `full` for every optional category.
     /// Read with [`Self::TOOL_CATEGORIES_ENV`] so an engine-injected stdio

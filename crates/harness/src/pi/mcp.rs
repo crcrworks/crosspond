@@ -130,4 +130,28 @@ mod tests {
             "a cut call says the chat may still be working"
         );
     }
+
+    /// Long threads stop carrying oversized tool results: the bridge caps
+    /// incoming results with a persisted pointer, and prunes stale results
+    /// only on a cache-cold boundary.
+    #[test]
+    fn the_bridge_caps_oversized_results_and_prunes_stale_ones_cache_safely() {
+        let source = include_str!("mcp.mjs");
+        for needle in [
+            "TOOL_RESULT_CAP_CHARS",
+            "capToolResultPayload",
+            "pruned.clear();",
+            "pi.on(\"tool_result\"",
+            "pi.on(\"context\"",
+            "pi.on(\"session_compact\"",
+            "do not re-run the tool",
+            "PRUNE_KEEP_RECENT_TOKENS",
+        ] {
+            assert!(source.contains(needle), "missing {needle}");
+        }
+        assert!(
+            source.contains("READ_LIKE_TOOLS = new Set([\"read\", \"read_file\"])"),
+            "read results are not capped again (no re-read loop)"
+        );
+    }
 }

@@ -2519,6 +2519,20 @@ impl Tools {
         self.zeron.origin().side_chats_only
     }
 
+    /// Where oversized tool results are persisted whole.
+    pub fn output_dir(&self) -> std::path::PathBuf {
+        self.zeron.output_dir()
+    }
+
+    /// The chat this server speaks for, or `local` for a hand-run server.
+    pub fn chat_id(&self) -> String {
+        self.zeron
+            .origin()
+            .chat_id
+            .clone()
+            .unwrap_or_else(|| "local".to_owned())
+    }
+
     /// The harness this server was injected into, when the engine launched it:
     /// `initialize` names the runtime's own delegation tools where Crosspond
     /// cannot launch that harness without them (issue #283).

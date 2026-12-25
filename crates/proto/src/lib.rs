@@ -43,6 +43,7 @@ pub mod skill;
 pub mod spawn;
 pub mod subbot;
 pub mod task;
+pub mod tool_output;
 pub mod usage;
 pub mod view;
 pub mod voice;

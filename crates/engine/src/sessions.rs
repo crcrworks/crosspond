@@ -398,6 +398,9 @@ struct Inner {
     /// Where a run's token file goes (`{data_dir}`), for a `zeron mcp` that
     /// reads its bearer from `$ZERON_IPC_TOKEN_FILE`.
     run_token_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Where oversized tool results are persisted whole
+    /// (`{data_dir}/tool-outputs`); previews point here.
+    tool_output_dir: Mutex<Option<std::path::PathBuf>>,
     /// Each chat's current stdio run token: its file is held here so the
     /// bearer it names stays valid; a new run of the same chat replaces it
     /// (revoking the old file and token). A leftover token names only its own
@@ -664,6 +667,7 @@ impl SessionsEngine {
                 ipc_token_file: Mutex::new(None),
                 run_tokens: Mutex::new(None),
                 run_token_dir: Mutex::new(None),
+                tool_output_dir: Mutex::new(None),
                 run_token_files: Mutex::new(Vec::new()),
                 mcp_endpoint: Mutex::new(None),
                 viewers: Arc::default(),
@@ -824,6 +828,18 @@ impl SessionsEngine {
         *lock(&self.inner.run_token_dir) = Some(dir);
     }
 
+    /// Record where oversized tool results are persisted whole and where the
+    /// injected MCP server and harness previews point.
+    pub fn set_tool_output_dir(&self, dir: std::path::PathBuf) {
+        *lock(&self.inner.tool_output_dir) = Some(dir);
+    }
+
+    /// The tool-output store root, defaulting beside the run journal when the
+    /// engine was assembled without an explicit data dir.
+    fn tool_output_dir(&self) -> std::path::PathBuf {
+        self.inner.tool_output_dir()
+    }
+
     /// Serve Crosspond's MCP tools to this engine's agents from the engine itself
     /// ([`zeron_mcp::http`]), over `service` (the engine's RPC, reached as
     /// each run's agent: [`zeron_rpc::agent_service`]). Runs started after
@@ -850,12 +866,16 @@ impl SessionsEngine {
         service: Arc<dyn zeron_rpc::RpcService>,
         external: Option<Arc<dyn zeron_mcp::http::ExternalMcpProxy>>,
     ) -> std::io::Result<()> {
+        let output_dir = self.tool_output_dir();
         let factory: zeron_mcp::http::ToolsFactory = Arc::new(move |origin: &zeron_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
-            Arc::new(zeron_mcp::Tools::new(Arc::new(zeron_mcp::Crosspond::with_client(
-                zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
-                origin.clone(),
-            ))))
+            Arc::new(zeron_mcp::Tools::new(Arc::new(
+                zeron_mcp::Crosspond::with_client(
+                    zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
+                    origin.clone(),
+                )
+                .with_output_dir(output_dir.clone()),
+            )))
         });
         let endpoint = zeron_mcp::http::McpHttpServer::bind_with_external(factory, external).await?;
         *lock(&self.inner.mcp_endpoint) = Some(Arc::new(endpoint));
@@ -3422,6 +3442,18 @@ fn tool_image_id(chat_id: &str, bytes: &[u8]) -> String {
 }
 
 impl Inner {
+    /// The tool-output store root, defaulting beside the run journal when the
+    /// engine was assembled without an explicit data dir.
+    fn tool_output_dir(&self) -> std::path::PathBuf {
+        lock(&self.tool_output_dir).clone().unwrap_or_else(|| {
+            self.journal
+                .dir()
+                .parent()
+                .map(|parent| parent.join("tool-outputs"))
+                .unwrap_or_else(|| self.journal.dir().join("tool-outputs"))
+        })
+    }
+
     /// Store image bytes a tool result already carried. The model-supplied
     /// path is never opened. A bad payload leaves no preview and does not
     /// fail the turn. Each file is named by its chat (a subagent's results
@@ -4502,6 +4534,13 @@ impl Inner {
                 categories,
             );
         }
+        // Oversized tool results are saved here whole and previews point at
+        // this directory. Both the stdio server and Pi's output-cap extension
+        // read it from the injected server's env.
+        env.insert(
+            zeron_proto::McpServer::TOOL_OUTPUT_DIR_ENV.to_owned(),
+            self.tool_output_dir().to_string_lossy().into_owned(),
+        );
         // What that server will offer this run's agent: returned so the session
         // record names the surface it was really handed (issue #99), not a set
         // computed somewhere else.

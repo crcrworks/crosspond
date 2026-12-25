@@ -230,6 +230,11 @@ impl RunJournal {
         self.shared.lock()
     }
 
+    /// The directory this journal keeps its per-chat files in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn path_for(&self, chat_id: &str) -> PathBuf {
         self.dir.join(format!("{}.jsonl", sanitize_id(chat_id)))
     }

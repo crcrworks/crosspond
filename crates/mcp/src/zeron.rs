@@ -241,6 +241,9 @@ pub struct Crosspond {
     port: Option<u16>,
     /// Data dir whose `ipc-token` authenticates each (re)dial.
     data_dir: Option<std::path::PathBuf>,
+    /// Where oversized tool results are persisted whole; defaulted under
+    /// `data_dir` or the system temporary directory when unset.
+    output_dir: Option<std::path::PathBuf>,
     origin: Origin,
     rpc: Mutex<Option<Arc<RpcClient>>>,
 }
@@ -254,6 +257,7 @@ impl Crosspond {
         Self {
             port: Some(port),
             data_dir,
+            output_dir: None,
             origin,
             rpc: Mutex::new(None),
         }
@@ -264,13 +268,30 @@ impl Crosspond {
         Self {
             port: None,
             data_dir: None,
+            output_dir: None,
             origin,
             rpc: Mutex::new(Some(Arc::new(client))),
         }
     }
 
+    /// Persist oversized tool results under `dir` instead of the default.
+    pub fn with_output_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.output_dir = Some(dir);
+        self
+    }
+
     pub fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    /// The directory where oversized tool results are persisted whole.
+    pub fn output_dir(&self) -> std::path::PathBuf {
+        self.output_dir
+            .clone()
+            .or_else(|| self.data_dir.as_ref().map(|dir| dir.join("tool-outputs")))
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join("crosspond-tool-outputs")
+            })
     }
 
     async fn client(&self) -> anyhow::Result<Arc<RpcClient>> {

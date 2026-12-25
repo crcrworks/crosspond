@@ -533,6 +533,7 @@ impl EngineCore {
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
+        sessions.set_tool_output_dir(data_dir.join("tool-outputs"));
         // Token usage and API-equivalent cost live in their own append-only
         // store, outside every chat document (issue #680).
         sessions.set_usage_store(usage::UsageStore::new(data_dir));
