@@ -384,6 +384,31 @@ local function line_of(r: any): string
 	return versions
 end
 
+-- A row's second line: a failed update's error wraps whole, so the person can
+-- read it, while the short status lines keep the single-line fade.
+local function detail_text(r: any, words: string, failed_ink: string): Node
+	if r.phase == "failed" and r.connected then
+		return ui.text {
+			words,
+			literal = true,
+			w_full = true,
+			wrap = true,
+			text_size = "$font.size.xs",
+			line_height = "$font.line.xs",
+			color = failed_ink,
+			tabular = true,
+		}
+	end
+	return ds.FadeText {
+		words,
+		literal = true,
+		w_full = true,
+		text_size = "$font.size.xs",
+		color = "$text.secondary",
+		tabular = true,
+	}
+end
+
 local function label_of(r: any): string
 	local a = r.action
 	if a == "update" then
@@ -524,14 +549,7 @@ local function row(r: any, close: () -> ()): Node
 			min_w = 0,
 			gap = ui.raw(1, "a name and its line, one thing"),
 			ds.FadeText { name_of(r), literal = true, w_full = true, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary", truncate = true },
-			ds.FadeText {
-				line_of(r),
-				literal = true,
-				w_full = true,
-				text_size = "$font.size.xs",
-				color = if r.phase == "failed" and r.connected then "$danger" else "$text.secondary",
-				tabular = true,
-			},
+			detail_text(r, line_of(r), "$danger"),
 		},
 		if r.active then ui.div { shrink = 0, status.StatusIcon { kind = "working", size = 14 } } else nil,
 		if r.phase == "updated" then ui.div { shrink = 0, color = "$success", ds.Icon { name = "check", size = 14 } } else nil,
@@ -1079,14 +1097,7 @@ local function card_body(open_review: () -> ()): Node
 					color = "$text.primary",
 					truncate = true,
 				},
-				ds.FadeText {
-					detail,
-					literal = true,
-					w_full = true,
-					text_size = "$font.size.xs",
-					color = "$text.secondary",
-					tabular = true,
-				},
+				detail_text(primary, detail, "$text.secondary"),
 			},
 			if primary.active then ui.div { shrink = 0, status.StatusIcon { kind = "working", size = 14 } } else nil,
 			card_dismiss(list),
