@@ -25,3 +25,11 @@ pub use key_provider::{
     FallbackKeyProvider, FileKeyProvider, INSECURE_KEY_FILE_NOTICE, KeyProvider, KeyStorageKind,
     MemoryKeyProvider, vault_dir, vault_key_path,
 };
+
+mod broker;
+mod store;
+pub use broker::{api_key_env_vars, CompositeRunEnvironment, LocalCredentialBroker};
+pub use store::{
+    AuditEntry, LocalVault, VaultStatus, AUDIT_FILE, KILL_SWITCH_FILE, LOCAL_VAULT_ID,
+    STORE_FILE, STORE_VERSION,
+};

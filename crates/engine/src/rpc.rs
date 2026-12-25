@@ -1080,6 +1080,9 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// Device-local Vault (Settings → Vault); absent in bare test assemblies
+    /// until a handler attaches or opens `settings_dir/vault/`.
+    local_vault: Option<std::sync::Arc<crate::local_vault::LocalVault>>,
     /// The GUI machines this engine holds (issue #412); absent in bare test
     /// assemblies.
     desktops: Option<std::sync::Arc<zeron_desktop::Supervisor>>,
@@ -1179,6 +1182,7 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            local_vault: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             bot_dashboards,
@@ -1250,6 +1254,118 @@ impl EngineRpc {
     ) -> Self {
         self.mcp_servers = Some(mcp_servers);
         self
+    }
+
+    /// Attach the device-local Vault service.
+    pub fn with_local_vault(
+        mut self,
+        vault: std::sync::Arc<crate::local_vault::LocalVault>,
+    ) -> Self {
+        self.local_vault = Some(vault);
+        self
+    }
+
+    fn local_vault(&self) -> Result<std::sync::Arc<crate::local_vault::LocalVault>, RpcError> {
+        if let Some(vault) = self.local_vault.clone() {
+            return Ok(vault);
+        }
+        if self.settings_dir.as_os_str().is_empty() {
+            return Err(RpcError::Failed("Local Vault unavailable".into()));
+        }
+        crate::local_vault::LocalVault::open(&self.settings_dir)
+            .map(std::sync::Arc::new)
+            .map_err(|err| RpcError::Failed(format!("Local Vault unavailable: {err}")))
+    }
+
+    async fn local_vault_rpc(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let vault = self.local_vault()?;
+        match method {
+            methods::LOCAL_VAULT_STATUS => RpcReply::value(
+                &vault
+                    .status()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?,
+            ),
+            methods::LOCAL_VAULT_LIST => {
+                let status = vault
+                    .status()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let records = vault
+                    .list_views()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let connections = vault
+                    .connection_views()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "status": status,
+                    "records": records,
+                    "connections": connections,
+                }))
+            }
+            methods::LOCAL_VAULT_REVEAL => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    id: String,
+                    #[serde(default)]
+                    connection_id: Option<String>,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let material = match p.connection_id.as_deref() {
+                    Some(connection) => vault.material_for_use(&p.id, "reveal", Some(connection)),
+                    None => vault.reveal_material(&p.id),
+                }
+                .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "value": material.expose_for_grant() }))
+            }
+            methods::LOCAL_VAULT_DELETE => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let connections = vault
+                    .list_connections()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                for connection in connections {
+                    if connection.auth_ref.as_deref() == Some(p.id.as_str()) {
+                        let _ = vault.delete_connection(&connection.id);
+                    }
+                }
+                let deleted = vault
+                    .delete_secret(&p.id)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::LOCAL_VAULT_SET_KILL_SWITCH => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    enabled: bool,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {enabled}".into()))?;
+                vault
+                    .set_kill_switch(p.enabled)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(
+                    &vault
+                        .status()
+                        .map_err(|err| RpcError::Failed(err.to_string()))?,
+                )
+            }
+            methods::LOCAL_VAULT_AUDIT => {
+                let entries = vault
+                    .audit()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "entries": entries }))
+            }
+            _ => Err(RpcError::Failed("unknown Local Vault method".into())),
+        }
     }
 
     /// What `GetDirectSync` answers: the runtime's live listener (or off).
@@ -4305,6 +4421,17 @@ impl RpcService for EngineRpc {
                 params,
             ))
             .await;
+        }
+        if matches!(
+            method,
+            methods::LOCAL_VAULT_STATUS
+                | methods::LOCAL_VAULT_LIST
+                | methods::LOCAL_VAULT_REVEAL
+                | methods::LOCAL_VAULT_DELETE
+                | methods::LOCAL_VAULT_SET_KILL_SWITCH
+                | methods::LOCAL_VAULT_AUDIT
+        ) {
+            return Box::pin(self.local_vault_rpc(method, params)).await;
         }
         if crate::cloud_client::handles(method) {
             // The person wakes a chat's machine (a size picked, a fresh one):

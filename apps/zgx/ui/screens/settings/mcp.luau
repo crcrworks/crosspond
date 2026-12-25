@@ -1322,6 +1322,7 @@ local function form_dialog(): Node
 				w_full = true,
 			},
 			label_text(ui.t("settings.mcp.form.local_note")),
+			label_text(ui.t("settings.mcp.form.stdio_disclosure")),
 		}),
 		-- Where it's kept (signing in, more accounts and removing are the
 		-- server's card's, on the page).
@@ -1941,6 +1942,8 @@ local function request_detail(r: mcp.Request): string?
 	end
 	if r.command then
 		return ui.t("settings.mcp.requests.runs", { command = `{r.command} {format_args(r.args)}` }):get()
+			.. "\n"
+			.. ui.t("settings.mcp.requests.secret_exposure"):get()
 	elseif r.url then
 		return r.url
 	end

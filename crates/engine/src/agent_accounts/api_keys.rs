@@ -866,6 +866,13 @@ impl AgentAccounts {
             }
             HarnessId::Hermes => {
                 self.add_hermes_key(provider, key, name.as_deref()).await?;
+                self.store_api_key_in_vault(
+                    HarnessId::Hermes,
+                    provider,
+                    &label,
+                    key,
+                    name.as_deref(),
+                )?;
                 let _ops = self.inner.ops.lock().await;
                 self.list_locked(false).await
             }

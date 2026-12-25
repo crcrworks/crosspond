@@ -4397,3 +4397,80 @@ async fn the_legacy_decision_selection_is_honoured_then_folded_into_the_json() {
     assert!(json.get("gemini").is_none(), "{json}");
     assert_eq!(json["jev"], serde_json::json!("jev:key:cccccccccccccccc"));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn api_keys_are_sealed_in_local_vault_and_injected_by_the_credential_broker() {
+    use crate::local_vault::{KEY_LEN, LocalCredentialBroker, LocalVault, MemoryKeyProvider};
+    use zeron_proto::RunRequest;
+
+    let server = key_server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    let vault = std::sync::Arc::new(
+        LocalVault::with_provider(
+            &config.data_dir,
+            std::sync::Arc::new(MemoryKeyProvider::new([17u8; KEY_LEN])),
+        )
+        .unwrap(),
+    );
+    accounts.attach_local_vault(vault.clone());
+
+    let snapshot = accounts
+        .add_api_key(HarnessId::Pi, "openrouter", OR_KEY, None)
+        .await
+        .unwrap();
+    // Sealed envelope on disk, no plaintext in the vault store or in anything
+    // under `{data_dir}/agent-accounts/` (including the slot file).
+    let store = std::fs::read_to_string(vault.store_path()).unwrap();
+    assert!(store.contains("v2."), "{store}");
+    assert!(!store.contains(OR_KEY) && !store.contains("ZEROTEST"));
+    let own = every_file(&config.data_dir.join("agent-accounts"));
+    assert!(!own.contains(OR_KEY) && !own.contains("ZEROTEST"), "{own}");
+    assert_eq!(vault.list_views().unwrap().len(), 1);
+    assert_eq!(vault.list_connections().unwrap().len(), 1);
+
+    // Reading the slot hydrates the key for in-process use only.
+    let slot = accounts
+        .read_slots(HarnessId::Pi)
+        .into_iter()
+        .find(|s| s.store_key.as_deref() == Some("openrouter"))
+        .unwrap();
+    assert!(slot.account_key.contains(":key:"));
+    assert_eq!(
+        api_keys::key_entry_secret(HarnessId::Pi, &slot.credentials).as_deref(),
+        Some(OR_KEY)
+    );
+
+    // The local credential broker injects the key into the child environment
+    // and an owner-only managed config file, and registers it for redaction.
+    let broker = LocalCredentialBroker::with_data_dir(vault.clone(), &config.data_dir);
+    let mut request: RunRequest = serde_json::from_str(
+        r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
+    )
+    .unwrap();
+    crate::registry::RunEnvironment::prepare(&broker, HarnessId::Pi, None, &mut request)
+        .await
+        .unwrap();
+    assert_eq!(
+        request.env.get("OPENROUTER_API_KEY").map(String::as_str),
+        Some(OR_KEY)
+    );
+    let managed = config.data_dir.join("managed-credentials/pi/auth.json");
+    let raw = std::fs::read_to_string(&managed).unwrap();
+    assert!(raw.contains(OR_KEY), "{raw}");
+    #[cfg(unix)]
+    assert_eq!(mode(&managed), 0o600);
+    let redacted = crate::secret_redaction::KnownSecretRegistry::global()
+        .redact_output(&format!("tool result: {OR_KEY}"));
+    assert!(!redacted.contains(OR_KEY), "{redacted}");
+    assert!(redacted.contains("[redacted]"), "{redacted}");
+
+    // Forgetting the key removes its vault record and connection.
+    let key_row = rows(&snapshot, HarnessId::Pi)
+        .into_iter()
+        .find(|a| a.provider.as_deref() == Some("openrouter"))
+        .unwrap();
+    accounts.forget(HarnessId::Pi, &key_row.id).await.unwrap();
+    assert!(vault.list_views().unwrap().is_empty());
+    assert!(vault.list_connections().unwrap().is_empty());
+}

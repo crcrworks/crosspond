@@ -2772,7 +2772,8 @@
         "error_command": "Enter the command to run.",
         "error_token": "Paste the API key or token.",
         "error_header_line": "\"{line}\" isn't a header. Write it as Name: value.",
-        "error_env_line": "\"{line}\" isn't a variable. Write it as NAME=value."
+        "error_env_line": "\"{line}\" isn't a variable. Write it as NAME=value.",
+        "stdio_disclosure": "Local commands receive the environment variables and arguments you give them in their own process. Anything you put here, including secrets, is readable by that command."
       },
       "remove": {
         "title": "Remove {name}?",
@@ -2837,7 +2838,8 @@
         "notice_add": "An agent asks to add {name}",
         "notice_remove": "An agent asks to remove {name}",
         "notice_enable": "An agent asks to turn on {name}",
-        "notice_disable": "An agent asks to turn off {name}"
+        "notice_disable": "An agent asks to turn off {name}",
+        "secret_exposure": "This command runs on this computer and can read the environment variables and arguments it is given, including any secrets."
       },
       "description": "Tools your agents can use in every chat."
     },
@@ -3037,6 +3039,78 @@
         "default_badge": "Default",
         "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
         "empty": "No presets yet."
+      }
+    },
+    "vault": {
+      "title": "Vault",
+      "terms": "vault secrets api keys credentials local encrypted keychain storage kill switch audit reveal",
+      "description": "Secrets this device keeps encrypted in its Local Vault. Agents never receive the stored values; the local credential broker and managed MCP gateway inject them where needed.",
+      "storage": {
+        "title": "Storage",
+        "terms": "storage keychain key file encrypted secure os",
+        "label": "Encryption key",
+        "os": "Kept in this system's secure storage",
+        "key_file": "Kept in an owner-only key file on this device",
+        "key_file_badge": "Key file",
+        "summary_label": "What it holds",
+        "summary": "{records} secrets · {connections} connections",
+        "notice_title": "Secure system storage is unavailable",
+        "notice_body": "The Local Vault is using a 0600 key file instead of the OS secure store."
+      },
+      "kill_switch": {
+        "title": "Kill switch",
+        "terms": "kill switch disable lock emergency stop decrypt",
+        "label": "Disable Local Vault decryption",
+        "description": "Stops every reveal, injection and decryption until you turn it back on. Stored metadata stays visible.",
+        "on_title": "Local Vault decryption is disabled",
+        "on_body": "Agents and the credential broker cannot decrypt stored secrets while the kill switch is on.",
+        "toast_on": "Local Vault kill switch turned on",
+        "toast_off": "Local Vault kill switch turned off",
+        "toast_failed": "Couldn't change the Local Vault kill switch"
+      },
+      "records": {
+        "title": "Stored secrets",
+        "terms": "records secrets keys tokens list reveal delete",
+        "description": "Each entry's value is sealed. Reveal is a person-only action and is written to the audit log.",
+        "empty": "No secrets stored yet",
+        "empty_description": "Adding an API key or saving a local MCP server's sign-in places it here.",
+        "masked": "{name} ····{suffix}",
+        "kind_api_key": "API key",
+        "kind_mcp": "MCP server",
+        "needs_reconnect": "Needs reconnect",
+        "reveal": "Reveal",
+        "delete_label": "Delete {name}",
+        "deleted": "{name} deleted",
+        "delete_failed": "Couldn't delete the secret",
+        "reveal_label": "Reveal {name}"
+      },
+      "reveal": {
+        "title": "Reveal secret",
+        "body": "Show the stored value for {name}? This is logged in the Vault audit trail and stays only in this dialog.",
+        "action": "Reveal",
+        "done": "Done",
+        "value": "Stored value",
+        "copy": "Copy",
+        "warning": "Never paste a revealed secret into a chat, a log, or an untrusted command.",
+        "failed": "Couldn't reveal the secret"
+      },
+      "remove": {
+        "title": "Delete this secret?",
+        "body": "The stored value for {name} and any connection using it are removed from this device's Local Vault. This can't be undone.",
+        "action": "Delete"
+      },
+      "audit": {
+        "title": "Audit log",
+        "terms": "audit log history operations reveals refused",
+        "description": "Every use, reveal, delete and kill switch change, newest last.",
+        "empty": "No Vault activity yet"
+      },
+      "load_failed": {
+        "title": "Local Vault couldn't be read",
+        "body": "Its status and contents aren't available right now."
+      },
+      "error": {
+        "generic": "Something went wrong with the Local Vault."
       }
     }
   },

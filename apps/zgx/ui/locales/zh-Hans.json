@@ -2802,7 +2802,8 @@
         "error_command": "请输入要运行的命令。",
         "error_token": "请粘贴 API 密钥或令牌。",
         "error_header_line": "“{line}”不是请求头。请写成 名称: 值。",
-        "error_env_line": "“{line}”不是变量。请写成 NAME=值。"
+        "error_env_line": "“{line}”不是变量。请写成 NAME=值。",
+        "stdio_disclosure": "本地命令会在自己的进程中收到你提供的环境变量和参数。你放在这里的任何内容（包括密钥）都能被该命令读取。"
       },
       "remove": {
         "title": "移除 {name}？",
@@ -2867,7 +2868,8 @@
         "notice_add": "一个智能体请求添加 {name}",
         "notice_remove": "一个智能体请求移除 {name}",
         "notice_enable": "一个智能体请求开启 {name}",
-        "notice_disable": "一个智能体请求关闭 {name}"
+        "notice_disable": "一个智能体请求关闭 {name}",
+        "secret_exposure": "此命令在本电脑上运行，可以读取传给它的环境变量和参数，包括任何密钥。"
       },
       "description": "代理可在每个聊天中使用的工具。"
     },
@@ -3067,6 +3069,78 @@
         "default_badge": "Default",
         "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
         "empty": "No presets yet."
+      }
+    },
+    "vault": {
+      "title": "保险库",
+      "terms": "保险库 密钥 api 密钥 凭据 本地 加密 钥匙串 存储 紧急开关 审计 显示",
+      "description": "此设备在本机保险库中加密保存的敏感信息。智能体永远不会收到存储的值；本地凭据代理和受管 MCP 网关会在需要时注入它们。",
+      "storage": {
+        "title": "存储",
+        "terms": "存储 钥匙串 密钥文件 加密 安全 系统",
+        "label": "加密密钥",
+        "os": "保存在此系统的安全存储中",
+        "key_file": "保存在此设备上仅所有者可读的密钥文件中",
+        "key_file_badge": "密钥文件",
+        "summary_label": "保存的内容",
+        "summary": "{records} 个敏感信息 · {connections} 个连接",
+        "notice_title": "系统安全存储不可用",
+        "notice_body": "本地保险库正在使用 0600 密钥文件，而不是操作系统安全存储。"
+      },
+      "kill_switch": {
+        "title": "紧急开关",
+        "terms": "紧急开关 禁用 锁定 停止 解密",
+        "label": "禁用本地保险库解密",
+        "description": "开启后会停止所有显示、注入和解密，直到你重新关闭。已存储的元数据仍然可见。",
+        "on_title": "本地保险库解密已禁用",
+        "on_body": "紧急开关开启时，智能体和凭据代理无法解密已保存的敏感信息。",
+        "toast_on": "本地保险库紧急开关已开启",
+        "toast_off": "本地保险库紧急开关已关闭",
+        "toast_failed": "无法更改本地保险库紧急开关"
+      },
+      "records": {
+        "title": "已保存的敏感信息",
+        "terms": "记录 敏感信息 密钥 令牌 列表 显示 删除",
+        "description": "每个条目的值都已密封。显示是仅限本人的操作，并会写入审计日志。",
+        "empty": "尚未保存敏感信息",
+        "empty_description": "添加 API 密钥或保存本地 MCP 服务器的登录信息后会出现在这里。",
+        "masked": "{name} ····{suffix}",
+        "kind_api_key": "API 密钥",
+        "kind_mcp": "MCP 服务器",
+        "needs_reconnect": "需要重新连接",
+        "reveal": "显示",
+        "delete_label": "删除 {name}",
+        "deleted": "已删除 {name}",
+        "delete_failed": "无法删除该敏感信息",
+        "reveal_label": "显示 {name}"
+      },
+      "reveal": {
+        "title": "显示敏感信息",
+        "body": "显示 {name} 的存储值？此操作会记录在保险库审计记录中，且内容只保留在此对话框内。",
+        "action": "显示",
+        "done": "完成",
+        "value": "存储的值",
+        "copy": "复制",
+        "warning": "切勿将显示的敏感信息粘贴到聊天、日志或不可信的命令中。",
+        "failed": "无法显示该敏感信息"
+      },
+      "remove": {
+        "title": "删除此敏感信息？",
+        "body": "将从本设备的本地保险库中移除 {name} 的存储值及使用它的连接。此操作无法撤销。",
+        "action": "删除"
+      },
+      "audit": {
+        "title": "审计日志",
+        "terms": "审计 日志 历史 操作 显示 拒绝",
+        "description": "每次使用、显示、删除和紧急开关变更，最新的在最后。",
+        "empty": "暂无保险库活动"
+      },
+      "load_failed": {
+        "title": "无法读取本地保险库",
+        "body": "目前无法获取其状态和内容。"
+      },
+      "error": {
+        "generic": "本地保险库出现问题。"
       }
     }
   },

@@ -126,6 +126,7 @@ pub use muse::MuseRunEnvironment;
 pub use pins::{ChatPin, PinHook, PinRunEnvironment};
 mod stores;
 mod usage;
+mod vault_keys;
 
 // Claude Code's public OAuth client (the one the CLI itself uses for the manual
 // "paste the code" flow — no secret involved, PKCE carries the proof).
@@ -911,6 +912,9 @@ struct Inner {
     /// Asked for a chat's account at its first run (a plugin's
     /// `run.preparing`).
     pin_hook: Mutex<Option<PinHook>>,
+    /// Device-local Vault handle (lazily opened from `config.data_dir` when
+    /// the engine has not attached one yet).
+    local_vault: Mutex<Option<Arc<crate::local_vault::LocalVault>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1007,6 +1011,7 @@ impl AgentAccounts {
                 snapshots: tokio::sync::watch::channel(None).0,
                 pins: Mutex::new(pins),
                 pin_hook: Mutex::new(None),
+                local_vault: Mutex::new(None),
             }),
         }
     }
@@ -1857,6 +1862,9 @@ impl AgentAccounts {
                 .await?;
         }
         let file = self.slots_dir(harness)?.join(format!("{account_id}.json"));
+        if let Some(slot) = self.read_slot(harness, account_id) {
+            self.remove_slot_api_key_from_vault(&slot);
+        }
         if file.exists() {
             std::fs::remove_file(&file)?;
         }
@@ -4218,10 +4226,15 @@ impl AgentAccounts {
         })
     }
 
-    /// One saved slot by id (`None` when missing or unparseable).
+    /// One saved slot by id (`None` when missing or unparseable). API-key
+    /// slots have their key hydrated from the Local Vault when on disk only
+    /// metadata remains.
     fn read_slot(&self, harness: HarnessId, id: &str) -> Option<Slot> {
         let file = self.slots_dir(harness).ok()?.join(format!("{id}.json"));
-        serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+        let mut slot: Slot =
+            serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+        self.hydrate_slot_api_key(&mut slot);
+        Some(slot)
     }
 
     // ── Claude credential store (Keychain on macOS, file elsewhere) ─────────
@@ -4332,7 +4345,7 @@ impl AgentAccounts {
         Ok(dir)
     }
 
-    fn read_slots(&self, harness: HarnessId) -> Vec<Slot> {
+    fn read_slots_raw(&self, harness: HarnessId) -> Vec<Slot> {
         let Ok(dir) = self.slots_dir(harness) else {
             return Vec::new();
         };
@@ -4365,6 +4378,14 @@ impl AgentAccounts {
         slots
     }
 
+    fn read_slots(&self, harness: HarnessId) -> Vec<Slot> {
+        let mut slots = self.read_slots_raw(harness);
+        for slot in &mut slots {
+            self.hydrate_slot_api_key(slot);
+        }
+        slots
+    }
+
     fn write_slot(&self, slot: &Slot) -> Result<(), EngineError> {
         let file = self
             .slots_dir(slot.harness)?
@@ -4382,7 +4403,7 @@ impl AgentAccounts {
                 // order they were saved (creation order is the page's sort
                 // key; ms-resolution ties otherwise fall to read_dir order).
                 let floor = self
-                    .read_slots(slot.harness)
+                    .read_slots_raw(slot.harness)
                     .iter()
                     .map(|s| s.created_at.unwrap_or(s.saved_at))
                     .max()
@@ -4390,6 +4411,9 @@ impl AgentAccounts {
                     .unwrap_or(slot.saved_at);
                 Some(floor.max(slot.saved_at))
             });
+        // API keys live in the Local Vault; the slot file carries only the
+        // metadata and hydrates the key when it is read.
+        self.seal_slot_api_key(&mut full)?;
         let json = serde_json::to_string_pretty(&full)
             .map_err(|e| EngineError::Other(format!("serialize slot: {e}")))?;
         // Atomic + 0600 from birth: tokens must never be world-readable, and a
@@ -5336,7 +5360,7 @@ fn provider_group(harness: HarnessId, store_key: Option<&str>) -> Option<String>
     .flatten()
 }
 
-fn harness_slug(harness: HarnessId) -> &'static str {
+pub(crate) fn harness_slug(harness: HarnessId) -> &'static str {
     match harness {
         HarnessId::ClaudeCode => "claude-code",
         HarnessId::Codex => "codex",

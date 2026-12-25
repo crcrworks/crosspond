@@ -24,6 +24,76 @@ local photo_word = ui.state("settings_stub_photo_word", "ok")
 -- The last square a photo was cut at, for a test to read.
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
 local photo_n = 0
+-- Local Vault (Settings → Vault): a fixture with one API key and one MCP
+-- server. `settings_stub.vault_offline` makes reads fail;
+-- `settings_stub.vault_key_file` reports the owner-only key-file fallback.
+local vault_offline = ui.state("settings_stub_vault_offline", false)
+local vault = ui.state("settings_stub_vault", {
+	status = {
+		vaultId = "local",
+		storage = "os_secure_store",
+		usingKeyFile = false,
+		notice = "",
+		killSwitch = false,
+		records = 2,
+		connections = 2,
+	},
+	records = {
+		{
+			id = "api-key:pi:openrouter:0123456789abcdef",
+			kind = "api_key",
+			provider = "openrouter",
+			service = "openrouter",
+			label = "OpenRouter",
+			identifiers = { keySuffix = "WXYZ" },
+			status = "stored",
+			updated_at = 1793600000000,
+			secret = "sk-or-v1-fixture-not-a-real-key-WXYZ",
+		},
+		{
+			id = "mcp:notion:credentials",
+			kind = "mcp",
+			provider = "mcp",
+			service = "mcp",
+			label = "Notion",
+			identifiers = { server = "notion", headerKeys = { "Authorization" } },
+			status = "stored",
+			updated_at = 1793500000000,
+			secret = { headers = { Authorization = "Bearer fixture-not-a-real-token" } },
+		},
+	},
+	connections = {
+		{ id = "provider:pi:openrouter:0123456789abcdef", kind = "provider", service = "openrouter", status = "connected" },
+		{ id = "mcp:notion", kind = "mcp", service = "notion", status = "connected" },
+	},
+	entries = {
+		{ operation = "put_secret", provider = "openrouter", record_id = "api-key:pi:openrouter:0123456789abcdef", result = "ok", at = 1793600000000 },
+		{ operation = "put_connection", provider = "openrouter", record_id = "api-key:pi:openrouter:0123456789abcdef", connection_id = "provider:pi:openrouter:0123456789abcdef", result = "ok", at = 1793500000000 },
+	},
+} :: any)
+
+local function vault_copy(): any
+	local now = vault:peek()
+	local next = table.clone(now)
+	next.status = table.clone(now.status)
+	next.records = {}
+	for _, r in now.records do
+		table.insert(next.records, table.clone(r))
+	end
+	next.connections = {}
+	for _, c in now.connections do
+		table.insert(next.connections, table.clone(c))
+	end
+	next.entries = {}
+	for _, e in now.entries do
+		table.insert(next.entries, table.clone(e))
+	end
+	return next
+end
+local function vault_audit(copy: any, entry: any)
+	entry.at = os.time() * 1000
+	table.insert(copy.entries, entry)
+end
 
 local function log(entry: string)
 	calls:push(entry)
@@ -784,6 +854,109 @@ local answers: { [string]: (arg: any) -> any } = {
 		local name = string.match(arg.path, "[^/]+$") or arg.path
 		return settled({ path = arg.path, name = name, w = 512, h = 512 })
 	end,
+	-- Settings → Vault: the Local Vault's status, records/connections and
+	-- audit entries; reveal is person-only and logged, kill switch stops
+	-- reveal while metadata stays listable.
+	["vault.list"] = function()
+		if vault_offline:peek() then
+			return settled(nil, "offline")
+		end
+		local now = vault:peek()
+		local records = {}
+		for _, r in now.records do
+			local copy = table.clone(r)
+			copy.secret = nil
+			table.insert(records, copy)
+		end
+		local connections = {}
+		for _, c in now.connections do
+			table.insert(connections, table.clone(c))
+		end
+		return settled({
+			status = table.clone(now.status),
+			records = records,
+			connections = connections,
+		})
+	end,
+	["vault.audit"] = function()
+		if vault_offline:peek() then
+			return settled(nil, "offline")
+		end
+		local entries = {}
+		for _, e in vault:peek().entries do
+			table.insert(entries, table.clone(e))
+		end
+		return settled({ entries = entries })
+	end,
+	["vault.reveal"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local now = vault:peek()
+		if now.status.killSwitch then
+			return settled(nil, "kill switch")
+		end
+		local found = nil
+		for _, rec in now.records do
+			if rec.id == arg.id then
+				found = rec
+				break
+			end
+		end
+		if not found then
+			return settled(nil, "secret record not found")
+		end
+		local copy = vault_copy()
+		vault_audit(copy, { operation = "reveal", provider = found.provider, record_id = found.id, result = "ok" })
+		vault:set(copy)
+		return settled({ value = found.secret })
+	end,
+	["vault.delete"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local copy = vault_copy()
+		local found = nil
+		for i, rec in copy.records do
+			if rec.id == arg.id then
+				found = rec
+				table.remove(copy.records, i)
+				break
+			end
+		end
+		if not found then
+			return settled(nil, "secret record not found")
+		end
+		local kept = {}
+		for _, c in copy.connections do
+			local uses = c.kind == "provider" and c.service == found.provider or c.kind == "mcp" and c.id == `mcp:{found.identifiers.server or ""}`
+			if not uses then
+				table.insert(kept, c)
+			end
+		end
+		copy.connections = kept
+		copy.status.records = #copy.records
+		copy.status.connections = #copy.connections
+		vault_audit(copy, { operation = "delete_secret", provider = found.provider, record_id = found.id, result = "ok" })
+		vault:set(copy)
+		return settled({ deleted = true })
+	end,
+	["vault.set_kill_switch"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local copy = vault_copy()
+		copy.status.killSwitch = arg.enabled == true
+		vault_audit(copy, {
+			operation = if arg.enabled then "kill_switch_on" else "kill_switch_off",
+			result = "ok",
+		})
+		vault:set(copy)
+		return settled(table.clone(copy.status))
+	end,
 }
 
 local function detail(arg: any): string
@@ -1009,6 +1182,25 @@ ui.command {
 			accented_ink = ui.theme.get("zeron.accented.ink"),
 			accent_ink = ui.theme.get("accent"),
 		})
+	end,
+}
+-- Local Vault: reads fail, and the owner-only key-file fallback is in use.
+ui.command {
+	id = "settings_stub.vault_offline",
+	title = "Local Vault cannot be read",
+	run = function()
+		vault_offline:set(not vault_offline:peek())
+	end,
+}
+ui.command {
+	id = "settings_stub.vault_key_file",
+	title = "Local Vault uses the owner-only key file fallback",
+	run = function()
+		local copy = vault_copy()
+		copy.status.storage = "owner_only_file"
+		copy.status.usingKeyFile = true
+		copy.status.notice = "using owner-only key file"
+		vault:set(copy)
 	end,
 }
 -- Direct sync off, on and loopback: the row's three faces.

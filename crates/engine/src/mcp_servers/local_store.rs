@@ -14,10 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
+use zeron_proto::vault::{
+    Connection, ConnectionKind, ConnectionStatus, SecretKind, SecretMaterial, SecretStatus,
+};
 use zeron_proto::{
     McpAuthKind, McpServerStatus, McpServerView, McpStorage, McpTransport, WorkspaceScope,
 };
 
+use crate::local_vault::LocalVault;
 use crate::now_ms;
 use crate::profile::EngineProfile;
 use crate::runner::write_private_atomic;
@@ -54,6 +58,7 @@ pub fn store_path_for(profile: &EngineProfile, data_dir: &Path) -> PathBuf {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalOAuthState {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
@@ -131,6 +136,9 @@ pub struct LocalMcpServer {
     pub last_error: Option<String>,
     #[serde(default)]
     pub reauth_required: bool,
+    /// Non-secret pointer to this server's sealed credentials in Local Vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_secret_ref: Option<String>,
     pub updated_at: i64,
 }
 
@@ -156,6 +164,7 @@ impl Default for LocalMcpServer {
             account_label: None,
             last_error: None,
             reauth_required: false,
+            vault_secret_ref: None,
             updated_at: 0,
         }
     }
@@ -189,6 +198,7 @@ impl std::fmt::Debug for LocalMcpServer {
             .field("account_label", &self.account_label)
             .field("last_error", &self.last_error)
             .field("reauth_required", &self.reauth_required)
+            .field("vault_secret_ref", &self.vault_secret_ref)
             .field("updated_at", &self.updated_at)
             .finish()
     }
@@ -312,18 +322,220 @@ struct LocalStoreFile {
     servers: Vec<LocalMcpServer>,
 }
 
+fn vault_connection_id(server_id: &str) -> String {
+    format!("mcp:{server_id}")
+}
+
+fn vault_secret_id(server_id: &str) -> String {
+    format!("mcp:{server_id}:credentials")
+}
+
+fn has_plaintext_secrets(server: &LocalMcpServer) -> bool {
+    server.bearer_token.as_deref().is_some_and(|v| !v.is_empty())
+        || server.headers.values().any(|v| !v.is_empty())
+        || server.env.values().any(|v| !v.is_empty())
+        || server.oauth_client_secret.as_deref().is_some_and(|v| !v.is_empty())
+        || server.oauth.as_ref().is_some_and(|oauth| {
+            !oauth.access_token.is_empty()
+                || oauth.refresh_token.as_deref().is_some_and(|v| !v.is_empty())
+                || oauth.client_secret.as_deref().is_some_and(|v| !v.is_empty())
+        })
+}
+
+fn bundle_value(server: &LocalMcpServer) -> serde_json::Value {
+    let oauth = server.oauth.as_ref().map(|oauth| {
+        serde_json::json!({
+            "accessToken": oauth.access_token,
+            "refreshToken": oauth.refresh_token,
+            "tokenType": oauth.token_type,
+            "expiresAt": oauth.expires_at,
+            "tokenEndpoint": oauth.token_endpoint,
+            "clientId": oauth.client_id,
+            "clientSecret": oauth.client_secret,
+            "scopes": oauth.scopes,
+            "resource": oauth.resource,
+        })
+    });
+    serde_json::json!({
+        "kind": "mcp-credentials",
+        "bearerToken": server.bearer_token,
+        "headers": server.headers,
+        "env": server.env,
+        "oauth": oauth,
+        "oauthClientSecret": server.oauth_client_secret,
+    })
+}
+
+fn scrub_secrets(server: &mut LocalMcpServer) {
+    server.bearer_token = None;
+    for value in server.headers.values_mut() {
+        value.clear();
+    }
+    for value in server.env.values_mut() {
+        value.clear();
+    }
+    server.oauth_client_secret = None;
+    if let Some(oauth) = &mut server.oauth {
+        oauth.access_token.clear();
+        oauth.refresh_token = None;
+        oauth.client_secret = None;
+    }
+}
+
+fn apply_bundle(server: &mut LocalMcpServer, value: &serde_json::Value) {
+    let Some(map) = value.as_object() else { return };
+    if let Some(token) = map.get("bearerToken").and_then(|v| v.as_str()) {
+        if !token.is_empty() {
+            server.bearer_token = Some(token.to_owned());
+        }
+    }
+    if let Some(headers) = map.get("headers").and_then(|v| v.as_object()) {
+        for (key, value) in headers {
+            if let Some(value) = value.as_str() {
+                server.headers.insert(key.clone(), value.to_owned());
+            }
+        }
+    }
+    if let Some(env) = map.get("env").and_then(|v| v.as_object()) {
+        for (key, value) in env {
+            if let Some(value) = value.as_str() {
+                server.env.insert(key.clone(), value.to_owned());
+            }
+        }
+    }
+    if let Some(secret) = map.get("oauthClientSecret").and_then(|v| v.as_str()) {
+        if !secret.is_empty() {
+            server.oauth_client_secret = Some(secret.to_owned());
+        }
+    }
+    if let Some(oauth_map) = map.get("oauth").and_then(|v| v.as_object()) {
+        let base = server.oauth.clone();
+        let str_of = |key: &str| oauth_map.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        let scopes: Vec<String> = oauth_map
+            .get("scopes")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let access_token = str_of("accessToken").unwrap_or_default();
+        let refresh_token = str_of("refreshToken").filter(|v| !v.is_empty()).or_else(|| {
+            base.as_ref().and_then(|b| b.refresh_token.clone())
+        });
+        let client_secret = str_of("clientSecret").filter(|v| !v.is_empty());
+        server.oauth = Some(LocalOAuthState {
+            access_token,
+            refresh_token,
+            token_type: str_of("tokenType").or_else(|| base.as_ref().and_then(|b| b.token_type.clone())),
+            expires_at: oauth_map
+                .get("expiresAt")
+                .and_then(|v| v.as_i64())
+                .or_else(|| base.as_ref().and_then(|b| b.expires_at)),
+            token_endpoint: str_of("tokenEndpoint")
+                .or_else(|| base.as_ref().map(|b| b.token_endpoint.clone()))
+                .unwrap_or_default(),
+            client_id: str_of("clientId")
+                .or_else(|| base.as_ref().map(|b| b.client_id.clone()))
+                .unwrap_or_default(),
+            client_secret,
+            scopes: if scopes.is_empty() {
+                base.as_ref().map(|b| b.scopes.clone()).unwrap_or_default()
+            } else {
+                scopes
+            },
+            resource: str_of("resource").or_else(|| base.as_ref().and_then(|b| b.resource.clone())),
+        });
+    }
+}
+
+fn seal_server_secrets(vault: &LocalVault, server: &mut LocalMcpServer) -> Result<(), String> {
+    let secret_id = vault_secret_id(&server.id);
+    let value = bundle_value(server);
+    let mut identifiers = BTreeMap::new();
+    identifiers.insert("server".into(), server.id.clone());
+    if !server.headers.is_empty() {
+        identifiers.insert(
+            "headerKeys".into(),
+            server.headers.keys().cloned().collect::<Vec<_>>().join(","),
+        );
+    }
+    if let Some(oauth) = &server.oauth {
+        if !oauth.client_id.is_empty() {
+            identifiers.insert("clientId".into(), oauth.client_id.clone());
+        }
+    }
+    vault
+        .put_secret_with_id(
+            &secret_id,
+            SecretKind::Other("mcp".into()),
+            "mcp",
+            &server.name,
+            identifiers,
+            &SecretMaterial::new(value),
+            SecretStatus::Active,
+        )
+        .map_err(|err| err.to_string())?;
+    let endpoints = server.url.clone().into_iter().collect::<Vec<_>>();
+    let mut allowed_consumers = Vec::new();
+    for key in server.headers.keys() {
+        allowed_consumers.push(format!("header:{key}"));
+    }
+    if server.transport == McpTransport::Stdio {
+        allowed_consumers.push("stdio".into());
+    } else {
+        allowed_consumers.push("gateway".into());
+    }
+    let _ = vault.put_connection(Connection {
+        id: vault_connection_id(&server.id),
+        kind: ConnectionKind::Mcp,
+        service: server.name.clone(),
+        allowed_endpoints: endpoints,
+        auth_ref: Some(secret_id.clone()),
+        scopes: server.oauth_scopes.clone(),
+        account_label: server.account_label.clone(),
+        allowed_devices: Vec::new(),
+        allowed_consumers,
+        status: ConnectionStatus::Connected,
+        generation: 0,
+        created_at: 0,
+        updated_at: 0,
+    });
+    server.vault_secret_ref = Some(secret_id);
+    scrub_secrets(server);
+    Ok(())
+}
+
+fn remove_server_vault(vault: &LocalVault, server_id: &str) {
+    let _ = vault.delete_connection(&vault_connection_id(server_id));
+    let _ = vault.delete_secret(&vault_secret_id(server_id));
+}
+
 /// Thread-safe local MCP server store backed by a 0600 JSON file.
 pub struct LocalStore {
     path: PathBuf,
     servers: Mutex<Vec<LocalMcpServer>>,
-    /// Per-server single-flight mutex for local OAuth `refresh_token` grants.
-    refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Local Vault used to seal MCP credentials at rest (stage 1). `None` is
+    /// only used by standalone unit tests that exercise the file format.
+    vault: Option<Arc<LocalVault>>,
 }
 
 impl LocalStore {
-    /// Open or initialize the store at `path`.
+    /// Open or initialize the store at `path` without a vault (legacy/test
+    /// mode). Production engine paths use [`open_with_vault`](Self::open_with_vault).
     pub fn open(path: PathBuf) -> Self {
-        let servers = match std::fs::read(&path) {
+        let servers = Self::read_servers_file(&path);
+        Self {
+            path,
+            servers: Mutex::new(servers),
+            vault: None,
+        }
+    }
+
+    fn read_servers_file(path: &Path) -> Vec<LocalMcpServer> {
+        match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice::<LocalStoreFile>(&bytes) {
                 Ok(file) => file.servers,
                 Err(err) => {
@@ -344,12 +556,49 @@ impl LocalStore {
                 );
                 Vec::new()
             }
-        };
-        Self {
-            path,
-            servers: Mutex::new(servers),
-            refresh_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Open the store and migrate every plaintext MCP secret (headers, bearer
+    /// token, OAuth tokens/client secret, stdio env values) into Local Vault.
+    /// If sealing or the atomic rewrite fails, the original file is left
+    /// untouched and an error is returned (caller may fall back to `open`).
+    pub fn open_with_vault(path: PathBuf, vault: Arc<LocalVault>) -> Result<Self, String> {
+        let original = Self::read_servers_file(&path);
+        let mut servers = original.clone();
+        let mut changed = false;
+        for server in &mut servers {
+            if has_plaintext_secrets(server) {
+                seal_server_secrets(&vault, server)
+                    .map_err(|err| format!("seal MCP credentials into Local Vault: {err}"))?;
+                changed = true;
+            }
+        }
+        let store = Self {
+            path: path.clone(),
+            servers: Mutex::new(servers),
+            vault: Some(vault),
+        };
+        if changed {
+            // Write the scrubbed metadata only after every record is sealed;
+            // write_private_atomic is temp→rename, so a failure keeps the old
+            // plaintext file intact.
+            let servers_guard = lock(&store.servers);
+            if let Err(err) = store.persist_locked(&servers_guard) {
+                // Restore in-memory state by failing open; original file was
+                // never replaced.
+                return Err(err);
+            }
+        }
+        Ok(store)
+    }
+
+    pub fn has_vault(&self) -> bool {
+        self.vault.is_some()
+    }
+
+    pub fn vault(&self) -> Option<&Arc<LocalVault>> {
+        self.vault.as_ref()
     }
 
     pub fn path(&self) -> &Path {
@@ -361,53 +610,117 @@ impl LocalStore {
     }
 
     pub fn get(&self, id: &str) -> Option<LocalMcpServer> {
-        lock(&self.servers).iter().find(|s| s.id == id).cloned()
+        let mut server = lock(&self.servers).iter().find(|s| s.id == id).cloned()?;
+        self.hydrate(&mut server);
+        Some(server)
     }
 
     pub fn list_raw(&self) -> Vec<LocalMcpServer> {
-        lock(&self.servers).clone()
+        let mut servers = lock(&self.servers).clone();
+        for server in &mut servers {
+            self.hydrate(server);
+        }
+        servers
     }
 
     pub fn list_views(&self) -> Vec<McpServerView> {
-        lock(&self.servers)
-            .iter()
-            .map(LocalMcpServer::to_view)
-            .collect()
+        let mut servers = lock(&self.servers).clone();
+        for server in &mut servers {
+            self.hydrate(server);
+        }
+        servers.iter().map(LocalMcpServer::to_view).collect()
+    }
+
+    /// Pull sealed credentials out of Local Vault into a working copy. A
+    /// missing/killed vault leaves the metadata-only copy, so callers fail
+    /// closed at the auth check instead of using stale plaintext.
+    fn hydrate(&self, server: &mut LocalMcpServer) {
+        let (Some(vault), Some(secret_ref)) = (&self.vault, server.vault_secret_ref.clone()) else {
+            return;
+        };
+        let connection_id = vault_connection_id(&server.id);
+        match vault.material_for_use(&secret_ref, "mcp_use", Some(&connection_id)) {
+            Ok(material) => apply_bundle(server, material.expose_for_grant()),
+            Err(err) => {
+                tracing::warn!(
+                    server = %server.id,
+                    error = %err,
+                    "mcp_servers: Local Vault credentials unavailable"
+                );
+            }
+        }
     }
 
     /// Insert or replace a server entry and persist atomically at `0600`.
+    /// With a vault, secrets are sealed first; if that or the file write
+    /// fails, neither the old file nor the old sealed record is changed.
     pub fn upsert(&self, mut server: LocalMcpServer) -> Result<McpServerView, String> {
         server.updated_at = now_ms();
+        let view = server.to_view();
+        if let Some(vault) = &self.vault {
+            seal_server_secrets(vault, &mut server)?;
+        }
         let mut servers = lock(&self.servers);
+        let old_hydrated = self.snapshot_hydrated(&servers);
         if let Some(existing) = servers.iter_mut().find(|s| s.id == server.id) {
             *existing = server.clone();
         } else {
             servers.push(server.clone());
         }
-        self.persist_locked(&servers)?;
-        Ok(server.to_view())
+        if let Err(err) = self.persist_locked(&servers) {
+            *servers = old_hydrated.clone();
+            if let Some(vault) = &self.vault {
+                if let Some(old) = old_hydrated.iter().find(|s| s.id == server.id) {
+                    let mut old = old.clone();
+                    let _ = seal_server_secrets(vault, &mut old);
+                } else {
+                    remove_server_vault(vault, &server.id);
+                }
+            }
+            return Err(err);
+        }
+        Ok(view)
+    }
+
+    fn snapshot_hydrated(&self, servers: &[LocalMcpServer]) -> Vec<LocalMcpServer> {
+        let mut copy = servers.to_vec();
+        for server in &mut copy {
+            self.hydrate(server);
+        }
+        copy
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<Option<McpServerView>, String> {
         let mut servers = lock(&self.servers);
+        let old = servers.clone();
         let Some(server) = servers.iter_mut().find(|s| s.id == id) else {
             return Ok(None);
         };
         server.enabled = enabled;
         server.updated_at = now_ms();
         let view = server.to_view();
-        self.persist_locked(&servers)?;
+        if let Err(err) = self.persist_locked(&servers) {
+            *servers = old;
+            return Err(err);
+        }
         Ok(Some(view))
     }
 
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         let mut servers = lock(&self.servers);
+        let old = servers.clone();
         let before = servers.len();
         servers.retain(|s| s.id != id);
         if servers.len() == before {
             return Ok(false);
         }
-        self.persist_locked(&servers)?;
+        if let Err(err) = self.persist_locked(&servers) {
+            *servers = old;
+            return Err(err);
+        }
+        if let Some(vault) = &self.vault {
+            remove_server_vault(vault, id);
+        }
         Ok(true)
     }
 
@@ -418,9 +731,15 @@ impl LocalStore {
         account_label: Option<String>,
     ) -> Result<Option<McpServerView>, String> {
         let mut servers = lock(&self.servers);
-        let Some(server) = servers.iter_mut().find(|s| s.id == id) else {
+        let old_hydrated = self.snapshot_hydrated(&servers);
+        let Some(index) = servers.iter().position(|s| s.id == id) else {
             return Ok(None);
         };
+        let mut server = old_hydrated
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+            .unwrap_or_else(|| servers[index].clone());
         server.oauth_client_id = Some(oauth.client_id.clone());
         if let Some(secret) = &oauth.client_secret {
             server.oauth_client_secret = Some(secret.clone());
@@ -436,7 +755,20 @@ impl LocalStore {
         server.last_error = None;
         server.updated_at = now_ms();
         let view = server.to_view();
-        self.persist_locked(&servers)?;
+        if let Some(vault) = &self.vault {
+            seal_server_secrets(vault, &mut server)?;
+        }
+        servers[index] = server.clone();
+        if let Err(err) = self.persist_locked(&servers) {
+            *servers = old_hydrated.clone();
+            if let Some(vault) = &self.vault {
+                if let Some(old) = old_hydrated.iter().find(|s| s.id == id) {
+                    let mut old = old.clone();
+                    let _ = seal_server_secrets(vault, &mut old);
+                }
+            }
+            return Err(err);
+        }
         Ok(Some(view))
     }
 
@@ -444,10 +776,16 @@ impl LocalStore {
     /// what the server signs in with.
     fn replace_oauth_tokens(&self, id: &str, previous: &str, refreshed: LocalOAuthState) -> Result<bool, String> {
         let mut servers = lock(&self.servers);
-        let Some(server) = servers.iter_mut().find(|s| s.id == id) else {
+        let old_hydrated = self.snapshot_hydrated(&servers);
+        let Some(index) = servers.iter().position(|s| s.id == id) else {
             return Ok(false);
         };
-        if server.oauth.as_ref().is_none_or(|now| now.access_token != previous) {
+        let mut server = old_hydrated[index].clone();
+        let current_oauth = match server.oauth.clone() {
+            Some(oauth) => oauth,
+            None => return Ok(false),
+        };
+        if current_oauth.access_token != previous {
             return Ok(false);
         }
         if !refreshed.scopes.is_empty() {
@@ -457,23 +795,47 @@ impl LocalStore {
         server.reauth_required = false;
         server.last_error = None;
         server.updated_at = now_ms();
-        self.persist_locked(&servers)?;
+        if let Some(vault) = &self.vault {
+            seal_server_secrets(vault, &mut server)?;
+        }
+        servers[index] = server;
+        if let Err(err) = self.persist_locked(&servers) {
+            *servers = old_hydrated.clone();
+            if let Some(vault) = &self.vault {
+                if let Some(old) = old_hydrated.get(index) {
+                    let mut old = old.clone();
+                    let _ = seal_server_secrets(vault, &mut old);
+                }
+            }
+            return Err(err);
+        }
         Ok(true)
     }
 
     pub fn disconnect_auth(&self, id: &str) -> Result<Option<McpServerView>, String> {
         let mut servers = lock(&self.servers);
-        let Some(server) = servers.iter_mut().find(|s| s.id == id) else {
+        let old = servers.clone();
+        let Some(index) = servers.iter().position(|s| s.id == id) else {
             return Ok(None);
         };
+        let server = &mut servers[index];
         server.oauth = None;
         server.bearer_token = None;
         server.headers.clear();
+        server.env.clear();
+        server.oauth_client_secret = None;
         server.reauth_required = false;
         server.last_error = None;
+        server.vault_secret_ref = None;
         server.updated_at = now_ms();
         let view = server.to_view();
-        self.persist_locked(&servers)?;
+        if let Err(err) = self.persist_locked(&servers) {
+            *servers = old;
+            return Err(err);
+        }
+        if let Some(vault) = &self.vault {
+            remove_server_vault(vault, id);
+        }
         Ok(Some(view))
     }
 
@@ -488,9 +850,17 @@ impl LocalStore {
     }
 
     fn persist_locked(&self, servers: &[LocalMcpServer]) -> Result<(), String> {
+        let mut on_disk = servers.to_vec();
+        if self.vault.is_some() {
+            for server in &mut on_disk {
+                if server.vault_secret_ref.is_some() {
+                    scrub_secrets(server);
+                }
+            }
+        }
         let payload = LocalStoreFile {
             version: STORE_VERSION,
-            servers: servers.to_vec(),
+            servers: on_disk,
         };
         let mut bytes = serde_json::to_vec_pretty(&payload)
             .map_err(|e| format!("serialize local MCP store: {e}"))?;
@@ -500,8 +870,16 @@ impl LocalStore {
     }
 
     fn refresh_lock_for(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut map = lock(&self.refresh_locks);
-        map.entry(id.to_owned())
+        // Single-flight spans every LocalStore handle in this process that
+        // points at the same store file (engine, RPC, tests), matching the
+        // vault's own record identity.
+        static LOCKS: std::sync::OnceLock<
+            Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+        > = std::sync::OnceLock::new();
+        let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = format!("{}::{id}", self.path.display());
+        let mut map = lock(map);
+        map.entry(key)
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
     }
@@ -919,4 +1297,112 @@ mod tests {
         assert!(reloaded.delete("my-tool").unwrap());
         assert!(reloaded.list_views().is_empty());
     }
+    #[test]
+    fn vault_migration_leaves_no_plaintext_secrets_and_rehydrates() {
+        use std::sync::Arc;
+        use crate::local_vault::{KEY_LEN, LocalVault, MemoryKeyProvider};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-servers.json");
+        let legacy = LocalStoreFile {
+            version: STORE_VERSION,
+            servers: vec![LocalMcpServer {
+                id: "remote".into(),
+                name: "Remote".into(),
+                url: Some("https://mcp.example/sse".into()),
+                auth_kind: McpAuthKind::Headers,
+                headers: BTreeMap::from([
+                    ("Authorization".into(), "Bearer legacy-bearer-secret".into()),
+                    ("X-Api-Key".into(), "legacy-header-secret".into()),
+                ]),
+                bearer_token: Some("legacy-bearer-token".into()),
+                oauth: Some(LocalOAuthState {
+                    access_token: "legacy-access-token".into(),
+                    refresh_token: Some("legacy-refresh-token".into()),
+                    client_id: "legacy-client".into(),
+                    client_secret: Some("legacy-client-secret".into()),
+                    token_endpoint: "https://auth.example/token".into(),
+                    token_type: None,
+                    expires_at: None,
+                    scopes: Vec::new(),
+                    resource: None,
+                }),
+                oauth_client_secret: Some("legacy-oauth-client-secret".into()),
+                env: BTreeMap::from([("STDIO_TOKEN".into(), "legacy-env-secret".into())]),
+                enabled: true,
+                ..Default::default()
+            }],
+        };
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+        let vault = Arc::new(
+            LocalVault::with_provider(
+                dir.path(),
+                Arc::new(MemoryKeyProvider::new([7u8; KEY_LEN])),
+            )
+            .unwrap(),
+        );
+        let store = LocalStore::open_with_vault(path.clone(), vault.clone()).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        for secret in [
+            "legacy-bearer-secret",
+            "legacy-header-secret",
+            "legacy-bearer-token",
+            "legacy-access-token",
+            "legacy-refresh-token",
+            "legacy-client-secret",
+            "legacy-oauth-client-secret",
+            "legacy-env-secret",
+        ] {
+            assert!(!raw.contains(secret), "{secret} remained in {raw}");
+        }
+        let vault_raw = std::fs::read_to_string(vault.store_path()).unwrap();
+        assert!(!vault_raw.contains("legacy-bearer-secret"));
+        assert!(vault_raw.contains("v2."));
+        // Hydration serves the values from the vault, not the metadata file.
+        let server = store.get("remote").unwrap();
+        assert_eq!(server.headers.get("X-Api-Key").unwrap(), "legacy-header-secret");
+        assert_eq!(server.oauth.unwrap().refresh_token.as_deref(), Some("legacy-refresh-token"));
+        assert_eq!(server.env.get("STDIO_TOKEN").unwrap(), "legacy-env-secret");
+        // A fresh handle over the same vault sees the same secrets.
+        let reopened =
+            LocalStore::open_with_vault(path, vault).unwrap();
+        assert_eq!(
+            reopened.get("remote").unwrap().headers.get("X-Api-Key").unwrap(),
+            "legacy-header-secret"
+        );
+    }
+
+    #[test]
+    fn vault_migration_failure_leaves_original_file_intact() {
+        use std::sync::Arc;
+        use crate::local_vault::{KEY_LEN, LocalVault, MemoryKeyProvider};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-servers.json");
+        let original = serde_json::to_vec_pretty(&LocalStoreFile {
+            version: STORE_VERSION,
+            servers: vec![LocalMcpServer {
+                id: "s".into(),
+                name: "S".into(),
+                bearer_token: Some("keep-me-secret".into()),
+                auth_kind: McpAuthKind::Bearer,
+                enabled: true,
+                ..Default::default()
+            }],
+        })
+        .unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let vault = LocalVault::with_provider(
+            dir.path(),
+            Arc::new(MemoryKeyProvider::new([9u8; KEY_LEN])),
+        )
+        .unwrap();
+        // Corrupt the vault store so sealing the first server fails.
+        std::fs::write(vault.store_path(), b"{not json").unwrap();
+        let err = match LocalStore::open_with_vault(path.clone(), Arc::new(vault)) {
+            Ok(_) => panic!("corrupt vault must fail"),
+            Err(err) => err,
+        };
+        assert!(!err.contains("keep-me-secret"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
 }

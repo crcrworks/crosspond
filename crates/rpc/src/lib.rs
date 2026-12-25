@@ -1581,6 +1581,24 @@ pub mod methods {
     pub const VAULT_DISCONNECT: &str = "VaultDisconnect";
     /// `{deviceId}` → `VaultStatus`.
     pub const VAULT_REVOKE_DEVICE: &str = "VaultRevokeDevice";
+    // Local Vault (this device's `{data_dir}/vault/`, stage 1). All
+    // IPC-only: list/status are secret-free, reveal is the person-only
+    // dedicated-window action, and none are agent-callable.
+    /// `{}` → `LocalVaultStatus` (`storage`, `usingKeyFile`, `notice`,
+    /// `killSwitch`, record/connection counts).
+    pub const LOCAL_VAULT_STATUS: &str = "LocalVaultStatus";
+    /// `{}` → `{status, records: View[], connections: View[]}` — metadata only.
+    pub const LOCAL_VAULT_LIST: &str = "LocalVaultList";
+    /// `{id}` or `{id, connectionId}` → `{value}` — the dedicated reveal
+    /// window's one-shot read; recorded in the audit log.
+    pub const LOCAL_VAULT_REVEAL: &str = "LocalVaultReveal";
+    /// `{id}` → `{deleted}` — forget a record and its connections.
+    pub const LOCAL_VAULT_DELETE: &str = "LocalVaultDelete";
+    /// `{enabled}` → `LocalVaultStatus` — kill switch blocks all decryption
+    /// while keeping metadata listable.
+    pub const LOCAL_VAULT_SET_KILL_SWITCH: &str = "LocalVaultSetKillSwitch";
+    /// `{}` → `{entries: AuditEntry[]}` — secret-free operation log.
+    pub const LOCAL_VAULT_AUDIT: &str = "LocalVaultAudit";
     /// `{authorizedDevices}` → `GithubDeviceFlow`.
     pub const GITHUB_CONNECT_START: &str = "GithubConnectStart";
     /// `{flowId}` → `GithubConnectProgress`.
@@ -1890,6 +1908,15 @@ pub fn local_only(method: &str) -> bool {
             // another device (a Cloud machine among them) and never an agent.
             | methods::CLOUD_SET_REACH
             | methods::CLOUD_SESSION_SET_REACH
+            // Local Vault is this device's own secret store; reveal hands a
+            // secret to the person's dedicated window and never crosses IPC
+            // peers, the relay, or an agent.
+            | methods::LOCAL_VAULT_STATUS
+            | methods::LOCAL_VAULT_LIST
+            | methods::LOCAL_VAULT_REVEAL
+            | methods::LOCAL_VAULT_DELETE
+            | methods::LOCAL_VAULT_SET_KILL_SWITCH
+            | methods::LOCAL_VAULT_AUDIT
             // Managed MCP server mutations and OAuth flows carry secrets or
             // drive loopback auth callbacks: never cross the peer relay.
             | methods::UPSERT_MCP_SERVER
