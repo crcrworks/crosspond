@@ -277,7 +277,8 @@ function M.title(tab: Tab): string?
 end
 
 function M.close(tab: Tab)
-	local web = webs[tab.id] or api.web(`panel-browser-{tab.id}`)
+	local web_id = if tab.web then tab.web else `panel-browser-{tab.id}`
+	local web = webs[tab.id] or api.web(web_id)
 	webs[tab.id] = nil
 	-- (A viewer of another chat's bot page lets the page go, not end it: the
 	-- window's hidden mount keeps it running, and the bot's work with it.
@@ -286,6 +287,13 @@ function M.close(tab: Tab)
 		pcall(function()
 			web:close()
 		end)
+		-- (A tab the person opened is no longer in the window: the host's
+		-- registry forgets it and the page stops being followed. A bot page
+		-- closed by its own tool is already forgotten there; its panel tab is
+		-- the one that gives it up.)
+		if not tab.web then
+			Bot.forget(web_id)
+		end
 	end
 	titles:set_key(tab.id, nil)
 	icons:set_key(tab.id, nil)
@@ -728,28 +736,13 @@ Page = ui.component(function(props: Props): Node
 		end)
 	end
 
-	-- (A bot's tab: it shows while this component is mounted, and stops when
-	-- the person switches away. A bot's call reads `visible` on its tab, so
-	-- the host is told.)
-	ui.effect(function()
-		local t1 = tab()
-		local web_id = if t1 and t1.web then t1.web else nil
-		if not web_id then
-			return
-		end
-		Bot.shown(web_id, true)
-		ui.on_cleanup(function()
-			Bot.shown(web_id, false)
-		end)
-	end)
-
 	-- (A viewer tab opened from another chat's panel takes the page over: the
-	-- page itself is mounted here, never copied (issue #535). A bot page
-	-- only: the panel's own pages have no stack.)
+	-- page itself is mounted here, never copied (issue #535). Every page the
+	-- panel follows keeps the one-view stack, the person's own included.)
 	ui.effect(function()
 		local t1 = tab()
-		local web_id = if t1 and t1.web then t1.web else nil
-		if not web_id or string.sub(web_id, 1, 4) ~= "bot-" then
+		local web_id = if t1 and t1.web then t1.web else `panel-browser-{id}`
+		if not web_id or not has_page(web) then
 			return
 		end
 		Bot.claim(web_id, holder)
@@ -763,12 +756,27 @@ Page = ui.component(function(props: Props): Node
 	-- it.
 	local function drawing(): boolean
 		local t1 = tab()
-		local web_id = if t1 and t1.web then t1.web else nil
-		if not web_id or string.sub(web_id, 1, 4) ~= "bot-" then
+		local web_id = if t1 and t1.web then t1.web else `panel-browser-{id}`
+		if not web_id then
 			return true
 		end
 		return Bot.presenter(web_id) == holder
 	end
+
+	-- (Every tab, the person's and a bot's: it shows while this component is
+	-- mounted and drawing its page, and stops when the person switches away.
+	-- A call reads `visible` on its tab, so the host is told.)
+	ui.effect(function()
+		local t1 = tab()
+		local web_id = if t1 and t1.web then t1.web else `panel-browser-{id}`
+		if not web_id or not has_page(web) or not drawing() then
+			return
+		end
+		Bot.shown(web_id, true)
+		ui.on_cleanup(function()
+			Bot.shown(web_id, false)
+		end)
+	end)
 
 	-- What was typed and taken: the field keeps it until the page answers
 	-- (set to the address at once, the field would commit again on blur,

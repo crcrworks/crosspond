@@ -6,7 +6,8 @@
 //! This tool is the one shape a caller uses, built for a model rather than a
 //! protocol:
 //!
-//! 1. `list` (or `open`) — the tabs the caller already has;
+//! 1. `list` (or `open`) — every tab Crosspond's window holds, the person's
+//!    own and other chats' included;
 //! 2. `snapshot` — the page as a bounded tree of nodes, each with a short ref
 //!    (`e12@3`), its role, its name and the states that matter;
 //! 3. `click` / `fill` / `press` / `scroll` — by that ref, nothing else;
@@ -23,8 +24,9 @@
 //! host's, `zeron_browser::script`); no coordinates; a password, a payment, a
 //! one-time code or a confirmation is the person's, refused with words that say
 //! so; and a tab the person is using is theirs until they let it go
-//! ([`BrowserError::TakenOver`]). Every tab belongs to the chat that opened it,
-//! and the engine, never the arguments, says which chat is calling.
+//! ([`BrowserError::TakenOver`]). A tab records the chat that opened it (or the
+//! person, for a tab they opened), and the engine, never the arguments, says
+//! which chat is calling; every chat may use any tab in the window.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,7 +38,7 @@ use crate::jsonrpc::TOOL_IMAGES;
 
 pub(super) const BROWSER: &str = "browser";
 
-const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472). `list` this chat's tabs; `open` one at `url`; `snapshot` a tab as a bounded tree of nodes with refs (`e12@3`), role, name and states, plus body `text` on a separate bounded channel (viewport first). Snapshot filters: `scope` (a ref subtree or a landmark like `main`), `role`, `nameContains`; when truncated, totals and narrowing hints say what was cut. `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `close` and `status`. `goal` (with `goal` and optional `maxSteps`, default 6) runs an opt-in Decision Model fast loop of click/scroll/wait when one is chosen in Settings → Models; it returns `escalated: true` with the latest snapshot and `trace` when text input, low confidence, sensitive/login/CAPTCHA/blocked pages, a stall, an error/timeout or the step cap needs the main model. `screenshot` is refused by the production host (no native capture hook yet). A ref belongs to its element: taking another snapshot keeps the refs of nodes still in the page, so an old ref is still good. An act reply's `changed` says the page may have moved; `includeSnapshot` returns a fresh snapshot in that same reply, so do not take one just to confirm an act. A ref is stale only when its document was replaced or its node left or changed: the error says which and names the live generation — take a new snapshot once and retry with its ref. A password, a payment, a code or a confirmation is the person's. A tab belongs to the chat that opened it, and one the person takes over is theirs. No JavaScript.";
+const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472), not an external browser. `list` every tab the window holds — the person's and every chat's, with its `tab` id, `web`, `owner`, address and title; `open` one at `url` for this chat; `snapshot` any tab as a bounded tree of nodes with refs (`e12@3`), role, name and states, plus body `text` on a separate bounded channel (viewport first). Snapshot filters: `scope` (a ref subtree or a landmark like `main`), `role`, `nameContains`; when truncated, totals and narrowing hints say what was cut. `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `close` and `status`. `goal` (with `goal` and optional `maxSteps`, default 6) runs an opt-in Decision Model fast loop of click/scroll/wait when one is chosen in Settings → Models; it returns `escalated: true` with the latest snapshot and `trace` when text input, low confidence, sensitive/login/CAPTCHA/blocked pages, a stall, an error/timeout or the step cap needs the main model. `screenshot` is refused by the production host (no native capture hook yet). Name a tab by its `tab` id (or its `web` id) when it is not this chat's. A ref belongs to its element: taking another snapshot keeps the refs of nodes still in the page, so an old ref is still good. An act reply's `changed` says the page may have moved; `includeSnapshot` returns a fresh snapshot in that same reply, so do not take one just to confirm an act. A ref is stale only when its document was replaced or its node left or changed: the error says which and names the live generation — take a new snapshot once and retry with its ref. A password, a payment, a code or a confirmation is the person's. A tab the person takes over is theirs while they hold it. No JavaScript.";
 
 const INPUT_SCHEMA: &str = r#"{
   "type": "object",

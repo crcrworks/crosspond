@@ -55,8 +55,9 @@ pub const MAX_GOAL_STEPS: u32 = 12;
 pub struct BrowserCall {
     /// The verb: one of [`ACTIONS`].
     pub action: String,
-    /// The tab acted on. Absent: the caller's tab showing at the time, else
-    /// the one it opened or reached last (see [`crate::Registry`]).
+    /// The tab acted on: its `tab` id or page id. Absent: the caller's tab
+    /// showing at the time, else the one it opened or reached last, else any
+    /// showing or last-used tab in the window (see [`crate::Registry`]).
     pub tab: Option<String>,
     /// `open`: where to go first (an `http(s)` address).
     pub url: Option<String>,
@@ -158,7 +159,7 @@ pub struct TabInfo {
     /// one: what a viewer mounts, and what the panel's browser tab carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<String>,
-    /// The caller (a chat) it belongs to.
+    /// The chat that opened it, or `person` for a tab the person opened.
     pub owner: String,
     /// What it was opened for.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -402,7 +403,7 @@ pub enum BrowserHandoffOutcome {
 pub struct BrowserReply {
     /// The verb answered.
     pub action: String,
-    /// The tabs the caller owns, for `list` and as context for every answer.
+    /// Every tab the window holds, for `list` and as context for every answer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<TabInfo>,
     /// The tab the answer is about.
@@ -440,7 +441,7 @@ pub struct BrowserReply {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BrowserError {
-    /// No tab of that name belongs to the caller.
+    /// No tab of that name is in the window.
     #[serde(rename_all = "camelCase")]
     NoSuchTab { tab: String },
     /// A ref that no longer names a node: its document was replaced, it left
@@ -474,7 +475,7 @@ impl std::fmt::Display for BrowserError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoSuchTab { tab } => {
-                write!(f, "no tab `{tab}` of this chat: list the tabs, or open one")
+                write!(f, "no tab `{tab}` in the window: list the tabs, or open one")
             }
             Self::StaleRef { reference, cause, current_generation } => write!(
                 f,

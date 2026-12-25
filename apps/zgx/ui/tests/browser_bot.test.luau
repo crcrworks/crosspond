@@ -197,6 +197,29 @@ test("browser bot: a page the window kept from before a reload is mounted too", 
 	expect(answer(app, "r1").ok).to_be(true)
 end)
 
+test("browser bot: a page the person opened is followed and mounted while no panel shows it", function()
+	local app = panel()
+	-- (Issue #1040: the person's own `panel-browser-<n>` page is followed to
+	-- the host's registry like a bot's, and the window's hidden mount keeps it
+	-- runnable while no panel tab draws it.)
+	app:set_state("test_bot_action", "follow:panel-browser-1:")
+	expect(app:wait("#browser-bot-host-panel-browser-1", { timeout_ms = 5000 })).to_be(true)
+	expect(app:state("test_bot_host")).to_contain("follow:panel-browser-1")
+	-- (Its script runs through the hidden mount, before any panel shows it.)
+	ask(app, { id = "u1", web = "panel-browser-1", op = "eval", arg = "LIMIT = 400" })
+	expect(eventually(app, function()
+		return answer(app, "u1") ~= nil
+	end)).to_be(true)
+	expect(answer(app, "u1").ok).to_be(true)
+	-- (The person closes the tab: the page leaves the hidden mount and the
+	-- host is told to forget it.)
+	app:set_state("test_bot_action", "forget:panel-browser-1:")
+	expect(eventually(app, function()
+		return not app:has("#browser-bot-host-panel-browser-1")
+	end)).to_be(true)
+	expect(app:state("test_bot_host")).to_contain("unfollow:panel-browser-1")
+end)
+
 test("browser bot: a page whose script never answers frees its turn", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })

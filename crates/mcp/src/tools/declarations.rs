@@ -416,13 +416,13 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              this chat is archived or deleted. Only a chat with full access may use this."
         }
         super::browser::BROWSER => {
-            "Crosspond's own browser tabs for work a shell cannot do. `list`/`open`; `snapshot` gives a \
-             bounded ref tree (`e12@3`) plus `text` (narrow with `scope`/`role`/`nameContains`). \
-             `click`/`fill`/`press`/`scroll` act on refs; `navigate`/`back`/`forward`/`reload`/`wait`/\
-             `close`/`status`. `goal` (also `goal`, `maxSteps`) runs the opt-in Decision Model \
-             click/scroll/wait loop and escalates with snapshot and `trace`. `screenshot` is refused by \
-             the production host. Stale refs need a new snapshot. Passwords/payments/confirmations are \
-             the person's. No JavaScript."
+            "Crosspond's own browser tabs (not external). `list` every tab in the window (the person's \
+             and other chats'); `open` at `url`; `snapshot` a tab's bounded ref tree (`e12@3`) + \
+             `text` (narrow with `scope`/`role`/`nameContains`); `click`/`fill`/`press`/`scroll`, \
+             `navigate`/`back`/`forward`/`reload`/`wait`/`close`/`status`. Name another chat's tab by \
+             its `tab` id. `goal` runs the opt-in Decision Model click/scroll/wait loop and escalates \
+             with snapshot and `trace`. `screenshot` is refused. Stale refs need a new snapshot. \
+             Passwords/payments/confirmations and taken-over tabs are the person's. No JavaScript."
         }
         // Shorter than the text it replaces, and naming `recipe`/`mounts`,
         // because those fields (issue #572) left the compact declaration at

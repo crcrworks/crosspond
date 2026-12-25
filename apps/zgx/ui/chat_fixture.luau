@@ -3615,6 +3615,9 @@ ui.command {
 -- a line, one outside the chat's folder, one on the web), in a chat whose
 -- folder is /work/atlas; what opens a file there noted (`open_file:`).
 local panel_stub: any = (require :: any)("@app/screens/panel")
+-- (No Rust host here: the browser host's one-way actions are no-ops.)
+local browser_stub = require("@app/screens/panel/browser_api") :: any
+browser_stub.host_call = function(_name: string, _arg: any) end
 panel_stub.open_file = function(session: any, path: string)
 	note(`open_file:{if type(session) == "table" then session.id else session}:{path}`)
 end

@@ -20,6 +20,9 @@ local projects_stub = require("@account/projects")
 local chat_store = require("@app/screens/chat/store")
 local AddProject = require("@app/screens/shell/add_project")
 local Panel = require("@app/screens/panel")
+-- (No Rust host here: the browser host's one-way actions are no-ops.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
 local desktop_api = require("@app/screens/panel/desktop_api") :: any
 local desktop_fixture = require("@app/desktop_fixture") :: any
 desktop_api.open, desktop_api.close, desktop_api.status = desktop_fixture.open, desktop_fixture.close, desktop_fixture.status

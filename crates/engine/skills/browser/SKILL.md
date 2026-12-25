@@ -12,10 +12,11 @@ the contract; this is the loop it assumes and the habits that keep it short.
 
 ## The loop
 
-1. **Know the tabs.** `list` is the tabs this chat owns. `open` a `url` (and a
-   `title`, so the person can find it) when the work needs a page that is not
-   there. A tab belongs to the chat that opened it: another chat's tab is not
-   yours, and naming it is an error rather than a shortcut.
+1. **Know the tabs.** `list` is every tab in Crosspond's own window — the
+   person's tabs and every chat's, each with its `tab` id, `web`, `owner`,
+   address and title. Any of them can be read and acted on; name one with
+   `tab` when it is not this chat's. `open` a `url` (and a `title`, so the
+   person can find it) when the work needs a page that is not there.
 2. **Read once.** `snapshot` answers a tree of lines — indent for depth, then
    `e12@3 role "name" [states]`, and `(the person's)` on a node you may not
    touch — plus the readable body `text` on a separate bounded channel.
@@ -76,13 +77,16 @@ continue manually from there — do not retry the same `goal` blindly.
   that step in the page. Do not read the field, do not look for another way to
   submit the same form, and do not ask them to type the secret into the chat.
 - **A tab the person has taken over is theirs while they hold it.** Work in
-  another tab, or ask them to hand it back; do not retry into the refusal.
+  another tab, or ask them to hand it back; do not retry into the refusal. The
+  same is true of any other chat's or the person's tab: list it, read it, act
+  on it when the work needs it, and leave a taken-over tab alone.
 - **No JavaScript.** A page that only answers a script is a limit, not a
   puzzle: say what the page refused to do rather than reaching for a shell or
   a second browser.
 - **The app is the browser.** With Crosspond's window closed there are no
   pages, and the tool says so: ask the person to open the app. Never start
-  another browser with a debug port instead.
+  another browser (Chrome, Safari, a debug port) instead: external browsers are
+  out of scope.
 
 ## Keeping it small
 

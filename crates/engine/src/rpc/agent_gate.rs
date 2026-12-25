@@ -429,9 +429,10 @@ impl EngineRpc {
             params["fromChatId"] = json!(chat);
             return Ok(params);
         }
-        // A browser tab is the calling chat's, whatever `chatId` the call
-        // carries: the engine takes the owner from the transport (issue #472),
-        // so a claim in the arguments cannot reach another chat's page.
+        // A browser call's `chatId` is the calling chat, whatever the
+        // arguments carry: the engine takes the owner from the transport
+        // (issue #472), so a new tab is attributed to the real caller; any tab
+        // in the window may still be named (issue #1040).
         if method == methods::BROWSER {
             if let Some(chat) = chat {
                 params["chatId"] = json!(chat);
@@ -460,8 +461,8 @@ impl EngineRpc {
                 "Only the person approves a Vault fill, shares a connection with a plugin, or confirms an external action",
             ));
         }
-        // Every tab in the window is the person's viewer's read (issue #535),
-        // not something an agent may use to look across chats.
+        // `BrowserTabs` is the app viewer's whole-window read with task/thread
+        // titles (issue #535); a bot's `browser` tool lists tabs itself.
         if method == methods::BROWSER_TABS
             && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
         {

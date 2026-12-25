@@ -240,7 +240,7 @@ fn on(tab: &str, action: &str) -> BrowserCall {
 }
 
 #[tokio::test]
-async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
+async fn every_chat_reaches_every_tab_in_the_window_and_unknown_names_are_refused() {
     let page = FakePage::answering(&two_nodes(1));
     *page.web_id.borrow_mut() = "bot-chata-1".into();
     let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
@@ -250,23 +250,44 @@ async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
     assert_eq!(tab.owner, "chat-a");
     assert_eq!(page.told_by("navigate:https://a.test/"), 1);
 
-    // A list is the caller's tabs: the other chat sees none of them.
+    // The owner-scoped helper still reports attribution, while `list` is the
+    // whole window: another chat sees this tab too (issue #1040).
     assert_eq!(registry.tabs("chat-a").len(), 1);
     assert!(registry.tabs("chat-b").is_empty());
-    // Naming another chat's tab is no tab: the words say so, and the page is
-    // never touched.
-    let refused = registry.call("chat-b", on("tab-1", "snapshot")).await.unwrap_err();
-    assert!(matches!(refused, BrowserError::NoSuchTab { ref tab } if tab == "tab-1"));
-    assert_eq!(page.told_by("evaluate:"), 0);
-    // A call naming no tab, from the chat that has none, is refused too.
-    let refused = registry
+    let listed = registry
+        .call("chat-b", BrowserCall { action: "list".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(listed.tabs.len(), 1);
+    assert_eq!(listed.tabs[0].id, "tab-1");
+    assert_eq!(listed.tabs[0].owner, "chat-a");
+
+    // Another chat may name it (by registry id or page id), inspect it, and
+    // act on it; an unnamed call falls back to the window's tab too.
+    let snapshot = registry
+        .call("chat-b", on("tab-1", "snapshot"))
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_eq!(snapshot.tab, "tab-1");
+    let by_web = registry.call("chat-b", on("bot-chata-1", "status")).await.unwrap();
+    assert_eq!(by_web.tab.unwrap().id, "tab-1");
+    registry.call("chat-b", click(&ref_of(&snapshot, "Go"))).await.unwrap();
+    assert_eq!(page.told_by("evaluate:click"), 1);
+    registry
         .call("chat-b", BrowserCall { action: "snapshot".into(), ..Default::default() })
         .await
-        .unwrap_err();
-    assert!(matches!(refused, BrowserError::NoSuchTab { .. }));
-    // And it cannot close another's.
-    assert!(registry.call("chat-b", on("tab-1", "close")).await.is_err());
-    assert!(!*page.closed.borrow());
+        .unwrap();
+
+    // A name that is no tab in the window is still refused, never a guess.
+    let refused = registry.call("chat-b", on("tab-99", "snapshot")).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::NoSuchTab { ref tab } if tab == "tab-99"));
+
+    // And another chat may close it; the page goes with the tab.
+    registry.call("chat-b", on("tab-1", "close")).await.unwrap();
+    assert!(*page.closed.borrow());
+    assert!(registry.all().is_empty());
 }
 
 /// The ref a snapshot gave the node named `name` (refs carry their snapshot's
@@ -308,8 +329,70 @@ async fn every_chat_s_tabs_are_listed_with_the_page_a_viewer_mounts() {
     assert_eq!(all[0].web.as_deref(), Some("bot-chata-1"));
     assert_eq!(all[1].owner, "chat-b");
     assert_eq!(all[1].web.as_deref(), Some("bot-chatb-1"));
-    // (A bot's own `list` is still only its chat's.)
+    // (The owner-scoped helper still reads attribution; `list` will name both.)
     assert_eq!(registry.tabs("chat-a").len(), 1);
+}
+
+#[tokio::test]
+async fn a_tab_the_person_opened_is_listed_and_acted_on_by_any_chat() {
+    let page = FakePage::answering(&two_nodes(1));
+    *page.web_id.borrow_mut() = "panel-browser-1".into();
+    let (registry, _) = registry(Vec::new());
+    let id = registry.follow_page(zeron_browser::PERSON, page.clone() as Rc<dyn Page>);
+    assert_eq!(id, "tab-1");
+    // (Following the same page again keeps the tab, its refs and its id.)
+    assert_eq!(registry.follow_page(zeron_browser::PERSON, page.clone() as Rc<dyn Page>), id);
+    assert_eq!(registry.all().len(), 1);
+
+    let listed = registry
+        .call("chat-a", BrowserCall { action: "list".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(listed.tabs.len(), 1);
+    assert_eq!(listed.tabs[0].id, "tab-1");
+    assert_eq!(listed.tabs[0].owner, zeron_browser::PERSON);
+    assert_eq!(listed.tabs[0].web.as_deref(), Some("panel-browser-1"));
+
+    // A chat reads and acts on the person's tab, and the person's takeover
+    // still refuses every chat until they let it go.
+    let snapshot = registry
+        .call("chat-a", on("tab-1", "snapshot"))
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let password = ref_of(&snapshot, "Password");
+    let refused = registry
+        .call(
+            "chat-b",
+            BrowserCall {
+                action: "fill".into(),
+                r#ref_id: Some(password),
+                text: Some("hunter2".into()),
+                tab: Some("panel-browser-1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::Sensitive { .. }));
+    assert_eq!(page.told_by("evaluate:fill"), 0);
+
+    registry.take_over_page("panel-browser-1");
+    let refused = registry.call("chat-a", on("tab-1", "click")).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::TakenOver { .. }));
+    registry.release_page("panel-browser-1");
+    registry
+        .call("chat-a", click(&ref_of(&snapshot, "Go")))
+        .await
+        .unwrap();
+
+    // The person closing it drops the tab without closing a page that is
+    // already going.
+    assert!(registry.forget_page("panel-browser-1"));
+    assert!(!registry.forget_page("panel-browser-1"));
+    assert!(registry.all().is_empty());
+    assert!(!*page.closed.borrow());
 }
 
 #[tokio::test]

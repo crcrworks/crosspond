@@ -29,7 +29,7 @@ use zeron_proto::browser::{
     BrowserSecretHandoff, HANDOFF_TTL_MS, MAX_WAIT_MS, Snapshot, StaleCause, TabInfo,
 };
 
-use crate::Page;
+use crate::{PERSON, Page};
 use crate::script::{ACT, BASE, HANDOFF, SNAPSHOT};
 use crate::snapshot::{is_sensitive, parse_snapshot};
 
@@ -163,26 +163,45 @@ impl Registry {
         }
     }
 
-    /// The tab a call means: the one it names, else the owner's showing tab,
-    /// else the owner's last used. Another chat's tab is no tab.
+    /// The tab a call means: the one it names (its registry id, or the page's
+    /// own id such as `panel-browser-1`), else the caller's showing tab, else
+    /// the caller's last used, else the window's showing/last used tab. Any
+    /// tab in the window may be named by any chat.
     pub fn resolve(&self, owner: &str, named: Option<&str>) -> Result<String, BrowserError> {
         let state = self.state.borrow();
         match named.map(str::trim).filter(|tab| !tab.is_empty()) {
-            Some(tab) => match state.tabs.get(tab) {
-                Some(held) if held.owner == owner => Ok(tab.to_owned()),
-                _ => Err(BrowserError::NoSuchTab {
+            Some(tab) => {
+                if state.tabs.contains_key(tab) {
+                    return Ok(tab.to_owned());
+                }
+                // (A caller may name the page id a viewer shows rather than
+                // the registry's `tab-N`; both name the same tab.)
+                if let Some((id, _)) = state
+                    .tabs
+                    .iter()
+                    .find(|(_, held)| held.page.id() == tab)
+                {
+                    return Ok(id.clone());
+                }
+                Err(BrowserError::NoSuchTab {
                     tab: tab.to_owned(),
-                }),
-            },
-            None => state
-                .tabs
-                .iter()
-                .filter(|(_, tab)| tab.owner == owner)
-                .max_by_key(|(id, tab)| (tab.visible, tab.last_used, (*id).clone()))
-                .map(|(id, _)| id.to_string())
-                .ok_or_else(|| BrowserError::NoSuchTab {
-                    tab: "current".into(),
-                }),
+                })
+            }
+            None => {
+                let pick = |owned: bool| {
+                    state
+                        .tabs
+                        .iter()
+                        .filter(move |(_, tab)| !owned || tab.owner == owner)
+                        .max_by_key(|(id, tab)| (tab.visible, tab.last_used, (*id).clone()))
+                        .map(|(id, _)| id.to_string())
+                };
+                pick(true).or_else(|| pick(false)).ok_or_else(|| {
+                    BrowserError::NoSuchTab {
+                        tab: "current".into(),
+                    }
+                })
+            }
         }
     }
 
@@ -215,7 +234,7 @@ impl Registry {
             .collect()
     }
 
-    /// Every tab the host holds (the app's panel reads this to show them).
+    /// Every tab the host holds (the app's panel and a chat's `list` read this).
     pub fn all(&self) -> Vec<TabInfo> {
         let state = self.state.borrow();
         state
@@ -229,14 +248,66 @@ impl Registry {
             .collect()
     }
 
-    /// One tab's page, by id, if it is the owner's.
-    pub fn page_of(&self, owner: &str, id: &str) -> Option<Rc<dyn Page>> {
+    /// One tab's page, by id: any tab in the window is reachable by any chat.
+    pub fn page_of(&self, _owner: &str, id: &str) -> Option<Rc<dyn Page>> {
         self.state
             .borrow()
             .tabs
             .get(id)
-            .filter(|tab| tab.owner == owner)
             .map(|tab| tab.page.clone())
+    }
+
+    /// Track a page the app already holds under `owner` (a tab the person
+    /// opened, not one this registry made). The page's own id is the key:
+    /// following it again keeps the tab and its refs.
+    pub fn follow_page(&self, owner: &str, page: Rc<dyn Page>) -> String {
+        let web_id = page.id();
+        let mut state = self.state.borrow_mut();
+        if !web_id.is_empty()
+            && let Some((id, _)) = state
+                .tabs
+                .iter()
+                .find(|(_, tab)| tab.page.id() == web_id)
+        {
+            return id.clone();
+        }
+        state.next += 1;
+        let id = format!("tab-{}", state.next);
+        let url = page.url();
+        let tab = Tab {
+            page,
+            owner: owner.to_owned(),
+            title: None,
+            url,
+            generation: 1,
+            refs: BTreeMap::new(),
+            by_page: BTreeMap::new(),
+            page_generation: 0,
+            taken_over: false,
+            visible: false,
+            last_used: now(),
+            queue: Rc::new(tokio::sync::Mutex::new(())),
+        };
+        state.tabs.insert(id.clone(), tab);
+        id
+    }
+
+    /// A page the app no longer holds (the person closed its tab): forget the
+    /// tab without closing a page that is already going or gone.
+    pub fn forget_page(&self, web_id: &str) -> bool {
+        let mut state = self.state.borrow_mut();
+        let id = state
+            .tabs
+            .iter()
+            .find(|(_, tab)| tab.page.id() == web_id)
+            .map(|(id, _)| id.clone());
+        match id {
+            Some(id) => {
+                state.tabs.remove(&id);
+                true
+            }
+            None => false,
+        }
     }
 
     /// A tab whose page was replaced under a caller (a navigation): its refs
@@ -323,7 +394,7 @@ impl Registry {
             "list" => {
                 return Ok(BrowserReply {
                     action,
-                    tabs: self.tabs(owner),
+                    tabs: self.all(),
                     ..Default::default()
                 });
             }
@@ -422,7 +493,7 @@ impl Registry {
                 .borrow()
                 .tabs
                 .iter()
-                .filter(|(_, tab)| tab.owner != owner && !tab.taken_over)
+                .filter(|(_, tab)| tab.owner != owner && tab.owner != PERSON && !tab.taken_over)
                 .min_by_key(|(_, tab)| tab.last_used)
                 .map(|(id, _)| id.to_string());
             match idle {
@@ -460,7 +531,7 @@ impl Registry {
         drop(state);
         Ok(BrowserReply {
             action: action.to_owned(),
-            tabs: self.tabs(owner),
+            tabs: self.all(),
             tab: Some(info),
             said: Some(format!("opened {url}")),
             ..Default::default()

@@ -30,6 +30,8 @@ end
 -- `fixture_pick` names in the tab's page, once annotation mode has run its
 -- picker (⌘⇧I, or the bar's cursor).
 local api = require("@app/screens/panel/browser_api")
+-- (This fixture has no Rust host: the browser host's one-way actions are no-ops.)
+api.host_call = function(_name: string, _arg: any) end
 local wanted = ui.state("fixture_pick", "h1")
 ui.command {
 	id = "fixture.pick",

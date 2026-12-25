@@ -16,6 +16,9 @@ local subbots = require("@account/subbots")
 local threads = require("@account/bot_threads")
 local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
+-- (No Rust host here: the browser host's one-way actions are no-ops.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
 
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`).
 local at = os.time()

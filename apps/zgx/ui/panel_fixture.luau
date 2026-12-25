@@ -95,9 +95,10 @@ end
 -- (`test.web_message`, with `test_web_message` as JSON-shaped Luau).
 local bapi = require("@app/screens/panel/browser_api") :: any
 -- The browser host's one-way actions (`browser.shown`, `browser.changed`,
--- `browser.takeover`): this fixture has no Rust host to register them, and
--- `ui.call` throws on an unregistered handler (issue #541), so they are
--- recorded here instead of throwing a runtime error through a panel test.
+-- `browser.takeover`, `browser.follow`, `browser.unfollow`): this fixture has
+-- no Rust host to register them, and `ui.call` throws on an unregistered
+-- handler (issue #541), so they are recorded here instead of throwing a
+-- runtime error through a panel test.
 local host_calls = ui.state("test_bot_host_calls", "")
 bapi.host_call = function(name: string, arg: any)
 	local web = if type(arg) == "table" and type(arg.web) == "string" then `:{arg.web}` else ""

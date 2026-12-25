@@ -281,12 +281,11 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // walks a task — and not in the bot's own conversation, which
             // coordinates rather than does (issue #412).
             desktop::DESKTOP => bot_workspace && own.is_none() && in_chat,
-            // A chat's own browser tabs (issue #472): the pages the app shows,
-            // worked one step at a time. A thread's, like a GUI machine's (ADR
-            // 0071): the work is done there, while the bot's own conversation
-            // coordinates it — and the declaration a thread's surface can hold
-            // is the one measured.
-            browser::BROWSER => bot_workspace && own.is_none() && in_chat,
+            // Crosspond's own browser tabs (issue #472): the pages the app
+            // shows, worked one step at a time. Offered in a bot's own
+            // conversation and its threads (issue #1040); a review thread and a
+            // fan-out child read nothing and act on nothing of the window.
+            browser::BROWSER => bot_workspace && in_chat && !workflow_review && !workflow_child,
             WAIT_ON_BACKGROUND => waits,
             // A thread reports back to a bot: only a bot's own
             // conversation can start one (ADR 0006), and any bot may list the
@@ -421,7 +420,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         desktop::DESKTOP => IN_A_THREAD,
-        browser::BROWSER => IN_A_THREAD,
+        browser::BROWSER => IN_BOT_WORKSPACE,
         plugins::CREATE_PLUGIN | plugins::LIST_PLUGINS | plugins::PLUGIN_STATUS
         | plugins::INSTALL_PLUGIN | plugins::UPDATE_PLUGIN | plugins::EXPORT_PLUGIN
         | plugins::DESCRIBE_ELEMENTS => IN_PLUGIN_TOOLS,

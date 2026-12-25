@@ -5,8 +5,8 @@
 //! pages under the ids `panel-browser-<tab>`, and a bot's tab is one of those
 //! ids too (`bot-<owner>-<n>`), made by the scripts' page factory
 //! (`screens/panel/browser_bot.luau`). So this file keeps no second registry of
-//! controllers: `zeron_browser::Registry` keeps the bot's tabs and their refs,
-//! and [`NativePage`] is what it runs them on.
+//! controllers: `zeron_browser::Registry` keeps every tab (a chat's and the
+//! person's own) and their refs, and [`NativePage`] is what it runs them on.
 //!
 //! **How a Rust call reaches a page.** The scripts own the controllers, so a
 //! page's work is the scripts' — through two shared values the app already
@@ -299,6 +299,9 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     let _panel_open = host.shared(PANEL_OPEN, Value::Bool(true));
     // (The scripts' answers are read by id and removed as they are taken:
     // the signal is theirs to write, this side reads it.)
+    // (The follow action shares the same signals; keep them before the page
+    // factory takes its own clones.)
+    let follow_pages = (pages.clone(), requests.clone(), answers.clone());
     let make_pages: Pages = {
         Rc::new(move |owner: &str, call: &BrowserCall| {
             let url = call.url.clone().unwrap_or_default();
@@ -348,6 +351,39 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
             let reply = registry.call(&owner, asked).await.map_err(|err| err.to_string())?;
             Ok(value(&serde_json::to_value(reply).unwrap_or_default()))
         }
+    });
+    // `browser.follow { web }` → a page the panel made and followed (a tab the
+    // person opened, `panel-browser-<tab>`): the registry tracks it too, so a
+    // chat's `browser` can list and act on it like a bot's own tab (issue
+    // #1040). A bot's `bot-<owner>-<n>` page is already in the registry from
+    // its `open`; following it again is a no-op.
+    host.action("browser.follow", move |arg| {
+        let web = arg.field("web").map(crate::auth::text).unwrap_or_default();
+        if web.is_empty() {
+            return;
+        }
+        let (pages, requests, answers) = &follow_pages;
+        with(|host| {
+            let page = Rc::new(NativePage {
+                owner: zeron_browser::PERSON.to_owned(),
+                web_id: web.clone(),
+                pages: (*pages).clone(),
+                requests: (*requests).clone(),
+                answers: (*answers).clone(),
+            }) as Rc<dyn Page>;
+            host.registry.follow_page(zeron_browser::PERSON, page);
+        });
+    });
+    // `browser.unfollow { web }`: the person closed that tab in the app, so
+    // the registry forgets it (its page is already closing or closed).
+    host.action("browser.unfollow", |arg| {
+        let web = arg.field("web").map(crate::auth::text).unwrap_or_default();
+        if web.is_empty() {
+            return;
+        }
+        with(|host| {
+            host.registry.forget_page(&web);
+        });
     });
     // `browser.changed { web, url }`: the page navigated (with the address
     // the navigation named), or its DOM moved on.
