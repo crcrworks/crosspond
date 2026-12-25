@@ -453,6 +453,9 @@ struct RawTemplate {
     /// before the terminal stage, `auto` (the default) takes the reviewer's.
     /// Anything else is a load error rather than a silently changed run.
     merge_mode: Option<MergeMode>,
+    /// How approved work is integrated (issue #1146): `github-pr` or local
+    /// `local-ff`. Absent means `github-pr`, the existing path.
+    integration: Option<zeron_proto::workflow::Integration>,
     loops: Vec<RawLoop>,
     /// The named routes a run may take (issue #419).
     paths: Vec<RawPath>,
@@ -506,6 +509,9 @@ struct RawPath {
     /// Who says done on this path, overriding the template's `mergeMode` when
     /// set. Absent means the template's.
     merge_mode: Option<MergeMode>,
+    /// How this path integrates approved work, overriding the template's
+    /// `integration` when set. Absent means the template's.
+    integration: Option<zeron_proto::workflow::Integration>,
 }
 
 /// One stage contract as the file spells it, for the same reason.
@@ -811,6 +817,7 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
             .map(|stage| stage.trim().to_string())
             .collect(),
         merge_mode: raw.merge_mode.unwrap_or_default(),
+        integration: raw.integration.unwrap_or_default(),
         loops: raw
             .loops
             .into_iter()
@@ -903,6 +910,7 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                     .map(|stage| stage.trim().to_string())
                     .collect(),
                 merge_mode: path.merge_mode,
+                integration: path.integration,
             })
             .collect(),
         transitions: raw
@@ -5634,6 +5642,7 @@ transitions:
             entry: "implement".into(),
             stages: vec!["implement".into(), "shipping".into()],
             merge_mode: None,
+            integration: None,
         });
         let refused = validate_template(&broken).expect_err("a path naming an undeclared stage");
         assert!(refused.contains("shipping"), "{refused}");
@@ -6572,6 +6581,83 @@ transitions:
             .expect("an unknown path merge mode is refused");
         assert!(
             rejected.error.contains("mergeMode") || rejected.error.contains("variant"),
+            "{}",
+            rejected.error
+        );
+    }
+
+    /// Issue #1146: a template selects the integration strategy and a path can
+    /// override it, so one stage graph expresses both the GitHub PR merge and
+    /// the PR-less local fast-forward landing; an unknown strategy is refused.
+    #[test]
+    fn a_template_and_path_can_declare_the_integration_strategy() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let yaml = "\
+title: T
+entry: draft
+terminal: shipped
+integration: local-ff
+stages: [draft, review, shipped]
+paths:
+  - name: solo
+    entry: draft
+    stages: [draft, review, shipped]
+  - name: external
+    entry: draft
+    stages: [draft, review, shipped]
+    integration: github-pr
+transitions:
+  - { from: draft, on: deliverables, to: review }
+  - { from: review, on: advance, to: shipped }
+";
+        std::fs::write(workflows.join("landing.yaml"), yaml).unwrap();
+        std::fs::write(
+            workflows.join("bad-landing.yaml"),
+            yaml.replace("integration: local-ff", "integration: carrier-pigeon"),
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let template = &library
+            .get("landing")
+            .expect("the integration strategy loads")
+            .template;
+        assert_eq!(
+            template.integration,
+            zeron_proto::workflow::Integration::LocalFastForward
+        );
+        assert_eq!(
+            template.integration_for(None),
+            zeron_proto::workflow::Integration::LocalFastForward
+        );
+        assert_eq!(
+            template.integration_for(Some("solo")),
+            zeron_proto::workflow::Integration::LocalFastForward
+        );
+        assert_eq!(
+            template.integration_for(Some("external")),
+            zeron_proto::workflow::Integration::GitHubPullRequest
+        );
+        // The default for a template that says nothing is the existing PR path.
+        assert_eq!(
+            development_template().integration_for(None),
+            zeron_proto::workflow::Integration::GitHubPullRequest
+        );
+        let listed = library.view();
+        let landing = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == "landing")
+            .expect("the landing template is listed");
+        assert_eq!(landing["integration"], "local-ff");
+        assert_eq!(landing["paths"][1]["integration"], "github-pr");
+        let rejected = library
+            .rejection("bad-landing")
+            .expect("an unknown integration is refused");
+        assert!(
+            rejected.error.contains("integration") || rejected.error.contains("variant"),
             "{}",
             rejected.error
         );
@@ -8520,6 +8606,7 @@ transitions:
             entry: "draft".into(),
             stages: vec!["draft".into(), "review".into(), "shipped".into()],
             merge_mode: None,
+            integration: None,
         });
         let mut ambiguous_run = run.clone();
         ambiguous_run.loops.insert("review-draft".into(), 1);

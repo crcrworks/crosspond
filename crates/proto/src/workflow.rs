@@ -331,6 +331,52 @@ impl MergeMode {
     }
 }
 
+/// How approved work is integrated into the repository (issue #1146): the
+/// workflow's core (frozen criteria, independent reviewer, loop caps, durable
+/// ledger) is independent of the transport that lands the change.
+///
+/// The template declares the strategy, and a path may override it, so the same
+/// stage graph can land work either through a GitHub pull request or locally
+/// with no pull request at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Integration {
+    /// Publish a branch and pull request, post reviews there, and merge the
+    /// pull request on the last move. This is the existing path and the default
+    /// for templates that say nothing.
+    #[default]
+    #[serde(rename = "github-pr")]
+    GitHubPullRequest,
+    /// No pull request: `publish-pr` and `post-review` are recorded as skipped,
+    /// and the last move rebases the work branch onto the default branch and
+    /// fast-forward pushes it to the remote.
+    #[serde(rename = "local-ff")]
+    LocalFastForward,
+}
+
+impl Integration {
+    /// The strategy as a template spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Integration::GitHubPullRequest => "github-pr",
+            Integration::LocalFastForward => "local-ff",
+        }
+    }
+
+    /// The strategy a caller named, when it is one the engine knows.
+    pub fn named(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "github-pr" => Some(Integration::GitHubPullRequest),
+            "local-ff" => Some(Integration::LocalFastForward),
+            _ => None,
+        }
+    }
+
+    /// Every strategy, for a refusal that lists them.
+    pub fn all() -> &'static [Integration] {
+        &[Integration::GitHubPullRequest, Integration::LocalFastForward]
+    }
+}
+
 /// What makes a declared transition fire (issue #301): the trigger the engine
 /// watches, so a template can say where the walk goes without the run's chat
 /// narrating each move.
@@ -1525,6 +1571,11 @@ pub struct WorkflowPath {
     /// `auto` takes the reviewer's. Absent means the template's `mergeMode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_mode: Option<MergeMode>,
+    /// How this path integrates approved work, when it differs from the
+    /// template (issue #1146): `github-pr` or `local-ff`. Absent means the
+    /// template's `integration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<Integration>,
 }
 
 /// A workflow template as data: the whole vocabulary the machine interprets —
@@ -1563,6 +1614,10 @@ pub struct WorkflowTemplate {
     /// it.
     #[serde(default)]
     pub merge_mode: MergeMode,
+    /// How approved work is integrated (issue #1146): `github-pr` (default) or
+    /// `local-ff`. A path's own `integration` overrides this for runs on it.
+    #[serde(default)]
+    pub integration: Integration,
     /// The edges the machine counts, with the skill's documented limit.
     pub loops: Vec<WorkflowLoop>,
     /// The named routes a run may take (issue #419): a path names an entry
@@ -2009,6 +2064,16 @@ impl WorkflowTemplate {
             .unwrap_or(self.merge_mode)
     }
 
+    /// How a run on `path` integrates approved work (issue #1146): the path's
+    /// own `integration` when it sets one, otherwise the template's.
+    pub fn integration_for(&self, path: Option<&str>) -> Integration {
+        path.map(str::trim)
+            .filter(|path| !path.is_empty())
+            .and_then(|name| self.path(name))
+            .and_then(|path| path.integration)
+            .unwrap_or(self.integration)
+    }
+
     /// Who says the last word for the moves out of `stage` on `path` that end
     /// the run: `auto` takes the judgment, `confirm` waits for the person. `None`
     /// when no declared move from this stage reaches the terminal stage on that
@@ -2039,6 +2104,7 @@ impl WorkflowTemplate {
             // Who says done (issue #298): read back rather than inferred from
             // a refusal, so a caller knows whether it still owes a person.
             "mergeMode": self.merge_mode.as_str(),
+            "integration": self.integration.as_str(),
             "stages": self.stages,
             // The named routes a run may take (issue #419): read back so a
             // caller choosing one sees where each starts and what it covers.
@@ -2050,6 +2116,9 @@ impl WorkflowTemplate {
                 });
                 if let Some(mode) = path.merge_mode {
                     view["mergeMode"] = serde_json::json!(mode.as_str());
+                }
+                if let Some(integration) = path.integration {
+                    view["integration"] = serde_json::json!(integration.as_str());
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),

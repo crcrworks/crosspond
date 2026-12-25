@@ -68,6 +68,15 @@ stages:
 # declares `confirm`.
 mergeMode: auto
 
+# How approved work is integrated (issue #1146): `github-pr` (the default above,
+# when omitted) publishes a branch and pull request, posts reviews there, and
+# merges the pull request at the last gate. `local-ff` keeps every stage,
+# contract, reviewer and loop cap but opens no pull request: `publish-pr` and
+# `post-review` record their omission and the same `merge-pr` gate rebases the
+# work branch onto the default branch and fast-forward pushes it. A path can
+# override this with its own `integration`, so bot development can land locally
+# while an external-contribution path keeps the pull-request flow.
+
 # The named routes (issue #419). A run freezes the path it started on beside its
 # criteria; a stage outside that path is not entered, not offered by
 # `next_stages` and not recorded in history. The routes are names over the

@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use zeron_proto::workflow::PublishStep;
 
 use super::{
-    ChangeRequestError, ChangeRequestResolver, GitCheckoutInspector,
+    ChangeRequestError, ChangeRequestResolver, GIT_OUTPUT_LIMIT, GIT_TIMEOUT, GitCheckoutInspector,
     GitHubCli, ProcessRequest, ProcessRunner, classify_github_failure, classify_run_error,
     github_request, validated_pull_request_url,
 };
@@ -488,6 +488,264 @@ impl GitHubForge {
             number: None,
         })
     }
+
+    /// Land the work without a pull request (issue #1146): fetch the base
+    /// branch, rebase the work branch onto it, and fast-forward push the base.
+    ///
+    /// The loop around fetch-rebase-push is a deliberately small optimistic
+    /// merge queue: if another run pushes the base between our fetch and push,
+    /// Git refuses the non-fast-forward push, and the next pass fetches the new
+    /// base and rebases again. A bounded number of passes keeps a continuously
+    /// moving base from spinning here; the gate then records the refusal and a
+    /// retry starts from the latest base. A rebase conflict aborts the rebase
+    /// and refuses the move, leaving the branch for a fix round rather than a
+    /// half-finished worktree.
+    async fn land_local(
+        &self,
+        request: &PublishRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
+        let Some(cwd) = request.cwd.as_deref() else {
+            return Err(PublishFailure::Unavailable(
+                "this run names no checkout, so there is no repository to integrate locally \
+                 into: a task started with no working folder has nowhere to land the work"
+                    .into(),
+            ));
+        };
+        let source = self.resolver.inspect_checkout(cwd).await.map_err(|error| {
+            PublishFailure::Unavailable(format!("the checkout could not be read: {error}"))
+        })?;
+        let remote = source
+            .branch
+            .remote_name
+            .clone()
+            .unwrap_or_else(|| "origin".to_string());
+        if source.branch.remote_url.is_none() {
+            return Err(PublishFailure::Unavailable(format!(
+                "the checkout has no `{remote}` remote: there is nowhere to fast-forward the \
+                 integrated branch to"
+            )));
+        }
+        let base = match source.default_branch.clone() {
+            Some(base) => base,
+            None => self.local_base_branch(cwd, &remote).await.ok_or_else(|| {
+                PublishFailure::Failed(format!(
+                    "the repository's default branch could not be read from `{remote}`: local \
+                     integration needs a base branch to rebase onto"
+                ))
+            })?,
+        };
+        let branch = source.branch.head_branch.clone();
+        let base_ref = format!("refs/remotes/{remote}/{base}");
+        const MAX_ATTEMPTS: u32 = 3;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let fetch = self
+                .run_git(
+                    cwd,
+                    &[
+                        "fetch",
+                        &remote,
+                        &format!("+refs/heads/{base}:refs/remotes/{remote}/{base}"),
+                    ],
+                )
+                .await
+                .map_err(|error| {
+                    PublishFailure::Failed(format!(
+                        "the latest `{remote}/{base}` could not be fetched for local \
+                         integration: {error}"
+                    ))
+                })?;
+            if !fetch.success {
+                return Err(PublishFailure::Failed(format!(
+                    "the latest `{remote}/{base}` could not be fetched for local integration: {}",
+                    git_failure_line(&fetch)
+                )));
+            }
+            let base_oid = self
+                .git_output_required(cwd, &["rev-parse", &base_ref], "the fetched base branch could not be resolved")
+                .await?;
+            let head_oid = self
+                .git_output_required(cwd, &["rev-parse", "HEAD"], "the checkout's commit could not be read")
+                .await?;
+            if self
+                .git_succeeds(cwd, &["merge-base", "--is-ancestor", &head_oid, &base_ref])
+                .await?
+            {
+                return Ok(PublishReceipt {
+                    url: format!("local:{remote}/{base}@{base_oid}"),
+                    detail: format!(
+                        "`{branch}` at {head_oid} is already contained in `{remote}/{base}` \
+                         ({base_oid}): nothing to fast-forward"
+                    ),
+                    number: None,
+                });
+            }
+            let based_on_base = self
+                .git_succeeds(cwd, &["merge-base", "--is-ancestor", &base_ref, &head_oid])
+                .await?;
+            if !based_on_base {
+                let rebase = self
+                    .run_git(cwd, &["rebase", &base_ref])
+                    .await
+                    .map_err(|error| {
+                        PublishFailure::Failed(format!(
+                            "the work could not be rebased onto `{remote}/{base}`: {error}"
+                        ))
+                    })?;
+                if !rebase.success {
+                    // Leave the checkout usable for the fix round this refusal
+                    // sends the run to: a half-finished rebase is not a state
+                    // the next stage can work from.
+                    let _ = self.run_git(cwd, &["rebase", "--abort"]).await;
+                    return Err(PublishFailure::Failed(format!(
+                        "the work could not be rebased onto `{remote}/{base}`: a conflict must \
+                         be resolved on the branch first ({}); the rebase was aborted",
+                        git_failure_line(&rebase)
+                    )));
+                }
+            }
+            let integrated_head = self
+                .git_output_required(cwd, &["rev-parse", "HEAD"], "the rebased commit could not be read")
+                .await?;
+            let push = self
+                .run_git(
+                    cwd,
+                    &["push", &remote, &format!("HEAD:refs/heads/{base}")],
+                )
+                .await
+                .map_err(|error| {
+                    PublishFailure::Failed(format!(
+                        "the work could not be fast-forwarded onto `{remote}/{base}`: {error}"
+                    ))
+                })?;
+            if push.success {
+                return Ok(PublishReceipt {
+                    url: format!("local:{remote}/{base}@{integrated_head}"),
+                    detail: format!(
+                        "rebased `{branch}` onto `{remote}/{base}` and fast-forward pushed \
+                         {integrated_head}"
+                    ),
+                    number: None,
+                });
+            }
+            let stderr = String::from_utf8_lossy(&push.stderr).to_ascii_lowercase();
+            let raced = stderr.contains("non-fast-forward")
+                || stderr.contains("fetch first")
+                || stderr.contains("rejected")
+                || stderr.contains("failed to push some refs");
+            if raced && attempt < MAX_ATTEMPTS {
+                // Another run moved the base between our fetch and push: fetch
+                // the new tip and rebase again on the next pass.
+                continue;
+            }
+            return Err(PublishFailure::Failed(format!(
+                "the work could not be fast-forwarded onto `{remote}/{base}`: the push was \
+                 refused ({}); the branch was rebased locally, so a retry can push it once the \
+                 conflict or race is resolved",
+                git_failure_line(&push)
+            )));
+        }
+    }
+
+    /// The base branch for local integration when the checkout has no cached
+    /// `refs/remotes/<remote>/HEAD`: the remote's symbolic HEAD, or the usual
+    /// `main`/`master` tracking ref when it exists.
+    async fn local_base_branch(&self, cwd: &Path, remote: &str) -> Option<String> {
+        let head_ref = format!("refs/remotes/{remote}/HEAD");
+        if let Some(reference) = self
+            .resolver
+            .inspector
+            .git_optional(cwd, &["symbolic-ref", "--quiet", "--short", &head_ref])
+            .await
+        {
+            return Some(
+                reference
+                    .strip_prefix(&format!("{remote}/"))
+                    .unwrap_or(reference.as_str())
+                    .to_string(),
+            );
+        }
+        for candidate in ["main", "master"] {
+            let tracking = format!("refs/remotes/{remote}/{candidate}");
+            if self
+                .resolver
+                .inspector
+                .git_optional(cwd, &["rev-parse", "--verify", "--quiet", &tracking])
+                .await
+                .is_some()
+            {
+                return Some(candidate.to_string());
+            }
+        }
+        None
+    }
+
+    /// Run one local Git command through the same process seam as every other
+    /// source-control call.
+    async fn run_git(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+    ) -> Result<super::ProcessOutput, String> {
+        self.resolver
+            .github
+            .runner
+            .run(ProcessRequest {
+                program: "git".into(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                stdin: None,
+                cwd: Some(cwd.to_owned()),
+                env: Vec::new(),
+                timeout: GIT_TIMEOUT,
+                output_limit: GIT_OUTPUT_LIMIT,
+            })
+            .await
+            .map_err(|error| format!("`git` could not be run: {}", classify_run_error(error)))
+    }
+
+    /// Run a local Git command whose stdout the caller needs, refusing a
+    /// non-zero exit with the fixed sentence `what` and Git's first error line.
+    async fn git_output_required(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        what: &str,
+    ) -> Result<String, PublishFailure> {
+        let output = self
+            .run_git(cwd, args)
+            .await
+            .map_err(|error| PublishFailure::Failed(format!("{what}: {error}")))?;
+        if !output.success {
+            return Err(PublishFailure::Failed(format!(
+                "{what}: {}",
+                git_failure_line(&output)
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Whether a local Git predicate command (`merge-base --is-ancestor`) exited
+    /// successfully; a non-zero exit is the predicate's "no".
+    async fn git_succeeds(&self, cwd: &Path, args: &[&str]) -> Result<bool, PublishFailure> {
+        let output = self
+            .run_git(cwd, args)
+            .await
+            .map_err(|error| PublishFailure::Failed(error))?;
+        Ok(output.success)
+    }
+}
+
+/// The first non-empty line of a refused local Git command, bounded so a
+/// notification never carries a wall of output.
+fn git_failure_line(output: &super::ProcessOutput) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("git refused the command");
+    line.chars().take(300).collect()
 }
 
 /// The GitHub repository a checkout publishes to, or why there is none.
@@ -638,6 +896,13 @@ impl ForgePublisher for GitHubForge {
             PublishStep::Review => self.post_review(&request).await,
             PublishStep::Merge => self.merge_pull_request(&request).await,
         }
+    }
+
+    async fn integrate_local(
+        &self,
+        request: PublishRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
+        self.land_local(&request).await
     }
 
     /// Whether the person merged the pull request the run published (issue
@@ -1530,5 +1795,248 @@ mod tests {
             "the forge is never asked: {:?}",
             runner.ran()
         );
+    }
+
+    /// Run `git` in `dir` for the local-integration tests and answer its
+    /// trimmed stdout, panicking with both streams when Git refuses.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A local bare remote and a checkout on `feature/x`, with `main` already
+    /// pushed to the remote and `feature/x` one commit ahead of it.
+    struct LocalRepo {
+        _dir: tempfile::TempDir,
+        remote: std::path::PathBuf,
+        work: std::path::PathBuf,
+    }
+
+    impl LocalRepo {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let remote = dir.path().join("remote.git");
+            let work = dir.path().join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            let bare = std::process::Command::new("git")
+                .args(["init", "--bare"])
+                .arg(&remote)
+                .output()
+                .expect("git init --bare runs");
+            assert!(bare.status.success(), "bare remote initializes");
+            let init = std::process::Command::new("git")
+                .args(["init", "-b", "main"])
+                .arg(&work)
+                .output()
+                .expect("git init runs");
+            assert!(init.status.success(), "work checkout initializes");
+            git(&work, &["config", "user.email", "test@example.com"]);
+            git(&work, &["config", "user.name", "Test"]);
+            std::fs::write(work.join("file.txt"), "base\n").unwrap();
+            git(&work, &["add", "."]);
+            git(&work, &["commit", "-m", "base"]);
+            git(
+                &work,
+                &["remote", "add", "origin", remote.to_str().unwrap()],
+            );
+            git(&work, &["push", "-u", "origin", "main"]);
+            // A cache as a clone would have; `inspect_checkout` reads it.
+            git(
+                &work,
+                &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+            );
+            git(&work, &["checkout", "-b", "feature/x"]);
+            std::fs::write(work.join("file.txt"), "feature\n").unwrap();
+            git(&work, &["commit", "-am", "feature"]);
+            Self {
+                _dir: dir,
+                remote,
+                work,
+            }
+        }
+
+        /// Another clone pushing one commit to `main` while the feature branch
+        /// is in flight: the race a simple local merge queue absorbs.
+        fn advance_main_elsewhere(&self, file: &str, content: &str) {
+            let other = self._dir.path().join("other");
+            let clone = std::process::Command::new("git")
+                .args(["clone", self.remote.to_str().unwrap()])
+                .arg(&other)
+                .output()
+                .expect("git clone runs");
+            assert!(clone.status.success(), "other clone succeeds");
+            git(&other, &["config", "user.email", "other@example.com"]);
+            git(&other, &["config", "user.name", "Other"]);
+            std::fs::write(other.join(file), content).unwrap();
+            git(&other, &["add", file]);
+            git(&other, &["commit", "-m", "concurrent change"]);
+            git(&other, &["push", "origin", "main"]);
+        }
+
+        fn request(&self) -> PublishRequest {
+            let mut request = request(PublishStep::Merge);
+            request.cwd = Some(self.work.clone());
+            request.stage = "merge-proposal".into();
+            request.body = crate::workflow_publish::local_merge_text(
+                &crate::workflow_publish::started_run(&["it lands"], None),
+                "merge-proposal",
+            );
+            request
+        }
+    }
+
+    /// Issue #1146: local integration rebases the work branch onto the base
+    /// and fast-forward pushes it with no pull request; a second call on the
+    /// same commit is the idempotent receipt, not a second push.
+    #[tokio::test]
+    async fn local_integration_rebases_and_fast_forwards_the_base_branch() {
+        let repo = LocalRepo::new();
+        let forge = GitHubForge::new();
+        let receipt = forge
+            .integrate_local(repo.request())
+            .await
+            .expect("the work integrates locally");
+        assert!(receipt.detail.contains("rebased"), "{}", receipt.detail);
+        assert!(
+            receipt.detail.contains("fast-forward pushed"),
+            "{}",
+            receipt.detail
+        );
+        assert!(
+            receipt.url.starts_with("local:origin/main@"),
+            "{}",
+            receipt.url
+        );
+        let feature = git(&repo.work, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            feature,
+            "the remote's main is the rebased feature commit"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.work.join("file.txt")).unwrap(),
+            "feature\n"
+        );
+
+        let again = forge
+            .integrate_local(repo.request())
+            .await
+            .expect("an already-integrated branch is the receipt");
+        assert!(
+            again.detail.contains("already contained"),
+            "{}",
+            again.detail
+        );
+        assert_eq!(
+            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            feature,
+            "no second commit was pushed"
+        );
+    }
+
+    /// Issue #1146's simple merge queue: when `main` moved after the run's
+    /// branch was cut, local integration fetches the new tip, rebases onto it,
+    /// and fast-forward pushes both changes rather than refusing on the race.
+    #[tokio::test]
+    async fn local_integration_rebases_onto_a_concurrently_advanced_base() {
+        let repo = LocalRepo::new();
+        repo.advance_main_elsewhere("other.txt", "other\n");
+        let forge = GitHubForge::new();
+        let receipt = forge
+            .integrate_local(repo.request())
+            .await
+            .expect("the work rebases onto the moved base");
+        assert!(receipt.detail.contains("rebased"), "{}", receipt.detail);
+        let feature = git(&repo.work, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            feature
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.work.join("other.txt")).unwrap(),
+            "other\n",
+            "the concurrent change is in the rebased branch"
+        );
+        assert_eq!(
+            git(&repo.work, &["log", "--format=%s", "-2"]),
+            "feature\nconcurrent change"
+        );
+    }
+
+    /// A rebase conflict refuses the move with the rebase aborted, leaving the
+    /// work branch usable for the fix round instead of half-rebased.
+    #[tokio::test]
+    async fn local_integration_refuses_a_conflict_and_aborts_the_rebase() {
+        let repo = LocalRepo::new();
+        repo.advance_main_elsewhere("file.txt", "other\n");
+        let forge = GitHubForge::new();
+        let before = git(&repo.work, &["rev-parse", "HEAD"]);
+        let error = forge
+            .integrate_local(repo.request())
+            .await
+            .expect_err("a conflicting rebase refuses the move");
+        assert!(!error.is_unavailable(), "a conflict is a failure: {error}");
+        assert!(
+            error.reason().contains("conflict") && error.reason().contains("aborted"),
+            "{}",
+            error.reason()
+        );
+        assert_eq!(
+            git(&repo.work, &["rev-parse", "HEAD"]),
+            before,
+            "the work branch is back on its own commit"
+        );
+        assert_eq!(
+            git(&repo.work, &["status", "--porcelain"]),
+            "",
+            "the worktree is clean after the abort"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.work.join("file.txt")).unwrap(),
+            "feature\n"
+        );
+        assert_ne!(
+            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            before,
+            "nothing conflicting was pushed"
+        );
+    }
+
+    /// A checkout with no remote has nowhere to fast-forward the integrated
+    /// branch to: `Unavailable`, so the template's policy decides.
+    #[tokio::test]
+    async fn local_integration_without_a_remote_has_nowhere_to_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("solo");
+        std::fs::create_dir_all(&work).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .arg(&work)
+            .output()
+            .expect("git init runs");
+        assert!(init.status.success());
+        git(&work, &["config", "user.email", "test@example.com"]);
+        git(&work, &["config", "user.name", "Test"]);
+        std::fs::write(work.join("file.txt"), "base\n").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-m", "base"]);
+        let mut request = request(PublishStep::Merge);
+        request.cwd = Some(work);
+        let error = GitHubForge::new()
+            .integrate_local(request)
+            .await
+            .expect_err("there is nowhere to push");
+        assert!(error.is_unavailable(), "{error}");
+        assert!(error.reason().contains("remote"), "{}", error.reason());
     }
 }

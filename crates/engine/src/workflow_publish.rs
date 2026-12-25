@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use zeron_proto::workflow::{
-    PublishStep, WorkflowArtifact, WorkflowRun, WorkflowTemplate, WorkflowVerdict,
+    Integration, PublishStep, WorkflowArtifact, WorkflowRun, WorkflowTemplate, WorkflowVerdict,
 };
 
 /// One forge write the engine was asked to make for a run.
@@ -141,6 +141,21 @@ pub trait ForgePublisher: Send + Sync {
             "this engine cannot read whether {url} was merged: it waits for the person's own \
              verdict instead"
         )))
+    }
+
+    /// Land the work without a pull request (issue #1146): the local-ff
+    /// counterpart of `merge-pr`, used when the template's `integration` is
+    /// `local-ff`. It rebases the work branch onto the base branch and
+    /// fast-forward pushes it, recording the same gate and decision as the PR
+    /// path. A publisher that implements only GitHub PRs refuses this as
+    /// `Failed` rather than letting the run finish unintegrated.
+    async fn integrate_local(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure> {
+        let _ = request;
+        Err(PublishFailure::Failed(
+            "this forge cannot integrate locally: it publishes pull requests only, so the \
+             template's `integration: local-ff` has nowhere to land the work"
+                .into(),
+        ))
     }
 }
 
@@ -299,9 +314,27 @@ pub fn issue_text(run: &WorkflowRun, template: &WorkflowTemplate) -> (String, St
 /// Deterministic, like the other composers, so a retried gate composes the same
 /// text.
 pub fn merge_text(run: &WorkflowRun, stage: &str) -> String {
+    merge_text_for(run, stage, Integration::GitHubPullRequest)
+}
+
+/// The note a stage's local-ff integration carries (issue #1146): the same
+/// decision provenance as [`merge_text`], with the local landing transport in
+/// place of a pull-request merge.
+pub fn local_merge_text(run: &WorkflowRun, stage: &str) -> String {
+    merge_text_for(run, stage, Integration::LocalFastForward)
+}
+
+fn merge_text_for(run: &WorkflowRun, stage: &str, integration: Integration) -> String {
+    let action = match integration {
+        Integration::GitHubPullRequest => "so the pull request this run published is merged.",
+        Integration::LocalFastForward => {
+            "so the work is integrated locally: the branch is rebased onto the default branch \
+             and fast-forward pushed, with no pull request."
+        }
+    };
     let mut body = format!(
         "## Merge\n\nRun `{}` walks the `{}` workflow (task `{}`) and is leaving stage \
-         `{}`, so the pull request this run published is merged.\n",
+         `{}`, {action}\n",
         run.id, run.workflow, run.task_id, stage
     );
     match run.unspent_person_verdict(stage) {
@@ -323,10 +356,17 @@ pub fn merge_text(run: &WorkflowRun, stage: &str) -> String {
             verdict.id
         ));
     }
-    body.push_str(
-        "\n_Merged by crosspond's engine at the stage's gate (issue #377). A pull request that \
-         was already merged is left as it is._\n",
-    );
+    body.push_str(match integration {
+        Integration::GitHubPullRequest => {
+            "\n_Merged by crosspond's engine at the stage's gate (issue #377). A pull request that \
+             was already merged is left as it is._\n"
+        }
+        Integration::LocalFastForward => {
+            "\n_Integrated by crosspond's engine at the stage's gate (issue #1146): the branch is \
+             rebased and fast-forward pushed. A commit already contained in the base branch is \
+             left as it is._\n"
+        }
+    });
     body
 }
 
@@ -624,6 +664,7 @@ mod tests {
                 .map(|stage| stage.to_string())
                 .collect(),
             merge_mode: Default::default(),
+            integration: Default::default(),
             loops: Vec::new(),
             paths: Vec::new(),
             transitions: Vec::new(),

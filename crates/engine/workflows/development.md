@@ -653,6 +653,18 @@ hand over a `fix-report` through the loop, and the retry merges. A run with no
 pull request (a task that never became one) records the step as skipped and
 finishes, so the default policy costs nothing.
 
+**Integration strategy (`integration`).** Read the template (and the chosen
+path's override, if any). `integration: github-pr` is the flow above: the
+`publish-pr` and `post-review` steps write to GitHub and `merge-pr` merges the
+pull request. `integration: local-ff` keeps the same stages, criteria,
+independent reviewer and caps but opens no pull request: `publish-pr` and
+`post-review` are recorded as skipped, the verdict stays in the ledger, and the
+same `merge-pr` gate at the end rebases the work branch onto the default branch
+and fast-forward pushes it. Do not run `git rebase` or `git push` by hand in
+either strategy — the engine takes the declared step from the ledger, and its
+`publications` row says what landed (or why it was refused, in which case the
+run stays in the stage for a fix round and the retry).
+
 **It merges on the decision, not on leaving the stage.** `merge-pr` is the one
 step that acts on the move rather than being part of it: it runs on the
 `advance` out of `merge-proposal` into the terminal stage, and not on the

@@ -30,9 +30,9 @@ use serde_json::json;
 use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
 use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
-    REVIEWER_ROLE, Verdict, WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun,
-    WorkflowScore, WorkflowTemplate, WorkflowThread,
+    ChildOutcome, ChildStatus, Integration, JoinRule, PublishAvailability, PublishDeclaration,
+    PublishStep, REVIEWER_ROLE, Verdict, WorkflowChild, WorkflowFanOut, WorkflowPublication,
+    WorkflowRun, WorkflowScore, WorkflowTemplate, WorkflowThread,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -2989,6 +2989,7 @@ impl EngineRpc {
             return Ok(());
         }
         let visit = run.visit_of(&run.stage);
+        let integration = template.integration_for(run.path.as_deref());
         let by = super::bot_threads::calling_chat();
         // The run as this gate currently sees it: a step that published has to
         // be visible to the next one (a stage that declares `publish-pr` and
@@ -3021,9 +3022,37 @@ impl EngineRpc {
             let verdict = current
                 .published_verdict(&current.stage)
                 .map(|verdict| verdict.id.clone());
-            let outcome = match self.publish_request(&current, &template, step, visit) {
-                Ok(request) => self.forge.publish(request).await,
-                Err(failure) => Err(failure),
+            let outcome = match (integration, step) {
+                // The local-ff strategy (issue #1146) keeps the same stage
+                // contracts and gates, but opens no pull request to publish a
+                // branch and no pull request to post a verdict to: both are
+                // recorded as `Unavailable` rows so the template's
+                // `on_unavailable` policy still decides whether that is fatal,
+                // and the verdict stays in the durable ledger.
+                (Integration::LocalFastForward, PublishStep::PullRequest) => {
+                    Err(crate::workflow_publish::PublishFailure::Unavailable(
+                        "local-ff integration opens no pull request: the work stays on its \
+                         branch and is integrated when the run finishes"
+                            .into(),
+                    ))
+                }
+                (Integration::LocalFastForward, PublishStep::Review) => {
+                    Err(crate::workflow_publish::PublishFailure::Unavailable(
+                        "local-ff integration has no pull request to post a review to: the \
+                         verdict is recorded in the workflow ledger"
+                            .into(),
+                    ))
+                }
+                (Integration::LocalFastForward, PublishStep::Merge) => {
+                    match self.publish_request(&current, &template, step, visit, integration) {
+                        Ok(request) => self.forge.integrate_local(request).await,
+                        Err(failure) => Err(failure),
+                    }
+                }
+                _ => match self.publish_request(&current, &template, step, visit, integration) {
+                    Ok(request) => self.forge.publish(request).await,
+                    Err(failure) => Err(failure),
+                },
             };
             let now = Utc::now();
             let (row, failure) = match outcome {
@@ -3131,6 +3160,7 @@ impl EngineRpc {
         template: &WorkflowTemplate,
         step: PublishStep,
         visit: u32,
+        integration: Integration,
     ) -> Result<PublishRequest, crate::workflow_publish::PublishFailure> {
         let cwd = run
             .cwd
@@ -3219,6 +3249,23 @@ impl EngineRpc {
                 })
             }
             PublishStep::Merge => {
+                // The local-ff strategy (issue #1146) integrates the work
+                // branch directly: there is no pull request to look up, and
+                // the same terminal gate carries the decision.
+                if integration == Integration::LocalFastForward {
+                    return Ok(PublishRequest {
+                        step,
+                        cwd,
+                        run_id: run.id.clone(),
+                        workflow: run.workflow.clone(),
+                        stage: run.stage.clone(),
+                        visit,
+                        title: format!("{}: integrate `{}` locally", template.title, run.stage),
+                        body: crate::workflow_publish::local_merge_text(run, &run.stage),
+                        references: Vec::new(),
+                        pull_request: None,
+                    });
+                }
                 // `merge-pr` merges what the run published (issue #377): the
                 // ledger's own URL, so what is merged is what was reviewed. A
                 // run that never published one has nowhere to merge, which the
@@ -3798,13 +3845,22 @@ fn finishing_note(
         .publishes(stage)
         .iter()
         .any(|declared| declared.step == PublishStep::Merge);
+    let integration = template.integration_for(path);
     Some(match mode {
         zeron_proto::workflow::MergeMode::Auto => {
             let closing = if merges {
+                let landing = match integration {
+                    Integration::GitHubPullRequest => {
+                        "merging the pull request this run published when it published one"
+                    }
+                    Integration::LocalFastForward => {
+                        "integrating the work locally by rebasing it onto the default branch and \
+                         fast-forward pushing it, with no pull request"
+                    }
+                };
                 format!(
                     "{when}, the engine moves it to `{terminal}` and takes the declared \
-                     `merge-pr` step, merging the pull request this run published when it \
-                     published one"
+                     `merge-pr` step, {landing}"
                 )
             } else {
                 format!(
@@ -3838,8 +3894,17 @@ fn finishing_note(
                 )
             } else {
                 let decision = if merges {
-                    "merge the pull request (the engine reads the merge as their verdict), ask \
-                     for another round, or stop"
+                    match integration {
+                        Integration::GitHubPullRequest => {
+                            "merge the pull request (the engine reads the merge as their verdict), \
+                             ask for another round, or stop"
+                        }
+                        Integration::LocalFastForward => {
+                            "approve the local integration (the engine then rebases the branch onto \
+                             the default branch and fast-forward pushes it), ask for another round, \
+                             or stop"
+                        }
+                    }
                 } else {
                     "accept the work, ask for another round, or stop"
                 };
@@ -3883,33 +3948,54 @@ fn completion_brief(
         }
         prompt.push_str(".\n");
     }
+    let local = template.integration_for(run.path.as_deref()) == Integration::LocalFastForward;
     match run
         .publications
         .iter()
         .rev()
         .find(|row| row.step == PublishStep::Merge)
     {
-        Some(row) if row.published => prompt.push_str(&format!(
-            "The engine took the declared `merge-pr` step and merged the pull request: {}\n",
-            row.url.as_deref().unwrap_or(row.detail.as_str())
-        )),
-        Some(row) if row.skipped => prompt.push_str(&format!(
-            "No pull request was merged: the declared `merge-pr` step was skipped — {}\n",
-            row.detail
-        )),
+        Some(row) if row.published => {
+            let landed = if local {
+                "The engine took the declared `merge-pr` step and integrated the work locally"
+            } else {
+                "The engine took the declared `merge-pr` step and merged the pull request"
+            };
+            prompt.push_str(&format!(
+                "{landed}: {}\n",
+                row.url.as_deref().unwrap_or(row.detail.as_str())
+            ))
+        }
+        Some(row) if row.skipped => {
+            let skipped = if local {
+                "No local integration happened: the declared `merge-pr` step was skipped"
+            } else {
+                "No pull request was merged: the declared `merge-pr` step was skipped"
+            };
+            prompt.push_str(&format!("{skipped} — {}\n", row.detail))
+        }
         Some(row) => prompt.push_str(&format!(
             "The declared `merge-pr` step did not land: {}\n",
             row.detail
         )),
+        None if local => prompt.push_str(
+            "No `merge-pr` step ran for this run: this template declares none for its last \
+             move, or the run ended on a conclusion with nothing to integrate.\n",
+        ),
         None => prompt.push_str(
             "No `merge-pr` step ran for this run: this template declares none for its last \
              move, or the run ended on a conclusion with nothing to merge.\n",
         ),
     }
+    let where_the_work_is = if local {
+        "the integrated default branch"
+    } else {
+        "the pull request"
+    };
     prompt.push_str(&format!(
         "\nThe run is done (`{}`, terminal stage `{}`). Report it in your own words — the result \
-         and where the work is (the pull request, or the artifact the run handed over) — and do \
-         not ask the person to approve or merge what the engine has already finished. Read \
+         and where the work is ({where_the_work_is}, or the artifact the run handed over) — and \
+         do not ask the person to approve or merge what the engine has already finished. Read \
          `workflow_state` if you need the ledger's exact rows; do not move the run again.",
         template.title, template.terminal
     ));

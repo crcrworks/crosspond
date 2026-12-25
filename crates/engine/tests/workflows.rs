@@ -51,6 +51,9 @@ struct RecordingForge {
     /// in the order the gates asked. The step is idempotent at the forge, so a
     /// URL appears here once however many gates ask.
     merges: Mutex<Vec<String>>,
+    /// The local-ff integration requests a `merge-pr` gate made when the run's
+    /// template selected `integration: local-ff` (issue #1146).
+    local_integrations: Mutex<Vec<PublishRequest>>,
     counter: Mutex<u32>,
 }
 
@@ -80,6 +83,11 @@ impl RecordingForge {
     /// #377), oldest first.
     fn merges(&self) -> Vec<String> {
         self.merges.lock().unwrap().clone()
+    }
+
+    /// The local-ff integrations the last gate asked for (issue #1146).
+    fn local_integrations(&self) -> Vec<PublishRequest> {
+        self.local_integrations.lock().unwrap().clone()
     }
 }
 
@@ -201,6 +209,21 @@ impl ForgePublisher for RecordingForge {
             .unwrap()
             .iter()
             .any(|merged| merged == url))
+    }
+
+    async fn integrate_local(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure> {
+        self.local_integrations.lock().unwrap().push(request.clone());
+        if let Some(reason) = self.unavailable.lock().unwrap().pop() {
+            return Err(PublishFailure::Unavailable(reason));
+        }
+        if let Some(reason) = self.failures.lock().unwrap().pop() {
+            return Err(PublishFailure::Failed(reason));
+        }
+        Ok(PublishReceipt {
+            detail: format!("scripted local integration of `{}`", request.stage),
+            url: "local:origin/main@scripted".into(),
+            number: None,
+        })
     }
 }
 
@@ -393,6 +416,22 @@ impl Rig {
     fn write_confirm_development(&self, bot: &str) {
         let mut template = zeron_engine::workflows::development_template();
         template.merge_mode = zeron_proto::workflow::MergeMode::Confirm;
+        let mut value = serde_json::to_value(&template).expect("the template as data");
+        value.as_object_mut().expect("an object").remove("id");
+        self.write_template(
+            bot,
+            "development",
+            &serde_json::to_string_pretty(&value).expect("the template as YAML"),
+            zeron_engine::workflows::DEVELOPMENT_SKILL,
+        );
+    }
+
+    /// Write the bundled `development` template with its integration strategy
+    /// set to local fast-forward (issue #1146), so the same stages, contracts
+    /// and caps walk without publishing a pull request.
+    fn write_local_development(&self, bot: &str) {
+        let mut template = zeron_engine::workflows::development_template();
+        template.integration = zeron_proto::workflow::Integration::LocalFastForward;
         let mut value = serde_json::to_value(&template).expect("the template as data");
         value.as_object_mut().expect("an object").remove("id");
         self.write_template(
@@ -4892,6 +4931,135 @@ async fn a_stage_publishes_its_declared_forge_steps_at_its_gate() {
         request.body.contains("the guard is tested now"),
         "{}",
         request.body
+    );
+}
+
+/// Issue #1146: a template with `integration: local-ff` keeps the same stages,
+/// frozen criteria, independent reviewer and loop caps, but opens no pull
+/// request: the publication steps record their omission, the verdicts stay in
+/// the ledger, and the last `merge-pr` gate performs the local integration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_integration_mode_walks_the_same_gates_without_a_pull_request() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_local_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the change lands without a pull request"] }),
+    ).await, "feature").await;
+    assert_eq!(
+        started["run"]["template"]["integration"], "local-ff",
+        "the template declares the local integration strategy: {started}"
+    );
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // implement → review hands over the report; `publish-pr` is recorded as
+    // skipped and the forge is never asked to open a pull request.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let run = rig.store().resolve(&run_id).expect("the run");
+    let pr_rows: Vec<_> = run
+        .publications
+        .iter()
+        .filter(|row| row.step == PublishStep::PullRequest)
+        .collect();
+    assert_eq!(pr_rows.len(), 1, "the implement gate recorded the omission");
+    assert!(pr_rows[0].skipped && !pr_rows[0].published, "{pr_rows:?}");
+    assert!(
+        pr_rows[0].detail.contains("local-ff"),
+        "{}",
+        pr_rows[0].detail
+    );
+    assert!(
+        rig.forge
+            .requests()
+            .iter()
+            .all(|request| request.step == PublishStep::Issue),
+        "no pull request or review write reaches the PR forge: {:?}",
+        rig.forge.requests()
+    );
+
+    // review → merge-proposal: the reviewer's verdict is the ledger's; the
+    // `post-review` write is skipped because there is no pull request.
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("the reviewer thread")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let reviewed = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    assert_eq!(reviewed["run"]["stage"], "merge-proposal", "{reviewed}");
+    let run = rig.store().resolve(&run_id).expect("the run");
+    let review_rows: Vec<_> = run
+        .publications
+        .iter()
+        .filter(|row| row.step == PublishStep::Review)
+        .collect();
+    assert!(
+        review_rows.iter().all(|row| row.skipped && !row.published),
+        "the review stayed in the ledger: {review_rows:?}"
+    );
+
+    // merge-proposal → done on the reviewer's advance takes the declared
+    // `merge-pr` gate as local integration, with no pull request URL to merge.
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "integrate the change locally" }),
+    )
+    .await;
+    let done = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(done["run"]["stage"], "done", "{done}");
+    let integrations = rig.forge.local_integrations();
+    assert_eq!(integrations.len(), 1, "one local integration at the last gate");
+    assert_eq!(integrations[0].step, PublishStep::Merge);
+    assert_eq!(integrations[0].stage, "merge-proposal");
+    assert_eq!(integrations[0].pull_request, None);
+    assert!(
+        integrations[0].body.contains("integrated locally"),
+        "{}",
+        integrations[0].body
+    );
+    assert!(
+        integrations[0].body.contains("fast-forward pushed"),
+        "{}",
+        integrations[0].body
+    );
+    let run = rig.store().resolve(&run_id).expect("the run");
+    let merge = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublishStep::Merge)
+        .expect("the integration row");
+    assert!(merge.published, "{merge:?}");
+    assert!(
+        merge.url.as_deref().unwrap_or_default().starts_with("local:"),
+        "{merge:?}"
+    );
+    assert!(
+        rig.forge
+            .requests()
+            .iter()
+            .all(|request| request.step == PublishStep::Issue),
+        "the PR forge still saw only the issue: {:?}",
+        rig.forge.requests()
     );
 }
 
