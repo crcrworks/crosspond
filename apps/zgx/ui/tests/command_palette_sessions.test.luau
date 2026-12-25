@@ -1,7 +1,8 @@
 -- The command palette's session rows (issue #1089): a session's second line
 -- leaves out the device or remote name it runs on, and a bot's chat wears
--- the Bot icon in its leading slot and shows the bot's name in its second
--- line, so which bot it is reads at a glance. On ui/shell_fixture.luau.
+-- the bot's own seeded avatar in its leading slot and beside the bot's name
+-- on its second line (as the sidebar does), so which bot it is reads at a
+-- glance. On ui/shell_fixture.luau.
 
 local function open(): any
 	local app = mount("shell_fixture.luau")
@@ -35,7 +36,7 @@ test("Command palette sessions: a session row leaves out the device or remote na
 	expect(app:error()).to_be(nil)
 end)
 
-test("Command palette sessions: a bot chat wears the Bot icon and names its bot, found by that name", function()
+test("Command palette sessions: a bot chat wears its own avatar and names its bot, found by that name", function()
 	local app = open()
 	app:command("shell.palette")
 	app:frames(20)
@@ -44,8 +45,10 @@ test("Command palette sessions: a bot chat wears the Bot icon and names its bot,
 	local row = option(app, "Wiki articles")
 	expect(row:find('"Umi"', 1, true) ~= nil).to_be(true)
 	expect(row).never.to_contain("MacBook Pro")
-	-- The glyph is the 16-point Bot icon, not the 14-point harness mark.
-	expect(row:find(" img %-?%d+,%-?%d+ 16x16") ~= nil).to_be(true)
+	-- Both the leading slot and the bot name on the second line carry the
+	-- bot's seeded avatar, not the generic robot icon or harness mark.
+	expect(app:count('#palette-list >> role:option "Wiki articles" >> .palette-bot-avatar')).to_be(2)
+	expect(row:find(" img %-?%d+,%-?%d+ 16x16")).to_be(nil)
 	expect(row:find(" img %-?%d+,%-?%d+ 14x14")).to_be(nil)
 	expect(app:error()).to_be(nil)
 end)

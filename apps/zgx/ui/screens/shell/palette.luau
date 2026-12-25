@@ -81,6 +81,7 @@ local function session_items(): { Item }
 				time = c.updated,
 				agent = c.agent,
 				bot = bot,
+				bot_id = bot_id,
 				project = if p then p.name else nil,
 				project_id = if p then p.id else nil,
 				hue = if p then (route.look(p.id) or { hue = route.hue(p.id) }).hue else nil,

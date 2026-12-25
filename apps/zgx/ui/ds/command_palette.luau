@@ -40,6 +40,7 @@ local control = require("@self/control")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Tile = require("@self/tile")
+local Avatar = require("@self/avatar")
 local Text = require("@self/text")
 local FadeText = require("@self/fade_text")
 local Switch = require("@self/switch")
@@ -59,8 +60,10 @@ export type Session = {
 	time: (number | string)?,
 	agent: Mark.Name?,
 	-- The bot whose conversation or thread it is, by name: a bot's row wears
-	-- the Bot icon and names the bot on its second line (issue #1089).
+	-- the bot's own avatar and names the bot on its second line (issue #1089).
 	bot: string?,
+	-- That bot's id, seeding its avatar as the sidebar's does.
+	bot_id: string?,
 	project: string?,
 	-- Its project's id (its tile then `.project-icon`).
 	project_id: string?,
@@ -83,7 +86,8 @@ export type Item = {
 	-- "settings", anything else's "commands".
 	scope: string?,
 	-- Its glyph: an icon, a harness mark, or a project's tile (its hue or
-	-- artwork). A session shows its agent. With none, the slot stays empty.
+	-- artwork). A session shows its bot's avatar or its agent. With none,
+	-- the slot stays empty.
 	icon: Icon.Name?,
 	mark: Mark.Name?,
 	hue: string?,
@@ -1626,7 +1630,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		ui.column { w_full = true, shrink = 0, ui.row(scope_items), rule() }
 	)
 
-	-- A row's glyph, in its slot: a bot chat's Bot icon, another session's
+	-- A row's glyph, in its slot: a bot chat's own avatar, another session's
 	-- agent, a project's tile, a mark, an icon; or the slot empty (the label
 	-- still on the line).
 	local function glyph(item: Item): Node
@@ -1634,7 +1638,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		local inner: Node? = nil
 		if s then
 			inner = if s.bot
-				then Icon { name = "bot", size = 16, color = "$accent" }
+				then Avatar { seed = s.bot_id or s.bot, size = SLOT, label = s.bot, class = "palette-bot-avatar" }
 				elseif s.agent
 					then Mark { name = s.agent, size = 14, bare = true }
 					else ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" }
@@ -1836,7 +1840,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				end
 				if s.bot then
 					part(
-						ui.div { color = "$accent", Icon { name = "bot", size = 11 } },
+						Avatar { seed = s.bot_id or s.bot, size = 12, label = s.bot, class = "palette-bot-avatar" },
 						"bot",
 						s.bot,
 						s.project == nil and s.branch == nil,
