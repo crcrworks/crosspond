@@ -14,6 +14,9 @@ local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
 local Panel = require("@app/screens/panel")
+-- (No Rust host here: the browser host's one-way actions are no-ops.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
 local Activity = require("@ds/activity")
 
 -- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a thread's
