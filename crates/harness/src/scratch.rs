@@ -132,20 +132,33 @@ fn test_lock() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use super::*;
 
-    struct RestoreTempDir(Option<std::ffi::OsString>);
+    struct RestoreTempDirs(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
-    impl RestoreTempDir {
+    impl RestoreTempDirs {
         fn save() -> Self {
-            Self(std::env::var_os("TMPDIR"))
+            Self(
+                TEMP_VARS
+                    .iter()
+                    .map(|key| (*key, std::env::var_os(key)))
+                    .collect(),
+            )
         }
     }
 
-    impl Drop for RestoreTempDir {
+    impl Drop for RestoreTempDirs {
         fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("TMPDIR", value) },
-                None => unsafe { std::env::remove_var("TMPDIR") },
+            for (key, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => unsafe { std::env::set_var(key, value) },
+                    None => unsafe { std::env::remove_var(key) },
+                }
             }
+        }
+    }
+
+    fn point_all_temp_vars_at(path: &Path) {
+        for key in TEMP_VARS {
+            unsafe { std::env::set_var(key, path) };
         }
     }
 
@@ -212,11 +225,11 @@ mod tests {
     #[test]
     fn creates_missing_temp_parent_and_reports_path_on_failure() {
         let _lock = test_lock();
-        let _restore = RestoreTempDir::save();
+        let _restore = RestoreTempDirs::save();
         let root = tempfile::tempdir().unwrap();
         let missing = root.path().join("missing").join("temp-root");
         assert!(!missing.exists());
-        unsafe { std::env::set_var("TMPDIR", &missing) };
+        point_all_temp_vars_at(&missing);
         let dir = ScratchDir::new("unit").unwrap();
         assert!(dir.path().is_dir(), "scratch directory was not created");
         assert!(
@@ -229,7 +242,7 @@ mod tests {
         let blocker = root.path().join("not-a-directory");
         std::fs::write(&blocker, b"file").unwrap();
         let impossible = blocker.join("temp-root");
-        unsafe { std::env::set_var("TMPDIR", &impossible) };
+        point_all_temp_vars_at(&impossible);
         let error = ScratchDir::new("unit")
             .err()
             .expect("must fail under a file");
