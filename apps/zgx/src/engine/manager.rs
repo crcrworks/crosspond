@@ -368,7 +368,9 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         .env_remove("ZERON_ORIGIN")
         .env_remove("ZERON_EDGE_TOKEN")
         .env_remove("ZERON_IPC_TOKEN")
-        .env_remove("ZERON_IPC_TOKEN_FILE")
+        .env_remove("ZERON_IPC_TOKEN_FILE");
+    zeron_launch::sanitize_command_temp_env(&mut command);
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

@@ -142,6 +142,7 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
     val context = LocalContext.current
     val view = LocalView.current
     val cloud = model.cloud
+    val pushState by model.push.state.collectAsState()
     var current by rememberSaveable { mutableStateOf(OnboardingStep.named(step) ?: OnboardingStep.Appearance) }
     var github by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (model.client.value != null) cloud.refresh() }
@@ -166,7 +167,10 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
     val previous = current.previous
     BackHandler(enabled = previous != null && current != OnboardingStep.Done) { previous?.let(::go) }
 
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { go(OnboardingStep.Done) }
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        model.push.onPermissionResult(granted)
+        go(OnboardingStep.Done)
+    }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         // The new-chat wallpaper behind every step, softened so text over it stays legible.
@@ -199,7 +203,7 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
                         OnboardingStep.Appearance -> AppearancePage(model)
                         OnboardingStep.Github -> GithubPage(model) { github = true }
                         OnboardingStep.Agents -> AgentsPage(model, cloudWithheld)
-                        OnboardingStep.Notifications -> NotificationsPage()
+                        OnboardingStep.Notifications -> NotificationsPage(pushState.configured)
                         OnboardingStep.Done -> DonePage(model, cloudWithheld, ::finish)
                     }
                 }
@@ -219,13 +223,22 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
                             Ghost("Skip for now") { go(OnboardingStep.Agents) }
                         }
                         OnboardingStep.Agents -> Forward("Continue") { go(OnboardingStep.Notifications) }
-                        OnboardingStep.Notifications -> {
+                        OnboardingStep.Notifications -> if (!pushState.configured) {
+                            Forward("Continue") { go(OnboardingStep.Done) }
+                        } else {
                             Ghost("Not now") { go(OnboardingStep.Done) }
                             Spacer(Modifier.width(8.dp))
                             Forward("Turn on") {
+                                model.push.setEnabled(true)
+                                model.push.markAsked()
                                 val needed = Build.VERSION.SDK_INT >= 33 &&
                                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                if (needed) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) else go(OnboardingStep.Done)
+                                if (needed) {
+                                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    model.push.onPermissionResult(true)
+                                    go(OnboardingStep.Done)
+                                }
                             }
                         }
                         OnboardingStep.Done -> Unit
@@ -430,7 +443,7 @@ private fun GithubPage(model: AppModel, onConnect: () -> Unit) {
 }
 
 /**
- * The agents Zeron can run: Cloud's (signed in from here, with your own
+ * The agents Crosspond can run: Cloud's (signed in from here, with your own
  * subscriptions) and the ones found on each of your computers.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -459,9 +472,9 @@ private fun AgentsPage(model: AppModel, cloudWithheld: Boolean) {
     val names = found.values.filterNotNull().flatten().distinct()
     val detail = when {
         cloudShown -> "Cloud runs ${join(CloudStore.agents.map { it.name })} with your own subscriptions. Sign in to any you'd like to use."
-        hosts.isEmpty() -> "Zeron runs the coding agents you already use. Install Zeron on a computer and they'll show up here."
+        hosts.isEmpty() -> "Crosspond runs the coding agents you already use. Install Crosspond on a computer and they'll show up here."
         found.values.any { it == null } -> "Looking for coding agents…"
-        names.isEmpty() -> "Zeron runs the coding agents you already use, and none are on your computers yet."
+        names.isEmpty() -> "Crosspond runs the coding agents you already use, and none are on your computers yet."
         else -> "Found ${if (names.size > 3) "${names.size} agents" else join(names)} on your computers. Turn them on or off any time in Settings → Providers."
     }
     Heading("Your agents", detail)
@@ -522,7 +535,14 @@ private fun AgentsPage(model: AppModel, cloudWithheld: Boolean) {
 }
 
 @Composable
-private fun NotificationsPage() {
+private fun NotificationsPage(configured: Boolean) {
+    if (!configured) {
+        Heading(
+            "Stay in the loop",
+            "Push notifications aren't set up in this build yet. Session updates still appear inside the app.",
+        )
+        return
+    }
     Heading("Stay in the loop", "Get a notification when an agent finishes, needs an answer, or runs into trouble.")
     InfoRows(
         listOf(

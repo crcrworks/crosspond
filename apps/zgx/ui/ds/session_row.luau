@@ -423,8 +423,10 @@ end
 -- at its start, drawn over its wash. `lead_at`: where the row's mark (or
 -- its words) starts past the gutter; `gap`: the list's gap under it, the
 -- trunk running through it to the next row unbroken; `id`: the line's own,
--- for what reads where it ends.
-function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?, id: string?): Node
+-- for what reads where it ends; `ink`: the line's colour where it follows
+-- the pointer (else `$zeron.tree`); `short`: whether the arm stops at the
+-- gutter, clear of a row wash that starts there.
+function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?, id: string?, ink: (() -> string)?, short: (() -> boolean)?): Node
 	-- (A tree with no trunk now draws nothing: a row out of its group.)
 	local none: Tree = { trunk = function(): number
 		return 0
@@ -465,20 +467,27 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 			end,
 			pointer_events = "none",
 			draw = function(c, _, h)
+				local tone = if ink then ink() else "$zeron.tree"
 				for _, tx in (t.through :: () -> { number })() do
-					c:fill(tree_line.trunk(tx, h), "$zeron.tree")
+					c:fill(tree_line.trunk(tx, h), tone)
 				end
 				local x = t.trunk()
 				-- The branch meets the title's line where it reads (a compact
-				-- row's middle), the trunk going on below unless it's last.
+				-- row's middle), the trunk going on below unless it's last. A
+				-- row whose wash starts at the gutter ends the arm there,
+				-- clear of its highlight pill.
+				local tip = M.gutter(t) + lead_at() - M.BREAK
+				if short and short() then
+					tip = M.gutter(t)
+				end
 				c:fill(tree_line.branch {
 					x = x,
 					mid = M.SLOT / 2 + M.OPTICAL,
-					tip = M.gutter(t) + lead_at() - M.BREAK,
+					tip = tip,
 					h = h,
 					bend = M.BEND,
 					on = not t.last(),
-				}, "$zeron.tree")
+				}, tone)
 			end,
 		},
 	}
@@ -757,6 +766,9 @@ export type FrameProps = {
 	on_click: ((e: any) -> ())?,
 	-- How far in it starts (under a group, past its tree's gutter).
 	indent: (() -> number)?,
+	-- A node before its leading slot, at the row's very left (a bot's fold
+	-- arrow while its chats are folded, issue #1086).
+	before: Node?,
 	-- Its content's across-the-row alignment: centred (a bot's row, whose
 	-- slot and words are shorter than it), else at its top (a session's,
 	-- whose second line grows under the first).
@@ -809,6 +821,9 @@ function M.Frame(r: FrameProps): Node
 			end,
 			shrink = 0,
 		})
+	end
+	if r.before then
+		table.insert(content, 1, r.before)
 	end
 	return Surface {
 		id = r.id,

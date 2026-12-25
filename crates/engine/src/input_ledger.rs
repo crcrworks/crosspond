@@ -924,6 +924,63 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_human_workflow_card_closes_it_and_refuses_late_answers() {
+        let ledger = InputLedger::memory();
+        let mut q = UserInputQuestion {
+            id: "q1".into(),
+            header: "Approve workflow completion".into(),
+            question: "Approve finishing this workflow?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            kind: UserInputKind::WorkflowConfirm,
+            ..Default::default()
+        };
+        q.metadata = Some(InputRequestMetadata {
+            requires_human: true,
+            ..Default::default()
+        });
+        let row = record_from_questions(
+            "wf-card".into(),
+            "child".into(),
+            Some("run-9".into()),
+            Some("parent".into()),
+            Some("bot-1".into()),
+            vec![q],
+            1,
+        );
+        ledger.register(row, 10).unwrap();
+        assert_eq!(
+            ledger.resolve(
+                "wf-card",
+                vec![UserInputAnswer {
+                    question_id: "q1".into(),
+                    labels: vec!["Yes".into()]
+                }],
+                InputActor::agent(Some("agent-chat".into())),
+                None,
+                20
+            ),
+            Err(LedgerError::RequiresHuman),
+            "the guard still refuses an agent before cancellation"
+        );
+        let cancelled = ledger.cancel("wf-card", InputActor::system(), 20).unwrap();
+        assert_eq!(cancelled.status, InputRequestStatus::Cancelled);
+        assert!(cancelled.requires_human, "the row keeps its guard");
+        assert!(matches!(
+            ledger.resolve(
+                "wf-card",
+                vec![UserInputAnswer {
+                    question_id: "q1".into(),
+                    labels: vec!["Yes".into()]
+                }],
+                InputActor::human(Some("dev".into()), "app"),
+                None,
+                30
+            ),
+            Err(LedgerError::AlreadyResolved(InputRequestStatus::Cancelled))
+        ));
+    }
+
+    #[test]
     fn self_approval_is_refused_even_without_requires_human() {
         let ledger = InputLedger::memory();
         let mut row = approval("r1", "chat-a");

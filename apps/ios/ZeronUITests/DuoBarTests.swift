@@ -20,10 +20,10 @@ final class DuoBarTests: XCTestCase {
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-veil", "-remote-voice"]
         app.launch()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        let companions = app.buttons["session-companions"]
-        XCTAssertTrue(companions.waitForExistence(timeout: 5))
+        let menu = app.buttons["session-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
         let width = app.windows.firstMatch.frame.width
-        try XCTSkipUnless(width > 700 && companions.frame.minX > width - 100, "needs the unfolded Duo's vertical bar")
+        try XCTSkipUnless(width > 700 && menu.frame.minX > width - 100, "needs the unfolded Duo's vertical bar")
         return app
     }
 

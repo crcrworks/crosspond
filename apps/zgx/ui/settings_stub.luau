@@ -143,13 +143,14 @@ local function hosts_copy(): any
 	return d
 end
 
--- Settings → Preset's rows: the bundled Development recipe (read-only) and
--- one editable recipe (issue #687), with a previewed apply to a chosen bot.
+-- Settings → Models → Presets' rows (issue #1081): the engine-seeded Default
+-- recipe (editable in place, never deleted) and one saved recipe, with a
+-- previewed apply to a chosen bot.
 local preset_rows: { any } = {
 	{
-		id = "development",
-		name = "Development",
-		description = "The Development recipe: implement with the implementer subbot and review with the reviewer subbot.",
+		id = "default",
+		name = "Default",
+		description = "The Default recipe: what every new bot starts with.",
 		roles = {
 			{ role = "implementer", subbotId = "implementer" },
 			{ role = "reviewer", subbotId = "reviewer" },
@@ -174,6 +175,62 @@ local function preset_by_id(id: any): any?
 		end
 	end
 	return nil
+end
+
+-- Issue #849: a locally edited seeded workflow with a newer bundled copy,
+-- empty until a test's command publishes one.
+local workflow_updates = ui.state("settings_stub_workflow_updates", {} :: { any })
+local function sample_workflow_update(kept: boolean?): any
+	return {
+		botId = "sora",
+		botName = "Sora",
+		templateId = "development",
+		title = "Development",
+		bundledHash = "bundled-hash-2",
+		localHash = "local-hash-1",
+		locallyModified = true,
+		updateAvailable = true,
+		kept = kept == true,
+		files = {
+			{
+				name = "development.yaml",
+				kind = "template",
+				locallyModified = true,
+				updateAvailable = true,
+				localHash = "local-yaml",
+				bundledHash = "bundled-yaml",
+				diff = {
+					added = 1,
+					removed = 1,
+					more = 0,
+					lines = {
+						{ kind = "hunk", old = nil, new = nil, text = "@@ -1,3 +1,3 @@" },
+						{ kind = " ", old = 1, new = 1, text = "title: Development" },
+						{ kind = "-", old = 2, new = nil, text = "  review-fix limit: 5" },
+						{ kind = "+", old = nil, new = 2, text = "  review-fix limit: 3" },
+					},
+				},
+			},
+			{
+				name = "development.md",
+				kind = "skill",
+				locallyModified = false,
+				updateAvailable = true,
+				localHash = "local-md",
+				bundledHash = "bundled-md",
+				diff = {
+					added = 1,
+					removed = 0,
+					more = 0,
+					lines = {
+						{ kind = "hunk", old = nil, new = nil, text = "@@ -1,2 +1,3 @@" },
+						{ kind = " ", old = 1, new = 1, text = "# Development workflow" },
+						{ kind = "+", old = nil, new = 2, text = "A newer shipped sentence." },
+					},
+				},
+			},
+		},
+	}
 end
 
 local answers: { [string]: (arg: any) -> any } = {
@@ -444,6 +501,41 @@ local answers: { [string]: (arg: any) -> any } = {
 			rejected = {},
 		})
 	end,
+	-- Issue #849: locally modified seeded workflow updates, and their explicit
+	-- Update / Keep mine actions.
+	["workflows.updates"] = function()
+		return settled({ updates = workflow_updates:peek() })
+	end,
+	["workflows.update"] = function(arg: any)
+		local r = change({ updated = { "development.yaml" } })
+		if r.error then
+			return r
+		end
+		local next: { any } = {}
+		for _, u in workflow_updates:peek() do
+			if u.botId ~= arg.bot or u.templateId ~= arg.template then
+				table.insert(next, u)
+			end
+		end
+		workflow_updates:set(next)
+		return settled({ updated = { "development.yaml" } })
+	end,
+	["workflows.keep"] = function(arg: any)
+		local r = change({ kept = true })
+		if r.error then
+			return r
+		end
+		local next: { any } = {}
+		for _, u in workflow_updates:peek() do
+			local copy = if u.botId == arg.bot and u.templateId == arg.template then table.clone(u) else u
+			if u.botId == arg.bot and u.templateId == arg.template then
+				copy.kept = true
+			end
+			table.insert(next, copy)
+		end
+		workflow_updates:set(next)
+		return settled({ kept = true })
+	end,
 	["roles.list"] = function(arg: any)
 		if type(arg) == "table" and type(arg.bot) == "string" and arg.bot ~= "" then
 			return settled({
@@ -460,9 +552,9 @@ local answers: { [string]: (arg: any) -> any } = {
 			},
 		})
 	end,
-	-- Settings → Preset (issues #642 and #687): the bundled Development recipe
-	-- and one editable copy, with a previewed apply to a chosen bot. Writes
-	-- mutate this list so the page reads back what was saved.
+	-- Settings → Models → Presets (issues #642, #687 and #1081): the engine's
+	-- Default recipe and one saved copy, with a previewed apply to a chosen bot.
+	-- Writes mutate this list so the page reads back what was saved.
 	["presets.list"] = function()
 		return settled({ presets = preset_rows })
 	end,
@@ -490,7 +582,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		local bot = if type(arg) == "table" then arg.bot else nil
 		return settled({
 			presetId = preset,
-			presetName = "Development",
+			presetName = "Default",
 			botId = bot,
 			hasChanges = true,
 			changes = {
@@ -514,9 +606,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		if row == nil then
 			return settled(nil, "no such preset")
 		end
-		if row.bundled then
-			return settled(nil, "bundled presets cannot be edited: duplicate it")
-		end
+		-- (The Default preset is edited in place since issue #1081.)
 		if type(arg.name) == "string" and arg.name ~= "" then
 			row.name = arg.name
 		end
@@ -556,7 +646,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		local name = if type(arg) == "table" and type(arg.name) == "string" and arg.name ~= ""
 			then arg.name
-			else if source then `{source.name} copy` else "Development copy"
+			else if source then `{source.name} copy` else "Default copy"
 		local copy = {
 			id = id,
 			name = name,
@@ -571,6 +661,9 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["presets.delete"] = function(arg: any)
 		local id = if type(arg) == "table" then arg.preset else nil
+		if id == "default" then
+			return settled(nil, "the Default preset cannot be deleted: edit it instead")
+		end
 		for i, row in preset_rows do
 			if row.id == id then
 				table.remove(preset_rows, i)
@@ -1034,12 +1127,42 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_stub.workflow_updates",
+	title = "A locally modified workflow with a newer bundled copy",
+	run = function()
+		workflow_updates:set({ sample_workflow_update(false) })
+	end,
+}
+ui.command {
+	id = "settings_stub.workflow_updates_kept",
+	title = "The workflow update kept mine",
+	run = function()
+		workflow_updates:set({ sample_workflow_update(true) })
+	end,
+}
+ui.command {
 	id = "settings_stub.refuse_next",
 	title = "Refuse the next change",
 	run = function()
 		refuse:set(true)
 	end,
 }
+-- Issue #849: a fixture (or a test) may publish the locally modified workflow
+-- update before opening Settings → Workflow.
+function M.workflow_update(state: any)
+	if state == nil then
+		workflow_updates:set({})
+	elseif state == true then
+		workflow_updates:set({ sample_workflow_update(true) })
+	elseif state == false then
+		workflow_updates:set({ sample_workflow_update(false) })
+	elseif type(state) == "table" then
+		workflow_updates:set(state)
+	else
+		workflow_updates:set({ sample_workflow_update(false) })
+	end
+end
+
 -- Cloud, Billing and GitHub for Cloud (Settings → Cloud and → Billing),
 -- the same way: none until `cloud_stub.offer`.
 require("./cloud_stub")

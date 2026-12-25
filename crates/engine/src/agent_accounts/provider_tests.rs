@@ -3458,6 +3458,159 @@ async fn a_refused_or_malformed_key_is_never_stored_echoed_or_sent_on() {
     assert!(!every_file(tmp.path()).contains("WRONG"));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn pi_discovers_its_own_api_key_providers_and_stores_their_keys() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/models") => (200, r#"{"data":[]}"#.into()),
+        ("POST", "/chat/completions") => (200, r#"{"choices":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    write(
+        &config.pi_agent_dir.join("models.json"),
+        &serde_json::json!({
+            "providers": {
+                "commandcode": {
+                    "name": "Command Code",
+                    "baseUrl": "https://api.commandcode.ai/provider/v1",
+                    "api": "openai-completions",
+                    "authHeader": true,
+                    "models": [{ "id": "meta/muse-ember-1.1:free" }]
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    // The snapshot carries Pi's own providers: its installed built-in catalog
+    // (`opencode`, `github-copilot`, …) and the custom one from models.json
+    // (`commandcode`).
+    let snapshot = accounts.list(false).await.unwrap();
+    let discovered: Vec<(&str, &str)> = snapshot
+        .api_key_providers
+        .iter()
+        .filter(|p| p.harness == HarnessId::Pi)
+        .map(|p| (p.provider.as_str(), p.label.as_str()))
+        .collect();
+    if zeron_harness::PiHarness::new().resolve_executable().is_ok() {
+        assert!(
+            discovered.iter().any(|(provider, label)| *provider == "opencode" && label.contains("OpenCode")),
+            "{discovered:?}"
+        );
+        assert!(
+            discovered.iter().any(|(provider, _)| *provider == "github-copilot"),
+            "{discovered:?}"
+        );
+    }
+    assert!(
+        discovered.contains(&("commandcode", "Command Code")),
+        "{discovered:?}"
+    );
+    let has_opencode = discovered.iter().any(|(provider, _)| *provider == "opencode");
+
+    // A key for the custom provider is checked with its own base URL and
+    // stored in Pi's own auth.json shape, under the models.json label.
+    let (snapshot, log) =
+        logged(accounts.add_api_key(HarnessId::Pi, "commandcode", OR_KEY, None)).await;
+    let snapshot = snapshot.unwrap();
+    assert_eq!(server.hits("GET /models"), 1);
+    assert_eq!(server.hits("POST /chat/completions"), 1);
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
+            .unwrap();
+    assert_eq!(live["commandcode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    let key_row = rows(&snapshot, HarnessId::Pi)
+        .into_iter()
+        .find(|a| a.provider.as_deref() == Some("commandcode"))
+        .unwrap();
+    assert_eq!(key_row.plan_label.as_deref(), Some("Command Code"));
+    assert_eq!(key_row.email.as_deref(), Some("API key ···WXYZ"));
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(OR_KEY) && !wire.contains("ZEROTESTkey"), "{wire}");
+    assert!(!log.contains(OR_KEY) && !log.contains("ZEROTESTkey"), "{log}");
+
+    // A built-in provider Pi knows (`opencode`) takes a key the same way
+    // (only when Pi's installed catalog is present on this machine).
+    if has_opencode {
+        accounts.add_api_key(HarnessId::Pi, "opencode", OR_KEY, None).await.unwrap();
+        let live: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(config.pi_agent_dir.join("auth.json")).unwrap())
+                .unwrap();
+        assert_eq!(live["opencode"], serde_json::json!({ "type": "api_key", "key": OR_KEY }));
+    }
+    // An unknown provider is still refused.
+    assert!(accounts.add_api_key(HarnessId::Pi, "acme", OR_KEY, None).await.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pi_oauth_logins_are_not_offered_as_api_key_providers() {
+    let server = key_server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    let file = config.pi_agent_dir.join("auth.json");
+    let chatgpt = openai_entry("a@example.com", "acct-a");
+    write(&file, &serde_json::json!({ "openai-codex": chatgpt }).to_string());
+
+    let snapshot = accounts.list(false).await.unwrap();
+    let discovered: Vec<&str> = snapshot
+        .api_key_providers
+        .iter()
+        .filter(|p| p.harness == HarnessId::Pi)
+        .map(|p| p.provider.as_str())
+        .collect();
+    assert!(!discovered.contains(&"openai-codex"), "{discovered:?}");
+    let err = accounts
+        .add_api_key(HarnessId::Pi, "openai-codex", OR_KEY, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("doesn't add openai-codex keys"), "{err}");
+    // The live ChatGPT OAuth entry is untouched.
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(live["openai-codex"]["type"], "oauth");
+    assert_eq!(live["openai-codex"]["access"], chatgpt["access"]);
+    assert_eq!(server.hits("GET"), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pi_custom_provider_key_check_refuses_a_key_the_provider_rejects() {
+    // A public /models endpoint answers 200, but the authenticated API call
+    // refuses the key: it must not be stored.
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/models") => (200, r#"{"data":[]}"#.into()),
+        ("POST", "/chat/completions") => (401, r#"{"error":"unauthorized"}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    write(
+        &config.pi_agent_dir.join("models.json"),
+        &serde_json::json!({
+            "providers": {
+                "commandcode": {
+                    "name": "Command Code",
+                    "baseUrl": "https://api.commandcode.ai/provider/v1",
+                    "api": "openai-completions",
+                    "models": [{ "id": "meta/muse-ember-1.1:free" }]
+                }
+            }
+        })
+        .to_string(),
+    );
+    let err = accounts
+        .add_api_key(HarnessId::Pi, "commandcode", OR_KEY, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("didn't accept that key"), "{err}");
+    assert!(!config.pi_agent_dir.join("auth.json").exists());
+    assert_eq!(server.hits("POST /chat/completions"), 1);
+}
+
 #[tokio::test]
 async fn opencode_keys_use_its_shape_and_opencode_2s_own_database_is_left_alone() {
     let server = key_server().await;
@@ -3939,4 +4092,308 @@ async fn a_switch_over_a_login_it_cant_identify_is_refused_and_the_login_kept() 
     let live: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(live["anthropic"], claude);
+}
+
+
+/// The Decision Model catalog as the harness declares it: one row per provider.
+fn decision_model_rows() -> Vec<Model> {
+    zeron_proto::decision::DECISION_PROVIDERS
+        .iter()
+        .map(|provider| Model {
+            kind: zeron_proto::ModelKind::Decision,
+            default: provider.model == zeron_proto::decision::decision_default_model(),
+            id: provider.model.into(),
+            label: provider.model_label.into(),
+            provider: None,
+            description: Some(provider.model_description.into()),
+            reasoning_levels: Vec::new(),
+            options: Vec::new(),
+        })
+        .collect()
+}
+
+/// A decision provider's API key is added under Settings → Providers as its own
+/// provider group, checked with the vendor that issues it, kept in an
+/// owner-only slot, listed as a key row and returned for the provider's API
+/// call — one provider's key never answering for another's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_api_key_is_added_listed_and_returned_for_its_provider() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/v1beta/models") => (200, r#"{"models":[]}"#.into()),
+        ("GET", "/v1/models") => (200, r#"{"models":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    assert!(accounts.decision_api_key("gemini").is_none());
+    assert!(accounts.decision_api_key("jev").is_none());
+    let key = "AIza-test-GEMINIDECISIONKEY-1234";
+    let snapshot = accounts
+        .add_api_key(HarnessId::DecisionModel, "gemini", key, Some("Decision"))
+        .await
+        .unwrap();
+    assert_eq!(server.hits("GET /v1beta/models"), 1);
+    let row = rows(&snapshot, HarnessId::DecisionModel)
+        .into_iter()
+        .next()
+        .expect("the key row");
+    assert_eq!(row.provider.as_deref(), Some("gemini"));
+    assert_eq!(row.auth_kind, Some(AgentAuthKind::ApiKey));
+    assert_eq!(row.display_name.as_deref(), Some("Decision"));
+    assert!(row.active && row.switchable);
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(key), "{wire}");
+    assert_eq!(accounts.decision_api_key("gemini").as_deref(), Some(key));
+    // A model of another provider reads that provider's key, never this one.
+    assert_eq!(accounts.decision_api_key("jev"), None);
+    assert_eq!(accounts.decision_api_key_for("gemini-decision-2").as_deref(), Some(key));
+    assert_eq!(accounts.decision_api_key_for("jev-latest"), None);
+    // The stored slot is owner-only, and a wrong key is refused before store.
+    let slot = accounts.read_slots(HarnessId::DecisionModel).pop().unwrap();
+    #[cfg(unix)]
+    {
+        let file = accounts
+            .slots_dir(HarnessId::DecisionModel)
+            .unwrap()
+            .join(format!("{}.json", slot.id));
+        assert_eq!(mode(&file), 0o600);
+    }
+    let refused_server = MockServer::start(|_, _, _| (401, r#"{"error":"bad"}"#.into())).await;
+    let (refusing, _) = accounts_with(tmp.path(), mocked(&refused_server.base));
+    let err = refusing
+        .add_api_key(HarnessId::DecisionModel, "gemini", "AIza-wrong-key-0000", None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("didn't accept that key"), "{err}");
+    assert!(!err.contains("AIza-wrong"), "{err}");
+    // Renaming a key works like any API-key row.
+    let renamed = accounts
+        .rename_account(HarnessId::DecisionModel, &row.id, "New name")
+        .await
+        .unwrap();
+    let row = rows(&renamed, HarnessId::DecisionModel).into_iter().next().unwrap();
+    assert_eq!(row.display_name.as_deref(), Some("New name"));
+    // Forgetting the active key clears the selected key too.
+    let left = accounts
+        .forget(HarnessId::DecisionModel, &row.id)
+        .await
+        .unwrap();
+    assert!(rows(&left, HarnessId::DecisionModel).is_empty());
+    assert!(accounts.decision_api_key("gemini").is_none());
+    // The selection file is per provider, never the single legacy file.
+    assert!(!config.root_dir().join("gemini-decision-active").exists());
+}
+
+/// The model list offers a decision provider's model only while that provider
+/// has a saved API key, and follows the key being added and removed: Gemini's
+/// key alone lists Gemini's model (never Jev's), adding Jev's lists both,
+/// removing each key drops that provider's model, and other harnesses are
+/// untouched.
+#[tokio::test(flavor = "current_thread")]
+async fn decision_models_list_only_providers_with_a_saved_key_and_follow_add_remove() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/v1beta/models") => (200, r#"{"models":[]}"#.into()),
+        ("GET", "/v1/models") => (200, r#"{"models":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, _config) = accounts_with(tmp.path(), mocked(&server.base));
+    let listed = |accounts: &AgentAccounts| -> Vec<String> {
+        accounts
+            .models_for_listing(HarnessId::DecisionModel, decision_model_rows())
+            .into_iter()
+            .map(|model| model.id)
+            .collect()
+    };
+    // No key: no decision model to pick. Another harness's models pass through.
+    assert!(listed(&accounts).is_empty());
+    let mock = Model {
+        id: "mock-1".into(),
+        label: "Mock 1".into(),
+        description: None,
+        provider: None,
+        kind: Default::default(),
+        reasoning_levels: Vec::new(),
+        options: Vec::new(),
+        default: true,
+    };
+    assert_eq!(
+        accounts
+            .models_for_listing(HarnessId::Mock, vec![mock])
+            .len(),
+        1
+    );
+    // Gemini's key only: Jev's model is not listed.
+    accounts
+        .add_api_key(
+            HarnessId::DecisionModel,
+            "gemini",
+            "AIza-test-GEMINIDECISIONKEY-1234",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed(&accounts), ["gemini-decision-2"]);
+    // Adding Jev's key lists both providers.
+    accounts
+        .add_api_key(
+            HarnessId::DecisionModel,
+            "jev",
+            "apikey_jev_TESTKEY_1234",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed(&accounts), ["gemini-decision-2", "jev-latest"]);
+    // Removing Gemini's key leaves only Jev's model.
+    let snapshot = accounts.list(false).await.unwrap();
+    let gemini_row = rows(&snapshot, HarnessId::DecisionModel)
+        .into_iter()
+        .find(|account| account.provider.as_deref() == Some("gemini"))
+        .expect("Gemini's key row");
+    accounts
+        .forget(HarnessId::DecisionModel, &gemini_row.id)
+        .await
+        .unwrap();
+    assert_eq!(listed(&accounts), ["jev-latest"]);
+    // Removing Jev's key leaves no decision model.
+    let snapshot = accounts.list(false).await.unwrap();
+    let jev_row = rows(&snapshot, HarnessId::DecisionModel)
+        .into_iter()
+        .find(|account| account.provider.as_deref() == Some("jev"))
+        .expect("Jev's key row");
+    accounts
+        .forget(HarnessId::DecisionModel, &jev_row.id)
+        .await
+        .unwrap();
+    assert!(listed(&accounts).is_empty());
+}
+
+/// TypeSafe AI's Jev: its key is checked with the vendor's own account-scoped
+/// call (`GET /v1/models` with the bearer token), stored as `jev:key:<digest>`,
+/// listed under the `jev` group, and read back only for Jev's models. The
+/// provider's spellings and the model id both land on the group.
+#[tokio::test(flavor = "current_thread")]
+async fn a_jev_key_is_checked_with_typesafe_and_read_for_jev_models() {
+    let server = MockServer::start(|method, path, body| match (method, path) {
+        ("GET", "/v1/models") => (200, r#"{"models":[]}"#.into()),
+        ("GET", "/v1beta/models") => (200, r#"{"models":[]}"#.into()),
+        // Jev's endpoint, for the decision call's own probe (unused here).
+        _ => (404, body.to_string()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, _config) = accounts_with(tmp.path(), mocked(&server.base));
+    let key = "apikey_jev_TESTKEY_1234";
+    let snapshot = accounts
+        .add_api_key(HarnessId::DecisionModel, "jev-latest", key, Some("Jev"))
+        .await
+        .unwrap();
+    // The vendor's documented key check: one GET, on Jev's own path.
+    assert_eq!(server.hits("GET /v1/models"), 1);
+    let row = rows(&snapshot, HarnessId::DecisionModel)
+        .into_iter()
+        .next()
+        .expect("the Jev key row");
+    assert_eq!(row.provider.as_deref(), Some("jev"));
+    assert_eq!(row.auth_kind, Some(AgentAuthKind::ApiKey));
+    assert!(row.active, "the key just added is the selected one");
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    assert!(!wire.contains(key), "{wire}");
+    // The slot's account key names the provider, and its group is that provider.
+    let slot = accounts.read_slots(HarnessId::DecisionModel).pop().unwrap();
+    assert!(slot.account_key.starts_with("jev:key:"), "{}", slot.account_key);
+    assert_eq!(slot.store_key.as_deref(), Some("jev"));
+    // One provider's key never answers for another's model.
+    assert_eq!(accounts.decision_api_key("jev").as_deref(), Some(key));
+    assert_eq!(accounts.decision_api_key_for("jev-latest").as_deref(), Some(key));
+    assert_eq!(accounts.decision_api_key_for("jev-1.16.0").as_deref(), Some(key));
+    assert_eq!(accounts.decision_api_key("gemini"), None);
+    assert_eq!(accounts.decision_api_key_for("gemini-decision-2"), None);
+    // A key TypeSafe refuses is refused by the vendor's own name.
+    let refused_server = MockServer::start(|_, _, _| (401, r#"{"detail":"Invalid API key"}"#.into())).await;
+    let (refusing, _) = accounts_with(tmp.path(), mocked(&refused_server.base));
+    let err = refusing
+        .add_api_key(HarnessId::DecisionModel, "typesafe", "apikey_wrong_0000", None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("TypeSafe didn't accept that key"), "{err}");
+    assert!(!err.contains("apikey_wrong"), "{err}");
+}
+
+/// The single provider selection this build replaced: a Gemini key selected by
+/// the older file keeps deciding with no write, and the first write folds it
+/// into `decision-model-active.json` and removes the old file (Decision Model
+/// spec, §7.2).
+#[tokio::test(flavor = "current_thread")]
+async fn the_legacy_decision_selection_is_honoured_then_folded_into_the_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked("http://127.0.0.1:1"));
+    // Two saved decision keys, by hand: no provider is asked in this test.
+    let slots = [
+        ("gemini:key:aaaaaaaaaaaaaaaa", "gemini", "AIza-first-0001"),
+        ("gemini:key:bbbbbbbbbbbbbbbb", "gemini", "AIza-second-0002"),
+    ];
+    for ((account_key, provider, key), saved_at) in slots.iter().zip([1_000, 1_001]) {
+        let slot = serde_json::json!({
+            "id": slot_id_for(HarnessId::DecisionModel, account_key),
+            "harness": "gemini-decision",
+            "accountKey": account_key,
+            "profile": { "email": "", "authKind": "api-key" },
+            "credentials": { "type": "api_key", "key": key },
+            "savedAt": saved_at,
+            "createdAt": saved_at,
+            "storeKey": provider,
+        });
+        let file = accounts
+            .slots_dir(HarnessId::DecisionModel)
+            .unwrap()
+            .join(format!("{}.json", slot["id"].as_str().unwrap()));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, slot.to_string()).unwrap();
+    }
+    let (older, newer) = (slots[0].0, slots[1].0);
+    // The older file's key is the selection, though the newer slot is not it.
+    let legacy = config.root_dir().join("gemini-decision-active");
+    std::fs::write(&legacy, format!("{older}\n")).unwrap();
+    assert_eq!(accounts.decision_api_key("gemini").as_deref(), Some("AIza-first-0001"));
+    // The legacy selection keeps Gemini's model listed (and Jev has no key).
+    let listed: Vec<String> = accounts
+        .models_for_listing(HarnessId::DecisionModel, decision_model_rows())
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    assert_eq!(listed, ["gemini-decision-2"]);
+    assert!(legacy.exists(), "a read must not rewrite the old file");
+    // The first write folds it in and drops the old file.
+    accounts
+        .set_decision_active("jev", Some("jev:key:cccccccccccccccc"))
+        .unwrap();
+    let path = config.root_dir().join("decision-model-active.json");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(json["gemini"], serde_json::json!(older));
+    assert_eq!(json["jev"], serde_json::json!("jev:key:cccccccccccccccc"));
+    assert!(!legacy.exists(), "the folded file is the only selection left");
+    let listed: Vec<String> = accounts
+        .models_for_listing(HarnessId::DecisionModel, decision_model_rows())
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    assert_eq!(listed, ["gemini-decision-2"]);
+    #[cfg(unix)]
+    assert_eq!(mode(&path), 0o600);
+    // The JSON is authoritative from here.
+    accounts.set_decision_active("gemini", Some(&newer)).unwrap();
+    assert_eq!(accounts.decision_api_key("gemini").as_deref(), Some("AIza-second-0002"));
+    // Clearing one provider leaves the other's selection alone.
+    accounts.set_decision_active("gemini", None).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(json.get("gemini").is_none(), "{json}");
+    assert_eq!(json["jev"], serde_json::json!("jev:key:cccccccccccccccc"));
 }

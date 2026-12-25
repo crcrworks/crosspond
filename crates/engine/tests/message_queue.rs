@@ -2413,9 +2413,17 @@ async fn a_send_issued_before_the_running_turn_started_is_the_next_turn_not_a_st
         .queue_command(&sent("second", "second, sent while away", 58_000))
         .unwrap();
     core.doc_host.enqueue_wakeup(CHAT).expect("wake the host");
+    // Both halves matter: the second sitting in the visible queue only proves
+    // it was held. The first's dispatch spawns its run and returns before the
+    // harness records the prompt, so the prompt landing is waited on too —
+    // asserting on the queue alone raced that spawn on a loaded runner and
+    // read `["opening"]` as a steer that never happened (issue #874).
     wait_for(
-        || queue_texts(&core) == vec!["second, sent while away"],
-        "the second to wait for the first turn",
+        || {
+            queue_texts(&core) == vec!["second, sent while away"]
+                && *prompts.lock().unwrap() == vec!["opening", "first, sent while away"]
+        },
+        "the second to wait for the first turn, with the first prompt delivered",
     )
     .await;
     assert_eq!(

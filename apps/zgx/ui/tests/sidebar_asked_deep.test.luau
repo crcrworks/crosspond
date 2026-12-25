@@ -66,6 +66,22 @@ test("a thread under a thread's question is on the chat's row too, and its answe
 	expect(app:error()).to_be(nil)
 end)
 
+test("a pending request under a closed task is not raised on the chat's row", function()
+	local app = open()
+	-- (An open task still raises its thread's approval, as issue #382 asks.)
+	app:command("deep_task_open")
+	app:frames(30)
+	expect(state(app, "sora")).to_be("Pending Approval")
+	-- (Cancelled and done tasks are closed: what their threads still ask is
+	-- theirs, and does not reach the conversation's row as its approval.)
+	for _, command in { "deep_cancelled_task", "deep_done_task" } do
+		app:command(command)
+		app:frames(30)
+		expect(state(app, "sora")).to_be("Waiting")
+	end
+	expect(app:error()).to_be(nil)
+end)
+
 test("a side chat the person started raises nothing on the chat's row, at any depth", function()
 	local app = open()
 	app:command("deep_own_side")

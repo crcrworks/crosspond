@@ -1571,7 +1571,12 @@ fn a_dragged_edge_reflows_the_page_live_keeping_the_reading_place() {
 /// grow it upward, 24 points a rewrap, if the place falls to another row.)
 #[test]
 fn what_is_being_read_stands_still_at_every_frame_of_a_drag() {
-    for (panes, room) in [(1usize, 1000f32), (2, 1400.), (4, 2000.)] {
+    // (Four panes get 2100, not 2000: the sidebar drag stops at its 400
+    // maximum, 32 points a pane, and at 2000 that narrowing is not enough
+    // to add a line to the fixture paragraph, so nothing rewraps and the
+    // precondition below fails while the reading place itself stands
+    // still. At 2100 it does add a line and rewraps.)
+    for (panes, room) in [(1usize, 1000f32), (2, 1400.), (4, 2100.)] {
         const IDS: [&str; 4] = ["a1", "a2", "a3", "b1"];
         let mut app = mount(&scratch(&format!("edge-frames-{panes}")));
         app.ui.scene.borrow_mut().resize(room, H);

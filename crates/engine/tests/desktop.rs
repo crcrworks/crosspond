@@ -134,6 +134,7 @@ async fn a_thread_of_a_task_uses_the_tasks_owner_and_a_loose_thread_its_own() {
                 workflow: Some("development".into()),
                 path: None,
                 criteria: vec!["the console is signed in".into()],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-a".into(),
                     chat_id: "chat-thread-a".into(),
@@ -183,6 +184,7 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-listed".into(),
                     chat_id: "chat-thread-listed".into(),
@@ -209,6 +211,7 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-newer".into(),
                     chat_id: "chat-thread-newer".into(),
@@ -584,6 +587,7 @@ async fn a_chat_cannot_reach_another_tasks_machine_by_naming_it() {
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-victim".into(),
                     chat_id: "chat-victim".into(),
@@ -860,6 +864,7 @@ async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() 
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-victim".into(),
                     chat_id: "chat-victim".into(),
@@ -911,12 +916,13 @@ async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() 
 async fn the_release_packaging_carries_the_helper() {
     // A package with no helper makes `desktop` refuse on every clean install,
     // so each packaging script must copy it — and say so loudly when the build
-    // did not produce one.
+    // did not produce one. (Windows is deliberately absent: it has no smolvm
+    // runtime for the Linux arm64 helper to run in.)
     for (script, dest) in [
         ("scripts/package-linux.sh", "$STAGE/zeron-atspi-helper"),
         (
             "scripts/package-zgx-macos.sh",
-            "$APP/Contents/MacOS/zeron-atspi-helper",
+            "$APP/Contents/Resources/zeron-atspi-helper",
         ),
     ] {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -931,6 +937,23 @@ async fn the_release_packaging_carries_the_helper() {
         assert!(text.contains(dest), "{script} installs it to {dest}");
         assert!(text.contains("warning"), "{script} would fail silently");
     }
+}
+
+#[tokio::test]
+async fn the_windows_package_documents_why_it_carries_no_helper() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("the repository root");
+    let text = std::fs::read_to_string(root.join("scripts/package-windows.ps1")).unwrap();
+    assert!(
+        text.contains("zeron-atspi-helper") && text.contains("smolvm"),
+        "package-windows.ps1 does not explain why the Windows package has no helper"
+    );
+    assert!(
+        !text.contains("crates/desktop/helper/dist"),
+        "package-windows.ps1 must not stage the Linux arm64 helper"
+    );
 }
 
 #[tokio::test]
@@ -1070,4 +1093,168 @@ async fn a_takeover_names_only_a_machine_that_is_there_and_the_persons_input_rea
     .unwrap_or_default();
     assert!(!said.contains("the person is operating"), "{said}");
     assert!(!said.contains("not input the display takes"), "{said}");
+}
+
+#[tokio::test]
+async fn a_bot_defaults_to_its_persistent_headless_vm_and_can_cut_out_an_isolated_one() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let templates = zeron_engine::workflows::TemplateLibrary::bundled();
+    let tasks = core.doc_host.tasks().unwrap();
+    for (task_id, bot_id, chat_id) in [
+        ("task-ada", "ada", "chat-thread-ada"),
+        ("task-bo", "bo", "chat-thread-bo"),
+    ] {
+        tasks
+            .create(
+                zeron_engine::tasks::NewTask {
+                    task_id: task_id.into(),
+                    bot_id: bot_id.into(),
+                    parent_chat_id: format!("chat-{bot_id}"),
+                    parent_turn_id: None,
+                    title: "VPN mail".into(),
+                    workflow: None,
+                    path: None,
+                    criteria: vec![],
+                    threads: vec![zeron_proto::task::TaskThread {
+                        thread_id: format!("thread-{bot_id}"),
+                        chat_id: chat_id.into(),
+                        added_at: chrono::Utc::now(),
+                    }],
+                    workflow_run_id: None,
+                },
+                &templates,
+                zeron_proto::task::MAX_THREADS,
+                chrono::Utc::now(),
+            )
+            .unwrap();
+    }
+
+    // Default in a bot context: the bot's persistent VM, headless when asked
+    // for the CLI/headless profile.
+    let started = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "start", "profile": "headless" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["owner"], "bot:ada", "{started}");
+    assert_eq!(started["machine"], "crosspond-bot-ada", "{started}");
+    assert_eq!(started["persistent"], true, "{started}");
+    assert_eq!(started["isolation"], "bot", "{started}");
+    assert_eq!(started["profile"], "headless", "{started}");
+    assert!(started["viewer"].is_null(), "{started}");
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine create --name crosspond-bot-ada"),
+        "{calls}"
+    );
+    assert!(calls.contains("--label crosspond.persistent=1"), "{calls}");
+
+    // Headless refuses display-only actions clearly.
+    let refused = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "tree" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("headless"), "{refused}");
+
+    // Exec runs inside the headless VM and returns stdout/stderr/exitCode.
+    let ran = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "exec", "command": "echo hi" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["owner"], "bot:ada", "{ran}");
+    assert!(ran.get("stdout").is_some(), "{ran}");
+    assert!(ran.get("exitCode").is_some(), "{ran}");
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("WAYLAND_DISPLAY="),
+        "headless exec has no display session: {calls}"
+    );
+
+    // Stop keeps the persistent disk.
+    let stopped = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "stop" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stopped["owner"], "bot:ada", "{stopped}");
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("machine delete --force --name crosspond-bot-ada"),
+        "stopping a persistent VM must not delete it: {calls}"
+    );
+    let status = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "status" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["owner"], "bot:ada", "{status}");
+    assert_eq!(status["state"], "stopped", "{status}");
+
+    // Explicit isolated mode keeps the old task-scoped disposable VM.
+    let isolated = as_agent(
+        &core,
+        "chat-thread-ada",
+        methods::DESKTOP,
+        json!({ "action": "start", "isolation": "isolated", "profile": "headless" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(isolated["owner"], "task-ada", "{isolated}");
+    assert_eq!(isolated["machine"], "crosspond-task-ada", "{isolated}");
+    assert_eq!(isolated["isolation"], "isolated", "{isolated}");
+    assert_eq!(isolated["persistent"], false, "{isolated}");
+    let calls = fake.calls();
+    assert!(
+        calls
+            .lines()
+            .any(|line| line.starts_with("machine create --name crosspond-task-ada")),
+        "{calls}"
+    );
+    assert!(
+        !calls.lines().any(
+            |line| line.starts_with("machine create --name crosspond-bot-ada")
+                && line.contains("task-ada")
+        ),
+        "{calls}"
+    );
+
+    // A bot cannot reach another bot's persistent VM by naming it.
+    let refused = as_agent(
+        &core,
+        "chat-thread-bo",
+        methods::DESKTOP,
+        json!({ "action": "status", "owner": "bot:ada" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("not this chat's VM"), "{refused}");
+
+    // A chat with no bot has no persistent VM to default to.
+    let refused = as_agent(
+        &core,
+        "chat-human",
+        methods::DESKTOP,
+        json!({ "action": "start", "isolation": "bot" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("no bot"), "{refused}");
 }

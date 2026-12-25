@@ -383,11 +383,26 @@ mod macos {
         /// have no atomic type), forwarded to for every bundle but the main one.
         static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
+        /// The main bundle's identifier as an owned string kept for the
+        /// process: AppKit keeps the pointer `bundleIdentifier` returned (its
+        /// menu shortcut telemetry caches it), so an autoreleased string
+        /// would dangle after the pool that made it drains.
+        static MAIN_BUNDLE_ID: OnceLock<usize> = OnceLock::new();
+
+        unsafe fn main_bundle_id() -> *mut Object {
+            *MAIN_BUNDLE_ID.get_or_init(|| unsafe {
+                let id = app_bundle_id();
+                let string: *mut Object = msg_send![class!(NSString), alloc];
+                let string: *mut Object = msg_send![string, initWithUTF8String: id.as_ptr()];
+                string as usize
+            }) as *mut Object
+        }
+
         extern "C" fn bundle_identifier_override(this: &Object, sel: Sel) -> *mut Object {
             unsafe {
                 let main: *mut Object = msg_send![class!(NSBundle), mainBundle];
                 if std::ptr::eq(this, main) {
-                    return ns_string(&app_bundle_id());
+                    return main_bundle_id();
                 }
                 match ORIGINAL.load(Ordering::Relaxed) {
                     0 => std::ptr::null_mut(),
@@ -432,6 +447,40 @@ mod macos {
                 method_setImplementation(method, std::mem::transmute::<_, Imp>(replacement));
                 true
             })
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use objc::rc::autoreleasepool;
+
+            /// The override answers from a string that lives for the process:
+            /// AppKit stores the returned pointer across autorelease pools
+            /// (the menu shortcut path does), so it must not be a new
+            /// autoreleased string on every call.
+            #[test]
+            fn main_bundle_identifier_survives_autorelease_pool() {
+                assert!(load_foundation());
+                unsafe {
+                    let main: *mut Object = msg_send![class!(NSBundle), mainBundle];
+                    assert!(!main.is_null());
+                    let first = bundle_identifier_override(&*main, sel!(bundleIdentifier));
+                    assert!(!first.is_null());
+                    autoreleasepool(|| {});
+                    let second = bundle_identifier_override(&*main, sel!(bundleIdentifier));
+                    assert_eq!(
+                        first, second,
+                        "bundleIdentifier must return a stable, owned string"
+                    );
+                    let utf8: *const c_char = msg_send![first, UTF8String];
+                    assert!(!utf8.is_null());
+                    let expected = app_bundle_id();
+                    assert_eq!(
+                        CStr::from_ptr(utf8).to_str().unwrap(),
+                        expected.to_str().unwrap()
+                    );
+                }
+            }
         }
     }
 }

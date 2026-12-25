@@ -9,13 +9,16 @@
 //! - **A write happens once.** A step is found again in the ledger before it is
 //!   run (`WorkflowRun::publication`), and an existing pull request for the
 //!   branch is adopted rather than opened twice.
-//! - **A failure is a refusal, never a retry.** An ambiguous failure is
-//!   reported with what was known, as `GitHubCli::post_comment` does.
+//! - **A failure is a refusal here, never a retry.** An ambiguous failure is
+//!   reported with what was known, as `GitHubCli::post_comment` does; the
+//!   workflow gate decides whether a transient `publish-pr` failure is worth a
+//!   bounded retry, and a rate limit is parked on a durable wait (issue #911).
 //! - **Nothing is inferred from a checkout's spelling.** The repository, the
 //!   branch and the default branch come from Git and `gh`, and a detached or
 //!   repository-less checkout is refused by name.
 
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -23,10 +26,13 @@ use zeron_proto::workflow::PublishStep;
 
 use super::{
     ChangeRequestError, ChangeRequestResolver, GIT_OUTPUT_LIMIT, GIT_TIMEOUT, GitCheckoutInspector,
-    GitHubCli, ProcessRequest, ProcessRunner, classify_github_failure, classify_run_error,
-    github_request, validated_pull_request_url,
+    GitHubCli, GitHubRunError, ProcessRequest, ProcessRunner, classify_github_failure,
+    classify_run_error_str, github_request, validated_pull_request_url,
 };
-use crate::workflow_publish::{ForgePublisher, PublishFailure, PublishReceipt, PublishRequest};
+use crate::workflow_publish::{
+    ForgePublisher, LocalIntegrationRequest, PublishFailure, PublishReceipt, PublishRequest,
+    markdown_image_references,
+};
 
 /// A forge write through the `gh` CLI and the checkout's own Git.
 pub struct GitHubForge {
@@ -39,6 +45,14 @@ impl GitHubForge {
     pub fn new() -> Self {
         Self {
             resolver: ChangeRequestResolver::new(),
+        }
+    }
+
+    /// The same forge over a GitHub client shared with the board and badges:
+    /// one cache and one rate-limit latch for every path.
+    pub fn with_github(github: GitHubCli) -> Self {
+        Self {
+            resolver: ChangeRequestResolver::with_github(github),
         }
     }
 
@@ -99,6 +113,13 @@ impl GitHubForge {
                  request needs a branch of its own"
             )));
         }
+        // Only the report's safe local images are candidates for `--attach`; a
+        // pull request with none keeps the existing `gh api` path unchanged and
+        // never asks `gh` for its version.
+        let images = report_images(cwd, &request.body);
+        if !images.is_empty() {
+            self.require_gh_attach().await?;
+        }
         // Push before looking the pull request up: the branch carries whatever
         // the run has committed at this gate — a fix round's commits reach the
         // pull request the earlier `publish-pr` opened, because this step is
@@ -125,15 +146,44 @@ impl GitHubForge {
                      to publish to"
                         .into(),
                 ),
+                ChangeRequestError::RateLimited => PublishFailure::RateLimited {
+                    reason: format!("the pull request could not be looked up: {error}"),
+                    retry_after: None,
+                },
+                ChangeRequestError::RateLimitedWindow(retry_after) => {
+                    PublishFailure::RateLimited {
+                        reason: format!(
+                            "the pull request could not be looked up: {error} (Retry-After: {}s)",
+                            retry_after.as_secs()
+                        ),
+                        retry_after: Some(retry_after),
+                    }
+                }
                 error => PublishFailure::Failed(format!(
                     "the pull request could not be looked up: {error}"
                 )),
             })?
         {
+            let url = found.url;
+            if images.is_empty() || found.state != zeron_proto::ChangeRequestState::Open {
+                return Ok(PublishReceipt {
+                    detail: format!("pull request {url} already covered `{branch}`"),
+                    url,
+                    number: None,
+                    head_oid: Some(head),
+                });
+            }
+            self.edit_pull_request_with_images(cwd, &url, &request.body, &images)
+                .await?;
             return Ok(PublishReceipt {
-                detail: format!("pull request {} already covered `{branch}`", found.url),
-                url: found.url,
+                detail: format!(
+                    "pull request {url} already covered `{branch}` and was updated with {} \
+                     attached image(s)",
+                    images.len()
+                ),
+                url,
                 number: None,
+                head_oid: Some(head),
             });
         }
         let base = match source.default_branch.clone() {
@@ -156,6 +206,21 @@ impl GitHubForge {
                  request needs a branch of its own"
             )));
         }
+        if !images.is_empty() {
+            return self
+                .create_pull_request_with_images(
+                    cwd,
+                    &request.title,
+                    &request.body,
+                    &branch,
+                    &base,
+                    &owner,
+                    &repository,
+                    &head,
+                    &images,
+                )
+                .await;
+        }
         let endpoint = format!("repos/{owner}/{repository}/pulls");
         let payload = serde_json::to_vec(&serde_json::json!({
             "title": request.title,
@@ -167,8 +232,7 @@ impl GitHubForge {
         let output = self
             .resolver
             .github
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     "--method".into(),
@@ -181,12 +245,19 @@ impl GitHubForge {
                 ..github_request()
             })
             .await
-            .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the pull request: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the pull request"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| {
             format!(
@@ -207,7 +278,176 @@ impl GitHubForge {
             detail: format!("opened {url} from `{branch}` into `{base}`"),
             url,
             number: None,
+            head_oid: Some(head),
         })
+    }
+
+    /// Refuse before creating or editing a pull request when this `gh` cannot
+    /// upload report images: silently dropping `--attach` would publish a body
+    /// with local paths that mean nothing on the forge.
+    async fn require_gh_attach(&self) -> Result<(), PublishFailure> {
+        let output = self
+            .resolver
+            .github
+            .execute(ProcessRequest {
+                args: vec!["--version".into()],
+                ..github_request()
+            })
+            .await
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh --version` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh --version` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
+        if !output.success {
+            return Err(refusal_failure(
+                "`gh --version` failed".into(),
+                &output.stderr,
+            ));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Some(version) = parse_gh_version(&text) else {
+            return Err(PublishFailure::Failed(format!(
+                "`gh --version` did not name a version this engine can read, so `--attach` support \
+                 could not be verified: {}",
+                text.lines().next().unwrap_or_default().trim()
+            )));
+        };
+        if version < (2, 99, 0) {
+            return Err(PublishFailure::Failed(format!(
+                "`gh` {}.{}.{} does not support `--attach` (requires gh v2.99.0 or newer): the \
+                 report's local images cannot be embedded in the pull request — upgrade `gh` and \
+                 advance again",
+                version.0, version.1, version.2
+            )));
+        }
+        Ok(())
+    }
+
+    /// Open the pull request with `gh pr create --attach`, so the body's local
+    /// image references are uploaded and rewritten to the forge's asset URLs.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_pull_request_with_images(
+        &self,
+        cwd: &Path,
+        title: &str,
+        body: &str,
+        branch: &str,
+        base: &str,
+        owner: &str,
+        repository: &str,
+        head: &str,
+        images: &[ReportImage],
+    ) -> Result<PublishReceipt, PublishFailure> {
+        let mut args = vec![
+            "pr".to_string(),
+            "create".to_string(),
+            "--repo".to_string(),
+            format!("{owner}/{repository}"),
+            "--base".to_string(),
+            base.to_string(),
+            "--head".to_string(),
+            branch.to_string(),
+            "--title".to_string(),
+            title.to_string(),
+            "--body".to_string(),
+            body.to_string(),
+        ];
+        for image in images {
+            args.push("--attach".to_string());
+            args.push(image.reference.clone());
+        }
+        let output = self
+            .resolver
+            .github
+            .execute(ProcessRequest {
+                args,
+                cwd: Some(cwd.to_path_buf()),
+                ..github_request()
+            })
+            .await
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh pr create` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh pr create` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
+        if !output.success {
+            let mut failure = refusal_failure(
+                "`gh pr create` refused the pull request while attaching the report's local images"
+                    .into(),
+                &output.stderr,
+            );
+            if let Some(url) = created_pull_request_url(&output.stdout)
+                && let PublishFailure::Failed(reason) = &mut failure
+            {
+                reason.push_str(&format!(" (gh reported {url}; a retry adopts it)"));
+            }
+            return Err(failure);
+        }
+        let url = created_pull_request_url(&output.stdout).ok_or_else(|| {
+            "`gh pr create` did not print the pull request URL it opened".to_string()
+        })?;
+        Ok(PublishReceipt {
+            detail: format!(
+                "opened {url} from `{branch}` into `{base}` with {} attached image(s)",
+                images.len()
+            ),
+            url,
+            number: None,
+            head_oid: Some(head.to_string()),
+        })
+    }
+
+    /// Update an existing pull request's body and embed the report's local
+    /// images with `gh pr edit --attach`, rather than re-opening it.
+    async fn edit_pull_request_with_images(
+        &self,
+        cwd: &Path,
+        url: &str,
+        body: &str,
+        images: &[ReportImage],
+    ) -> Result<(), PublishFailure> {
+        let mut args = vec![
+            "pr".to_string(),
+            "edit".to_string(),
+            url.to_string(),
+            "--body".to_string(),
+            body.to_string(),
+        ];
+        for image in images {
+            args.push("--attach".to_string());
+            args.push(image.reference.clone());
+        }
+        let output = self
+            .resolver
+            .github
+            .execute(ProcessRequest {
+                args,
+                cwd: Some(cwd.to_path_buf()),
+                ..github_request()
+            })
+            .await
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh pr edit` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh pr edit` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
+        if !output.success {
+            return Err(refusal_failure(
+                format!("`gh pr edit {url}` refused to attach the report's local images"),
+                &output.stderr,
+            ));
+        }
+        Ok(())
     }
 
     /// Make the remote carry the branch's current commit: the push a pull
@@ -294,18 +534,26 @@ impl GitHubForge {
             let output = self
                 .resolver
                 .github
-                .runner
-                .run(ProcessRequest {
+                .execute(ProcessRequest {
                     args: vec!["api".into(), endpoint.clone()],
                     ..github_request()
                 })
                 .await
-                .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+                .map_err(|error| match error {
+                    GitHubRunError::RateLimited => {
+                        format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                    }
+                    GitHubRunError::Run(error) => {
+                        format!("`gh` could not be run: {}", classify_run_error_str(error))
+                    }
+                })?;
             if !output.success {
-                return Err(PublishFailure::Failed(format!(
-                    "`{endpoint}` could not read the issue this run names (`{adopted_from}`): {}",
-                    classify_github_failure(&output.stderr)
-                )));
+                return Err(refusal_failure(
+                    format!(
+                        "`{endpoint}` could not read the issue this run names (`{adopted_from}`)"
+                    ),
+                    &output.stderr,
+                ));
             }
             let value: serde_json::Value =
                 serde_json::from_slice(&output.stdout).map_err(|_| {
@@ -329,6 +577,7 @@ impl GitHubForge {
                 detail: format!("adopted {url}, which the run already named (`{adopted_from}`)"),
                 url,
                 number: Some(number),
+                head_oid: None,
             });
         }
         let endpoint = format!("repos/{owner}/{repository}/issues");
@@ -340,8 +589,7 @@ impl GitHubForge {
         let output = self
             .resolver
             .github
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     "--method".into(),
@@ -354,12 +602,19 @@ impl GitHubForge {
                 ..github_request()
             })
             .await
-            .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the issue: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the issue"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not an issue"))?;
@@ -373,6 +628,7 @@ impl GitHubForge {
             detail: format!("filed {url} for the run's task"),
             url,
             number,
+            head_oid: None,
         })
     }
 
@@ -406,8 +662,7 @@ impl GitHubForge {
         let output = self
             .resolver
             .github
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec![
                     "api".into(),
                     "--method".into(),
@@ -420,12 +675,19 @@ impl GitHubForge {
                 ..github_request()
             })
             .await
-            .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+            .map_err(|error| match error {
+                GitHubRunError::RateLimited => {
+                    format!("`gh` could not be run: {}", ChangeRequestError::RateLimited)
+                }
+                GitHubRunError::Run(error) => {
+                    format!("`gh` could not be run: {}", classify_run_error_str(error))
+                }
+            })?;
         if !output.success {
-            return Err(PublishFailure::Failed(format!(
-                "`{endpoint}` refused the review: {}",
-                classify_github_failure(&output.stderr)
-            )));
+            return Err(refusal_failure(
+                format!("`{endpoint}` refused the review"),
+                &output.stderr,
+            ));
         }
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("`{endpoint}` answered with something that is not a review"))?;
@@ -442,67 +704,17 @@ impl GitHubForge {
             detail: format!("posted a `{}` review on {url}", request.stage),
             url: review,
             number: None,
+            head_oid: None,
         })
     }
 
-    /// Merge the pull request the run published (issue #377).
-    ///
-    /// The address is the ledger's, not the checkout's: the URL a `publish-pr`
-    /// gate recorded is what was reviewed, so it is what the person's approval
-    /// merges. A run with no such row has nowhere to merge — `Unavailable`,
-    /// which `on_unavailable: skip` forgives, exactly as `post-review` does.
-    ///
-    /// The merge itself is idempotent (`GitHubCli::merge` reads first): a pull
-    /// request the person already merged on the forge is the receipt, not a
-    /// second merge, which is what lets this step coexist with issue #354's
-    /// settlement. A forge that refuses — a conflict above all — is `Failed`,
-    /// so the move into `done` is refused rather than recording a task as
-    /// finished on an unmerged pull request.
-    async fn merge_pull_request(
-        &self,
-        request: &PublishRequest,
-    ) -> Result<PublishReceipt, PublishFailure> {
-        let Some(url) = request.pull_request.as_deref() else {
-            return Err(PublishFailure::Unavailable(
-                "this run has no published pull request, so there is nothing to merge: the stage \
-                 that opens one declares `publish-pr` and runs it before this gate"
-                    .into(),
-            ));
-        };
-        let url = validated_pull_request_url(url).map_err(|error| {
-            format!("the run's pull request URL is not one `gh` merges: {error}")
-        })?;
-        let merged = self.resolver.github.merge(&url).await.map_err(|error| {
-            PublishFailure::Failed(format!(
-                "the pull request {url} was not merged: {error} — the run stays where it is \
-                 rather than recording a task as done on an unmerged pull request"
-            ))
-        })?;
-        Ok(PublishReceipt {
-            detail: if merged {
-                format!("merged {url}")
-            } else {
-                format!("{url} was already merged")
-            },
-            url,
-            number: None,
-        })
-    }
-
-    /// Land the work without a pull request (issue #1146): fetch the base
+    /// Land approved work without a pull request (issue #1146): fetch the base
     /// branch, rebase the work branch onto it, and fast-forward push the base.
-    ///
-    /// The loop around fetch-rebase-push is a deliberately small optimistic
-    /// merge queue: if another run pushes the base between our fetch and push,
-    /// Git refuses the non-fast-forward push, and the next pass fetches the new
-    /// base and rebases again. A bounded number of passes keeps a continuously
-    /// moving base from spinning here; the gate then records the refusal and a
-    /// retry starts from the latest base. A rebase conflict aborts the rebase
-    /// and refuses the move, leaving the branch for a fix round rather than a
-    /// half-finished worktree.
+    /// The bounded fetch/rebase/push loop is a small optimistic merge queue for
+    /// concurrent runs; a conflict aborts the rebase and refuses the move.
     async fn land_local(
         &self,
-        request: &PublishRequest,
+        request: &LocalIntegrationRequest,
     ) -> Result<PublishReceipt, PublishFailure> {
         let Some(cwd) = request.cwd.as_deref() else {
             return Err(PublishFailure::Unavailable(
@@ -563,10 +775,18 @@ impl GitHubForge {
                 )));
             }
             let base_oid = self
-                .git_output_required(cwd, &["rev-parse", &base_ref], "the fetched base branch could not be resolved")
+                .git_output_required(
+                    cwd,
+                    &["rev-parse", &base_ref],
+                    "the fetched base branch could not be resolved",
+                )
                 .await?;
             let head_oid = self
-                .git_output_required(cwd, &["rev-parse", "HEAD"], "the checkout's commit could not be read")
+                .git_output_required(
+                    cwd,
+                    &["rev-parse", "HEAD"],
+                    "the checkout's commit could not be read",
+                )
                 .await?;
             if self
                 .git_succeeds(cwd, &["merge-base", "--is-ancestor", &head_oid, &base_ref])
@@ -579,6 +799,7 @@ impl GitHubForge {
                          ({base_oid}): nothing to fast-forward"
                     ),
                     number: None,
+                    head_oid: Some(head_oid),
                 });
             }
             let based_on_base = self
@@ -594,9 +815,6 @@ impl GitHubForge {
                         ))
                     })?;
                 if !rebase.success {
-                    // Leave the checkout usable for the fix round this refusal
-                    // sends the run to: a half-finished rebase is not a state
-                    // the next stage can work from.
                     let _ = self.run_git(cwd, &["rebase", "--abort"]).await;
                     return Err(PublishFailure::Failed(format!(
                         "the work could not be rebased onto `{remote}/{base}`: a conflict must \
@@ -606,13 +824,14 @@ impl GitHubForge {
                 }
             }
             let integrated_head = self
-                .git_output_required(cwd, &["rev-parse", "HEAD"], "the rebased commit could not be read")
+                .git_output_required(
+                    cwd,
+                    &["rev-parse", "HEAD"],
+                    "the rebased commit could not be read",
+                )
                 .await?;
             let push = self
-                .run_git(
-                    cwd,
-                    &["push", &remote, &format!("HEAD:refs/heads/{base}")],
-                )
+                .run_git(cwd, &["push", &remote, &format!("HEAD:refs/heads/{base}")])
                 .await
                 .map_err(|error| {
                     PublishFailure::Failed(format!(
@@ -627,6 +846,7 @@ impl GitHubForge {
                          {integrated_head}"
                     ),
                     number: None,
+                    head_oid: Some(integrated_head),
                 });
             }
             let stderr = String::from_utf8_lossy(&push.stderr).to_ascii_lowercase();
@@ -635,8 +855,6 @@ impl GitHubForge {
                 || stderr.contains("rejected")
                 || stderr.contains("failed to push some refs");
             if raced && attempt < MAX_ATTEMPTS {
-                // Another run moved the base between our fetch and push: fetch
-                // the new tip and rebase again on the next pass.
                 continue;
             }
             return Err(PublishFailure::Failed(format!(
@@ -701,7 +919,7 @@ impl GitHubForge {
                 output_limit: GIT_OUTPUT_LIMIT,
             })
             .await
-            .map_err(|error| format!("`git` could not be run: {}", classify_run_error(error)))
+            .map_err(|error| format!("`git` could not be run: {}", classify_run_error_str(error)))
     }
 
     /// Run a local Git command whose stdout the caller needs, refusing a
@@ -731,7 +949,7 @@ impl GitHubForge {
         let output = self
             .run_git(cwd, args)
             .await
-            .map_err(|error| PublishFailure::Failed(error))?;
+            .map_err(PublishFailure::Failed)?;
         Ok(output.success)
     }
 }
@@ -746,6 +964,189 @@ fn git_failure_line(output: &super::ProcessOutput) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("git refused the command");
     line.chars().take(300).collect()
+}
+
+/// A `gh api` refusal as a classified publication failure: a rate limit keeps
+/// its structured kind and whatever window its stderr named (`Retry-After` /
+/// `x-ratelimit-reset`) so the gate can wait for it (issue #911).
+fn refusal_failure(context: String, stderr: &[u8]) -> PublishFailure {
+    let raw = String::from_utf8_lossy(stderr).to_string();
+    let classified = classify_github_failure(stderr);
+    let snippet = raw.trim();
+    let reason = if snippet.is_empty() {
+        format!("{context}: {classified}")
+    } else {
+        let bounded: String = snippet.chars().take(500).collect();
+        format!("{context}: {classified}: {bounded}")
+    };
+    if let Some(retry_after) = crate::workflow_publish::rate_limit_retry_after(
+        &PublishFailure::Failed(raw),
+        chrono::Utc::now(),
+    ) {
+        return PublishFailure::RateLimited {
+            reason,
+            retry_after,
+        };
+    }
+    PublishFailure::Failed(reason)
+}
+
+/// One safe local image the report references: the spelling in the body (so
+/// `gh --attach` rewrites that reference).
+struct ReportImage {
+    reference: String,
+}
+
+/// The valid local image references in `body`, resolved against `cwd`.
+fn report_images(cwd: &Path, body: &str) -> Vec<ReportImage> {
+    let Ok(root) = std::fs::canonicalize(cwd) else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    let mut seen = Vec::new();
+    for (_, target) in markdown_image_references(body) {
+        let Some(reference) = local_image_reference(&target) else {
+            continue;
+        };
+        let Some(path) = safe_image_path(cwd, &root, &reference) else {
+            continue;
+        };
+        if seen.contains(&path) {
+            continue;
+        }
+        seen.push(path);
+        images.push(ReportImage { reference });
+    }
+    images
+}
+
+/// A local path spelling, never a URL or anything `gh --attach` would read as
+/// an alt-text separator.
+fn local_image_reference(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty()
+        || target.contains(['\n', '\r', '#'])
+        || target.starts_with("data:")
+        || target.contains("://")
+    {
+        return None;
+    }
+    Some(target.to_string())
+}
+
+/// Resolve one reference to a regular image file inside the checkout, with no
+/// symlink anywhere on its path. Anything else is skipped, not attached.
+fn safe_image_path(cwd: &Path, root: &Path, reference: &str) -> Option<PathBuf> {
+    let raw = Path::new(reference);
+    let relative = if raw.is_absolute() {
+        raw.strip_prefix(root)
+            .or_else(|_| raw.strip_prefix(cwd))
+            .ok()?
+            .to_path_buf()
+    } else {
+        raw.to_path_buf()
+    };
+    let mut candidate = root.to_path_buf();
+    let mut saw_component = false;
+    for component in relative.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                saw_component = true;
+                candidate.push(part);
+                let metadata = std::fs::symlink_metadata(&candidate).ok()?;
+                if metadata.file_type().is_symlink() {
+                    return None;
+                }
+            }
+            // Parent traversal, an absolute root, or a prefix is not a path
+            // inside this checkout.
+            _ => return None,
+        }
+    }
+    if !saw_component {
+        return None;
+    }
+    let metadata = std::fs::symlink_metadata(&candidate).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !is_image_file(&candidate) {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(&candidate).ok()?;
+    canonical.starts_with(root).then_some(canonical)
+}
+
+/// Whether the file's extension and signature both say it is an image `gh`
+/// can attach.
+fn is_image_file(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let Some(extension) = extension else {
+        return false;
+    };
+    if !matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
+    ) {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0u8; 512];
+    let Ok(read) = file.read(&mut buffer) else {
+        return false;
+    };
+    let header = &buffer[..read];
+    match extension.as_str() {
+        "png" => header.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => header.starts_with(&[0xff, 0xd8, 0xff]),
+        "gif" => header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a"),
+        "webp" => header.len() >= 12 && header.starts_with(b"RIFF") && &header[8..12] == b"WEBP",
+        "bmp" => header.starts_with(b"BM"),
+        "svg" => std::str::from_utf8(header)
+            .map(|text| text.to_ascii_lowercase().contains("<svg"))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// The semver `gh --version` printed, when it printed one.
+fn parse_gh_version(output: &str) -> Option<(u64, u64, u64)> {
+    for token in output.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+        let core = cleaned.split(['-', '+']).next().unwrap_or(cleaned);
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.len() == 3
+            && let (Ok(major), Ok(minor), Ok(patch)) = (
+                parts[0].parse::<u64>(),
+                parts[1].parse::<u64>(),
+                parts[2].parse::<u64>(),
+            )
+        {
+            return Some((major, minor, patch));
+        }
+    }
+    None
+}
+
+/// The pull request URL `gh pr create` printed, even alongside a partial
+/// attachment failure.
+fn created_pull_request_url(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Ok(url) = validated_pull_request_url(line) {
+            return Some(url);
+        }
+        for token in line.split_whitespace() {
+            if let Ok(url) = validated_pull_request_url(token) {
+                return Some(url);
+            }
+        }
+    }
+    None
 }
 
 /// The GitHub repository a checkout publishes to, or why there is none.
@@ -894,15 +1295,7 @@ impl ForgePublisher for GitHubForge {
             PublishStep::Issue => self.publish_issue(&request).await,
             PublishStep::PullRequest => self.publish_pull_request(&request).await,
             PublishStep::Review => self.post_review(&request).await,
-            PublishStep::Merge => self.merge_pull_request(&request).await,
         }
-    }
-
-    async fn integrate_local(
-        &self,
-        request: PublishRequest,
-    ) -> Result<PublishReceipt, PublishFailure> {
-        self.land_local(&request).await
     }
 
     /// Whether the person merged the pull request the run published (issue
@@ -925,6 +1318,13 @@ impl ForgePublisher for GitHubForge {
             .merged(url, false)
             .await
             .map_err(|error| PublishFailure::Failed(format!("{url} could not be read: {error}")))
+    }
+
+    async fn integrate_local(
+        &self,
+        request: LocalIntegrationRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
+        self.land_local(&request).await
     }
 }
 
@@ -962,9 +1362,17 @@ mod tests {
         /// The `state` `gh pr view` answers for a pull request (issue #354):
         /// `MERGED` is the person's decision the settlement reads.
         pull_request_state: String,
-        /// What `gh pr merge` answers (issue #377): a refusal is a string for
-        /// its stderr, and a merge that landed is no error at all.
-        merge_failure: Option<String>,
+        /// When set, the POST that opens a pull request fails with this stderr
+        /// (issue #911's real-forge rate-limit path).
+        publish_stderr: Option<Vec<u8>>,
+        /// When set, the `gh pr list` lookup returns this failure stderr.
+        list_stderr: Option<Vec<u8>>,
+        /// What `gh --version` prints (attachment support is checked only when
+        /// the report references a local image).
+        gh_version: String,
+        /// What `gh pr create` / `gh pr edit` answer when attachment fails.
+        create_failure: Option<String>,
+        edit_failure: Option<String>,
     }
 
     impl Default for ScriptedForge {
@@ -976,7 +1384,13 @@ mod tests {
                 remote_url: Some(GITHUB_REMOTE.into()),
                 issue_state: "open".into(),
                 pull_request_state: "OPEN".into(),
-                merge_failure: None,
+                publish_stderr: None,
+                list_stderr: None,
+                gh_version: "gh version 2.105.0 (2026-11-17)\n\
+                             https://github.com/cli/cli/releases/tag/v2.105.0"
+                    .into(),
+                create_failure: None,
+                edit_failure: None,
             }
         }
             }
@@ -1070,9 +1484,38 @@ mod tests {
                     success(self.remote_head.clone())
                 }
                 ("git", ["push", "--set-upstream", "origin", "feature/x"]) => success(Vec::new()),
+                // Attachment publishing: the version gate and the two commands
+                // that carry `--attach`.
+                ("gh", ["--version"]) => success(self.gh_version.clone().into_bytes()),
+                ("gh", ["pr", "create", ..]) => match &self.create_failure {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.as_bytes().to_vec(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(format!("{PR}\n")),
+                },
+                ("gh", ["pr", "edit", ..]) => match &self.edit_failure {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.as_bytes().to_vec(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(format!("{PR}\n")),
+                },
                 // The forge: this branch has no pull request, the repository's
                 // default branch is `main`, and the write opens one.
-                ("gh", ["pr", "list", ..]) => success(self.listed.clone()),
+                ("gh", ["pr", "list", ..]) => match &self.list_stderr {
+                    Some(stderr) => Ok(ProcessOutput {
+                        success: false,
+                        stdout: Vec::new(),
+                        stderr: stderr.clone(),
+                        stdout_truncated: false,
+                    }),
+                    None => success(self.listed.clone()),
+                },
                 ("gh", ["repo", "view", ..]) => {
                     success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec())
                 }
@@ -1082,28 +1525,21 @@ mod tests {
                     assert!(url.starts_with("https://github.com/"), "{url}");
                     success(format!(r#"{{"state":"{}"}}"#, self.pull_request_state))
                 }
-                // The merge write (issue #377): a merge commit, named by the
-                // pull request's URL, refused in the forge's own words when the
-                // test says so (a conflict above all).
-                ("gh", ["pr", "merge", url, "--merge"]) => {
-                    assert_eq!(*url, PR);
-                    match &self.merge_failure {
-                        Some(stderr) => Ok(ProcessOutput {
-                            success: false,
-                            stdout: Vec::new(),
-                            stderr: stderr.as_bytes().to_vec(),
-                            stdout_truncated: false,
-                        }),
-                        None => success(b"merged pull request #7\n".to_vec()),
-                    }
-                }
                 // The adoption path's own look at the pull request it found.
                 ("gh", ["pr", "view", ..]) => success(b"{}".to_vec()),
                 ("gh", ["config", "get", ..]) => failure(),
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/pulls" =>
                 {
-                    success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#))
+                    match &self.publish_stderr {
+                        Some(stderr) => Ok(ProcessOutput {
+                            success: false,
+                            stdout: Vec::new(),
+                            stderr: stderr.clone(),
+                            stdout_truncated: false,
+                        }),
+                        None => success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#)),
+                    }
                 }
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
                     if *endpoint == "repos/acme/zeron/issues" =>
@@ -1672,134 +2108,471 @@ mod tests {
         assert!(error.is_unavailable(), "{error}");
     }
 
-    /// The merge step (issue #377): the pull request the ledger recorded is
-    /// merged with `gh pr merge`, and the receipt says so. The URL is the
-    /// ledger's, not the checkout's — what was reviewed is what is merged.
+
+
+    /// Issue #911: a rate limit on the first lookup (`gh pr list`) carries its
+    /// Retry-After window through to `PublishFailure::RateLimited`; losing it
+    /// would turn a multi-minute window into the short default backoff.
     #[tokio::test]
-    async fn a_merge_pr_step_merges_the_pull_request_the_run_published() {
-        let runner = Arc::new(ScriptedForge::default());
-        let forge = GitHubForge::with_runner(runner.clone());
+    async fn a_lookup_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: API rate limit exceeded; Retry-After: 3000".to_vec(),
+                Duration::from_secs(3000),
+            ),
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                list_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the lookup was refused");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected), "{stderr:?}");
+                    assert!(
+                        reason.contains(&expected.as_secs().to_string()),
+                        "the window stays readable in the reason: {reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
+    }
 
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
-        merge.pull_request = Some(PR.into());
-        let receipt = forge
-            .publish(merge)
-            .await
-            .expect("the pull request is merged");
-        assert_eq!(receipt.url, PR);
-        assert!(receipt.detail.contains("merged"), "{}", receipt.detail);
+    /// Issue #911: the real `GitHubForge` publish path turns a POST 429 into
+    /// `PublishFailure::RateLimited` carrying the Retry-After window from raw
+    /// stderr, instead of collapsing it to a permanent `Failed`.
+    #[tokio::test]
+    async fn a_real_forge_publish_rate_limit_carries_its_retry_after() {
+        use std::time::Duration;
+        for (stderr, expected) in [
+            (
+                b"gh: HTTP 429 Too Many Requests (Retry-After: 120)".to_vec(),
+                Duration::from_secs(120),
+            ),
+            (
+                b"You have triggered an abuse detection mechanism. Retry-After: 60".to_vec(),
+                Duration::from_secs(60),
+            ),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                publish_stderr: Some(stderr.clone()),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner);
+            let failure = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err("the forge refused the pull request");
+            match failure {
+                PublishFailure::RateLimited {
+                    reason,
+                    retry_after,
+                } => {
+                    assert_eq!(retry_after, Some(expected));
+                    assert!(
+                        reason.contains("rate limit") || reason.contains("HTTP 429"),
+                        "{reason}"
+                    );
+                }
+                other => panic!("expected a rate-limit failure, got {other:?}"),
+            }
+        }
+    }
 
-        let ran = runner.ran();
+    /// Issue #911: a real `gh` rate-limit refusal keeps its raw stderr long
+    /// enough to classify 429 / abuse detection and read the Retry-After window
+    /// into the structured failure — the enum's Display alone would lose both.
+    #[test]
+    fn a_real_forge_rate_limit_refusal_keeps_the_window() {
+        use std::time::Duration;
+        let context = "`repos/acme/zeron/pulls` refused the pull request".to_string();
+        for (stderr, expected) in [
+            (
+                "gh: HTTP 429 Too Many Requests (Retry-After: 120)",
+                Some(Duration::from_secs(120)),
+            ),
+            (
+                "You have triggered an abuse detection mechanism. Retry-After: 60",
+                Some(Duration::from_secs(60)),
+            ),
+            (
+                "API rate limit exceeded; Retry-After: 7200",
+                Some(Duration::from_secs(7200)),
+            ),
+            ("HTTP 429 Too Many Requests", None),
+        ] {
+            let failure = refusal_failure(context.clone(), stderr.as_bytes());
+            assert!(
+                matches!(failure, PublishFailure::RateLimited { .. }),
+                "{stderr}: {failure:?}"
+            );
+            assert!(
+                failure.reason().contains(stderr).then_some(()).is_some()
+                    || failure.reason().contains("rate limit"),
+                "the raw refusal is kept for diagnosis: {}",
+                failure.reason()
+            );
+            assert_eq!(
+                crate::workflow_publish::rate_limit_retry_after(&failure, chrono::Utc::now()),
+                Some(expected),
+                "{stderr}"
+            );
+        }
+        let permanent = refusal_failure(
+            context,
+            b"not logged into any GitHub hosts; run gh auth login",
+        );
         assert!(
-            ran.iter()
-                .any(|call| *call == format!("gh pr merge {PR} --merge")),
-            "the merge is what the step asks for: {ran:?}"
+            matches!(permanent, PublishFailure::Failed(_)),
+            "an auth refusal stays permanent: {permanent:?}"
+        );
+        assert!(
+            permanent.reason().contains("not logged into any GitHub hosts"),
+            "the raw refusal is kept: {}",
+            permanent.reason()
         );
     }
 
-    /// Idempotent at the forge (issue #377): a pull request the person already
-    /// merged on GitHub is the receipt, not a second merge — which is what lets
-    /// `merge-pr` coexist with the settlement of issue #354, where the run is
-    /// already finishing on that same fact.
+    fn write_png(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"\x89PNG\r\n\x1a\nreport image").unwrap();
+    }
+
+    fn image_request(cwd: &Path, body: &str) -> PublishRequest {
+        let mut pull = request(PublishStep::PullRequest);
+        pull.cwd = Some(cwd.to_path_buf());
+        pull.body = body.to_string();
+        pull
+    }
+
+    fn attached_paths(request: &ProcessRequest) -> Vec<&str> {
+        request
+            .args
+            .windows(2)
+            .filter(|pair| pair[0] == "--attach")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
+    /// A report's safe local image references reach the pull request body and
+    /// are uploaded with `gh pr create --attach`, so the local paths are
+    /// rewritten to the forge's asset URLs instead of being published broken.
     #[tokio::test]
-    async fn a_merge_pr_step_leaves_a_pull_request_that_is_already_merged_alone() {
-        let runner = Arc::new(ScriptedForge {
-            pull_request_state: "MERGED".into(),
-            ..Default::default()
-        });
+    async fn report_images_are_attached_when_the_pull_request_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shots/before.png"));
+        let after = root.join("shots/after.png");
+        write_png(&after);
+        let body = format!(
+            "## Report\n\n![Before](./shots/before.png)\n![After]({})\n",
+            after.display()
+        );
+        let runner = Arc::new(ScriptedForge::default());
         let forge = GitHubForge::with_runner(runner.clone());
 
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
-        merge.pull_request = Some(PR.into());
         let receipt = forge
-            .publish(merge)
+            .publish(image_request(root, &body))
             .await
-            .expect("an already merged pull request is a receipt");
+            .expect("the images are attached");
         assert_eq!(receipt.url, PR);
+        assert!(receipt.detail.contains("opened"), "{}", receipt.detail);
         assert!(
-            receipt.detail.contains("already merged"),
+            receipt.detail.contains("2 attached image"),
             "{}",
             receipt.detail
         );
 
-        let ran = runner.ran();
+        let requests = runner.requests();
+        let created = requests
+            .iter()
+            .find(|request| request.args.starts_with(&["pr".into(), "create".into()]))
+            .expect("gh pr create was used");
+        assert_eq!(created.cwd.as_deref(), Some(root));
+        assert_eq!(
+            attached_paths(created),
+            vec!["./shots/before.png", after.to_str().unwrap()]
+        );
+        let body_arg = created
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--body")
+            .map(|pair| pair[1].as_str())
+            .unwrap();
         assert!(
-            !ran.iter().any(|call| call.starts_with("gh pr merge")),
-            "nothing is merged a second time: {ran:?}"
+            body_arg.contains("![Before](./shots/before.png)"),
+            "{body_arg}"
+        );
+        assert!(body_arg.contains("![After]("), "{body_arg}");
+        assert!(
+            runner.ran().iter().any(|call| call == "gh --version"),
+            "the version gate ran: {:?}",
+            runner.ran()
         );
         assert!(
-            ran.iter().any(|call| call.starts_with("gh pr view")),
-            "the answer comes from the pull request: {ran:?}"
+            !runner
+                .ran()
+                .iter()
+                .any(|call| call.contains("api --method POST repos/acme/zeron/pulls")),
+            "the API path is not also used: {:?}",
+            runner.ran()
         );
     }
 
-    /// A merge the forge refuses is a refusal, not a silent success (issue
-    /// #377): a conflict (or a closed pull request, or a missing permission)
-    /// comes back with GitHub's own reason, and the move that asked for it is
-    /// refused with that reason rather than recording the task as done.
+    /// Unsafe references — outside the worktree, a symlink, missing, a non-image
+    /// file (even with an image suffix), a URL — are never handed to `--attach`.
     #[tokio::test]
-    async fn a_merge_the_forge_refuses_is_a_failure_with_its_reason() {
+    async fn unsafe_report_images_are_not_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside = outside_dir.path().join("outside.png");
+        write_png(&outside);
+        write_png(&root.join("real.png"));
+        std::fs::write(root.join("fake.png"), b"not an image").unwrap();
+        std::fs::write(root.join("notes.txt"), b"plain text").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("real.png"), root.join("link.png")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("link-out.png")).unwrap();
+        }
+        let body = format!(
+            "![outside]({})\n![missing](missing.png)\n![fake](fake.png)\n\
+             ![text](notes.txt)\n![traversal](../outside.png)\n![remote](https://example.com/a.png)\n\
+             ![symlink](link.png)\n![symlink out](link-out.png)\n",
+            outside.display()
+        );
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let receipt = forge
+            .publish(image_request(root, &body))
+            .await
+            .expect("no safe image means the existing path");
+        assert_eq!(receipt.url, PR);
+        let ran = runner.ran();
+        assert!(
+            !ran.iter().any(|call| call.contains("--attach")),
+            "nothing unsafe is attached: {ran:?}"
+        );
+        assert!(
+            !ran.iter().any(|call| call == "gh --version"),
+            "no attachment means no version check: {ran:?}"
+        );
+        assert!(
+            ran.iter()
+                .any(|call| call.contains("POST") && call.contains("pulls")),
+            "the existing gh api path still opens the pull request: {ran:?}"
+        );
+
+        // Mixed valid and unsafe references: only the safe file is attached.
+        let mixed_body = format!("![good](real.png)\n![bad](fake.png)\n");
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+        forge
+            .publish(image_request(root, &mixed_body))
+            .await
+            .expect("the safe image is attached");
+        let created = runner
+            .requests()
+            .into_iter()
+            .find(|request| request.args.starts_with(&["pr".into(), "create".into()]))
+            .expect("gh pr create was used for the safe image");
+        assert_eq!(attached_paths(&created), vec!["real.png"]);
+    }
+
+    /// An existing pull request is updated with `gh pr edit --attach` (its body
+    /// carries the report image references so gh rewrites them), not re-opened;
+    /// with no images the adoption stays the unchanged no-op.
+    #[tokio::test]
+    async fn report_images_update_an_existing_pull_request_with_gh_pr_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shots/before.png"));
         let runner = Arc::new(ScriptedForge {
-            merge_failure: Some(
-                "X Pull request #7 is not mergeable: the merge commit cannot be cleanly created."
-                    .into(),
-            ),
+            listed: listed_pull_request(),
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
             ..Default::default()
         });
         let forge = GitHubForge::with_runner(runner.clone());
 
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
-        merge.pull_request = Some(PR.into());
-        let error = forge
-            .publish(merge)
+        let receipt = forge
+            .publish(image_request(root, "![Before](shots/before.png)\n"))
             .await
-            .expect_err("a refused merge is a refusal");
+            .expect("the existing pull request is updated");
+        assert_eq!(receipt.url, PR);
         assert!(
-            !error.is_unavailable(),
-            "a refused merge is not a skip: {error}"
+            receipt.detail.contains("already covered"),
+            "{}",
+            receipt.detail
         );
-        // The condition travels with the refusal — classified from GitHub's
-        // answer, never a line of its output — so the person knows what to fix
-        // before the gate can be tried again.
         assert!(
-            error.reason().contains("merge conflict"),
-            "what stopped the merge: {error}"
+            receipt.detail.contains("updated with 1 attached image"),
+            "{}",
+            receipt.detail
+        );
+        let requests = runner.requests();
+        let edited = requests
+            .iter()
+            .find(|request| request.args.starts_with(&["pr".into(), "edit".into()]))
+            .expect("gh pr edit was used");
+        assert_eq!(&edited.args[..3], ["pr", "edit", PR]);
+        assert_eq!(attached_paths(edited), vec!["shots/before.png"]);
+        assert!(
+            !runner.ran().iter().any(|call| call.contains("pr create")
+                || call.contains("api --method POST repos/acme/zeron/pulls")),
+            "no second pull request is opened: {:?}",
+            runner.ran()
         );
     }
 
-    /// A run that published no pull request has nothing to merge (issue #377):
-    /// `Unavailable`, which `on_unavailable: skip` forgives — the same rule
-    /// `post-review` keeps for a run with no pull request to review.
+    /// `gh` older than v2.99.0 has no `--attach`: a report with images is a
+    /// refusal naming the requirement rather than a silent drop; a report with
+    /// no images never asks the version and keeps working on old `gh`.
     #[tokio::test]
-    async fn a_merge_pr_step_with_no_pull_request_has_nowhere_to_merge() {
-        let runner = Arc::new(ScriptedForge::default());
+    async fn an_old_gh_refuses_attachments_explicitly() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shot.png"));
+        let runner = Arc::new(ScriptedForge {
+            gh_version: "gh version 2.98.3 (2025-01-01)".into(),
+            ..Default::default()
+        });
         let forge = GitHubForge::with_runner(runner.clone());
 
-        let mut merge = request(PublishStep::Merge);
-        merge.stage = "merge-proposal".into();
         let error = forge
-            .publish(merge)
+            .publish(image_request(root, "![shot](shot.png)\n"))
             .await
-            .expect_err("there is nothing to merge");
-        assert!(error.is_unavailable(), "{error}");
+            .expect_err("old gh cannot attach");
+        assert!(!error.is_unavailable(), "a refusal, not a skip: {error}");
+        assert!(error.reason().contains("2.98.3"), "{error}");
+        assert!(error.reason().contains("2.99.0"), "{error}");
+        assert!(error.reason().contains("--attach"), "{error}");
+        let ran = runner.ran();
+        assert!(ran.iter().any(|call| call == "gh --version"), "{ran:?}");
         assert!(
-            error.reason().contains("nothing to merge"),
-            "{}",
-            error.reason()
+            !ran.iter().any(|call| call.contains("pr create")
+                || call.contains("pr edit")
+                || call.contains("--attach")),
+            "nothing is attached or opened: {ran:?}"
         );
+
+        // v2.99.0 is the boundary that supports `--attach`.
+        let runner = Arc::new(ScriptedForge {
+            gh_version: "gh version 2.99.0 (2026-01-01)".into(),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect("2.99.0 supports --attach");
+
+        // Without images, an old gh still publishes through the existing path.
+        let runner = Arc::new(ScriptedForge {
+            gh_version: "gh version 2.0.0 (2020-01-01)".into(),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        forge
+            .publish(image_request(root, "no images here\n"))
+            .await
+            .expect("no images needs no --attach");
         assert!(
-            runner.ran().is_empty(),
-            "the forge is never asked: {:?}",
+            !runner.ran().iter().any(|call| call == "gh --version"),
+            "the version is not consulted without images: {:?}",
+            runner.ran()
+        );
+    }
+
+    /// A failed `--attach` upload is a refusal that names the attachment, never
+    /// a published pull request that silently lost its images.
+    #[tokio::test]
+    async fn an_attachment_upload_failure_is_a_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shot.png"));
+
+        let runner = Arc::new(ScriptedForge {
+            create_failure: Some("HTTP 422: failed to upload attachment".into()),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        let error = forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect_err("a failed attachment refuses the publish");
+        assert!(!error.is_unavailable(), "{error}");
+        assert!(error.reason().contains("gh pr create"), "{error}");
+        assert!(error.reason().contains("local images"), "{error}");
+
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request(),
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+            edit_failure: Some("HTTP 422: failed to upload attachment".into()),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        let error = forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect_err("a failed edit attachment refuses the publish");
+        assert!(!error.is_unavailable(), "{error}");
+        assert!(error.reason().contains("gh pr edit"), "{error}");
+        assert!(error.reason().contains("local images"), "{error}");
+    }
+
+    /// A merged pull request whose head is the branch's head is already the
+    /// work's record: adoption stays the idempotent no-op even when the report
+    /// references images, because a merged pull request cannot be edited.
+    #[tokio::test]
+    async fn a_merged_pull_request_at_the_head_is_adopted_without_editing_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_png(&root.join("shot.png"));
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request_in("MERGED", HEAD),
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+        let receipt = forge
+            .publish(image_request(root, "![shot](shot.png)\n"))
+            .await
+            .expect("the merged pull request is adopted");
+        assert!(receipt.detail.contains("already covered"), "{}", receipt.detail);
+        assert!(
+            !runner
+                .ran()
+                .iter()
+                .any(|call| call.contains("pr edit") || call.contains("pr create")),
+            "a merged pull request is not edited: {:?}",
             runner.ran()
         );
     }
 
     /// Run `git` in `dir` for the local-integration tests and answer its
     /// trimmed stdout, panicking with both streams when Git refuses.
-    fn git(dir: &Path, args: &[&str]) -> String {
+    fn local_git(dir: &Path, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .current_dir(dir)
             .args(args)
@@ -1815,7 +2588,7 @@ mod tests {
     }
 
     /// A local bare remote and a checkout on `feature/x`, with `main` already
-    /// pushed to the remote and `feature/x` one commit ahead of it.
+    /// pushed and `feature/x` one commit ahead of it.
     struct LocalRepo {
         _dir: tempfile::TempDir,
         remote: std::path::PathBuf,
@@ -1840,24 +2613,23 @@ mod tests {
                 .output()
                 .expect("git init runs");
             assert!(init.status.success(), "work checkout initializes");
-            git(&work, &["config", "user.email", "test@example.com"]);
-            git(&work, &["config", "user.name", "Test"]);
+            local_git(&work, &["config", "user.email", "test@example.com"]);
+            local_git(&work, &["config", "user.name", "Test"]);
             std::fs::write(work.join("file.txt"), "base\n").unwrap();
-            git(&work, &["add", "."]);
-            git(&work, &["commit", "-m", "base"]);
-            git(
+            local_git(&work, &["add", "."]);
+            local_git(&work, &["commit", "-m", "base"]);
+            local_git(
                 &work,
                 &["remote", "add", "origin", remote.to_str().unwrap()],
             );
-            git(&work, &["push", "-u", "origin", "main"]);
-            // A cache as a clone would have; `inspect_checkout` reads it.
-            git(
+            local_git(&work, &["push", "-u", "origin", "main"]);
+            local_git(
                 &work,
                 &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
             );
-            git(&work, &["checkout", "-b", "feature/x"]);
+            local_git(&work, &["checkout", "-b", "feature/x"]);
             std::fs::write(work.join("file.txt"), "feature\n").unwrap();
-            git(&work, &["commit", "-am", "feature"]);
+            local_git(&work, &["commit", "-am", "feature"]);
             Self {
                 _dir: dir,
                 remote,
@@ -1865,8 +2637,6 @@ mod tests {
             }
         }
 
-        /// Another clone pushing one commit to `main` while the feature branch
-        /// is in flight: the race a simple local merge queue absorbs.
         fn advance_main_elsewhere(&self, file: &str, content: &str) {
             let other = self._dir.path().join("other");
             let clone = std::process::Command::new("git")
@@ -1875,29 +2645,27 @@ mod tests {
                 .output()
                 .expect("git clone runs");
             assert!(clone.status.success(), "other clone succeeds");
-            git(&other, &["config", "user.email", "other@example.com"]);
-            git(&other, &["config", "user.name", "Other"]);
+            local_git(&other, &["config", "user.email", "other@example.com"]);
+            local_git(&other, &["config", "user.name", "Other"]);
             std::fs::write(other.join(file), content).unwrap();
-            git(&other, &["add", file]);
-            git(&other, &["commit", "-m", "concurrent change"]);
-            git(&other, &["push", "origin", "main"]);
+            local_git(&other, &["add", file]);
+            local_git(&other, &["commit", "-m", "concurrent change"]);
+            local_git(&other, &["push", "origin", "main"]);
         }
 
-        fn request(&self) -> PublishRequest {
-            let mut request = request(PublishStep::Merge);
-            request.cwd = Some(self.work.clone());
-            request.stage = "merge-proposal".into();
-            request.body = crate::workflow_publish::local_merge_text(
-                &crate::workflow_publish::started_run(&["it lands"], None),
-                "merge-proposal",
-            );
-            request
+        fn request(&self) -> LocalIntegrationRequest {
+            LocalIntegrationRequest {
+                cwd: Some(self.work.clone()),
+                run_id: "run-1".into(),
+                workflow: "development".into(),
+                stage: "merge".into(),
+                visit: 1,
+            }
         }
     }
 
-    /// Issue #1146: local integration rebases the work branch onto the base
-    /// and fast-forward pushes it with no pull request; a second call on the
-    /// same commit is the idempotent receipt, not a second push.
+    /// Issue #1146: local integration rebases onto the base and fast-forward
+    /// pushes with no pull request; a second call is an idempotent receipt.
     #[tokio::test]
     async fn local_integration_rebases_and_fast_forwards_the_base_branch() {
         let repo = LocalRepo::new();
@@ -1917,9 +2685,10 @@ mod tests {
             "{}",
             receipt.url
         );
-        let feature = git(&repo.work, &["rev-parse", "HEAD"]);
+        let feature = local_git(&repo.work, &["rev-parse", "HEAD"]);
+        assert_eq!(receipt.head_oid.as_deref(), Some(feature.as_str()));
         assert_eq!(
-            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            local_git(&repo.remote, &["rev-parse", "refs/heads/main"]),
             feature,
             "the remote's main is the rebased feature commit"
         );
@@ -1938,15 +2707,14 @@ mod tests {
             again.detail
         );
         assert_eq!(
-            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            local_git(&repo.remote, &["rev-parse", "refs/heads/main"]),
             feature,
             "no second commit was pushed"
         );
     }
 
-    /// Issue #1146's simple merge queue: when `main` moved after the run's
-    /// branch was cut, local integration fetches the new tip, rebases onto it,
-    /// and fast-forward pushes both changes rather than refusing on the race.
+    /// Issue #1146's simple merge queue: a concurrently advanced base is
+    /// fetched, rebased onto, and both changes land by fast-forward push.
     #[tokio::test]
     async fn local_integration_rebases_onto_a_concurrently_advanced_base() {
         let repo = LocalRepo::new();
@@ -1957,9 +2725,9 @@ mod tests {
             .await
             .expect("the work rebases onto the moved base");
         assert!(receipt.detail.contains("rebased"), "{}", receipt.detail);
-        let feature = git(&repo.work, &["rev-parse", "HEAD"]);
+        let feature = local_git(&repo.work, &["rev-parse", "HEAD"]);
         assert_eq!(
-            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            local_git(&repo.remote, &["rev-parse", "refs/heads/main"]),
             feature
         );
         assert_eq!(
@@ -1968,7 +2736,7 @@ mod tests {
             "the concurrent change is in the rebased branch"
         );
         assert_eq!(
-            git(&repo.work, &["log", "--format=%s", "-2"]),
+            local_git(&repo.work, &["log", "--format=%s", "-2"]),
             "feature\nconcurrent change"
         );
     }
@@ -1980,7 +2748,7 @@ mod tests {
         let repo = LocalRepo::new();
         repo.advance_main_elsewhere("file.txt", "other\n");
         let forge = GitHubForge::new();
-        let before = git(&repo.work, &["rev-parse", "HEAD"]);
+        let before = local_git(&repo.work, &["rev-parse", "HEAD"]);
         let error = forge
             .integrate_local(repo.request())
             .await
@@ -1992,12 +2760,12 @@ mod tests {
             error.reason()
         );
         assert_eq!(
-            git(&repo.work, &["rev-parse", "HEAD"]),
+            local_git(&repo.work, &["rev-parse", "HEAD"]),
             before,
             "the work branch is back on its own commit"
         );
         assert_eq!(
-            git(&repo.work, &["status", "--porcelain"]),
+            local_git(&repo.work, &["status", "--porcelain"]),
             "",
             "the worktree is clean after the abort"
         );
@@ -2006,7 +2774,7 @@ mod tests {
             "feature\n"
         );
         assert_ne!(
-            git(&repo.remote, &["rev-parse", "refs/heads/main"]),
+            local_git(&repo.remote, &["rev-parse", "refs/heads/main"]),
             before,
             "nothing conflicting was pushed"
         );
@@ -2025,13 +2793,18 @@ mod tests {
             .output()
             .expect("git init runs");
         assert!(init.status.success());
-        git(&work, &["config", "user.email", "test@example.com"]);
-        git(&work, &["config", "user.name", "Test"]);
+        local_git(&work, &["config", "user.email", "test@example.com"]);
+        local_git(&work, &["config", "user.name", "Test"]);
         std::fs::write(work.join("file.txt"), "base\n").unwrap();
-        git(&work, &["add", "."]);
-        git(&work, &["commit", "-m", "base"]);
-        let mut request = request(PublishStep::Merge);
-        request.cwd = Some(work);
+        local_git(&work, &["add", "."]);
+        local_git(&work, &["commit", "-m", "base"]);
+        let request = LocalIntegrationRequest {
+            cwd: Some(work),
+            run_id: "run-1".into(),
+            workflow: "development".into(),
+            stage: "merge".into(),
+            visit: 1,
+        };
         let error = GitHubForge::new()
             .integrate_local(request)
             .await

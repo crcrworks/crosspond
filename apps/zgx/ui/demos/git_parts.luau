@@ -4,10 +4,10 @@
 -- files, a diff of one file (with a comment on any line of it), its checks
 -- (as a block that folds to one line), what happened to it in order (the
 -- activity), and the header every page of it opens with. The vocabulary
--- is Zeron's (pull_requests.rs row_status: Draft, Open, Approved, Changes
+-- is Crosspond's (pull_requests.rs row_status: Draft, Open, Approved, Changes
 -- requested, Merge conflicts; Checks · n).
 --
--- Every page has two widths: the window's, and a side pane's. Zeron's
+-- Every page has two widths: the window's, and a side pane's. Crosspond's
 -- right pane is 520 by default and 360 at its narrowest (settings.rs
 -- RIGHT_PANE_MIN); its pull request page tightens its gutters to 16 below
 -- 480 (pull_request_detail.rs NARROW_PAGE, NARROW_PAD_X). The narrow
@@ -80,7 +80,7 @@ M.COMMITS = {
 	{ sha = "3f2c9a1", subject = "Settings pieces, and the token lint" },
 }
 
--- The commit's files: Zeron's statuses, with the lines each adds and takes.
+-- The commit's files: Crosspond's statuses, with the lines each adds and takes.
 M.FILES = {
 	{ path = "ui/ds/badge.luau", status = "added", add = 312, del = 0 },
 	{ path = "ui/ds/tokens.luau", status = "modified", add = 64, del = 2 },
@@ -210,7 +210,7 @@ function M.diff(path: string, status: string, add: number, del: number, opts: Di
 	return Git.diff({ path = path, status = status, add = add, del = del }, HUNK, opts)
 end
 
--- A review thread on a line of the change, as Zeron shows one inline: the
+-- A review thread on a line of the change, as Crosspond shows one inline: the
 -- design system's band under the line, its words on the code's text edge
 -- (`inset`), joined to a block above it if there is one.
 function M.thread(opts: { inset: number?, joined: boolean?, draft: State<string>, resolved: State<boolean>, changes: boolean? }): Node

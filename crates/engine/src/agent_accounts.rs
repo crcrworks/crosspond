@@ -98,7 +98,7 @@ use sha2::{Digest, Sha256};
 use zeron_proto::{
     AgentAccount, AgentAccountWarning, AgentAccountsSnapshot, AgentAuthKind, AgentLoginMode,
     AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, CodexResetCredit,
-    CodexResetCredits, CodexResetOutcome, HarnessId,
+    CodexResetCredits, CodexResetOutcome, HarnessId, Model,
 };
 
 use crate::repos::home_dir;
@@ -171,6 +171,9 @@ const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
 /// than this — the page's paint-then-refresh pair and Refresh mashing must
 /// not multiply provider calls (Anthropic's usage endpoint 429s eagerly).
 const FORCED_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// A cached usage snapshot older than this is not trusted to exclude a title
+/// candidate: the limit may have reset since the last probe.
+const USAGE_SNAPSHOT_MAX_AGE_MS: i64 = 60 * 60 * 1000;
 /// How long a Claude login swap waits for Claude Code to finish saving a
 /// refresh it has in flight (its token POST alone may take 30s).
 const CLAUDE_REFRESH_LOCK_WAIT: Duration = Duration::from_secs(45);
@@ -1108,6 +1111,28 @@ impl AgentAccounts {
         self.published(listed)
     }
 
+    /// Whether `harness`'s active login(s) are known from the cached usage
+    /// snapshot to be out of quota. Never probes the network: an empty cache,
+    /// a stale snapshot, a reset-passed window, or any unknown/healthy active
+    /// account returns `false` (do not exclude).
+    pub(crate) async fn cached_harness_depleted(
+        &self,
+        harness: HarnessId,
+        model: Option<&str>,
+    ) -> bool {
+        let prefix = format!("{}:", harness_slug(harness));
+        let has_cached = lock(&self.inner.usage)
+            .keys()
+            .any(|key| key.starts_with(&prefix));
+        if !has_cached {
+            return false;
+        }
+        let Ok(snapshot) = self.list(false).await else {
+            return false;
+        };
+        cached_harness_usage_depleted(&snapshot.accounts, harness, model, now_ms())
+    }
+
     /// Caller holds [`Inner::ops`].
     async fn list_locked(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
         let mut warnings: Vec<AgentAccountWarning> = Vec::new();
@@ -1211,6 +1236,7 @@ impl AgentAccounts {
             HarnessId::Pi,
             HarnessId::Antigravity,
             HarnessId::Muse,
+            HarnessId::DecisionModel,
         ]
         .into_iter()
         .map(|harness| (harness, self.read_slots(harness)))
@@ -1225,6 +1251,27 @@ impl AgentAccounts {
         let (hermes, hermes_active) = self.hermes_slots();
         active_keys.insert(HarnessId::Hermes, hermes_active);
         providers.push((HarnessId::Hermes, hermes));
+        // The Decision Model's selected API key, per provider (the newest of
+        // that provider when none is marked).
+        if let Some((_, slots)) = providers
+            .iter()
+            .find(|(harness, _)| *harness == HarnessId::DecisionModel)
+        {
+            let selected: Vec<String> = zeron_proto::decision::DECISION_PROVIDERS
+                .iter()
+                .filter_map(|provider| {
+                    let of_provider =
+                        || slots.iter().filter(|slot| slot.store_key.as_deref() == Some(provider.id));
+                    self.decision_active(provider.id)
+                        .filter(|key| of_provider().any(|slot| slot.account_key == *key))
+                        .or_else(|| of_provider().next_back().map(|slot| slot.account_key.clone()))
+                })
+                .collect();
+            active_keys
+                .entry(HarnessId::DecisionModel)
+                .or_default()
+                .extend(selected);
+        }
         if force_usage {
             let targets: Vec<(HarnessId, &Slot, bool)> = providers
                 .iter()
@@ -1324,7 +1371,11 @@ impl AgentAccounts {
         if let Some(login) = antigravity {
             accounts.push(login.account());
         }
-        Ok(AgentAccountsSnapshot { accounts, warnings })
+        Ok(AgentAccountsSnapshot {
+            accounts,
+            warnings,
+            api_key_providers: api_keys::pi_api_key_providers(&self.inner.config.pi_agent_dir),
+        })
     }
 
     // ── swap ────────────────────────────────────────────────────────────────
@@ -1393,6 +1444,14 @@ impl AgentAccounts {
             HarnessId::Antigravity => self.write_antigravity_token(&slot.credentials)?,
             // Nothing is swapped: runs are pointed at this account's root.
             HarnessId::Muse => self.set_muse_active(Some(&slot.id))?,
+            HarnessId::DecisionModel => {
+                // The selection is per provider: a slot belongs to the one its
+                // store key names (`gemini`, `jev`).
+                let provider = slot.store_key.as_deref().ok_or_else(|| {
+                    EngineError::Other("That saved decision key names no provider.".into())
+                })?;
+                self.set_decision_active(provider, Some(&slot.account_key))?
+            }
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = slot.store_key.as_deref().ok_or_else(|| {
                     EngineError::Other("That saved login names no provider.".into())
@@ -1582,6 +1641,7 @@ impl AgentAccounts {
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
             HarnessId::Devin => self.detect_devin().map(|d| d.account_key),
             HarnessId::Antigravity => self.detect_antigravity_file().await.map(|d| d.account_key),
+            HarnessId::DecisionModel => store_key.and_then(|p| self.decision_active(p)),
             HarnessId::Opencode | HarnessId::Pi => self
                 .detect_keyed_entry(harness, store_key?)
                 .await
@@ -1706,6 +1766,12 @@ impl AgentAccounts {
                 let home = self.antigravity_home()?;
                 remove_if_exists(&zeron_harness::acp::antigravity_oauth_token_file(home))?;
                 remove_if_exists(&zeron_harness::acp::antigravity_token_file(home))?;
+            }
+            HarnessId::DecisionModel => {
+                let provider = store_key.ok_or_else(|| {
+                    EngineError::Other("That decision key names no provider.".into())
+                })?;
+                self.set_decision_active(provider, None)?;
             }
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = store_key
@@ -3984,6 +4050,136 @@ impl AgentAccounts {
         write_file_atomic(file, json.as_bytes(), true)
     }
 
+    /// The Decision Model's API key for `provider` (a row of
+    /// `zeron_proto::decision`): the active saved key, else the newest saved key
+    /// of that provider (added under Settings → Providers → Decision Model).
+    pub fn decision_api_key(&self, provider: &str) -> Option<String> {
+        let slots = self.read_slots(HarnessId::DecisionModel);
+        let active = self.decision_active(provider);
+        let of_provider = |slot: &&Slot| slot.store_key.as_deref() == Some(provider);
+        let chosen = active
+            .as_deref()
+            .and_then(|key| slots.iter().find(|slot| slot.account_key == key))
+            .filter(of_provider)
+            .or_else(|| slots.iter().filter(of_provider).next_back());
+        chosen
+            .and_then(|slot| slot.credentials.get("key"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+    }
+
+    /// The Decision Model's API key for the provider `model` names (a listed
+    /// model id, a provider id or a pinned release): a binding that names
+    /// `jev-latest` reads the Jev key, never Gemini's. `None` for a model no
+    /// provider of this build answers, or one whose provider has no key.
+    pub fn decision_api_key_for(&self, model: &str) -> Option<String> {
+        let provider = zeron_proto::decision::decision_provider_for(model)?;
+        self.decision_api_key(provider.id)
+    }
+
+    /// The models a picker or model list offers for `harness`: a Decision
+    /// Model provider's rows appear only while that provider has a saved API
+    /// key on this device (Settings → Providers → Decision Model). Every
+    /// other harness's catalog passes through unchanged.
+    pub fn models_for_listing(&self, harness: HarnessId, models: Vec<Model>) -> Vec<Model> {
+        if harness != HarnessId::DecisionModel {
+            return models;
+        }
+        models
+            .into_iter()
+            .filter(|model| {
+                zeron_proto::decision::decision_provider_for(&model.id)
+                    .is_some_and(|provider| self.decision_api_key(provider.id).is_some())
+            })
+            .collect()
+    }
+
+    /// The Decision Model's active key for `provider`, folded from the legacy
+    /// single-file selection for Gemini when the JSON holds no entry yet (§7.2
+    /// of the Decision Model spec): an existing install keeps deciding with the
+    /// key it selected, with no write and no user action.
+    fn decision_active(&self, provider: &str) -> Option<String> {
+        if let Some(stored) = read_json(&self.inner.config.root_dir().join(DECISION_ACTIVE_FILE))
+            .as_ref()
+            .and_then(|json| json.get(provider))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        {
+            return Some(stored.to_string());
+        }
+        // The legacy file only ever held Gemini's selection.
+        (provider == LEGACY_DECISION_ACTIVE_PROVIDER)
+            .then(|| {
+                std::fs::read_to_string(self.inner.config.root_dir().join(LEGACY_DECISION_ACTIVE_FILE))
+                    .ok()
+            })
+            .flatten()
+            .map(|text| text.trim().to_string())
+            .filter(|key| !key.is_empty())
+    }
+
+    /// Select (or clear, with `None`) the Decision Model's active key for
+    /// `provider`, in `agent-accounts/decision-model-active.json`. On the first
+    /// write that carries a legacy value into the JSON, the legacy file goes:
+    /// it is never written again, and an older build's own rule when it is
+    /// missing ("the newest slot") is the same key in the ordinary case.
+    fn set_decision_active(
+        &self,
+        provider: &str,
+        account_key: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let provider = provider.trim();
+        if provider.is_empty() {
+            return Err(EngineError::Other(
+                "a decision key names no provider".into(),
+            ));
+        }
+        let root = self.inner.config.private_root()?;
+        let path = root.join(DECISION_ACTIVE_FILE);
+        let legacy = root.join(LEGACY_DECISION_ACTIVE_FILE);
+        let key = account_key.map(str::trim).filter(|key| !key.is_empty());
+        let mut json = read_json(&path).unwrap_or_else(|| serde_json::json!({}));
+        // Fold the legacy selection in before it is dropped, so a Gemini key
+        // selected before this build stays selected after it.
+        if let Ok(text) = std::fs::read_to_string(&legacy) {
+            let old = text.trim();
+            if !old.is_empty() {
+                let object = json.as_object_mut().ok_or_else(|| {
+                    EngineError::Other("the decision key file is not an object".into())
+                })?;
+                object
+                    .entry(LEGACY_DECISION_ACTIVE_PROVIDER.to_string())
+                    .or_insert_with(|| serde_json::Value::String(old.to_string()));
+            }
+        }
+        let object = json
+            .as_object_mut()
+            .ok_or_else(|| EngineError::Other("the decision key file is not an object".into()))?;
+        match key {
+            Some(key) => {
+                object.insert(provider.to_string(), serde_json::Value::String(key.to_string()));
+            }
+            None => {
+                object.remove(provider);
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&json)
+            .map_err(|error| EngineError::Other(format!("serialize decision keys: {error}")))?;
+        write_file_atomic(&path, &bytes, true)?;
+        // The JSON is authoritative from here: the single-file selection is
+        // never written again, and an older build's rule when it is missing
+        // ("the newest slot") is the same key in the ordinary case.
+        if let Err(error) = std::fs::remove_file(&legacy)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     /// Persist a detected login into its slot (refreshing stored tokens).
     fn snapshot_detected(&self, harness: HarnessId, d: &Detected) -> Result<(), EngineError> {
         let Some(credentials) = &d.credentials else {
@@ -5117,6 +5313,16 @@ async fn antigravity_keychain_item(_account: &str) -> bool {
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
+/// Where the Decision Model keeps which key is selected for which provider
+/// (an object `{ "gemini": "<account_key>", … }`), under the private root.
+const DECISION_ACTIVE_FILE: &str = "decision-model-active.json";
+/// The single-provider selection this file replaced: one account key, Gemini's,
+/// under the private root. Read while the JSON holds no Gemini entry, and
+/// removed on the first write that folds it in (Decision Model spec, §7.2).
+const LEGACY_DECISION_ACTIVE_FILE: &str = "gemini-decision-active";
+/// The provider the legacy file's key belongs to: Gemini was the only one.
+const LEGACY_DECISION_ACTIVE_PROVIDER: &str = "gemini";
+
 /// The upstream group a row belongs to (`AgentAccount::provider`): only
 /// agents that keep one login PER model provider have one. (Grok slots also
 /// carry a store key — the issuer entry they swap — but one Grok login is
@@ -5124,7 +5330,7 @@ async fn antigravity_keychain_item(_account: &str) -> bool {
 fn provider_group(harness: HarnessId, store_key: Option<&str>) -> Option<String> {
     matches!(
         harness,
-        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes
+        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes | HarnessId::DecisionModel
     )
     .then(|| store_key.map(str::to_string))
     .flatten()
@@ -5143,6 +5349,8 @@ fn harness_slug(harness: HarnessId) -> &'static str {
         HarnessId::Opencode => "opencode",
         HarnessId::Antigravity => "antigravity",
         HarnessId::Muse => "muse",
+        // FROZEN (`HarnessId::DecisionModel::as_str`): stored directory names.
+        HarnessId::DecisionModel => "gemini-decision",
         HarnessId::Mock => "mock",
         HarnessId::Registry(agent) => agent.slug(),
     }
@@ -5485,6 +5693,89 @@ fn parse_when(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
 
 fn usage_key(harness: HarnessId, account_key: &str) -> String {
     format!("{}:{account_key}", harness_slug(harness))
+}
+
+fn antigravity_usage_group(model: &str) -> &'static str {
+    let id = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if id.contains("gemini") {
+        "Gemini "
+    } else {
+        "Claude & GPT "
+    }
+}
+
+/// Whether every active account of `harness` is definitely exhausted by the
+/// cached snapshot. Conservative: any active row with no fresh snapshot, a
+/// reset-passed window, or a non-exhausted window keeps the harness eligible.
+pub(crate) fn cached_harness_usage_depleted(
+    accounts: &[AgentAccount],
+    harness: HarnessId,
+    model: Option<&str>,
+    now_ms: i64,
+) -> bool {
+    let active: Vec<&AgentAccount> = accounts
+        .iter()
+        .filter(|account| account.harness == harness && account.active)
+        .collect();
+    if active.is_empty() {
+        return false;
+    }
+    active
+        .iter()
+        .all(|account| cached_account_depletion(account, harness, model, now_ms) == Some(true))
+}
+
+fn cached_account_depletion(
+    account: &AgentAccount,
+    harness: HarnessId,
+    model: Option<&str>,
+    now_ms: i64,
+) -> Option<bool> {
+    let fetched = account.usage_fetched_at?;
+    if now_ms.saturating_sub(fetched) > USAGE_SNAPSHOT_MAX_AGE_MS {
+        return None;
+    }
+    if account.usage_windows.is_empty() {
+        return None;
+    }
+    let current: Vec<&AgentUsageWindow> = account
+        .usage_windows
+        .iter()
+        .filter(|window| {
+            window
+                .resets_at
+                .is_none_or(|reset| reset.timestamp_millis() > now_ms)
+        })
+        .collect();
+    if current.is_empty() {
+        return None;
+    }
+    if harness == HarnessId::Antigravity {
+        let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+            // Without the selected model we cannot tell which group's window
+            // applies; only exclude when every still-current window is spent
+            // and no reset-passed window left the picture incomplete.
+            if current.len() != account.usage_windows.len() {
+                return None;
+            }
+            return Some(current.iter().all(|window| window.used_fraction >= 1.0));
+        };
+        let group = antigravity_usage_group(model);
+        let mine: Vec<&AgentUsageWindow> = current
+            .iter()
+            .copied()
+            .filter(|window| window.label.starts_with(group))
+            .collect();
+        if mine.is_empty() {
+            return None;
+        }
+        return Some(mine.iter().any(|window| window.used_fraction >= 1.0));
+    }
+    Some(current.iter().any(|window| window.used_fraction >= 1.0))
 }
 
 /// A short digest of a slot's credential blob — tells "same token that was
@@ -7491,6 +7782,229 @@ mod probe_tests {
         assert_eq!(entry.fetched_at, Some(5));
         // The fingerprint is a digest, never the credential blob.
         assert!(!json.contains("accessToken"));
+    }
+}
+
+#[cfg(test)]
+mod cached_title_usage_tests {
+    use super::*;
+
+    fn window(label: &str, used_fraction: f32, resets_at: Option<DateTime<Utc>>) -> AgentUsageWindow {
+        AgentUsageWindow {
+            label: label.into(),
+            used_fraction,
+            resets_at,
+        }
+    }
+
+    fn account(
+        id: &str,
+        harness: HarnessId,
+        active: bool,
+        usage_fetched_at: Option<i64>,
+        usage_windows: Vec<AgentUsageWindow>,
+    ) -> AgentAccount {
+        AgentAccount {
+            id: id.into(),
+            harness,
+            email: None,
+            plan_label: None,
+            active,
+            usage_windows,
+            usage_fetched_at,
+            usage_error: None,
+            codex_reset_credits: None,
+            display_name: None,
+            organization: None,
+            auth_kind: None,
+            switchable: true,
+            saved_at: None,
+            provider: None,
+        }
+    }
+
+    #[test]
+    fn cached_usage_excludes_only_fresh_definite_exhaustion() {
+        let now = 1_800_000_000_000;
+        let exhausted = account(
+            "a",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(cached_harness_usage_depleted(
+            std::slice::from_ref(&exhausted),
+            HarnessId::ClaudeCode,
+            Some("claude-opus-5"),
+            now,
+        ));
+
+        // Stale snapshots are not trusted.
+        let stale = account(
+            "a",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now - USAGE_SNAPSHOT_MAX_AGE_MS - 1),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[stale],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // A reset-passed window is no longer evidence of depletion.
+        let reset = account(
+            "a",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window(
+                "Session",
+                1.0,
+                Some(DateTime::<Utc>::from_timestamp_millis(now - 1).unwrap()),
+            )],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[reset],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // Unknown latitude is never excluded.
+        let unknown = account("a", HarnessId::ClaudeCode, true, None, Vec::new());
+        assert!(!cached_harness_usage_depleted(
+            &[unknown],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // Inactive rows do not count.
+        let inactive = account(
+            "a",
+            HarnessId::ClaudeCode,
+            false,
+            Some(now),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[inactive],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+
+        // Multiple active accounts: one healthy/unknown keeps the harness eligible.
+        let healthy = account(
+            "b",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window("Session", 0.5, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[exhausted.clone(), healthy],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+        let exhausted_b = account(
+            "b",
+            HarnessId::ClaudeCode,
+            true,
+            Some(now),
+            vec![window("Session", 1.0, None)],
+        );
+        assert!(cached_harness_usage_depleted(
+            &[exhausted, exhausted_b],
+            HarnessId::ClaudeCode,
+            None,
+            now,
+        ));
+    }
+
+    #[test]
+    fn antigravity_usage_is_checked_by_the_selected_models_group() {
+        let now = 1_800_000_000_000;
+        let gemini_spent = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![
+                window("Gemini Session", 1.0, None),
+                window("Claude & GPT Session", 0.0, None),
+            ],
+        );
+        assert!(cached_harness_usage_depleted(
+            std::slice::from_ref(&gemini_spent),
+            HarnessId::Antigravity,
+            Some("google/gemini-3.7-flash-high"),
+            now,
+        ));
+        assert!(
+            !cached_harness_usage_depleted(
+                std::slice::from_ref(&gemini_spent),
+                HarnessId::Antigravity,
+                Some("anthropic/claude-sonnet-4"),
+                now,
+            ),
+            "an exhausted Gemini window must not exclude a Claude model"
+        );
+
+        // No selected model: partial group exhaustion is not enough; only all
+        // reported windows spent excludes.
+        let mixed = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![
+                window("Gemini Session", 1.0, None),
+                window("Gemini Week", 0.5, None),
+            ],
+        );
+        assert!(!cached_harness_usage_depleted(
+            std::slice::from_ref(&mixed),
+            HarnessId::Antigravity,
+            None,
+            now,
+        ));
+        let all_spent = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![
+                window("Gemini Session", 1.0, None),
+                window("Gemini Week", 1.0, None),
+            ],
+        );
+        assert!(cached_harness_usage_depleted(
+            &[all_spent],
+            HarnessId::Antigravity,
+            None,
+            now,
+        ));
+
+        // A selected group the snapshot does not report is unknown -> keep.
+        let other_group_only = account(
+            "agy",
+            HarnessId::Antigravity,
+            true,
+            Some(now),
+            vec![window("Claude & GPT Session", 1.0, None)],
+        );
+        assert!(!cached_harness_usage_depleted(
+            &[other_group_only],
+            HarnessId::Antigravity,
+            Some("google/gemini-3.7-flash-high"),
+            now,
+        ));
     }
 }
 

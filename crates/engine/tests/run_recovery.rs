@@ -1035,6 +1035,136 @@ async fn a_transient_start_failure_retries_with_backoff() {
     core.shutdown().await;
 }
 
+/// A revived turn whose first launch fails with temp/scratch ENOENT is
+/// retried; the failed try does not spend the resume budget and keeps its
+/// shutdown mark while the retry is on its way.
+#[tokio::test]
+async fn a_revival_start_enoent_retries_and_keeps_marker_and_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    manufacture_crash(
+        &dir,
+        "long task",
+        Some("partial…"),
+        &[
+            session_started("hs-crash"),
+            AgentEvent::TextDelta {
+                text: "partial…".into(),
+            },
+        ],
+    );
+    let requests: RequestLog = Default::default();
+    let gate = DispatchGate::default();
+    let core = assemble(
+        &dir,
+        GatedHarness {
+            gate: gate.clone(),
+            script: ScriptedHarness {
+                requests: requests.clone(),
+                script: Arc::new(|request, call| {
+                    if call == 0 {
+                        Err(HarnessError::Io(std::io::Error::from_raw_os_error(2)))
+                    } else {
+                        Ok(completed_turn("hs-1", &format!("ack: {}", request.prompt)))
+                    }
+                }),
+            },
+        },
+    );
+    wait_for(|| gate.entered(), "the retry of the revived turn").await;
+    assert_eq!(requests.lock().unwrap().len(), 1, "one failed start so far");
+    let ledger = journal(&dir);
+    assert_eq!(
+        ledger.resume_attempts(CHAT, 0),
+        0,
+        "a failed start must not spend the revival budget"
+    );
+    assert!(
+        !ledger.shutdown_interrupts().unwrap().is_empty(),
+        "the shutdown mark must survive while the revival retries"
+    );
+    gate.release();
+    wait_for(
+        || complete_assistant_count(&core) == 1,
+        "the retried revival to complete",
+    )
+    .await;
+    assert_eq!(requests.lock().unwrap().len(), 2, "one retry");
+    let notes: Vec<String> = entries_now(&core)
+        .iter()
+        .flat_map(error_notes)
+        .collect();
+    assert!(
+        !notes.iter().any(|note| note.contains("os error 2")),
+        "the failed start must not surface as a bare OS error: {notes:?}"
+    );
+    core.shutdown().await;
+}
+
+/// When a revived turn cannot start through all of its retries, it still ends
+/// with guidance a person can act on instead of a bare OS error.
+#[tokio::test]
+async fn an_unresumable_revival_start_ends_with_guidance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    manufacture_crash(
+        &dir,
+        "long task",
+        Some("partial…"),
+        &[
+            session_started("hs-crash"),
+            AgentEvent::TextDelta {
+                text: "partial…".into(),
+            },
+        ],
+    );
+    let requests: RequestLog = Default::default();
+    let core = assemble(
+        &dir,
+        AsProvider {
+            id: HarnessId::Mock,
+            cli: None,
+            script: ScriptedHarness {
+                requests: requests.clone(),
+                script: Arc::new(|_, _| {
+                    Err(HarnessError::Io(std::io::Error::from_raw_os_error(2)))
+                }),
+            },
+        },
+    );
+    wait_for(
+        || {
+            entries_now(&core)
+                .iter()
+                .flat_map(error_notes)
+                .any(|note| note.contains("Send a message to continue"))
+        },
+        "the exhausted revival to explain how to continue",
+    )
+    .await;
+    settle().await;
+    assert!(
+        requests.lock().unwrap().len() > 1,
+        "the revival start was retried before giving up"
+    );
+    assert_eq!(
+        journal(&dir).resume_attempts(CHAT, 0),
+        0,
+        "failed starts never spend the revival budget"
+    );
+    let notes: Vec<String> = entries_now(&core)
+        .iter()
+        .flat_map(error_notes)
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("couldn't be resumed") && note.contains("os error 2")),
+        "the guidance names the reason without being only the raw error: {notes:?}"
+    );
+    core.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_refused_permission_without_a_fresh_cli_surfaces_at_once() {
     let tmp = tempfile::tempdir().unwrap();

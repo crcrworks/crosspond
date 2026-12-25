@@ -1150,6 +1150,49 @@ async fn antigravity_run_without_sign_in_points_to_settings_instead_of_a_browser
 
 #[cfg(unix)]
 #[tokio::test]
+async fn antigravity_title_run_surfaces_quota_warning_as_errored_but_chat_keeps_text() {
+    let mut title_req = request("quota-warning");
+    title_req.model = None;
+    let (title_controls, _steer, _token) = controls();
+    let stream = antigravity_harness()
+        .run_title(title_req, title_controls)
+        .await
+        .expect("title run starts");
+    let events = tokio::time::timeout(
+        Duration::from_secs(10),
+        stream.map(|r| r.expect("stream event")).collect::<Vec<_>>(),
+    )
+    .await
+    .expect("title run finished");
+    let title_done = dones(&events);
+    assert_eq!(title_done.len(), 1, "{events:?}");
+    assert_eq!(title_done[0].0, DoneStatus::Errored, "{events:?}");
+    assert!(
+        title_done[0]
+            .1
+            .as_deref()
+            .unwrap_or_default()
+            .contains("quota reached"),
+        "{events:?}"
+    );
+
+    let mut chat_req = request("quota-warning");
+    chat_req.model = None;
+    let (chat_controls, _steer, _token) = controls();
+    let events = run_to_end(&antigravity_harness(), chat_req, chat_controls).await;
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("⚠ Individual quota reached"), "{text:?}");
+    assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)], "{events:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn antigravity_auth_prompt_after_cancel_emits_one_interrupted_done() {
     let mut req = request("auth-prompt-after-cancel");
     req.model = None;

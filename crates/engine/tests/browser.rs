@@ -6,12 +6,19 @@
 //! fake app serves one tab per chat — which is exactly the contract the engine
 //! depends on.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
-use serde_json::json;
-use zeron_proto::browser::{BrowserReply, TabInfo};
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use serde_json::{Value, json};
 use zeron_engine::{EngineCore, HarnessId, default_registry};
+use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
+use zeron_proto::browser::{BrowserReply, TabInfo};
+use zeron_proto::{
+    AgentEvent, Model, ReasoningLevel, RunRequest, SteeringMode,
+};
 use zeron_rpc::{RpcService, methods};
 
 fn core(dir: &std::path::Path) -> EngineCore {
@@ -188,4 +195,372 @@ async fn an_agent_cannot_list_every_chats_tabs() {
         .await
         .unwrap_err();
     assert!(said.contains("Only the app"), "{said}");
+}
+
+
+/// A Decision Model whose answers are scripted by the test, recording every
+/// `decide_for` call (key, model, input and the exact questions).
+struct ScriptedDecision {
+    requests: Arc<Mutex<Vec<Value>>>,
+    answers: Arc<Mutex<Vec<Value>>>,
+}
+
+#[async_trait]
+impl Harness for ScriptedDecision {
+    fn id(&self) -> HarnessId {
+        HarnessId::DecisionModel
+    }
+    fn display_name(&self) -> &str {
+        "Decision Model"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    fn decision_providers(&self) -> &'static [zeron_proto::decision::DecisionProvider] {
+        &zeron_proto::decision::DECISION_PROVIDERS
+    }
+    fn decision_needs_api_key(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(zeron_proto::decision::DECISION_PROVIDERS
+            .iter()
+            .map(|provider| Model {
+                id: provider.model.into(),
+                label: provider.model_label.into(),
+                description: None,
+                provider: None,
+                kind: zeron_proto::ModelKind::Decision,
+                reasoning_levels: vec![],
+                options: vec![],
+                default: provider.model == zeron_proto::decision::decision_default_model(),
+            })
+            .collect())
+    }
+    async fn decide_for(
+        &self,
+        key: Option<&str>,
+        model: Option<&str>,
+        input: &str,
+        questions: Value,
+    ) -> Result<Value, HarnessError> {
+        self.requests.lock().unwrap().push(json!({
+            "key": key,
+            "model": model,
+            "input": input,
+            "questions": questions,
+        }));
+        let mut queued = self.answers.lock().unwrap();
+        if queued.is_empty() {
+            return Err(HarnessError::Protocol("no scripted answer left".into()));
+        }
+        Ok(queued.remove(0))
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        Err(HarnessError::Protocol(
+            "a decision model cannot hold a conversation".into(),
+        ))
+    }
+}
+
+/// A decision key at the device's `agent-accounts/gemini-decision/` slot,
+/// selected for its provider, as Settings → Providers saves it.
+fn write_decision_key(root: &std::path::Path, provider: &str, key: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let account_key = format!("{provider}:key:aaaaaaaaaaaaaaaa");
+    let slot = "aaaaaaaaaaaaaaaa".to_string();
+    let dir = root.join("agent-accounts").join("gemini-decision");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{slot}.json"));
+    let json = json!({
+        "id": slot,
+        "harness": "gemini-decision",
+        "accountKey": account_key,
+        "profile": { "email": "", "authKind": "api-key" },
+        "credentials": { "type": "api_key", "key": key },
+        "savedAt": 1_000,
+        "createdAt": 1_000,
+        "storeKey": provider,
+    });
+    std::fs::write(&file, json.to_string()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let active = root.join("agent-accounts").join("decision-model-active.json");
+    let mut map: BTreeMap<String, String> = std::fs::read_to_string(&active)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    map.insert(provider.to_string(), account_key);
+    std::fs::write(&active, serde_json::to_vec(&map).unwrap()).unwrap();
+}
+
+fn snapshot(tab: &str, marker: &str, nodes: Value) -> Value {
+    json!({
+        "tab": tab,
+        "generation": 1,
+        "pageGeneration": 1,
+        "url": "https://example.test/page",
+        "title": "Example",
+        "nodes": nodes,
+        "text": marker,
+        "truncated": false,
+        "scanned": 2,
+        "matched": 2,
+        "inView": 1,
+        "outsideView": 0,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_browser_decision_model_is_off_by_default_and_persists_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble(dir.path(), Arc::new(default_registry()), HarnessId::Mock, None).unwrap();
+    let read = |core: &EngineCore| {
+        let rpc = core.rpc_service();
+        async move {
+            rpc.handle(methods::GET_BROWSER_DECISION_MODEL, json!({}))
+                .await
+                .map(|reply| match reply {
+                    zeron_rpc::RpcReply::Value(value) => value,
+                    _ => panic!("a value"),
+                })
+                .map_err(|error| error.to_string())
+        }
+    };
+    let write = |core: &EngineCore, params: Value| {
+        let rpc = core.rpc_service();
+        async move {
+            rpc.handle(methods::SET_BROWSER_DECISION_MODEL, params)
+                .await
+                .map(|reply| match reply {
+                    zeron_rpc::RpcReply::Value(value) => value,
+                    _ => panic!("a value"),
+                })
+                .map_err(|error| error.to_string())
+        }
+    };
+    assert_eq!(read(&core).await.unwrap()["model"], Value::Null, "default is Off");
+
+    // A standard conversational agent is refused by name.
+    let refused = write(
+        &core,
+        json!({ "model": { "harness": "mock", "model": "mock-1" } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("not a Decision Model"), "{refused}");
+    // An unknown decision model is refused too.
+    let refused = write(
+        &core,
+        json!({ "model": { "harness": "gemini-decision", "model": "jev-2-unheard-of" } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("jev-2-unheard-of") || refused.contains("does not offer"),
+        "{refused}"
+    );
+
+    let saved = write(
+        &core,
+        json!({ "model": { "harness": "gemini-decision", "model": "jev-latest" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["model"]["model"], "jev-latest", "{saved}");
+    core.shutdown().await;
+    drop(core);
+
+    // A second engine on the same profile reads the persisted choice.
+    let reopened = EngineCore::assemble(dir.path(), Arc::new(default_registry()), HarnessId::Mock, None).unwrap();
+    let persisted = read(&reopened).await.unwrap();
+    assert_eq!(persisted["model"]["harness"], "gemini-decision", "{persisted}");
+    assert_eq!(persisted["model"]["model"], "jev-latest", "{persisted}");
+    let cleared = write(&reopened, json!({ "clearModel": true }))
+        .await
+        .unwrap();
+    assert_eq!(cleared["model"], Value::Null, "{cleared}");
+    reopened.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_runs_through_the_existing_browser_door_and_uses_the_saved_provider_key() {
+    let dir = tempfile::tempdir().unwrap();
+    write_decision_key(dir.path(), "gemini", "AIza-test-key");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let answers = Arc::new(Mutex::new(vec![
+        json!({
+            "goal_done": { "type": "noul", "noul": 0.05 },
+            "next_action": {
+                "type": "choice",
+                "choice": "e4_3",
+                "probabilities": { "e4_3": 0.92 },
+                "confidence": 0.92
+            }
+        }),
+        json!({
+            "goal_done": { "type": "noul", "noul": 0.93 },
+            "next_action": { "type": "choice", "choice": "wait" }
+        }),
+    ]));
+    let registry = default_registry();
+    registry.register(Arc::new(ScriptedDecision {
+        requests: requests.clone(),
+        answers,
+    }));
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    let rpc = core.rpc_service();
+    zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+        rpc.handle(
+            methods::SET_BROWSER_DECISION_MODEL,
+            json!({ "model": { "harness": "gemini-decision", "model": "gemini-decision-2" } }),
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    let door_calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = door_calls.clone();
+    let clicked = Arc::new(Mutex::new(false));
+    let page_clicked = clicked.clone();
+    let _app = zeron_browser::door::serve(
+        Some(dir.path().to_path_buf()),
+        "test",
+        move |owner, call| {
+            heard.lock().unwrap().push(format!("{owner}:{}:{}", call.verb(), call.ref_id.clone().unwrap_or_default()));
+            let tab = Some(TabInfo {
+                id: "tab-1".into(),
+                owner: owner.to_string(),
+                url: "https://example.test/page".into(),
+                ..Default::default()
+            });
+            if call.verb() == "wait" {
+                return Ok(BrowserReply {
+                    action: "wait".into(),
+                    tab,
+                    said: Some("the page settled".into()),
+                    ..Default::default()
+                });
+            }
+            let after_click = *page_clicked.lock().unwrap() || call.verb() == "click";
+            if call.verb() == "click" {
+                *page_clicked.lock().unwrap() = true;
+            }
+            let marker = if after_click {
+                "After the click the goal is complete"
+            } else {
+                "Before the click"
+            };
+            let nodes = json!([{
+                "ref": "e4@3",
+                "role": "link",
+                "name": "Continue",
+                "inView": true,
+                "depth": 1
+            }]);
+            let snapshot: zeron_proto::browser::Snapshot = match call.verb().as_str() {
+                "snapshot" | "click" => {
+                    let mut snap = snapshot(&owner, marker, nodes);
+                    if after_click {
+                        snap["generation"] = json!(2);
+                        snap["pageGeneration"] = json!(2);
+                    }
+                    serde_json::from_value(snap).unwrap()
+                }
+                _ => panic!("unexpected browser action {}", call.verb()),
+            };
+            Ok(BrowserReply {
+                action: call.verb(),
+                tab,
+                snapshot: Some(snapshot),
+                said: Some(format!("did {}", call.verb())),
+                changed: call.verb() == "click",
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+
+    let reply = as_agent(
+        &core,
+        "chat-a",
+        methods::BROWSER,
+        json!({ "action": "goal", "goal": "open the next page", "maxSteps": 6 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["status"], "complete", "{reply}");
+    assert_eq!(reply["escalated"], false, "{reply}");
+    assert_eq!(reply["trace"][0]["action"], "click", "{reply}");
+    assert_eq!(reply["trace"][0]["reference"], "e4@3", "the snapshot ref reached the door: {reply}");
+    assert!(reply["snapshot"]["nodes"][0]["ref"] == "e4@3", "{reply}");
+    let calls = door_calls.lock().unwrap().clone();
+    assert_eq!(calls[0], "chat-a:snapshot:", "{calls:?}");
+    assert_eq!(calls[1], "chat-a:click:e4@3", "{calls:?}");
+    assert_eq!(calls[2], "chat-a:wait:", "{calls:?}");
+    assert_eq!(calls[3], "chat-a:snapshot:", "{calls:?}");
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0]["key"], "AIza-test-key", "the Settings → Providers key is used: {requests:?}");
+    assert_eq!(requests[0]["model"], "gemini-decision-2");
+    let options = requests[0]["questions"]["next_action"]["criteria"]
+        .as_object()
+        .unwrap();
+    assert!(options.contains_key("e4_3"), "{options:?}");
+    assert!(options.keys().all(|key| !key.contains('@')), "{options:?}");
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_is_refused_when_off_and_manual_browser_verbs_are_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = heard.clone();
+    let _app = zeron_browser::door::serve(
+        Some(dir.path().to_path_buf()),
+        "test",
+        move |_owner, call| {
+            seen.lock().unwrap().push(call.verb());
+            Ok(BrowserReply {
+                action: call.verb(),
+                said: Some(format!("manual {}", call.verb())),
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+    let refused = as_agent(
+        &core,
+        "chat-a",
+        methods::BROWSER,
+        json!({ "action": "goal", "goal": "click the button" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("Off"), "{refused}");
+    assert!(refused.contains("Settings → Models"), "{refused}");
+    assert!(heard.lock().unwrap().is_empty(), "Off never calls the door for goal");
+
+    let manual = as_agent(
+        &core,
+        "chat-a",
+        methods::BROWSER,
+        json!({ "action": "click", "ref": "e1@1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(manual["said"], "manual click", "{manual}");
+    assert_eq!(&*heard.lock().unwrap(), &["click".to_string()]);
+    core.shutdown().await;
 }

@@ -51,6 +51,52 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
                 Ok(arg)
             }
         });
+        // The device-wide common Decision Model / Title Model (Settings → Bot):
+        // read and written as one shared binding each, echoed back as stored.
+        for (read, write, store) in [
+            (
+                "models.decision_model",
+                "models.set_decision_model",
+                std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
+            ),
+            (
+                "models.title_model",
+                "models.set_title_model",
+                std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
+            ),
+        ] {
+            let held = store.clone();
+            host.async_action(read, move |_| {
+                let held = held.clone();
+                async move {
+                    Ok(Value::from_json(&held.lock().unwrap().to_string())
+                        .unwrap_or(Value::Nil))
+                }
+            });
+            let seen_common = seen.clone();
+            host.async_action(write, move |arg: Value| {
+                let held = store.clone();
+                let seen_common = seen_common.clone();
+                async move {
+                    seen_common
+                        .borrow_mut()
+                        .push((write.to_owned(), arg.to_json()));
+                    let json: serde_json::Value =
+                        serde_json::from_str(&arg.to_json()).unwrap_or_default();
+                    let next = if json["harness"].as_str().is_some_and(|h| !h.is_empty()) {
+                        serde_json::json!({
+                            "harness": json["harness"],
+                            "model": json["model"],
+                            "reasoning": json["reasoning"],
+                        })
+                    } else {
+                        serde_json::Value::Null
+                    };
+                    *held.lock().unwrap() = next.clone();
+                    Ok(Value::from_json(&next.to_string()).unwrap_or(Value::Nil))
+                }
+            });
+        }
         // This device's thread limits (issue #406): read and written through
         // `settings.engine`, as Settings → Bots does. A write is noted and
         // echoed back as the status `GetThreadLimits` answers.
@@ -108,6 +154,9 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
         for name in [
             "sessions.set_bot_binding",
             "sessions.set_bot_threads",
+            "sessions.set_bot_decision_model",
+            "sessions.set_bot_title_model",
+            "sessions.set_bot_development_workflow",
             "sessions.rename_bot",
             "sessions.set_bot_archived",
             "roles.set",
@@ -312,8 +361,8 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
         app.tree()
     );
     assert!(
-        app.tree().contains("Apply to 2 selected"),
-        "{}",
+        !app.tree().contains("Apply to 2 selected"),
+        "the redundant bulk action label is still there: {}",
         app.tree()
     );
     app.click("#settings-bots-bulk");
@@ -343,119 +392,35 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issue #85: the **Defaults** card stands at the top of the page, above every
-/// bot, holding the device-wide bot default an unpinned bot runs, showing
-/// "nothing set" as the state it is. (The thread default that stood beside it
-/// is gone with the purpose labels — issue #243.)
+/// Issue #1081: the app-wide model settings (the shared bot default, the
+/// Decision Model, the Title Model) moved to the top of Settings → Models.
+/// Settings → Bot no longer duplicates them: a bot's page is each bot's own
+/// settings, with the overrides inside its detail card.
 #[test]
-fn the_defaults_card_holds_the_bot_default() {
-    let (mut app, calls) = page();
+fn the_bot_page_holds_none_of_the_app_wide_model_settings() {
+    let (mut app, _calls) = page();
     let tree = app.tree();
-    assert!(tree.contains("Defaults"), "{tree}");
-    // The card is above the bots: it is what "not pinned" means, so it is read
-    // before any bot's row.
-    let card = tree.find("Defaults").expect("the card");
-    let table = tree.find("All bots").expect("the bots table");
-    assert!(
-        card < table,
-        "the defaults card is not above the bots: {tree}"
-    );
-
-    // The picker, in the device's empty state.
-    assert!(
-        app.find("#settings-bots-default-bot >> \"Agent default\"")
-            .is_some(),
-        "the bot default's empty state is not what the agent decides: {tree}"
-    );
-    assert!(
-        app.find("#settings-bots-default-thread").is_none(),
-        "the removed thread default's row is still here: {tree}"
-    );
-
-    // The bot picker writes the shared bot default — its model and agent, and
-    // no reasoning unless one was picked.
-    open(&mut app, "#settings-bots-default-bot");
-    pick(
-        &mut app,
+    for section in ["Defaults", "For every bot"] {
+        assert!(
+            !tree.contains(section),
+            "Settings → Bot still duplicates the app-wide {section} section: {tree}"
+        );
+    }
+    for handle in [
         "#settings-bots-default-bot",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set_bot_default", 1),
-        "the bot default was not written: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_bot_default");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(wrote[0].get("reasoning").is_none(), "{:?}", wrote[0]);
-
-    // A set default is what the card says, so a person can see what unpinned
-    // bots run.
-    assert!(app.host.run_command("test.bots_settings_bot_default"));
-    app.frames(20);
-    assert!(
-        app.find("#settings-bots-default-bot >> \"Sonnet 5\"")
-            .is_some(),
-        "the card does not show the bot default: {}",
-        app.tree()
-    );
-
-    // Agent default clears it: no binding, and the agent's own default decides.
-    open(&mut app, "#settings-bots-default-bot");
-    // (The clear action the picker holds with no model of its own: "Agent
-    // default" is the state, not a model in the list.)
-    app.click("#settings-bots-default-bot-clear");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set_bot_default", 2),
-        "clearing the bot default wrote nothing: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set_bot_default");
-    assert!(
-        wrote[1].get("harness").is_none() && wrote[1].get("model").is_none(),
-        "clearing sends no binding at all: {:?}",
-        wrote[1]
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #85: a pick the engine refuses is said out loud — naming what it
-/// refused — and the card's picker goes back to what is stored, so it never
-/// shows a default nothing kept.
-#[test]
-fn a_refused_bot_default_is_said_and_the_picker_reverts() {
-    let (mut app, calls) = page_with(true);
-    open(&mut app, "#settings-bots-default-bot");
-    pick(
-        &mut app,
-        "#settings-bots-default-bot",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set_bot_default", 1),
-        "the pick was not sent: {:?}",
-        calls.borrow()
-    );
-    let tree = app.tree();
-    assert!(
-        tree.contains("The bot default wasn't changed"),
-        "the refusal is not on screen: {tree}"
-    );
-    assert!(
-        tree.contains("the catalog offers no such model"),
-        "the refusal does not say what the engine said: {tree}"
-    );
-    assert!(
-        app.find("#settings-bots-default-bot >> \"Agent default\"")
-            .is_some(),
-        "the picker kept a default nothing stored: {tree}"
-    );
+        "#settings-bots-decision-model",
+        "#settings-bots-title-model",
+    ] {
+        assert!(
+            app.find(handle).is_none(),
+            "Settings → Bot still holds the app-wide {handle}: {}",
+            app.tree()
+        );
+    }
+    // The per-bot rows and their models stay, with the thread limits below.
+    assert!(app.find("#settings-bots-model-Ada >> role:button").is_some());
+    assert!(tree.contains("All bots"), "{tree}");
+    assert!(tree.contains("Thread limits"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -742,15 +707,29 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
         "no per-bot role row in the shared detail: {}",
         app.tree()
     );
-    app.click("#panel-bot-info-role-subbot-implementer >> role:button");
+    app.click("#panel-bot-info-role-model-implementer >> role:button");
     app.frames(20);
-    app.click("#panel-bot-info-role-subbot-implementer >> role:menuitem ~\"Umi's reviewer\"");
+    if app.find("#panel-bot-info-role-model-implementer >> .folded").is_some() {
+        app.click("#panel-bot-info-role-model-implementer >> .folded");
+        app.frames(20);
+    }
+    app.click("#panel-bot-info-role-model-implementer >> role:tab \"Subbot\"");
+    app.frames(10);
+    // The tab offers the subbots this bot may run: Ada's own and the shared
+    // ones, never another bot's own (Umi's reviewer).
+    assert!(
+        app.find("#panel-bot-info-role-model-implementer >> role:option ~\"Umi's reviewer\"")
+            .is_none(),
+        "another bot's own subbot was offered to Ada: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-role-model-implementer >> role:option ~\"implementer\"");
     app.frames(20);
     let wrote = called(&calls, "roles.set");
     assert_eq!(wrote.len(), 1, "the pick wrote nothing: {:?}", calls.borrow());
     assert_eq!(wrote[0]["role"], "implementer");
     assert_eq!(wrote[0]["bot"], "Ada");
-    assert_eq!(wrote[0]["subbot"], "s2");
+    assert_eq!(wrote[0]["subbot"], "s1");
     // Collapsing puts the detail away again.
     app.click("#settings-bots-toggle-Ada");
     app.frames(20);
@@ -759,6 +738,83 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
         "the row did not collapse: {}",
         app.tree()
     );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #987: a bot whose own workflows declare no roles shows no role rows
+/// in the shared detail card — only the Workflow roles part and its empty
+/// state. Umi's `roles.list { bot }` answer is empty in the fixture; Ada's has
+/// rows.
+#[test]
+fn a_bot_with_no_workflow_shows_no_role_rows() {
+    let (mut app, _calls) = page();
+    app.click("#settings-bots-toggle-Umi");
+    app.frames(30);
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-model-part-roles").is_some(),
+        "the Workflow roles part is missing: {}",
+        app.tree()
+    );
+    for role in ["implementer", "reviewer", "triage"] {
+        assert!(
+            app.find(&format!("#panel-bot-info-role-{role}")).is_none(),
+            "workflow-less bot shows role {role}: {}",
+            app.tree()
+        );
+    }
+    let tree = app.tree();
+    assert!(
+        tree.contains("No workflow names a role yet"),
+        "the empty state is missing: {tree}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// No bot's own settings card shows Decision Model or Title Model any more,
+/// even when a legacy per-bot row still carries one: those values are read
+/// through by the engine, never edited per bot.
+#[test]
+fn a_bot_s_detail_shows_neither_decision_nor_title_model() {
+    let (mut app, _calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_decision_model"),
+        "no command test.bots_settings_decision_model"
+    );
+    assert!(
+        app.host.run_command("test.bots_settings_title_model"),
+        "no command test.bots_settings_title_model"
+    );
+    app.frames(20);
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#settings-bots-detail-Ada").is_some(),
+        "Ada's detail card did not open: {}",
+        app.tree()
+    );
+    for handle in [
+        "#settings-bots-detail-Ada >> #panel-bot-info-group-decision-model",
+        "#settings-bots-detail-Ada >> #panel-bot-info-group-title-model",
+        "#settings-bots-detail-Ada >> #panel-bot-info-decision-model",
+        "#settings-bots-detail-Ada >> #panel-bot-info-title-model",
+    ] {
+        assert!(
+            app.find(handle).is_none(),
+            "a per-bot settings card still shows {handle}: {}",
+            app.tree()
+        );
+    }
+    // The app-wide Decision Model and Title Model are edited in Settings →
+    // Models instead (issue #1081), never duplicated on this page.
+    for handle in ["#settings-bots-decision-model", "#settings-bots-title-model"] {
+        assert!(
+            app.find(handle).is_none(),
+            "Settings → Bot still holds the app-wide {handle}: {}",
+            app.tree()
+        );
+    }
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -799,5 +855,142 @@ fn the_page_holds_this_device_s_thread_limits_and_a_step_writes_them() {
         .find(|a| a["method"] == "SetThreadLimits")
         .unwrap_or_else(|| panic!("no write: {asks:?}"));
     assert_eq!(set["params"]["settings"]["openPerBot"], 7, "{set}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #999: the shared bot detail card in Settings → Bot carries the
+/// per-bot Workflows switch. It reads the bot's row (off when disabled) and a
+/// flip writes `SetBotDevelopmentWorkflow` with the bot and its new state.
+#[test]
+fn a_bot_s_development_workflow_switch_writes_the_bot_setting() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-workflows").is_some(),
+        "the Workflows group is missing: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-workflows");
+    app.frames(30);
+    let switch = "#panel-bot-info-development-workflow >> role:switch";
+    assert!(
+        app.find(switch).is_some(),
+        "the development workflow switch is missing: {}",
+        app.tree()
+    );
+    app.click(switch);
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_development_workflow", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_development_workflow");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["enabled"], "false");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #999: a bot whose row has the development workflow off shows that in
+/// the folded summary and the switch, and turning it on writes enabled true.
+#[test]
+fn a_bot_with_development_off_says_so_and_turns_it_on() {
+    let (mut app, calls) = page();
+    assert!(app.host.run_command("test.bots_settings_no_development"));
+    app.frames(20);
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-workflows >> ~\"Development off\"").is_some(),
+        "the folded summary does not say development is off: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-workflows");
+    app.frames(30);
+    app.click("#panel-bot-info-development-workflow >> role:switch");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_development_workflow", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_development_workflow");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["enabled"], "true");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// A bot living on another device picks its model from that device's
+/// catalog, not the local machine's (and the local bot keeps its own).
+#[test]
+fn a_remote_bots_model_picker_reads_that_devices_catalog() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_remote_catalog"),
+        "no command test.bots_settings_remote_catalog"
+    );
+    app.frames(20);
+    app.click("#settings-bots-model-Kite");
+    app.frames(20);
+    if app.find("#settings-bots-model-Kite >> .folded").is_some() {
+        app.click("#settings-bots-model-Kite >> .folded");
+        app.frames(20);
+    }
+    app.click("#settings-bots-model-Kite >> role:tab \"Claude Code\"");
+    app.frames(10);
+    assert!(
+        app.find("#settings-bots-model-Kite >> role:option ~\"Mini Opus\"")
+            .is_some(),
+        "Kite's picker did not offer its device's catalog: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-model-Kite >> role:option ~\"Mini Only\"")
+            .is_some(),
+        "Kite's picker missed the second remote model: {}",
+        app.tree()
+    );
+    pick(&mut app, "#settings-bots-model-Kite", "Claude Code", "Mini Opus");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 1),
+        "the remote model pick was not written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Kite");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "mini-opus");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The shared bot detail card's picker also reads the bot's own device
+/// catalog when settings opens a bot that lives on another device.
+#[test]
+fn a_remote_bots_detail_picker_reads_that_devices_catalog() {
+    let (mut app, _calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_remote_catalog"),
+        "no command test.bots_settings_remote_catalog"
+    );
+    app.frames(20);
+    app.click("#settings-bots-toggle-Kite");
+    app.frames(30);
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
+    app.click("#panel-bot-info-model >> role:button");
+    app.frames(20);
+    if app.find("#panel-bot-info-model >> .folded").is_some() {
+        app.click("#panel-bot-info-model >> .folded");
+        app.frames(20);
+    }
+    app.click("#panel-bot-info-model >> role:tab \"Claude Code\"");
+    app.frames(10);
+    assert!(
+        app.find("#panel-bot-info-model >> role:option ~\"Mini Opus\"")
+            .is_some(),
+        "Kite's detail picker did not offer its device's catalog: {}",
+        app.tree()
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

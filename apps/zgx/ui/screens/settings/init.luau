@@ -1,8 +1,9 @@
 -- Settings' pages: General, Appearance and Notifications; Providers (this
--- Mac's agents), Devices and Projects (the folders your sessions work in);
--- Cloud and Billing (a Cloud machine's, while it has one). There is no
--- account page any more (ADR 0083): Devices is where this machine and the
--- hosts it paired with live.
+-- Mac's agents), **Models** (the models every bot shares, and the preset
+-- recipes a new bot is born from), Bot, Subbot and Workflow; Devices and
+-- Projects (the folders your sessions work in); Cloud and Billing (a Cloud
+-- machine's, while it has one). There is no account page any more (ADR 0083):
+-- Devices is where this machine and the hosts it paired with live.
 -- Each is a module of its own with `ID`, `TITLE` and `view`, added to the
 -- shell's settings (screens/shell/settings: the list, the page beside it),
 -- ahead of Plugins and the shell's Archived. Also the search atop the list (⌘F,
@@ -25,7 +26,10 @@ local mcp_page = require("@app/screens/settings/mcp")
 local bots_page = require("@app/screens/settings/bots")
 local subbots_page = require("@app/screens/settings/subbots")
 local workflows_page = require("@app/screens/settings/workflows")
-local presets_page = require("@app/screens/settings/presets")
+-- Issue #1081: the Preset page became the **Models** page — every app-wide model
+-- setting (the shared bot default, the Decision Model, the Title Model) at its
+-- top, and the preset recipes below — and it stands above Bot.
+local models_page = require("@app/screens/settings/presets")
 local devices = require("@app/screens/settings/devices")
 local projects_page = require("@app/screens/settings/projects")
 local files = require("@app/screens/settings/files")
@@ -65,21 +69,23 @@ local function add(m: Module, icon: string, group: string, private: boolean?)
 	}
 end
 
--- Bots and models first (issue #690): Providers (the agents/models this Mac
--- offers), Bot, Subbot, Workflow and Preset stand together at the top, ahead
--- of Personal. Providers is included here with the models it supplies.
+-- Bots and models first (issues #690 and #1081): Providers (the agents/models
+-- this Mac offers), then Models (the app-wide models every bot shares and the
+-- presets a new bot is born from), then Bot, Subbot and Workflow — ahead of
+-- Personal. Providers is included here with the models it supplies.
 add(providers, "widget", "Bots & Models")
+-- Every app-wide model setting, and the preset recipes (issue #1081): one page
+-- called Models, above Bot, because a new bot is born from these rather than
+-- owning them. (It was the Preset page, under Bot.)
+add(models_page, "magic-stick", "Bots & Models")
 -- Every bot at once: the model each runs, and the thread models they may be
 -- started on (the per-bot view of the same is its own pane, ADR 0016).
 add(bots_page, "bot", "Bots & Models")
 -- The identities those bots' threads run as (ADR 0046): account-level, beside
 -- Bot, and never somebody you message.
 add(subbots_page, "access-supervised", "Bots & Models")
--- The procedure side (templates and role names) and the combination recipes
--- that copy a configuration onto a bot (issue #642): four concept sections,
--- Bot / Subbot / Workflow / Preset, each owning its own settings.
+-- The procedure side: templates and role names, each owning its own settings.
 add(workflows_page, "checklist", "Bots & Models")
-add(presets_page, "magic-stick", "Bots & Models")
 add(general, "settings-minimalistic", "Personal")
 add(appearance, "tuning", "Personal")
 add(activity_page, "inbox", "Personal")

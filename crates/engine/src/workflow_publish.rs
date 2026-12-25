@@ -18,11 +18,14 @@
 //! composers here build the text it posts, so the same words can be checked
 //! without a forge.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 
 use async_trait::async_trait;
 use zeron_proto::workflow::{
-    Integration, PublishStep, WorkflowArtifact, WorkflowRun, WorkflowTemplate, WorkflowVerdict,
+    PublishStep, WorkflowArtifact, WorkflowRun, WorkflowTemplate, WorkflowVerdict,
 };
 
 /// One forge write the engine was asked to make for a run.
@@ -57,15 +60,33 @@ pub struct PublishRequest {
     pub pull_request: Option<String>,
 }
 
+/// One local integration request (issue #1146): the PR-less landing
+/// counterpart of `merge`, when the template's `integration` is `local-ff`.
+/// The engine performs the rebase and fast-forward push itself, so this is
+/// the seam the tests script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalIntegrationRequest {
+    /// The checkout whose branch is rebased and fast-forward pushed.
+    pub cwd: Option<PathBuf>,
+    pub run_id: String,
+    pub workflow: String,
+    pub stage: String,
+    pub visit: u32,
+}
+
 /// What a forge answered: the URL of what it wrote, one line for the ledger,
 /// and — for `publish-issue` — the number the pull request links with
-/// `Closes #n` (issue #362).
+/// `Closes #n` (issue #362). For `publish-pr` the head commit the branch was
+/// pushed to is recorded too (issue #844), so a later merge receipt can tell a
+/// covering publication from one the branch has moved past.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishReceipt {
     pub url: String,
     pub detail: String,
     /// The issue number a `publish-issue` filed or adopted.
     pub number: Option<u64>,
+    /// The head commit a `publish-pr` pushed and recorded (issue #844).
+    pub head_oid: Option<String>,
 }
 
 /// Why a declared step did not produce a receipt.
@@ -81,6 +102,14 @@ pub enum PublishFailure {
     Unavailable(String),
     /// The forge was asked and refused, or the call broke.
     Failed(String),
+    /// The forge's rate limit (429 / secondary rate limit): a distinct
+    /// condition from a transient 5xx because its recovery window is minutes,
+    /// not milliseconds (issue #911). `retry_after` is the window the forge
+    /// named (`Retry-After` seconds or `x-ratelimit-reset`), when it named one.
+    RateLimited {
+        reason: String,
+        retry_after: Option<Duration>,
+    },
 }
 
 impl PublishFailure {
@@ -92,9 +121,197 @@ impl PublishFailure {
     /// The reason, without the classification.
     pub fn reason(&self) -> &str {
         match self {
-            PublishFailure::Unavailable(reason) | PublishFailure::Failed(reason) => reason,
+            PublishFailure::Unavailable(reason)
+            | PublishFailure::Failed(reason)
+            | PublishFailure::RateLimited { reason, .. } => reason,
         }
     }
+}
+
+/// How long a rate-limited `publish-pr` waits and how often it retries (issue
+/// #911): injectable so tests exercise the durable wait without waiting
+/// minutes, and bounded so a rate limit can never park a run forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishRetryPolicy {
+    /// Short attempts for a transient 5xx / transport failure (including the
+    /// first one): the old ~450ms budget, now kept separate from rate limits.
+    pub short_attempts: usize,
+    /// Base delay of the short transient retry: attempt N sleeps N * this.
+    pub short_delay: Duration,
+    /// Floor for a durable rate-limit wait, so a zero or tiny Retry-After does
+    /// not spin the supervisor.
+    pub min_wait: Duration,
+    /// Wait used when the forge did not name a Retry-After window; attempt 2
+    /// doubles it, capped by `max_wait`.
+    pub default_wait: Duration,
+    /// Overall upper bound from the first rate-limit failure: the wait expires
+    /// past this and leaves the run in its stage for a manual advance.
+    pub max_wait: Duration,
+    /// The most automatic durable retries before the wait fails and wakes the
+    /// run's chat. `0` disables the durable long wait (manual fallback only).
+    pub max_attempts: u32,
+}
+
+impl Default for PublishRetryPolicy {
+    fn default() -> Self {
+        Self {
+            short_attempts: 3,
+            short_delay: Duration::from_millis(150),
+            min_wait: Duration::from_secs(1),
+            default_wait: Duration::from_secs(60),
+            max_wait: Duration::from_secs(60 * 60),
+            max_attempts: 8,
+        }
+    }
+}
+
+impl PublishRetryPolicy {
+    /// The delay before automatic retry `attempt` (1-based), or `None` when
+    /// the retry budget/deadline means a durable wait would be pointless.
+    pub fn durable_delay(
+        &self,
+        retry_after: Option<Duration>,
+        attempt: u32,
+        remaining: Duration,
+    ) -> Option<Duration> {
+        if self.max_attempts == 0 || attempt == 0 || attempt > self.max_attempts {
+            return None;
+        }
+        let wanted = match retry_after {
+            Some(delay) => delay,
+            None => {
+                let shift = attempt.saturating_sub(1).min(4);
+                self.default_wait.saturating_mul(1u32 << shift)
+            }
+        };
+        let delay = wanted.max(self.min_wait);
+        (delay < remaining).then_some(delay)
+    }
+}
+
+/// Whether `failure` is a forge rate limit, and the window it named when one
+/// is known (issue #911). A scripted/test forge may still answer
+/// `Failed("API rate limit exceeded (Retry-After: 30)")`, so the classification
+/// reads both the structured variant and the reason text.
+pub(crate) fn rate_limit_retry_after(
+    failure: &PublishFailure,
+    now: DateTime<Utc>,
+) -> Option<Option<Duration>> {
+    match failure {
+        PublishFailure::RateLimited {
+            reason,
+            retry_after,
+        } => Some((*retry_after).or_else(|| retry_after_in_text(reason, now))),
+        PublishFailure::Failed(reason) | PublishFailure::Unavailable(reason) => {
+            if !looks_rate_limited(reason) {
+                return None;
+            }
+            Some(retry_after_in_text(reason, now))
+        }
+    }
+}
+
+pub(crate) fn looks_rate_limited(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    let probe = lower.replace("rate limiter", "rate-limit-service");
+    [
+        "rate limit",
+        "secondary rate",
+        "secondary_rate",
+        "too many requests",
+        "abuse detection",
+        "rate-limit-exceeded",
+        "http 429",
+        "status 429",
+        "error 429",
+        "429 too many",
+    ]
+    .iter()
+    .any(|needle| probe.contains(needle))
+        || has_429_token(&lower)
+}
+
+fn has_429_token(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = text[offset..].find("429") {
+        let start = offset + pos;
+        let end = start + 3;
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+/// The Retry-After / x-ratelimit-reset window in a forge error's text, if one
+/// is named. Retry-After wins over the reset header (issue #911).
+fn retry_after_in_text(text: &str, now: DateTime<Utc>) -> Option<Duration> {
+    if let Some(secs) = header_number(text, "retry-after")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && *secs >= 0.0)
+    {
+        return Some(Duration::from_secs_f64(secs));
+    }
+    if let Some(reset) = header_number(text, "x-ratelimit-reset")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && *secs > 0.0)
+    {
+        let reset = reset.floor() as i64;
+        let delta = reset.saturating_sub(now.timestamp());
+        return Some(Duration::from_secs(delta.max(0) as u64));
+    }
+    // Some tools print the bare word, not a header: `rate limit resets at
+    // 1700000000` / `rate limit resets in 120 seconds`.
+    let lower = text.to_ascii_lowercase();
+    if let Some(pos) = lower.find("resets in ") {
+        let rest = &lower[pos + "resets in ".len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(secs) = digits.parse::<u64>() {
+            return Some(Duration::from_secs(secs));
+        }
+    }
+    if let Some(pos) = lower.find("resets at ") {
+        let rest = &lower[pos + "resets at ".len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(reset) = digits.parse::<i64>() {
+            let delta = reset.saturating_sub(now.timestamp());
+            return Some(Duration::from_secs(delta.max(0) as u64));
+        }
+    }
+    None
+}
+
+fn header_number(text: &str, key: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = lower[offset..].find(key) {
+        let mut i = offset + pos + key.len();
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'"' | b'\'') {
+            i += 1;
+        }
+        if i >= bytes.len() || !matches!(bytes[i], b':' | b'=') {
+            offset = offset + pos + key.len();
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'"' | b'\'') {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        if i > start {
+            return Some(text[start..i].to_string());
+        }
+        offset = start.max(offset + pos + 1);
+    }
+    None
 }
 
 impl std::fmt::Display for PublishFailure {
@@ -117,13 +334,13 @@ impl From<&str> for PublishFailure {
 
 /// The seam a workflow's declared forge steps go through.
 ///
-/// `publish` is the only write, because a step is a write and the engine does
-/// not retry it: a failure is a refusal the move reports, not something to
-/// attempt twice — the same rule `GitHubCli::post_comment` keeps for the rest
-/// of source control. A `merge-pr` step is one such write (issue #377), and it
-/// is idempotent at the forge rather than retried here: a pull request that is
-/// already merged is the receipt, so a gate that races the person's own merge
-/// finishes instead of failing.
+/// `publish` is the only write. The forge itself does not retry an ambiguous
+/// write: a failure is a refusal the gate reports. The workflow gate retries a
+/// transient `publish-pr` failure a bounded number of times (push + open/adopt
+/// is idempotent), while every other step and every permanent refusal fails on
+/// the first answer — the same rule `GitHubCli::post_comment` keeps for the rest
+/// of source control. Merge execution is no longer here (issue #844): the agent
+/// merges in its `merge` stage and records a verified receipt.
 ///
 /// `pull_request_merged` is the one *read* the engine makes here (issue #354):
 /// a `mergeMode: confirm` run's last move waits for the person, and merging the
@@ -143,13 +360,15 @@ pub trait ForgePublisher: Send + Sync {
         )))
     }
 
-    /// Land the work without a pull request (issue #1146): the local-ff
-    /// counterpart of `merge-pr`, used when the template's `integration` is
-    /// `local-ff`. It rebases the work branch onto the base branch and
-    /// fast-forward pushes it, recording the same gate and decision as the PR
-    /// path. A publisher that implements only GitHub PRs refuses this as
-    /// `Failed` rather than letting the run finish unintegrated.
-    async fn integrate_local(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure> {
+    /// Land approved work without a pull request (issue #1146): rebase the
+    /// work branch onto the base branch and fast-forward push it. Used when the
+    /// template's `integration` is `local-ff`; a publisher that cannot do this
+    /// refuses as `Failed` rather than letting the run record a merge receipt
+    /// for work that never landed.
+    async fn integrate_local(
+        &self,
+        request: LocalIntegrationRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
         let _ = request;
         Err(PublishFailure::Failed(
             "this forge cannot integrate locally: it publishes pull requests only, so the \
@@ -249,6 +468,92 @@ pub fn pull_request_text(
     (title, body)
 }
 
+/// The local image references (`![alt](path)`) in a report, in the order they
+/// appear. Only the Markdown image form counts: a plain link or an HTML tag is
+/// not an attachment the report asked the pull request to embed.
+pub fn markdown_image_references(text: &str) -> Vec<(String, String)> {
+    let mut images = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("![") {
+        rest = &rest[start + 2..];
+        let Some(close) = rest.find(']') else {
+            break;
+        };
+        let alt = rest[..close].trim().to_string();
+        let after = &rest[close + 1..];
+        if !after.starts_with('(') {
+            rest = after;
+            continue;
+        }
+        let inner = &after[1..];
+        let mut depth = 1usize;
+        let mut end = None;
+        for (index, ch) in inner.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(index);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            break;
+        };
+        let target_text = inner[..end].trim();
+        let target = if let Some(angle) = target_text.strip_prefix('<') {
+            angle
+                .split_once('>')
+                .map(|(target, _)| target.trim())
+                .unwrap_or(target_text)
+        } else {
+            target_text.split_whitespace().next().unwrap_or_default()
+        };
+        if !target.is_empty() {
+            images.push((alt, target.to_string()));
+        }
+        rest = &inner[end + 1..];
+    }
+    images
+}
+
+/// The Markdown section carrying the images the current stage's reports
+/// reference, read from their durable artifact files. Empty when no report
+/// references an image, so a pull request with no images keeps the body it had.
+pub fn report_images_section(
+    run: &WorkflowRun,
+    template: &WorkflowTemplate,
+    stage: &str,
+    artifact_root: &Path,
+) -> String {
+    let mut entries = Vec::new();
+    for name in template.produces(stage) {
+        let Some(artifact) = run.owed_artifact(stage, &name) else {
+            continue;
+        };
+        let Ok(content) = std::fs::read_to_string(artifact_root.join(&artifact.file)) else {
+            continue;
+        };
+        for (alt, target) in markdown_image_references(&content) {
+            if !entries.contains(&(alt.clone(), target.clone())) {
+                entries.push((alt, target));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut section = String::from("\n### Report images\n\n");
+    for (alt, target) in entries {
+        section.push_str(&format!("![{alt}]({target})\n"));
+    }
+    section
+}
+
 /// The issue a run's `publish-issue` files (issue #362): its title and body,
 /// composed from the run's own record as the pull request's is.
 ///
@@ -303,71 +608,6 @@ pub fn issue_text(run: &WorkflowRun, template: &WorkflowTemplate) -> (String, St
         template.id, template.entry
     ));
     (title, body)
-}
-
-/// The note a stage's `merge-pr` carries (issue #377): what the merge stands on,
-/// composed from the run's own record.
-///
-/// The forge ignores a merge's body — GitHub merges on the pull request's
-/// address, not on prose — so this is the ledger's account of the write: which
-/// run, which stage visit, and the judgment the person's approval certified.
-/// Deterministic, like the other composers, so a retried gate composes the same
-/// text.
-pub fn merge_text(run: &WorkflowRun, stage: &str) -> String {
-    merge_text_for(run, stage, Integration::GitHubPullRequest)
-}
-
-/// The note a stage's local-ff integration carries (issue #1146): the same
-/// decision provenance as [`merge_text`], with the local landing transport in
-/// place of a pull-request merge.
-pub fn local_merge_text(run: &WorkflowRun, stage: &str) -> String {
-    merge_text_for(run, stage, Integration::LocalFastForward)
-}
-
-fn merge_text_for(run: &WorkflowRun, stage: &str, integration: Integration) -> String {
-    let action = match integration {
-        Integration::GitHubPullRequest => "so the pull request this run published is merged.",
-        Integration::LocalFastForward => {
-            "so the work is integrated locally: the branch is rebased onto the default branch \
-             and fast-forward pushed, with no pull request."
-        }
-    };
-    let mut body = format!(
-        "## Merge\n\nRun `{}` walks the `{}` workflow (task `{}`) and is leaving stage \
-         `{}`, {action}\n",
-        run.id, run.workflow, run.task_id, stage
-    );
-    match run.unspent_person_verdict(stage) {
-        Some(verdict) => body.push_str(&format!(
-            "\nThe person's own verdict on the stage (`{}`) is what the move stands on: {}\n",
-            verdict.id,
-            verdict.reason.trim()
-        )),
-        None => body.push_str(
-            "\nThe template does not wait for a person verdict here (`mergeMode: auto`), so \
-             the stage's judgment is what the move stands on.\n",
-        ),
-    }
-    if let Some(verdict) = run.published_verdict(stage) {
-        body.push_str(&format!(
-            "\nThe judgment that certified the work: `{}` by {} (`{}`).\n",
-            verdict.word(),
-            verdict.judge,
-            verdict.id
-        ));
-    }
-    body.push_str(match integration {
-        Integration::GitHubPullRequest => {
-            "\n_Merged by crosspond's engine at the stage's gate (issue #377). A pull request that \
-             was already merged is left as it is._\n"
-        }
-        Integration::LocalFastForward => {
-            "\n_Integrated by crosspond's engine at the stage's gate (issue #1146): the branch is \
-             rebased and fast-forward pushed. A commit already contained in the base branch is \
-             left as it is._\n"
-        }
-    });
-    body
 }
 
 /// The body a stage's `post-review` posts: the reviewer's verdict, with the run,
@@ -475,6 +715,7 @@ pub(crate) fn started_run(criteria: &[&str], note: Option<&str>) -> WorkflowRun 
         fanouts: Vec::new(),
         publications: Vec::new(),
         attention: None,
+        waits: Vec::new(),
         created_at: now,
         updated_at: now,
     }
@@ -487,18 +728,18 @@ mod tests {
     use super::*;
     use crate::workflows::development_template;
     use zeron_proto::workflow::{
-        PublishDeclaration, PublishStep, StageContract, Verdict, WorkflowPublication, WorkflowRun,
-        WorkflowStep, WorkflowTemplate, WorkflowVerdict,
+        PublicationStep, PublishStep, WorkflowArtifact, WorkflowPublication,
     };
 
     fn issue_row(number: u64) -> WorkflowPublication {
         WorkflowPublication {
-            step: PublishStep::Issue,
+            step: PublicationStep::Issue,
             stage: "implement".into(),
             visit: 1,
             published: true,
             skipped: false,
             url: Some(format!("https://github.com/acme/zeron/issues/{number}")),
+            head_oid: None,
             number: Some(number),
             detail: "filed".into(),
             by: None,
@@ -589,179 +830,160 @@ mod tests {
         assert!(!body.contains("Closes #"), "{body}");
     }
 
-    /// A run at `merge-proposal`, with one published pull request and the two
-    /// verdicts a `confirm` workflow has there: the reviewer's certification and
-    /// the person's approval (ADR 0058).
-    fn run_with_verdicts() -> WorkflowRun {
-        let now = Utc::now();
-        WorkflowRun {
-            id: "workflow-1".into(),
-            task_id: "chat:ada".into(),
-            chat_id: Some("ada".into()),
-            cwd: None,
-            workflow: "development".into(),
-            path: None,
-            stage: "merge-proposal".into(),
-            criteria: vec!["the merge is the person's".into()],
-            criteria_frozen_at: Some(now),
-            loops: Default::default(),
-            history: vec![WorkflowStep {
-                from: Some("review".into()),
-                to: "merge-proposal".into(),
-                edge: Some("review-merge".into()),
-                note: None,
-                verdict: None,
-                at: now,
-            }],
-            artifacts: Vec::new(),
-            verdicts: vec![
-                WorkflowVerdict {
-                    id: "verdict-reviewer".into(),
-                    stage: "merge-proposal".into(),
-                    verdict: Verdict::Advance,
-                    outcome: None,
-                    reason: "the proposal matches what was reviewed".into(),
-                    inputs: Vec::new(),
-                    scores: Vec::new(),
-                    judge: "reviewer".into(),
-                    thread: Some("review-chat".into()),
-                    subbot: None,
-                    at: now,
-                },
-                WorkflowVerdict {
-                    id: "verdict-person".into(),
-                    stage: "merge-proposal".into(),
-                    verdict: Verdict::Advance,
-                    outcome: None,
-                    reason: "approved: merge it".into(),
-                    inputs: Vec::new(),
-                    scores: Vec::new(),
-                    judge: "person".into(),
-                    thread: None,
-                    subbot: None,
-                    at: now,
-                },
-            ],
-            threads: Vec::new(),
-            fanouts: Vec::new(),
-            publications: Vec::new(),
-            attention: None,
-            template: None,
-            created_at: now,
-            updated_at: now,
-        }
-    }
-
-    fn template() -> WorkflowTemplate {
-        WorkflowTemplate {
-            id: "development".into(),
-            title: "Development".into(),
-            description: "Development".into(),
-            entry: "implement".into(),
-            terminal: "done".into(),
-            stages: ["implement", "merge-proposal", "done"]
+    /// Issue #844: `merge-pr` is no longer a publish step this engine knows; a
+    /// template declaring it is rejected by the loader with the migration
+    /// named, and the old merge note composer is gone.
+    #[test]
+    fn merge_pr_is_no_longer_a_publish_step() {
+        assert_eq!(PublishStep::named("merge-pr"), None);
+        assert!(
+            !PublishStep::all()
                 .iter()
-                .map(|stage| stage.to_string())
-                .collect(),
-            merge_mode: Default::default(),
-            integration: Default::default(),
-            loops: Vec::new(),
-            paths: Vec::new(),
-            transitions: Vec::new(),
-            contracts: vec![StageContract {
-                stage: "merge-proposal".into(),
-                role: None,
-                produces: vec!["merge-proposal".into()],
-                judged: true,
-                fanout: false,
-                outcomes: Vec::new(),
-                publishes: vec![
-                    PublishDeclaration::skip(PublishStep::Review),
-                    PublishDeclaration::skip(PublishStep::Merge),
-                ],
-            }],
-        }
+                .any(|step| step.as_str() == "merge-pr")
+        );
+        assert_eq!(
+            PublicationStep::Merge.as_str(),
+            "merge",
+            "the ledger's merge receipt step is `merge`"
+        );
+        assert_eq!(
+            serde_json::from_value::<PublicationStep>(serde_json::json!("merge-pr")).unwrap(),
+            PublicationStep::Merge,
+            "an older ledger row still decodes"
+        );
     }
 
-    /// The merge's note names the decision it stands on (issue #377): the
-    /// person's own verdict when there is one, the judgment the template
-    /// finishes on when it is `auto`. Deterministic, so a retried gate composes
-    /// the same text.
+    /// Issue #911: rate-limit failures are classified apart from a transient
+    /// 5xx, and Retry-After / x-ratelimit-reset give the wait its window.
     #[test]
-    fn the_merge_note_names_the_decision_it_stands_on() {
-        let run = run_with_verdicts();
-        let body = merge_text(&run, "merge-proposal");
-        assert!(body.contains("workflow-1"), "{body}");
-        assert!(
-            body.contains("`verdict-person`"),
-            "the person's verdict is the decision: {body}"
+    fn rate_limit_windows_are_read_from_the_failure() {
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let limited = PublishFailure::Failed(
+            "HTTP 429 Too Many Requests; Retry-After: 120; X-RateLimit-Reset: 1700000600".into(),
         );
-        assert!(body.contains("approved: merge it"), "{body}");
-        assert!(
-            body.contains("`verdict-reviewer`"),
-            "and the certification: {body}"
+        assert_eq!(
+            rate_limit_retry_after(&limited, now),
+            Some(Some(Duration::from_secs(120)))
         );
-        assert_eq!(body, merge_text(&run, "merge-proposal"), "deterministic");
-
-        // An `auto` template has no person verdict to name, and says what it
-        // stands on instead of claiming one.
-        let mut auto = run_with_verdicts();
-        auto.verdicts
-            .retain(|verdict| verdict.id != "verdict-person");
-        let body = merge_text(&auto, "merge-proposal");
-        assert!(!body.contains("verdict-person"), "{body}");
-        assert!(body.contains("mergeMode: auto"), "{body}");
+        let reset_only =
+            PublishFailure::Failed("API rate limit exceeded; x-ratelimit-reset: 1700000300".into());
+        assert_eq!(
+            rate_limit_retry_after(&reset_only, now),
+            Some(Some(Duration::from_secs(300)))
+        );
+        let no_window = PublishFailure::Failed("GraphQL: API rate limit exceeded".into());
+        assert_eq!(rate_limit_retry_after(&no_window, now), Some(None));
+        let structured = PublishFailure::RateLimited {
+            reason: "secondary rate limit".into(),
+            retry_after: Some(Duration::from_secs(45)),
+        };
+        assert_eq!(
+            rate_limit_retry_after(&structured, now),
+            Some(Some(Duration::from_secs(45)))
+        );
+        let transient = PublishFailure::Failed("HTTP 503 service unavailable".into());
+        assert_eq!(rate_limit_retry_after(&transient, now), None);
+        let permanent = PublishFailure::Failed("the checkout is on a detached HEAD".into());
+        assert_eq!(rate_limit_retry_after(&permanent, now), None);
     }
 
-    /// A `merge-pr` step is the one step that does not run before the person's
-    /// decision (issue #377): the others publish the evidence they decide on.
+    /// Issue #911: the durable wait respects the named window, its deadline
+    /// and its attempt cap, with a floor so a tiny window cannot spin.
     #[test]
-    fn only_the_merge_step_waits_for_the_decision() {
-        assert!(!PublishStep::PullRequest.waits_for_the_decision());
-        assert!(!PublishStep::Review.waits_for_the_decision());
-        assert!(PublishStep::Merge.waits_for_the_decision());
+    fn the_retry_policy_bounds_the_wait() {
+        let policy = PublishRetryPolicy {
+            min_wait: Duration::from_secs(1),
+            default_wait: Duration::from_secs(60),
+            max_wait: Duration::from_secs(600),
+            max_attempts: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.durable_delay(Some(Duration::from_secs(120)), 1, Duration::from_secs(600)),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            policy.durable_delay(Some(Duration::ZERO), 1, Duration::from_secs(600)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            policy.durable_delay(None, 2, Duration::from_secs(600)),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            policy.durable_delay(Some(Duration::from_secs(120)), 4, Duration::from_secs(600)),
+            None,
+            "past max_attempts no wait is scheduled"
+        );
+        assert_eq!(
+            policy.durable_delay(Some(Duration::from_secs(600)), 1, Duration::from_secs(600)),
+            None,
+            "a window outside the deadline fails fast"
+        );
     }
 
-    /// The step is data the template spells, and a name the engine does not
-    /// take is `None` rather than a silent no-op (issue #377).
+    /// Report image references are extracted from the Markdown image form,
+    /// including angle-bracket paths with spaces and optional titles, in order.
     #[test]
-    fn the_merge_step_round_trips_through_its_template_spelling() {
-        assert_eq!(PublishStep::Merge.as_str(), "merge-pr");
-        assert_eq!(PublishStep::named("merge-pr"), Some(PublishStep::Merge));
+    fn report_image_references_are_read_from_markdown() {
+        let text = "![Before](./shots/before.png)\n\
+                    ![After](<shots/after one.png> \"after\")\n\
+                    [not an image](other.png)\n\
+                    ![Remote](https://example.com/remote.png)\n";
         assert_eq!(
-            PublishStep::named(" Merge-PR "),
-            Some(PublishStep::Merge),
-            "case and space are forgiven"
-        );
-        assert_eq!(PublishStep::named("merge"), None);
-        assert!(PublishStep::all().contains(&PublishStep::Merge));
-        assert_eq!(
-            serde_json::to_value(PublishStep::Merge).unwrap(),
-            serde_json::json!("merge-pr")
-        );
-        let declared: PublishDeclaration =
-            serde_json::from_value(serde_json::json!({ "step": "merge-pr" })).unwrap();
-        assert_eq!(declared.step, PublishStep::Merge);
-        assert!(declared.on_unavailable.is_skip());
-        let strict: PublishDeclaration = serde_json::from_value(serde_json::json!({
-            "step": "merge-pr",
-            "on_unavailable": "fail",
-        }))
-        .unwrap();
-        assert_eq!(
-            strict.on_unavailable,
-            zeron_proto::workflow::PublishAvailability::Fail
-        );
-
-        // The template's own spelling of the whole gate: the name alone is
-        // `skip`, the mapping may say `fail`.
-        let gate = template();
-        assert_eq!(
-            gate.publishes("merge-proposal"),
-            [
-                PublishDeclaration::skip(PublishStep::Review),
-                PublishDeclaration::skip(PublishStep::Merge)
+            markdown_image_references(text),
+            vec![
+                ("Before".to_string(), "./shots/before.png".to_string()),
+                ("After".to_string(), "shots/after one.png".to_string()),
+                (
+                    "Remote".to_string(),
+                    "https://example.com/remote.png".to_string()
+                ),
             ]
+        );
+    }
+
+    /// The pull request body carries the image references from the stage's
+    /// report file, and nothing is added when the report has no images or no
+    /// report was written.
+    #[test]
+    fn the_report_images_section_reads_the_current_stages_report() {
+        let root = tempfile::tempdir().unwrap();
+        let run = started_run(&["show the before and after"], None);
+        let template = development_template();
+        assert_eq!(
+            report_images_section(&run, &template, "implement", root.path()),
+            ""
+        );
+
+        let mut run = run;
+        let file = "workflow-1/implement-v1-implementation-report.md".to_string();
+        let full = root.path().join(&file);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(
+            &full,
+            "Intro\n\n![Before](shots/before.png)\n![After](shots/after.png)\n\
+             ![Before again](shots/before.png)\n",
+        )
+        .unwrap();
+        run.artifacts.push(WorkflowArtifact {
+            name: "implementation-report".into(),
+            stage: "implement".into(),
+            visit: 1,
+            summary: "the report".into(),
+            file,
+            bytes: 0,
+            author: "ada".into(),
+            at: chrono::Utc::now(),
+        });
+        let section = report_images_section(&run, &template, "implement", root.path());
+        assert!(section.contains("### Report images"), "{section}");
+        assert!(section.contains("![Before](shots/before.png)"), "{section}");
+        assert!(section.contains("![After](shots/after.png)"), "{section}");
+        assert_eq!(
+            section.matches("![Before]").count(),
+            1,
+            "duplicate references are kept once: {section}"
         );
     }
 }
