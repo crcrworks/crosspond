@@ -438,6 +438,28 @@ impl EngineRpc {
             }
             return Ok(params);
         }
+        // Stage 2 Vault host actions are the person's own (docs/design/vault.md
+        // §5.1, §5.4, §5.2): filling a browser field from the Vault, sharing a
+        // connection with a plugin, and confirming an external action are
+        // never triggered by an agent turn or a plugin message.
+        if matches!(
+            method,
+            methods::BROWSER_LOGIN_APPROVE
+                | methods::BROWSER_LOGIN_PENDING
+                | methods::PLUGIN_VAULT_ALLOW
+                | methods::PLUGIN_VAULT_REVOKE
+                | methods::PLUGIN_VAULT_CONNECTIONS
+                | methods::VAULT_ACTION_GET
+                | methods::VAULT_ACTION_CONFIRM
+                | methods::VAULT_OAUTH_START
+                | methods::VAULT_OAUTH_COMPLETE
+                | methods::VAULT_CONNECTION_SAVE
+        ) && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+        {
+            return Err(refused(
+                "Only the person approves a Vault fill, shares a connection with a plugin, or confirms an external action",
+            ));
+        }
         // Every tab in the window is the person's viewer's read (issue #535),
         // not something an agent may use to look across chats.
         if method == methods::BROWSER_TABS

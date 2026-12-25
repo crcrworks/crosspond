@@ -100,6 +100,7 @@ pub mod instance_lock;
 pub mod keep_running;
 pub mod local_import;
 pub mod local_vault;
+pub mod vault_host;
 pub mod managed;
 pub mod mcp_servers;
 mod model_catalogs;

@@ -25,11 +25,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use zeron_proto::browser::{
-    ACTIONS, BrowserCall, BrowserError, BrowserReply, MAX_WAIT_MS, Snapshot, StaleCause, TabInfo,
+    ACTIONS, BrowserCall, BrowserError, BrowserHandoffOutcome, BrowserLoginRequest, BrowserReply,
+    BrowserSecretHandoff, HANDOFF_TTL_MS, MAX_WAIT_MS, Snapshot, StaleCause, TabInfo,
 };
 
 use crate::Page;
-use crate::script::{ACT, BASE, SNAPSHOT};
+use crate::script::{ACT, BASE, HANDOFF, SNAPSHOT};
 use crate::snapshot::{is_sensitive, parse_snapshot};
 
 /// How many tabs one caller may hold, and how many the host keeps at all.
@@ -125,8 +126,19 @@ struct Tab {
     queue: Rc<tokio::sync::Mutex<()>>,
 }
 
+/// A login request waiting for the person's approval. It names only
+/// metadata; the value arrives later in a dedicated host-only handoff.
+#[derive(Clone)]
+struct PendingLogin {
+    request: BrowserLoginRequest,
+    page_ref: String,
+}
+
 struct State {
     tabs: BTreeMap<String, Tab>,
+    pending: BTreeMap<String, PendingLogin>,
+    /// Nonces already spent, with the expiry after which they may be pruned.
+    consumed_nonces: BTreeMap<String, u64>,
     next: u64,
 }
 
@@ -144,6 +156,8 @@ impl Registry {
             pages,
             state: RefCell::new(State {
                 tabs: BTreeMap::new(),
+                pending: BTreeMap::new(),
+                consumed_nonces: BTreeMap::new(),
                 next: 0,
             }),
         }
@@ -241,7 +255,11 @@ impl Registry {
     fn moved(&self, id: &str, url: Option<&str>) {
         // (The refs stay, one generation behind: a call naming one is told it
         // is stale, not that it never existed.)
-        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+        let mut state = self.state.borrow_mut();
+        state
+            .pending
+            .retain(|_, p| p.request.tab_id != id && !p.request.tab_id.is_empty());
+        if let Some(tab) = state.tabs.get_mut(id) {
             tab.generation += 1;
             // (The page may have gone somewhere this chat never sent it: a
             // link followed in the page itself. Its own controller reports
@@ -261,7 +279,9 @@ impl Registry {
     /// The person is using the tab: calls that act on its page are refused
     /// until they hand it back.
     pub fn take_over(&self, id: &str) {
-        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+        let mut state = self.state.borrow_mut();
+        state.pending.retain(|_, p| p.request.tab_id != id);
+        if let Some(tab) = state.tabs.get_mut(id) {
             tab.taken_over = true;
             tab.url = tab.page.url();
         }
@@ -287,7 +307,11 @@ impl Registry {
     /// The person closed the tab in the app: its page goes, and any call
     /// naming it from now on is told there is no such tab.
     pub fn closed_by_person(&self, id: &str) {
-        if let Some(tab) = self.state.borrow_mut().tabs.remove(id) {
+        let mut state = self.state.borrow_mut();
+        state.pending.retain(|_, p| p.request.tab_id != id);
+        let tab = state.tabs.remove(id);
+        drop(state);
+        if let Some(tab) = tab {
             tab.page.close();
         }
     }
@@ -319,6 +343,19 @@ impl Registry {
                 });
             }
             _ => {}
+        }
+        if action == "login" || action == "autofill" {
+            let request = self.request_login(owner, &call)?;
+            return Ok(BrowserReply {
+                action,
+                tab: self.info(&request.tab_id),
+                login: Some(request),
+                said: Some(
+                    "Waiting for the person to approve the Vault fill in the trusted screen."
+                        .into(),
+                ),
+                ..Default::default()
+            });
         }
         let id = self.resolve(owner, call.tab.as_deref())?;
         // The tab's queue, cloned out so the table's borrow ends before the
@@ -1029,6 +1066,262 @@ impl Registry {
 }
 
 impl Registry {
+    /// Ask for the person's approval to fill one login field from the Vault.
+    /// The reply is metadata only: origin, service, field and the target
+    /// generation. It never names or carries a secret.
+    pub fn request_login(
+        &self,
+        owner: &str,
+        call: &BrowserCall,
+    ) -> Result<BrowserLoginRequest, BrowserError> {
+        let id = self.resolve(owner, call.tab.as_deref())?;
+        let reference = call
+            .reference()
+            .ok_or_else(|| BrowserError::Refused {
+                why: "a login request names the field ref from a snapshot".into(),
+            })?;
+        let service = call
+            .service
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+            .ok_or_else(|| BrowserError::Refused {
+                why: "a login request names the service it is for".into(),
+            })?;
+        let field_kind = match call
+            .field_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .unwrap_or("password")
+        {
+            "password" => "password",
+            "username" => "username",
+            "email" => "email",
+            "one-time-code" => "one-time-code",
+            other => {
+                return Err(BrowserError::Refused {
+                    why: format!("`{other}` is not a login field kind"),
+                });
+            }
+        };
+        let request_id = {
+            let mut state = self.state.borrow_mut();
+            state.next += 1;
+            format!("login-{}", state.next)
+        };
+        let state = self.state.borrow();
+        let tab = state
+            .tabs
+            .get(&id)
+            .ok_or_else(|| BrowserError::NoSuchTab { tab: id.clone() })?;
+        if tab.taken_over {
+            return Err(BrowserError::TakenOver { tab: id });
+        }
+        let held = tab
+            .refs
+            .get(reference)
+            .ok_or_else(|| BrowserError::UnknownRef {
+                reference: reference.to_owned(),
+            })?;
+        if held.generation != tab.generation {
+            return Err(BrowserError::StaleRef {
+                reference: reference.to_owned(),
+                cause: StaleCause::DocumentChanged,
+                current_generation: tab.generation,
+            });
+        }
+        if field_kind == "password" && !held.sensitive {
+            return Err(BrowserError::Refused {
+                why: "the approved field is not a password or one-time-code field".into(),
+            });
+        }
+        let page_url = tab.page.url();
+        let url = if page_url.is_empty() { &tab.url } else { &page_url };
+        let origin = origin_of(url).ok_or_else(|| BrowserError::Refused {
+            why: "the page has no secure origin for a Vault fill".into(),
+        })?;
+        let now_ms = now() as i64;
+        let request = BrowserLoginRequest {
+            request_id,
+            tab_id: id.clone(),
+            generation: tab.generation,
+            origin,
+            service: service.to_owned(),
+            target_ref: ref_at(&held.page_ref, tab.generation),
+            field_kind: field_kind.to_owned(),
+            accounts: Vec::new(),
+            expires_at: now_ms + HANDOFF_TTL_MS,
+        };
+        let page_ref = held.page_ref.clone();
+        drop(state);
+        self.state.borrow_mut().pending.insert(
+            request.request_id.clone(),
+            PendingLogin {
+                request: request.clone(),
+                page_ref,
+            },
+        );
+        Ok(request)
+    }
+
+    /// Deliver a person-approved one-time handoff into its target field.
+    ///
+    /// Every binding is re-checked at delivery: owner, request, tab,
+    /// generation, origin, field kind and ref, expiry and nonce. The value is
+    /// passed only into the fixed [`HANDOFF`] script and is never returned;
+    /// the answer is only `Succeeded` or `Cancelled`, and the nonce and
+    /// request are spent.
+    pub async fn apply_handoff(
+        &self,
+        owner: &str,
+        handoff: BrowserSecretHandoff,
+    ) -> Result<BrowserHandoffOutcome, BrowserError> {
+        let refused = || BrowserError::Refused {
+            why: "the Vault fill request is no longer valid".into(),
+        };
+        let now_ms = now() as i64;
+        if handoff.nonce.is_empty()
+            || handoff.value.is_empty()
+            || handoff.value.len() > 4096
+            || handoff.expires_at <= now_ms
+            || handoff.expires_at > now_ms + HANDOFF_TTL_MS
+        {
+            return Err(refused());
+        }
+        // Match and spend the pending request once (one request, one fill).
+        let (page_ref, tab_id, page_generation, queue) = {
+            let mut state = self.state.borrow_mut();
+            state.consumed_nonces.retain(|_, exp| *exp as i64 >= now_ms);
+            if state.consumed_nonces.contains_key(&handoff.nonce) {
+                return Err(refused());
+            }
+            let Some(pending) = state.pending.get(&handoff.request_id).cloned() else {
+                return Err(refused());
+            };
+            let r = &pending.request;
+            if r.expires_at <= now_ms
+                || r.tab_id != handoff.tab_id
+                || r.generation != handoff.generation
+                || r.origin != handoff.origin
+                || r.target_ref != handoff.target_ref
+                || r.field_kind != handoff.field_kind
+            {
+                return Err(refused());
+            }
+            let Some(tab) = state.tabs.get(&handoff.tab_id) else {
+                return Err(refused());
+            };
+            if tab.owner != owner
+                || tab.taken_over
+                || tab.generation != handoff.generation
+            {
+                return Err(refused());
+            }
+            let current = if tab.page.url().is_empty() {
+                tab.url.clone()
+            } else {
+                tab.page.url()
+            };
+            if origin_of(&current).as_deref() != Some(handoff.origin.as_str()) {
+                return Err(refused());
+            }
+            // The row keeps the page's own generation the ref was read at.
+            let page_generation = tab.page_generation;
+            let queue = tab.queue.clone();
+            state.pending.remove(&handoff.request_id);
+            (pending.page_ref, r.tab_id.clone(), page_generation, queue)
+        };
+        let _guard = queue.lock().await;
+        // Re-check after waiting on the tab's queue.
+        {
+            let state = self.state.borrow();
+            let Some(tab) = state.tabs.get(&tab_id) else {
+                return Ok(BrowserHandoffOutcome::Cancelled);
+            };
+            if tab.taken_over
+                || tab.generation != handoff.generation
+                || tab.page_generation != page_generation
+            {
+                return Ok(BrowserHandoffOutcome::Cancelled);
+            }
+            let current = if tab.page.url().is_empty() {
+                tab.url.clone()
+            } else {
+                tab.page.url()
+            };
+            if origin_of(&current).as_deref() != Some(handoff.origin.as_str()) {
+                return Ok(BrowserHandoffOutcome::Cancelled);
+            }
+        }
+        let script = HANDOFF
+            .replace("%GENERATION%", &page_generation.to_string())
+            .replace(
+                "%ORIGIN%",
+                &serde_json::to_string(&handoff.origin).unwrap_or_default(),
+            )
+            .replace(
+                "%REF%",
+                &serde_json::to_string(&page_ref).unwrap_or_default(),
+            )
+            .replace(
+                "%VALUE%",
+                &serde_json::to_string(&handoff.value).unwrap_or_default(),
+            );
+        let page = {
+            let state = self.state.borrow();
+            match state.tabs.get(&tab_id) {
+                Some(tab) if tab.owner == owner => tab.page.clone(),
+                _ => return Ok(BrowserHandoffOutcome::Cancelled),
+            }
+        };
+        let answer = page.handoff(&script).await;
+        let filled = answer
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|v| v.get("ok").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false);
+        // Spend the nonce whatever the page answered: one-time means once.
+        self.state
+            .borrow_mut()
+            .consumed_nonces
+            .insert(handoff.nonce, handoff.expires_at as u64);
+        if !filled {
+            return Ok(BrowserHandoffOutcome::Cancelled);
+        }
+        // The page must still be on the same origin and document generation
+        // after the fill; if it moved, the handoff is invalidated and the app
+        // is told it was cancelled (never a value).
+        let still_there = {
+            let mut state = self.state.borrow_mut();
+            let ok = state.tabs.get(&tab_id).is_some_and(|tab| {
+                let current = if tab.page.url().is_empty() {
+                    tab.url.clone()
+                } else {
+                    tab.page.url()
+                };
+                tab.owner == owner
+                    && !tab.taken_over
+                    && tab.generation == handoff.generation
+                    && tab.page_generation == page_generation
+                    && origin_of(&current).as_deref() == Some(handoff.origin.as_str())
+            });
+            if ok {
+                true
+            } else {
+                if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                    tab.generation = tab.generation.saturating_add(1);
+                }
+                false
+            }
+        };
+        if still_there {
+            Ok(BrowserHandoffOutcome::Succeeded)
+        } else {
+            Ok(BrowserHandoffOutcome::Cancelled)
+        }
+    }
+
     /// The window's own thread, running one call to its end (its scripts are
     /// `zgx::timer::sleep`s on the same executor, as the panel's are).
     pub fn call_blocking(
@@ -1101,6 +1394,76 @@ fn found_in(answer: &str) -> Option<bool> {
         .ok()?
         .get("found")
         .and_then(serde_json::Value::as_bool)
+}
+
+/// The exact origin of an `http(s)` address, normalized only for case and
+/// default port. `None` for anything without a secure delivery origin: HTTPS
+/// is required, with only the explicit `http://localhost` and
+/// `http://127.0.0.1` development exceptions. No subdomain wildcard, no
+/// userinfo, no control characters.
+pub fn origin_of(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() || url.len() > 2048 || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    let authority = rest
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return None;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let host = &authority[..=end];
+        let tail = &authority[end + 1..];
+        if tail.is_empty() {
+            (host, None)
+        } else {
+            let port = tail.strip_prefix(':')?;
+            (host, Some(port))
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host, Some(port)),
+            _ => (authority, None),
+        }
+    };
+    if host.is_empty()
+        || host.contains('*')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    let port = match port {
+        Some(port) => {
+            if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n: u16 = port.parse().ok()?;
+            if n == 0 {
+                return None;
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    if scheme == "http" && host != "localhost" && host != "127.0.0.1" {
+        return None;
+    }
+    let default = if scheme == "https" { 443 } else { 80 };
+    match port {
+        Some(port) if port != default => Some(format!("{scheme}://{host}:{port}")),
+        _ => Some(format!("{scheme}://{host}")),
+    }
 }
 
 fn now() -> u64 {

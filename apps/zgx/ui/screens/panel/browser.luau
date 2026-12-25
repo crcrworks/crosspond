@@ -461,6 +461,235 @@ Page = ui.component(function(props: Props): Node
 	local mode = ui.use_state(annotating:peek()[id] == true)
 	-- A bot's page taken over by the person (`panel-browser-takeover`).
 	local taken = ui.use_state(false)
+	-- A Vault fill the person is approving in Crosspond's own trusted screen
+	-- (docs/design/vault.md §5.4): target origin, service, the field kind and
+	-- the selectable Vault accounts, never a secret value. The page/plugin
+	-- never proxies this decision.
+	local fill = ui.use_state(nil :: any)
+	local fill_open = ui.use_state(false)
+	local fill_choice = ui.use_state("")
+	local fill_busy = ui.use_state(false)
+	local fill_error = ui.use_state(false)
+
+	local function close_fill()
+		ui.batch(function()
+			fill:set(nil)
+			fill_open:set(false)
+			fill_busy:set(false)
+			fill_error:set(false)
+		end)
+	end
+
+	local function decide_fill(f: any, connection_id: string?, cancel: boolean)
+		if not f or fill_busy:peek() then
+			return
+		end
+		fill_busy:set(true)
+		local arg: any = { requestId = f.requestId, cancel = cancel }
+		if connection_id and connection_id ~= "" then
+			arg.connectionId = connection_id
+		end
+		local ok, promise = pcall(ui.call, "vault.approve_fill", arg)
+		if not ok or not promise or not promise.after then
+			fill_busy:set(false)
+			fill_error:set(true)
+			return
+		end
+		promise:after(function()
+			close_fill()
+		end, function()
+			fill_busy:set(false)
+			fill_error:set(true)
+		end)
+	end
+
+	ui.effect(function()
+		local alive = true
+		local function poll()
+			if not alive then
+				return
+			end
+			-- (A host without the action — a fixture, or an engine from before
+			-- Vault fills — answers nothing: there are no fills to show.)
+			local ok, promise = pcall(ui.call, "vault.pending_fills", {})
+			if not ok or not promise or not promise.after then
+				return
+			end
+			promise:after(function(reply: any)
+				if not alive then
+					return
+				end
+				local first = nil
+				if type(reply) == "table" and type(reply.requests) == "table" then
+					first = reply.requests[1]
+				end
+				if first and fill:peek() == nil then
+					fill:set(first)
+					fill_error:set(false)
+					local chosen = ""
+					if type(first.accounts) == "table" then
+						for _, a in ipairs(first.accounts) do
+							if type(a) == "table" and a.available and chosen == "" then
+								chosen = a.connectionId or ""
+							end
+						end
+					end
+					fill_choice:set(chosen)
+					fill_open:set(true)
+				elseif not first and fill:peek() ~= nil then
+					close_fill()
+				end
+				ui.after(1200, poll)
+			end, function()
+				if alive then
+					ui.after(2500, poll)
+				end
+			end)
+		end
+		ui.after(400, poll)
+		ui.on_cleanup(function()
+			alive = false
+		end)
+	end)
+
+	local function fill_dialog(): Node
+		return ds.Dialog {
+			open = fill_open,
+			size = "md",
+			title = ui.t("panel.browser.fill.title"),
+			body = function(): string
+				local f = fill:get()
+				if type(f) ~= "table" then
+					return ""
+				end
+				return ui.t("panel.browser.fill.body", {
+					origin = tostring(f.origin or ""),
+					service = tostring(f.service or ""),
+					field = tostring(f.fieldKind or "password"),
+				}):get()
+			end,
+			hold = function(): boolean
+				return fill_busy:get()
+			end,
+			confirm = {
+				label = ui.t("panel.browser.fill.approve"),
+				keep_open = true,
+				busy = function(): boolean
+					return fill_busy:get()
+				end,
+				on_click = function()
+					local f = fill:peek()
+					decide_fill(f, fill_choice:peek(), false)
+				end,
+			},
+			build = function(): Node
+				return ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ui.show(function(): boolean
+						return fill_error:get()
+					end, ds.Callout {
+						tone = "danger",
+						title = ui.t("panel.browser.fill.failed"),
+					}),
+					ui.text {
+						function(): string
+							local f = fill:get()
+							return if type(f) == "table" then tostring(f.origin or "") else ""
+						end,
+						literal = true,
+						wrap = true,
+						text_size = "$font.size.md",
+						color = "$text.secondary",
+					},
+					ui.presence(function(): string
+						local f = fill:get()
+						return if type(f) == "table" then tostring(f.requestId or "") else ""
+					end, function(): Node
+						local f = fill:get()
+						local accounts = if type(f) == "table" and type(f.accounts) == "table" then f.accounts else {}
+						if #accounts == 0 then
+							return ui.text {
+								ui.t("panel.browser.fill.no_account"),
+								literal = true,
+								wrap = true,
+								text_size = "$font.size.sm",
+								color = "$text.secondary",
+							}
+						end
+						local rows: { Node } = {}
+						for _, a in ipairs(accounts) do
+							local id = if type(a) == "table" then tostring(a.connectionId or "") else ""
+							local label = if type(a) == "table"
+								then tostring(a.accountLabel or a.username or a.email or a.connectionId or "")
+								else ""
+							local detail = if type(a) == "table"
+								then tostring(a.username or a.email or "")
+								else ""
+							table.insert(rows, ui.row {
+								w_full = true,
+								gap = "$space.2",
+								items = "center",
+								px = "$space.3",
+								py = "$space.2",
+								on_click = function()
+									if type(a) == "table" and a.available then
+										fill_choice:set(id)
+									end
+								end,
+								ui.column {
+									grow = 1,
+									min_w = 0,
+									ui.text {
+										label,
+										literal = true,
+										text_size = "$font.size.md",
+									},
+									ui.show(detail ~= "", ui.text {
+										detail,
+										literal = true,
+										text_size = "$font.size.sm",
+										color = "$text.secondary",
+									}),
+								},
+								ui.show(function(): boolean
+									return fill_choice:get() == id
+								end, ui.text { "✓", literal = true }),
+							})
+						end
+						return ui.column { w_full = true, gap = "$space.1", rows }
+					end),
+					ui.row {
+						w_full = true,
+						gap = "$space.2",
+						items = "center",
+						ds.Button {
+							ui.t("panel.browser.fill.cancel"),
+							tone = "ghost",
+							size = "sm",
+							on_click = function()
+								decide_fill(fill:peek(), nil, true)
+							end,
+						},
+						ui.row { grow = 1 },
+						ds.Button {
+							ui.t("panel.browser.fill.take_over"),
+							tone = "ghost",
+							size = "sm",
+							on_click = function()
+								local t1 = tab()
+								if t1 and t1.web then
+									taken:set(true)
+									Bot.taken_over(t1.web, true)
+								end
+								decide_fill(fill:peek(), nil, true)
+							end,
+						},
+					},
+				}
+			end,
+		}
+	end
 
 	-- This navigation, as the page tells it: whether its own document came
 	-- (committed: the page's content, not the host's error page), whether
@@ -1845,6 +2074,7 @@ Page = ui.component(function(props: Props): Node
 		},
 		-- The address bar's suggestions, last: over the page.
 		suggestions.list(field_box, root_ref, FIELD_CORNER),
+		fill_dialog(),
 	}
 end)
 

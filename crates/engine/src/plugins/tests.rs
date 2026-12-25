@@ -1533,3 +1533,16 @@ async fn plugins_storage_and_removed_folders_go_with_the_plugin() {
     sweep_removed(f.plugins.plugins_dir());
     assert_eq!(std::fs::read_dir(&removed).unwrap().count(), 0);
 }
+
+#[test]
+fn host_results_are_redacted_before_a_plugin_sees_them() {
+    let secret = "host-result-secret-value-9182";
+    crate::secret_redaction::register_known_secret(secret);
+    let out = redact_host_result(serde_json::json!({
+        "messages": [{ "body": format!("reply with {secret} inside") }],
+        "note": format!("{secret}"),
+    }));
+    let wire = serde_json::to_string(&out).unwrap();
+    assert!(!wire.contains(secret), "{wire}");
+    crate::secret_redaction::unregister_known_secret(secret);
+}

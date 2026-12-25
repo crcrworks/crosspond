@@ -4093,7 +4093,16 @@
         "dismiss": "关闭 {name}",
         "saving": "正在保存…"
       },
-      "dismiss_error": "关闭"
+      "dismiss_error": "关闭",
+      "fill": {
+        "title": "从 Vault 填写",
+        "body": "允许 Vault 在 {origin} 上为 {service} 填写 {field} 字段吗？",
+        "approve": "填写",
+        "cancel": "取消",
+        "take_over": "改为由我接管页面",
+        "no_account": "没有已连接的 Vault 账户可以为该服务填写此字段。",
+        "failed": "未能完成 Vault 填写"
+      }
     },
     "browser_api": {
       "empty": "输入网站或 localhost 地址。",
@@ -4744,6 +4753,10 @@
           "title": "在此设备上后台运行",
           "title_on": "在 {device} 上后台运行",
           "detail": "让它的窗口和你的智能体可以从你的任何设备使用它。它只会做你另外允许的事。"
+        },
+        "vault_use": {
+          "title": "使用你的 Vault 账户",
+          "detail": "仅限它声明的邮件、Google 或 Apple 操作。安装插件不会共享账户：每个连接仍需你在设置中允许。发送或删除前会先询问你，它永远不会看到密码、令牌或密钥。"
         }
       },
       "author": {
@@ -4783,7 +4796,8 @@
         "entry": "从另一个文件启动",
         "network": "连接到更多地方",
         "settings": "它的设置已更改",
-        "ui_replace": "用自己的界面替换{places}"
+        "ui_replace": "用自己的界面替换{places}",
+        "vault": "使用更多 Vault 账户或操作"
       },
       "can_anything": "{name}：可以做你能做的任何事",
       "full_control": "它可以运行 {name}，这等于完全控制你的电脑。",

@@ -4063,7 +4063,16 @@
         "dismiss": "Dismiss {name}",
         "saving": "Saving…"
       },
-      "dismiss_error": "Dismiss"
+      "dismiss_error": "Dismiss",
+      "fill": {
+        "title": "Fill from Vault",
+        "body": "Allow Vault to fill the {field} field on {origin} for {service}?",
+        "approve": "Fill",
+        "cancel": "Cancel",
+        "take_over": "Take the page over instead",
+        "no_account": "No connected Vault account can fill this field for this service.",
+        "failed": "The Vault fill could not be done"
+      }
     },
     "browser_api": {
       "empty": "Enter a website or localhost address.",
@@ -4714,6 +4723,10 @@
           "title": "Run in the background on this device",
           "title_on": "Run in the background on {device}",
           "detail": "So its windows and your agents can use it from any of your devices. It does only what else you allow it."
+        },
+        "vault_use": {
+          "title": "Use your Vault accounts",
+          "detail": "Only the Mail, Google or Apple actions it declares. Installing does not share an account: you still allow each connection in Settings. Sending or deleting asks you first, and it never sees a password, token or key."
         }
       },
       "author": {
@@ -4753,7 +4766,8 @@
         "entry": "Start from a different file",
         "network": "Connect to more places",
         "settings": "Its settings changed",
-        "ui_replace": "Replace {places} with its own"
+        "ui_replace": "Replace {places} with its own",
+        "vault": "Use more Vault accounts or actions"
       },
       "can_anything": "{name}: can do anything you can",
       "full_control": "It can run {name}, which gives it full control of your computer.",

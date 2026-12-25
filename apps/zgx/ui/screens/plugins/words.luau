@@ -291,6 +291,25 @@ function M.permission(item: any, permission: string): Line
 		return line(false, "list", "plugins.words.permission.models_read.title", "plugins.words.permission.models_read.detail")
 	elseif permission == "models.set" then
 		return line(true, "pen", "plugins.words.permission.models_set.title", "plugins.words.permission.models_set.detail")
+	elseif permission == "vault.use" then
+		-- (Using a Vault connection is separate from installing the plugin:
+		-- the person still shares each account in Settings, and sending or
+		-- deleting asks once more. It never sees a token or password.)
+		local v = (item :: any).vault
+		local names: { string } = {}
+		if type(v) == "table" then
+			for _, service in v.services or {} do
+				if type(service) == "string" then
+					table.insert(names, service)
+				end
+			end
+			for _, action in v.actions or {} do
+				if type(action) == "string" then
+					table.insert(names, action)
+				end
+			end
+		end
+		return line(true, "lock", "plugins.words.permission.vault_use.title", "plugins.words.permission.vault_use.detail", nil, { literal = if #names > 0 then names else nil })
 	elseif permission == "messages.send" then
 		-- (What your agents are told to do, as you: always asked, said so.)
 		return line(true, "chat-round-line", "plugins.words.permission.messages_send.title", "plugins.words.permission.messages_send.detail")
@@ -455,6 +474,23 @@ function M.diff(item: any): { Line }
 		local listed = hosts_said(d.network_added, d.network_local)
 		local maybe_near = type(d.network_named) == "table" and #d.network_named > 0
 		table.insert(out, line(listed.near, "global", "plugins.words.diff.network", if maybe_near then "plugins.words.permission.network.detail_named" else nil, nil, { literal = listed.list }))
+	end
+	if type(d.vault_changed) == "table" then
+		local v = d.vault_changed.after
+		local names: { string } = {}
+		if type(v) == "table" then
+			for _, service in v.services or {} do
+				if type(service) == "string" then
+					table.insert(names, service)
+				end
+			end
+			for _, action in v.actions or {} do
+				if type(action) == "string" then
+					table.insert(names, action)
+				end
+			end
+		end
+		table.insert(out, line(true, "lock", "plugins.words.diff.vault", nil, nil, { literal = if #names > 0 then names else nil }))
 	end
 	if d.settings_changed == true then
 		table.insert(out, line(false, "settings", "plugins.words.diff.settings"))
