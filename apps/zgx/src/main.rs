@@ -58,6 +58,7 @@ mod heap;
 mod images;
 mod intro_handoff;
 mod links;
+mod main_windows;
 mod pasted;
 mod math;
 mod mcp;
@@ -405,12 +406,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(feature = "beta") {
         application = application
             .application_id("sh.crosspond.app")?
-            .on_application_event(|event, _| {
-                if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
+            .on_application_event(|event, _| match event {
+                zgx_desktop::ApplicationEvent::OpenUrls(urls) => {
                     for url in urls {
                         links::open(&url);
                     }
                 }
+                zgx_desktop::ApplicationEvent::Reopen => main_windows::reopen(),
             });
     }
     // A clicked banner: Crosspond forward on its chat (src/links.rs).
@@ -421,7 +423,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Screen::Main => main_window(),
         Screen::Gallery | Screen::Fixture(_) => gallery_window(),
     };
+    let launch = main_windows::AppLaunch::default();
+    let entered_ui = launch.clone();
     application.window(options).run(move |cx| {
+        entered_ui.entered_ui();
         match &screen {
             Screen::Intro => intro(cx, inspect),
             Screen::Onboarding => open(cx, "app.luau", inspect),
@@ -434,21 +439,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             links::open(url);
         }
     })?;
-    // Quitting with "Keep Crosspond running after you quit" off: the engine
-    // stops once its work is done, asking first about any still running
-    // (src/quit_prompt.rs). (Not for a relaunch: the app is coming back.)
-    if !relaunch::asked() {
-        quit_prompt::after_quit();
-    }
-    // Quitting: no speech model left loaded (Metal's device, a C++ static,
-    // aborts the app at exit if one is; zeron_voice also does this at exit,
-    // for a quit that never comes back here, as macOS's ⌘Q).
-    zeron_voice::release_models();
-    // Quitting: an update downloaded and never restarted for installs now,
-    // so the next launch is on it (src/about.rs).
-    about::install_on_quit();
-    // Reload Crosspond: the windows closed, a fresh launch in this one's place.
-    relaunch::after_quit();
+    // A forwarded launch on Windows (the single-instance pipe handed it to
+    // another instance) returns above without building any UI; the quit hooks
+    // below belong to the instance that ran the app, not to this process.
+    launch.after_run(|| {
+        // Quitting with "Keep Crosspond running after you quit" off: the engine
+        // stops once its work is done, asking first about any still running
+        // (src/quit_prompt.rs). (Not for a relaunch: the app is coming back.)
+        if !relaunch::asked() {
+            quit_prompt::after_quit();
+        }
+        // Quitting: no speech model left loaded (Metal's device, a C++ static,
+        // aborts the app at exit if one is; zeron_voice also does this at exit,
+        // for a quit that never comes back here, as macOS's ⌘Q).
+        zeron_voice::release_models();
+        // Quitting: an update downloaded and never restarted for installs now,
+        // so the next launch is on it (src/about.rs).
+        about::install_on_quit();
+        // Reload Crosspond: the windows closed, a fresh launch in this one's place.
+        relaunch::after_quit();
+    });
     Ok(())
 }
 
@@ -606,8 +616,8 @@ fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
 /// them, so the door's socket thread waits and this task runs the call.
 ///
 /// The pump runs on the dedicated hidden browser-host window's executor, not
-/// the main window's: it has to keep taking calls after the main window is
-/// hidden, minimized or closed, while the app (and the host window) lives.
+/// the main window's: it has to keep taking calls while the main window is
+/// hidden or minimized, as long as the main window (and the host) lives.
 fn browser_pump(
     browser: std::sync::Arc<browser_host::Host>,
     tasks: zgx_desktop::TaskSpawner,
@@ -637,14 +647,15 @@ fn browser_pump(
 /// Open the dedicated invisible browser-host window (`browser-host`, declared
 /// by `screens/panel/browser_bot.luau`'s `declare_host`) and run the door's
 /// pump on its executor. It mounts the pages no panel claims and keeps the
-/// main window's script host (and its `ui.web` controllers) alive after the
-/// main window closes. Returns whether the window was opened; without it the
-/// caller falls back to the main window's executor.
+/// main window's script host (and its `ui.web` controllers) alive while the
+/// main window is hidden, minimized or switching chats; it closes with the
+/// main window. Returns its handle, or `None` if no window was opened; without
+/// it the caller falls back to the main window's executor.
 fn open_browser_host_window(
     cx: &mut WindowContext,
     host: &ScriptHost,
     browser: std::sync::Arc<browser_host::Host>,
-) -> bool {
+) -> Option<zgx_desktop::WindowHandle> {
     let declared = host
         .windows()
         .with_untracked(|windows| windows.iter().any(|window| window.id == browser_host::HOST_WINDOW));
@@ -653,24 +664,23 @@ fn open_browser_host_window(
             "zeron-zgx: browser: no `{}` window was declared; keeping the browser pump on the main window",
             browser_host::HOST_WINDOW
         );
-        return false;
+        return None;
     }
     let view_host = host.clone();
     let tasks_browser = browser.clone();
-    let handle = cx.windows.open(browser_host::host_window_options(), move |wcx| {
-        // (The pump lives with the host window: it outlives the main window.)
+    Some(cx.windows.open(browser_host::host_window_options(), move |wcx| {
+        // (The pump lives with the host window, which lives with the main
+        // window: same lifetime, same single-instance pipe.)
         let tasks = wcx.tasks.clone();
         wcx.tasks.spawn(browser_pump(tasks_browser, tasks));
         wcx.render(view_host.window_view(browser_host::HOST_WINDOW));
-    });
-    // (Kept by WindowFactory while open; the handle is only an address.)
-    let _ = handle;
-    true
+    }))
 }
 
 /// The main window: app.luau as the shell (`window` = "main"), where setup
 /// is app.luau as onboarding.
 fn open_main(cx: &mut WindowContext, inspect: bool) {
+    let generation = main_windows::main_opened(cx.window.clone());
     // The active template laid over Crosspond's own, in `<data>/templates/.live/`
     // (src/plugins/live.rs): the host's file is fixed as it's made, so it's
     // that folder's, whichever template is in use.
@@ -702,7 +712,7 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     let chrome = zgx::compose::column().child(toasts).child(errors);
     // Where the app's toasts stand, over the host's (host_bar.rs `follow`).
     let floor = host.shared("toast_floor", 16.);
-    // (Cloned for the browser host below, which outlives this window.)
+    // (Cloned for the browser host below, which lives while this window does.)
     let browser_host_script = host.clone();
     let view = serve_with(cx, host, "app.luau", inspect, Some(chrome), menu_bar::Role::Bar);
     plugins::host_bar::follow(floor);
@@ -711,7 +721,7 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     // The door the engine reaches a bot's browser through (src/browser_host.rs,
     // issue #472): one loopback port, its bearer in the engine's data dir, and
     // calls taken on the app's thread. The pump runs on the hidden host window
-    // (below), so it keeps going after this window is hidden or closed.
+    // (below), so it keeps going while this window is hidden or minimized.
     let browser = match browser_host::Host::open(engine::data_dir(), about::APP_VERSION) {
         Ok(browser) => Some(browser),
         Err(error) => {
@@ -719,24 +729,28 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
             None
         }
     };
-    let opened_host_window = browser
+    let browser_host = browser
         .as_ref()
-        .is_some_and(|browser| open_browser_host_window(cx, &browser_host_script, browser.clone()));
+        .and_then(|browser| open_browser_host_window(cx, &browser_host_script, browser.clone()));
     if let Some(browser) = &browser
-        && !opened_host_window
+        && browser_host.is_none()
     {
         // (A template without the host presentation: calls still run while
         // this window is here.)
         let tasks = cx.tasks.clone();
         cx.tasks.spawn(browser_pump(browser.clone(), tasks));
     }
+    if let Some(host) = browser_host {
+        main_windows::browser_host_opened(generation, host);
+    }
     // The main window's panel may hold a page's view while it is open; once it
-    // closes, the hidden host window takes every bot page back (and the
-    // pages' visible metadata says so).
+    // closes, the hidden host window closes with it (so the app's last-window
+    // rule follows the person's window) and the pages' visible metadata says so.
     let panel_open = browser_host_script.shared(browser::PANEL_OPEN, Value::Bool(true));
     cx.on_closed(move || {
         panel_open.set(Value::Bool(false));
         browser::panel_closed();
+        main_windows::main_closed(generation);
     });
     // Launch's allocator peak handed back once it has settled (src/heap.rs).
     heap::install(cx);

@@ -24,7 +24,7 @@ if ui.shared("window", "onboarding"):peek() == "main" then
 	-- A bot's browser tabs (issue #472): what the host asks of a page is
 	-- drained by this effect, once per window, and the pages no panel shows
 	-- mount in a dedicated hidden host window of their own (so they outlive
-	-- the main window's visibility and lifetime).
+	-- the main window's visibility and minimization; it closes with it).
 	local browser_bot = require("@app/screens/panel/browser_bot")
 	browser_bot.install()
 	browser_bot.declare_host()

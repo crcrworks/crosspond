@@ -49,8 +49,9 @@ struct Queue {
 }
 
 /// The script-declared window that mounts the pages no panel shows: a window
-/// of its own, hidden, so a bot's pages live as long as the app rather than
-/// the main window (its visibility, minimization, chat switches or closing).
+/// of its own, hidden, so a bot's pages live as long as the main window rather
+/// than the main window's visibility, minimization or chat switches. It closes
+/// with the main window, so no invisible helper keeps the app running.
 pub const HOST_WINDOW: &str = "browser-host";
 
 /// How the invisible host window opens: 1280×800 (a page's layout size),

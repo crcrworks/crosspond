@@ -515,10 +515,10 @@ end
 
 -- The dedicated hidden host window's declaration (`ui.window`): the app host
 -- opens it unseen with `host_window_options` and mounts `window_view` in it
--- (apps/zgx/src/main.rs, `open_browser_host_window`). It shares this script
--- host and its `ui.web` controllers with the panel, so a viewer tab showing a
--- page and this host mounting it are one controller handed between windows,
--- never a second page.
+-- (apps/zgx/src/main.rs, `open_browser_host_window`); it closes with the main
+-- window. It shares this script host and its `ui.web` controllers with the
+-- panel, so a viewer tab showing a page and this host mounting it are one
+-- controller handed between windows, never a second page.
 function M.declare_host()
 	local open = ui.state("browser_bot_host_open", true)
 	ui.window {
