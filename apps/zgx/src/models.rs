@@ -33,8 +33,10 @@ pub fn install(host: &ScriptHost) {
     // bot's own conversation runs, above the harness's own default. Read and
     // written here as two doors of one setting — the Default card's bot picker
     // — and nil (`GetBotModelDefault`'s absent backend) when none is set.
-    host.async_action("models.bot_default", |_| async move {
-        let found = engine::get().call("GetBotModelDefault", json!({})).await?;
+    host.async_action("models.bot_default", |arg| async move {
+        let mut params = json!({});
+        target_device(&arg, &mut params);
+        let found = engine::get().call("GetBotModelDefault", params).await?;
         Ok(value(found.get("backend").unwrap_or(&Json::Null)))
     });
     // Setting needs a harness to go with the model (a model is its agent's);
@@ -42,6 +44,7 @@ pub fn install(host: &ScriptHost) {
     host.async_action("models.set_bot_default", |arg| async move {
         let harness = arg.field("harness").map(text).unwrap_or_default();
         let mut params = json!({});
+        target_device(&arg, &mut params);
         if !harness.trim().is_empty() {
             let mut backend: serde_json::Map<String, Json> = serde_json::Map::new();
             backend.insert("harness".into(), Json::from(harness));
@@ -64,8 +67,10 @@ pub fn install(host: &ScriptHost) {
         ("models.title_model", "GetTitleModel", "model"),
         ("models.browser_decision_model", "GetBrowserDecisionModel", "model"),
     ] {
-        host.async_action(action, move |_| async move {
-            let found = engine::get().call(method, json!({})).await?;
+        host.async_action(action, move |arg| async move {
+            let mut params = json!({});
+            target_device(&arg, &mut params);
+            let found = engine::get().call(method, params).await?;
             Ok(value(found.get(field).unwrap_or(&Json::Null)))
         });
     }
@@ -77,6 +82,7 @@ pub fn install(host: &ScriptHost) {
         host.async_action(action, move |arg| async move {
             let harness = arg.field("harness").map(text).unwrap_or_default();
             let mut params = json!({});
+            target_device(&arg, &mut params);
             if !harness.trim().is_empty() {
                 let mut binding: serde_json::Map<String, Json> = serde_json::Map::new();
                 binding.insert("harness".into(), Json::from(harness));
@@ -92,6 +98,16 @@ pub fn install(host: &ScriptHost) {
             let saved = engine::get().call(method, params).await?;
             Ok(value(saved.get("model").unwrap_or(&Json::Null)))
         });
+    }
+}
+
+fn target_device(arg: &Value, params: &mut Json) {
+    if let Some(device) = arg
+        .field("targetDeviceId")
+        .map(text)
+        .filter(|device| !device.trim().is_empty())
+    {
+        params["targetDeviceId"] = Json::from(device);
     }
 }
 

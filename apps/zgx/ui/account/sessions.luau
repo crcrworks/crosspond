@@ -428,8 +428,22 @@ end
 -- config — the engine validates the model against what the agent declares and
 -- lands the binding on the conversation's row too, so this is the one write.
 -- `model` and `reasoning` left out mean *not pinned*, never a guess.
-function M.set_bot_binding(req: { bot: string, harness: string, model: string?, reasoning: string? }): any
-	return ui.call("sessions.set_bot_binding", req)
+local function bot_device(bot: string?): string?
+	if bot == nil or bot == "" then
+		return nil
+	end
+	for _, b in M.bots:get() do
+		if b.id == bot then
+			return b.device
+		end
+	end
+	return nil
+end
+
+function M.set_bot_binding(req: { bot: string, harness: string, model: string?, reasoning: string?, targetDeviceId: string? }): any
+	local call = table.clone(req) :: any
+	call.targetDeviceId = req.targetDeviceId or bot_device(req.bot)
+	return ui.call("sessions.set_bot_binding", call)
 end
 
 -- What a bot's threads run when they run as the bot itself (issue #639):
@@ -439,6 +453,7 @@ end
 function M.set_bot_threads(req: {
 	bot: string,
 	model: { inherit: boolean, harness: string?, model: string?, reasoning: string? }?,
+	targetDeviceId: string?,
 }): any
 	return ui.call("sessions.set_bot_threads", {
 		bot = req.bot,
@@ -446,6 +461,7 @@ function M.set_bot_threads(req: {
 		harness = if req.model ~= nil then req.model.harness else nil,
 		model = if req.model ~= nil then req.model.model else nil,
 		reasoning = if req.model ~= nil then req.model.reasoning else nil,
+		targetDeviceId = req.targetDeviceId or bot_device(req.bot),
 	})
 end
 
@@ -460,6 +476,7 @@ function M.set_bot_decision_model(req: {
 	harness: string?,
 	model: string?,
 	reasoning: string?,
+	targetDeviceId: string?,
 }): any
 	return ui.call("sessions.set_bot_decision_model", {
 		bot = req.bot,
@@ -467,6 +484,7 @@ function M.set_bot_decision_model(req: {
 		harness = req.harness,
 		model = req.model,
 		reasoning = req.reasoning,
+		targetDeviceId = req.targetDeviceId or bot_device(req.bot),
 	})
 end
 
@@ -480,6 +498,7 @@ function M.set_bot_title_model(req: {
 	harness: string?,
 	model: string?,
 	reasoning: string?,
+	targetDeviceId: string?,
 }): any
 	return ui.call("sessions.set_bot_title_model", {
 		bot = req.bot,
@@ -487,6 +506,7 @@ function M.set_bot_title_model(req: {
 		harness = req.harness,
 		model = req.model,
 		reasoning = req.reasoning,
+		targetDeviceId = req.targetDeviceId or bot_device(req.bot),
 	})
 end
 

@@ -78,7 +78,7 @@ impl EngineRpc {
     /// for something else). This is the standard (conversation/turn/title)
     /// check: a decision-only model cannot run a chat.
     pub(super) async fn check_binding(&self, binding: &BotBinding) -> Result<(), RpcError> {
-        self.check_binding_kind(binding, false).await
+        self.check_binding_kind(binding, false, false).await
     }
 
     /// The Decision Model check (Settings → Bot / ADR 0091): it accepts both
@@ -88,18 +88,37 @@ impl EngineRpc {
         &self,
         binding: &BotBinding,
     ) -> Result<(), RpcError> {
-        self.check_binding_kind(binding, true).await
+        self.check_binding_kind(binding, true, false).await
+    }
+
+    /// A preset's binding is account-wide, so it may name a harness or model
+    /// that lives on another device: when this device does not have that
+    /// harness installed, keep the declaration instead of refusing it with a
+    /// local binary-not-found error. Every check this device can run still
+    /// runs; on the owning device the full check runs as usual.
+    pub(super) async fn check_preset_binding(
+        &self,
+        binding: &BotBinding,
+        allow_decision: bool,
+    ) -> Result<(), RpcError> {
+        self.check_binding_kind(binding, allow_decision, true).await
     }
 
     async fn check_binding_kind(
         &self,
         binding: &BotBinding,
         allow_decision: bool,
+        allow_missing: bool,
     ) -> Result<(), RpcError> {
-        let harness = self
-            .registry
-            .resolve(binding.harness)
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let harness = match self.registry.resolve(binding.harness) {
+            Ok(harness) => harness,
+            Err(zeron_harness::HarnessError::NotInstalled(_)) if allow_missing => {
+                // The harness is not on this device; a preset is a recipe for
+                // devices that do have it. Its model is checked there.
+                return Ok(());
+            }
+            Err(error) => return Err(RpcError::Failed(error.to_string())),
+        };
         if harness.as_ref().id() != binding.harness {
             return Err(RpcError::Failed(format!(
                 "{} is not available on this device",
@@ -130,11 +149,11 @@ impl EngineRpc {
             }
             return Ok(());
         };
-        let models = self
-            .registry
-            .discover_models(binding.harness)
-            .await
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let models = match self.registry.discover_models(binding.harness).await {
+            Ok(models) => models,
+            Err(zeron_harness::HarnessError::NotInstalled(_)) if allow_missing => return Ok(()),
+            Err(error) => return Err(RpcError::Failed(error.to_string())),
+        };
         let Some(model) = models.iter().find(|model| model.id == model_id) else {
             return Err(RpcError::Failed(format!(
                 "{} does not offer the model {model_id}",

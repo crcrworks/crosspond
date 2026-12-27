@@ -194,9 +194,12 @@ local function encoded(input: any): { [string]: any }
 	return out
 end
 
-function M.update(id: string, changes: UpdateInput): any
+function M.update(id: string, changes: UpdateInput, device: string?): any
 	local request = encoded(changes)
 	request.preset = id
+	if device ~= nil and device ~= "" then
+		request.targetDeviceId = device
+	end
 	return host.call("presets.update", request)
 end
 
@@ -208,12 +211,20 @@ function M.delete(id: string): any
 	return host.call("presets.delete", { preset = id })
 end
 
-function M.preview_apply(id: string, bot: string): any
-	return host.call("presets.preview_apply", { preset = id, bot = bot })
+function M.preview_apply(id: string, bot: string, device: string?): any
+	return host.call("presets.preview_apply", {
+		preset = id,
+		bot = bot,
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
+	})
 end
 
-function M.apply(id: string, bot: string): any
-	return host.call("presets.apply", { preset = id, bot = bot })
+function M.apply(id: string, bot: string, device: string?): any
+	return host.call("presets.apply", {
+		preset = id,
+		bot = bot,
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
+	})
 end
 
 -- A binding as a line a person reads (`claude-code/opus-4.5`, or the agent

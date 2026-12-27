@@ -23,6 +23,7 @@
 
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
+local devices_page = require("@app/screens/settings/devices")
 local sessions = require("@account/sessions")
 local models = require("@account/models")
 local presets = require("@account/presets")
@@ -40,6 +41,24 @@ search.index(M.ID, ui.t("settings.models.title"), ui.t("settings.models.terms"),
 	{ key = "shared", title = ui.t("settings.models.shared.title"), terms = ui.t("settings.models.shared.terms") },
 	{ key = "list", title = ui.t("settings.models.presets.title"), terms = ui.t("settings.models.presets.terms") },
 })
+
+-- Which computer's model catalog the page's pickers show: a choice at the
+-- title's end once there's more than this one, this one ("" -> nil) first.
+local models_device = ui.state("settings_models_device", "")
+
+local function current_device(): string?
+	local d = models_device:get()
+	return if d == "" then nil else d
+end
+
+local function shown_device(): string?
+	return current_device()
+end
+
+local function choose_device(id: string)
+	models_device:set(id)
+	chat_store.catalog_device(id)
+end
 
 local said = function(err: any): string
 	if type(err) == "table" or type(err) == "userdata" then
@@ -112,17 +131,21 @@ local function trim(text: string): string
 	return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
 end
 
-local function harnesses(): { ds.Harness }
-	return chat_store.catalog:get().harnesses or {}
+local function pick_device(device: string?): string?
+	return device or current_device()
 end
 
-local function catalog_models(): { ds.Model }
-	return chat_store.catalog:get().models or {}
+local function harnesses(device: string?): { ds.Harness }
+	return chat_store.catalog_for(pick_device(device)).harnesses or {}
 end
 
-local function decision_models(): { ds.Model }
+local function catalog_models(device: string?): { ds.Model }
+	return chat_store.catalog_for(pick_device(device)).models or {}
+end
+
+local function decision_models(device: string?): { ds.Model }
 	local out: { ds.Model } = {}
-	for _, m in catalog_models() do
+	for _, m in catalog_models(device) do
 		if m.kind == "decision" then
 			table.insert(out, m)
 		end
@@ -130,13 +153,13 @@ local function decision_models(): { ds.Model }
 	return out
 end
 
-local function decision_harnesses(): { ds.Harness }
+local function decision_harnesses(device: string?): { ds.Harness }
 	local wanted: { [string]: boolean } = {}
-	for _, m in decision_models() do
+	for _, m in decision_models(device) do
 		wanted[m.harness] = true
 	end
 	local out: { ds.Harness } = {}
-	for _, h in harnesses() do
+	for _, h in harnesses(device) do
 		if wanted[h.id] then
 			table.insert(out, h)
 		end
@@ -144,8 +167,8 @@ local function decision_harnesses(): { ds.Harness }
 	return out
 end
 
-local function catalog_loading(): boolean
-	return chat_store.catalog:get().state ~= "ready"
+local function catalog_loading(device: string?): boolean
+	return chat_store.catalog_for(pick_device(device)).state ~= "ready"
 end
 
 local function declared(harness: string?, value: string?): string?
@@ -158,8 +181,8 @@ local function declared(harness: string?, value: string?): string?
 	return value
 end
 
-local function catalog_model(value: string): any
-	for _, m in chat_store.catalog:get().models or {} do
+local function catalog_model(value: string, device: string?): any
+	for _, m in catalog_models(device) do
 		if m.value == value then
 			return m
 		end
@@ -187,11 +210,11 @@ local function wired(raw: any): string
 	return if binding.harness == "" then model else `{binding.harness}/{model}`
 end
 
-local function binding_of_pick(value: string, effort: string?, fallback: string?): any?
+local function binding_of_pick(value: string, effort: string?, fallback: string?, device: string?): any?
 	if value == "" then
 		return nil
 	end
-	local m = catalog_model(value)
+	local m = catalog_model(value, device)
 	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
 	if harness == nil or harness == "" then
 		return nil
@@ -217,6 +240,7 @@ local function shared_picker(opts: {
 	binding: () -> models.Binding?,
 	load: () -> (),
 	write: (models.Binding?) -> any,
+	device: () -> string?,
 	allowDecision: boolean?,
 	decisionOnly: boolean?,
 }): Node
@@ -240,7 +264,7 @@ local function shared_picker(opts: {
 			end, refused(revert))
 			return
 		end
-		local m = catalog_model(value)
+		local m = catalog_model(value, opts.device())
 		if m == nil then
 			return
 		end
@@ -259,9 +283,15 @@ local function shared_picker(opts: {
 		end,
 		none = opts.none,
 		label = opts.label,
-		harnesses = if opts.decisionOnly then decision_harnesses else harnesses,
-		models = if opts.decisionOnly then decision_models else catalog_models,
-		loading = catalog_loading,
+		harnesses = function(): { ds.Harness }
+			return if opts.decisionOnly then decision_harnesses(opts.device()) else harnesses(opts.device())
+		end,
+		models = function(): { ds.Model }
+			return if opts.decisionOnly then decision_models(opts.device()) else catalog_models(opts.device())
+		end,
+		loading = function(): boolean
+			return catalog_loading(opts.device())
+		end,
 		-- (Both kinds in the Decision Model's picker: standard conversational
 		-- models keep working there alongside typed Decision models. The
 		-- browser fast loop offers Decision models only.)
@@ -279,13 +309,17 @@ end
 -- run. Read once while the page is up and again after each write.
 local SharedModels = ui.component(function(): Node
 	ui.effect(function()
-		if chat_store.catalog:get().state == "looking" then
+		local device = current_device()
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking"
+			and (device == nil or chat_store.catalog_key(device) == "")
+		then
 			pcall(chat_store.load_catalog)
 		end
-		pcall(models.load_default)
-		pcall(models.load_decision_model)
-		pcall(models.load_browser_decision_model)
-		pcall(models.load_title_model)
+		pcall(models.load_default, device)
+		pcall(models.load_decision_model, device)
+		pcall(models.load_browser_decision_model, device)
+		pcall(models.load_title_model, device)
 	end)
 	return ds.Settings.Group {
 		ds.Settings.Row {
@@ -299,8 +333,13 @@ local SharedModels = ui.component(function(): Node
 				binding = function(): models.Binding?
 					return models.bot_default:get()
 				end,
-				load = models.load_default,
-				write = models.set_bot_default,
+				load = function()
+					models.load_default(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_bot_default(b, current_device())
+				end,
+				device = current_device,
 			},
 		},
 		ds.Settings.Rule(),
@@ -315,8 +354,13 @@ local SharedModels = ui.component(function(): Node
 				binding = function(): models.Binding?
 					return models.decision_model:get()
 				end,
-				load = models.load_decision_model,
-				write = models.set_decision_model,
+				load = function()
+					models.load_decision_model(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_decision_model(b, current_device())
+				end,
+				device = current_device,
 				allowDecision = true,
 			},
 		},
@@ -332,8 +376,13 @@ local SharedModels = ui.component(function(): Node
 				binding = function(): models.Binding?
 					return models.browser_decision_model:get()
 				end,
-				load = models.load_browser_decision_model,
-				write = models.set_browser_decision_model,
+				load = function()
+					models.load_browser_decision_model(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_browser_decision_model(b, current_device())
+				end,
+				device = current_device,
 				allowDecision = true,
 				decisionOnly = true,
 			},
@@ -350,8 +399,13 @@ local SharedModels = ui.component(function(): Node
 				binding = function(): models.Binding?
 					return models.title_model:get()
 				end,
-				load = models.load_title_model,
-				write = models.set_title_model,
+				load = function()
+					models.load_title_model(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_title_model(b, current_device())
+				end,
+				device = current_device,
 			},
 		},
 	}
@@ -487,7 +541,11 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 	local saving = ui.use_state(false)
 
 	ui.effect(function()
-		if chat_store.catalog:get().state == "looking" then
+		local device = current_device()
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking"
+			and (device == nil or chat_store.catalog_key(device) == "")
+		then
 			pcall(chat_store.load_catalog)
 		end
 		if subbots.now:get().state == "looking" then
@@ -572,7 +630,7 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 	local function set_role_model(role: string, value: string, effort: string?)
 		edit_role(role, function(entry)
 			local fallback = if entry.model then entry.model.harness else nil
-			entry.model = binding_of_pick(value, effort, fallback)
+			entry.model = binding_of_pick(value, effort, fallback, current_device())
 			if entry.model ~= nil then
 				entry.subbotId = nil
 			end
@@ -625,7 +683,7 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		if threads_value ~= nil then
 			changes.threads = threads_value
 		end
-		presets.update(id, changes):after(function(_saved: any)
+		presets.update(id, changes, current_device()):after(function(_saved: any)
 			saving:set(false)
 			presets.load()
 			props.on_saved()
@@ -670,7 +728,7 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 				panel_width = 280,
 				on_write = function(picked: string, effort: string?, _revert: () -> ())
 					local current = raw_binding(value())
-					setter(binding_of_pick(picked, effort, if current then current.harness else nil))
+					setter(binding_of_pick(picked, effort, if current then current.harness else nil, current_device()))
 				end,
 				on_clear = function(_revert: (() -> ())?)
 					setter(nil)
@@ -831,7 +889,8 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 		loading:set(true)
 		preview:set(nil)
 		preview_error:set("")
-		presets.preview_apply(id, bot):after(function(answer: any)
+		local owner = bot_of(bot)
+		presets.preview_apply(id, bot, if owner then owner.device else nil):after(function(answer: any)
 			if generation:peek() ~= mine or target:peek() ~= bot then
 				return
 			end
@@ -882,7 +941,8 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 			return
 		end
 		applying:set(true)
-		presets.apply(id, bot):after(function(answer: any)
+		local owner = bot_of(bot)
+		presets.apply(id, bot, if owner then owner.device else nil):after(function(answer: any)
 			applying:set(false)
 			preview:set(answer)
 			toast.show {
@@ -1206,6 +1266,13 @@ end)
 
 function M.view(): Node
 	ui.effect(function()
+		local device = current_device()
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking"
+			and (device == nil or chat_store.catalog_key(device) == "")
+		then
+			pcall(chat_store.load_catalog)
+		end
 		if presets.now:get().state ~= "ready" then
 			pcall(presets.load)
 		end
@@ -1216,6 +1283,10 @@ function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.models.title"),
 		description = ui.t("settings.models.description"),
+		-- Models are per device: which one's catalog the pickers show (the
+		-- same choice as Providers' and Plugins', once there's more than one).
+		trail = devices_page.picker(shown_device, choose_device),
+		trail_top = true,
 		-- Every app-wide model setting first (issue #1081), above the recipes:
 		-- these are the values every bot on this device shares, so they stand
 		-- above every bot rather than inside one.

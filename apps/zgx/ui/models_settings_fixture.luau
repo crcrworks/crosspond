@@ -26,6 +26,7 @@ sessions.now:set(({
 	},
 	devices = {
 		{ id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true },
+		{ id = "mini", name = "Mac mini", platform = "macos", online = true },
 	},
 	projects = {},
 	chats = {
@@ -137,6 +138,28 @@ ui.command {
 	title = "A common title model",
 	run = function()
 		models.title_model:set({ harness = "claude-code", model = "sonnet-5", reasoning = "high" })
+	end,
+}
+
+-- The remote device's catalog (issue #1180): models this Mac does not offer.
+ui.command {
+	id = "test.models_settings_remote_catalog",
+	title = "A remote device has its own model catalog",
+	run = function()
+		local local_catalog = chat_store.catalog:peek()
+		chat_store.catalogs:set({
+			[""] = local_catalog,
+			["mini"] = {
+				state = "ready",
+				complete = true,
+				harnesses = {
+					{ id = "pi", label = "Pi" },
+				},
+				models = {
+					{ value = "pi/remote-plan", label = "Remote Plan", harness = "pi", efforts = {} },
+				},
+			},
+		})
 	end,
 }
 

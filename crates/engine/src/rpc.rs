@@ -3511,6 +3511,42 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_BROWSER_DECISION_MODEL
             | methods::GET_TITLE_MODEL
             | methods::SET_TITLE_MODEL
+            | methods::GET_BOT_MODEL_DEFAULT
+            | methods::SET_BOT_MODEL_DEFAULT
+            // Bot, subbot, role-binding and preset settings may name a model
+            // that belongs to a remote device. They travel to that device so
+            // its own harness catalog validates the binding, instead of the
+            // caller's local binary being demanded (issue #1180).
+            | methods::SET_BOT_BINDING
+            | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
+            | methods::SET_BOT_TITLE_MODEL
+            | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
+            | methods::SET_BOT_TOOL_PROFILE
+            | methods::SET_BOT_THREAD_LIMITS
+            | methods::SET_BOT_SEND_MODE
+            | methods::SET_BOT_INSTRUCTIONS
+            | methods::SET_BOT_MEMORY
+            | methods::RENAME_BOT
+            | methods::SET_BOT_ARCHIVED
+            | methods::DELETE_BOT
+            | methods::NEW_BOT_CHAT
+            | methods::OPEN_BOT_CONVERSATION
+            | methods::CREATE_SUBBOT
+            | methods::CONFIGURE_SUBBOT
+            | methods::SET_SUBBOT_DONE
+            | methods::SET_ROLE_BINDING
+            | methods::LIST_PRESETS
+            | methods::CREATE_PRESET
+            | methods::UPDATE_PRESET
+            | methods::LIST_SUBBOTS
+            | methods::LIST_ROLE_BINDINGS
+            | methods::DUPLICATE_PRESET
+            | methods::DELETE_PRESET
+            | methods::PREVIEW_PRESET_APPLY
+            | methods::APPLY_PRESET
             | methods::GET_COMMIT_CREDIT
             | methods::SET_COMMIT_CREDIT
             | methods::GET_ASYNC_DELEGATION
@@ -4475,12 +4511,84 @@ impl EngineRpc {
     }
 }
 
+impl EngineRpc {
+    /// The device that owns the row a settings call edits, when the call
+    /// names one (a bot id, a subbot id, or the device a new subbot is made
+    /// on). `None` leaves the call on this device.
+    fn settings_device_for(&self, method: &str, params: &serde_json::Value) -> Option<String> {
+        let id = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| params.get(*key).and_then(|value| value.as_str()))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        match method {
+            methods::SET_BOT_BINDING
+            | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
+            | methods::SET_BOT_TITLE_MODEL
+            | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
+            | methods::SET_BOT_TOOL_PROFILE
+            | methods::SET_BOT_THREAD_LIMITS
+            | methods::SET_BOT_SEND_MODE
+            | methods::SET_BOT_INSTRUCTIONS
+            | methods::SET_BOT_MEMORY
+            | methods::RENAME_BOT
+            | methods::SET_BOT_ARCHIVED
+            | methods::DELETE_BOT
+            | methods::NEW_BOT_CHAT
+            | methods::OPEN_BOT_CONVERSATION
+            | methods::PREVIEW_PRESET_APPLY
+            | methods::APPLY_PRESET => {
+                let bot_id = id(&["botId", "bot"])?;
+                self.workspace.bot(bot_id).ok().flatten().map(|bot| bot.device_id)
+            }
+            methods::CREATE_SUBBOT => id(&["deviceId"]).map(str::to_owned),
+            methods::CONFIGURE_SUBBOT | methods::SET_SUBBOT_DONE => {
+                let subbot_id = id(&["subbotId", "subbot"])?;
+                self.workspace
+                    .subbot(subbot_id)
+                    .ok()
+                    .flatten()
+                    .map(|subbot| subbot.device_id)
+            }
+            methods::SET_ROLE_BINDING => {
+                if let Some(bot_id) = id(&["botId", "bot"]) {
+                    self.workspace.bot(bot_id).ok().flatten().map(|bot| bot.device_id)
+                } else {
+                    let subbot_id = id(&["subbotId", "subbot"])?;
+                    self.workspace
+                        .subbot(subbot_id)
+                        .ok()
+                        .flatten()
+                        .map(|subbot| subbot.device_id)
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         // An agent's chats: capped at its own access, runs as the chat is
         // set, attributed by Crosspond (rpc/agent_gate.rs). Before forwarding.
-        let params = self.agent_gate(method, params)?;
+        let mut params = self.agent_gate(method, params)?;
+        // A settings call whose row lives on another device goes to that
+        // device even when the caller named only the bot or subbot: its own
+        // catalog is the one that can check the model binding (issue #1180).
+        if params
+            .get("targetDeviceId")
+            .and_then(|v| v.as_str())
+            .is_none()
+            && let Some(device) = self.settings_device_for(method, &params)
+            && device != self.doc_host.device_id()
+        {
+            params["targetDeviceId"] = serde_json::Value::String(device);
+        }
         // Machine stats: answered here, or asked of another of the
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {
@@ -8895,6 +9003,45 @@ mod tests {
             methods::GET_WORKFLOW_SKILL,
             methods::LIST_WORKFLOW_TEMPLATES,
             methods::RECORD_WORKFLOW_VERDICT,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
+        // Bot, subbot, role-binding and preset settings travel to the device
+        // whose catalog can validate the model binding (issue #1180).
+        for method in [
+            methods::GET_BOT_MODEL_DEFAULT,
+            methods::SET_BOT_MODEL_DEFAULT,
+            methods::SET_BOT_BINDING,
+            methods::SET_BOT_THREADS,
+            methods::SET_BOT_DECISION_MODEL,
+            methods::SET_BOT_TITLE_MODEL,
+            methods::SET_BOT_SKILLS,
+            methods::SET_BOT_MCP_SERVERS,
+            methods::SET_BOT_DEVELOPMENT_WORKFLOW,
+            methods::SET_BOT_TOOL_PROFILE,
+            methods::SET_BOT_THREAD_LIMITS,
+            methods::SET_BOT_SEND_MODE,
+            methods::SET_BOT_INSTRUCTIONS,
+            methods::SET_BOT_MEMORY,
+            methods::RENAME_BOT,
+            methods::SET_BOT_ARCHIVED,
+            methods::DELETE_BOT,
+            methods::NEW_BOT_CHAT,
+            methods::OPEN_BOT_CONVERSATION,
+            methods::CREATE_SUBBOT,
+            methods::CONFIGURE_SUBBOT,
+            methods::SET_SUBBOT_DONE,
+            methods::SET_ROLE_BINDING,
+            methods::LIST_PRESETS,
+            methods::LIST_SUBBOTS,
+            methods::LIST_ROLE_BINDINGS,
+            methods::CREATE_PRESET,
+            methods::UPDATE_PRESET,
+            methods::DUPLICATE_PRESET,
+            methods::DELETE_PRESET,
+            methods::PREVIEW_PRESET_APPLY,
+            methods::APPLY_PRESET,
         ] {
             assert!(forwardable(method), "{method}");
             assert!(!is_stream_method(method), "{method}");

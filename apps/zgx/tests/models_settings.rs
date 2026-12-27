@@ -559,6 +559,50 @@ fn the_browser_decision_model_picker_is_off_by_default_and_picks_a_decision_mode
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+/// Issue #1180: Models selects which device's catalog it edits. Picking the
+/// remote Mac mini shows that device's harnesses/models and saves the preset
+/// through that device (`targetDeviceId` in the write), so a model only it
+/// has (Pi) saves without this Mac's binary check refusing it.
+#[test]
+fn choosing_another_device_reads_its_catalog_and_targets_its_preset_save() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.models_settings_remote_catalog"),
+        "no command test.models_settings_remote_catalog"
+    );
+    app.frames(20);
+    app.click(r#"role:button "Device""#);
+    app.frames(20);
+    app.click(r#"role:menuitem "Mac mini""#);
+    app.frames(30);
+
+    // The Default preset's model picker now offers the remote catalog's Pi
+    // model, and saving the recipe names that device as the target.
+    open(&mut app, "#settings-preset-model-default");
+    app.click(r#"#settings-preset-model-default >> role:tab "Pi""#);
+    app.frames(10);
+    assert!(
+        app.find(r#"#settings-preset-model-default >> role:option ~"Remote Plan""#)
+            .is_some(),
+        "the preset picker did not offer the remote catalog: {}",
+        app.tree()
+    );
+    app.click(r#"#settings-preset-model-default >> role:option ~"Remote Plan""#);
+    app.frames(20);
+    app.click("#settings-preset-save-default");
+    assert!(
+        waited(&mut app, &calls, "presets.update", 1),
+        "saving the Default preset wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "presets.update");
+    let row = wrote.last().expect("preset write");
+    assert_eq!(row["targetDeviceId"], "mini", "{row:?}");
+    assert_eq!(row["backend"]["harness"], "pi", "{row:?}");
+    assert_eq!(row["backend"]["model"], "remote-plan", "{row:?}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 /// Issue #1081: the Default preset is editable in place and is what a new bot
 /// is born from — no Duplicate-first step, and no way to delete it.
 #[test]

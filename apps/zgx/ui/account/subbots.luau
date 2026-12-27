@@ -528,11 +528,21 @@ function M.set_role(role: string, write: {
 	model: RoleModel?,
 	clear_subbot: boolean?,
 	clear_model: boolean?,
+	targetDeviceId: string?,
 }?): any
 	local w = write or {}
 	local subbot = w.subbot
 	if subbot and string.sub(subbot, -#":worker") == ":worker" then
 		subbot = nil
+	end
+	local target = w.targetDeviceId
+	if (target == nil or target == "") and w.bot then
+		for _, b in sessions.bots:get() do
+			if b.id == w.bot then
+				target = b.device
+				break
+			end
+		end
 	end
 	-- (The host's fields are its own spelling: `clearSubbot` / `clearModel`.)
 	return ui.call("roles.set", {
@@ -544,6 +554,7 @@ function M.set_role(role: string, write: {
 		reasoning = if w.model then w.model.reasoning else nil,
 		clearSubbot = if w.clear_subbot then "true" else nil,
 		clearModel = if w.clear_model then "true" else nil,
+		targetDeviceId = if target ~= nil and target ~= "" then target else nil,
 	})
 end
 
@@ -611,6 +622,7 @@ function M.create(write: {
 	model: Model?,
 	memory: string?,
 	readOnly: boolean?,
+	targetDeviceId: string?,
 }): any
 	local model = write.model
 	return ui.call("subbots.create", {
@@ -624,6 +636,7 @@ function M.create(write: {
 		reasoning = if model then model.reasoning else nil,
 		memory = write.memory,
 		readOnly = if write.readOnly then "true" else nil,
+		targetDeviceId = write.targetDeviceId,
 	})
 end
 
@@ -636,6 +649,7 @@ function M.configure(id: string, write: {
 	model: Model?,
 	memory: string?,
 	readOnly: boolean?,
+	targetDeviceId: string?,
 }): any
 	local model = write.model
 	-- The page writes what the person left in the field: an emptied one is "no
@@ -656,6 +670,7 @@ function M.configure(id: string, write: {
 		reasoning = if model then model.reasoning else nil,
 		memory = write.memory,
 		readOnly = if write.readOnly == nil then nil else (if write.readOnly then "true" else "false"),
+		targetDeviceId = write.targetDeviceId,
 	})
 end
 

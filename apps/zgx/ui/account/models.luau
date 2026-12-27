@@ -58,8 +58,10 @@ end
 
 -- The shared bot default, read again (the page's first look, and after a
 -- write). A host without the action keeps what it has.
-function M.load_default()
-	local ok, promise = pcall(ui.call, "models.bot_default", {})
+function M.load_default(device: string?)
+	local ok, promise = pcall(ui.call, "models.bot_default", {
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
+	})
 	if not ok then
 		return
 	end
@@ -71,16 +73,19 @@ end
 -- Set the shared bot default (nil clears it: back to the agent's own default).
 -- The engine checks the agent, model and effort exactly as it checks a bot's
 -- own binding, and refuses the rest by name.
-function M.set_bot_default(b: Binding?): any
+function M.set_bot_default(b: Binding?, device: string?): any
 	return ui.call("models.set_bot_default", {
 		harness = if b then b.harness else nil,
 		model = if b then b.model else nil,
 		reasoning = if b then b.reasoning else nil,
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
 	})
 end
 
-local function load_common(action: string, into: State<Binding?>)
-	local ok, promise = pcall(ui.call, action, {})
+local function load_common(action: string, into: State<Binding?>, device: string?)
+	local ok, promise = pcall(ui.call, action, {
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
+	})
 	if not ok then
 		return
 	end
@@ -90,45 +95,46 @@ local function load_common(action: string, into: State<Binding?>)
 end
 
 -- Read the common Decision Model again (the page's first look, after a write).
-function M.load_decision_model()
-	load_common("models.decision_model", M.decision_model)
+function M.load_decision_model(device: string?)
+	load_common("models.decision_model", M.decision_model, device)
 end
 
 -- Read the common Title Model again.
-function M.load_title_model()
-	load_common("models.title_model", M.title_model)
+function M.load_title_model(device: string?)
+	load_common("models.title_model", M.title_model, device)
 end
 
 -- Read the Browser Decision Model again (nil: Off).
-function M.load_browser_decision_model()
-	load_common("models.browser_decision_model", M.browser_decision_model)
+function M.load_browser_decision_model(device: string?)
+	load_common("models.browser_decision_model", M.browser_decision_model, device)
 end
 
-local function set_common(action: string, b: Binding?): any
+local function set_common(action: string, b: Binding?, device: string?): any
 	return ui.call(action, {
 		clear = if b == nil then "true" else nil,
 		harness = if b then b.harness else nil,
 		model = if b then b.model else nil,
 		reasoning = if b then b.reasoning else nil,
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
 	})
 end
 
 -- Set the common Decision Model (nil clears it: back to the legacy per-bot
 -- value and the stage's decision-role/reviewer resolution).
-function M.set_decision_model(b: Binding?): any
-	return set_common("models.set_decision_model", b)
+function M.set_decision_model(b: Binding?, device: string?): any
+	return set_common("models.set_decision_model", b, device)
 end
 
 -- Set the common Title Model (nil clears it: back to the legacy per-bot value,
 -- the device's Thread naming setting and Auto).
-function M.set_title_model(b: Binding?): any
-	return set_common("models.set_title_model", b)
+function M.set_title_model(b: Binding?, device: string?): any
+	return set_common("models.set_title_model", b, device)
 end
 
 -- Set the Browser Decision Model (nil clears it: Off, manual browser verbs
 -- only).
-function M.set_browser_decision_model(b: Binding?): any
-	return set_common("models.set_browser_decision_model", b)
+function M.set_browser_decision_model(b: Binding?, device: string?): any
+	return set_common("models.set_browser_decision_model", b, device)
 end
 
 return M

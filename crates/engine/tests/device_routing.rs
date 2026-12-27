@@ -212,9 +212,71 @@ fn registry_for(harness: HarnessId) -> Arc<HarnessRegistry> {
 }
 
 fn assemble(dir: &std::path::Path, device_id: &str) -> EngineCore {
+    assemble_with_registry(dir, device_id, registry())
+}
+
+fn assemble_with_registry(
+    dir: &std::path::Path,
+    device_id: &str,
+    registry: Arc<HarnessRegistry>,
+) -> EngineCore {
     std::fs::create_dir_all(dir).expect("create data dir");
     std::fs::write(dir.join("device-id"), device_id).expect("write device id");
-    EngineCore::assemble(dir, registry(), HarnessId::Mock, None).expect("engine assembles")
+    EngineCore::assemble(dir, registry, HarnessId::Mock, None).expect("engine assembles")
+}
+
+/// Pi as it looks on a device that has the remote agent installed (models
+/// advertised) or one that does not (the exact local binary error).
+struct PresetPiHarness {
+    installed: bool,
+}
+
+#[async_trait]
+impl Harness for PresetPiHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Pi
+    }
+    fn display_name(&self) -> &str {
+        "Pi"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    fn installed(&self) -> bool {
+        self.installed
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        if !self.installed {
+            return Err(HarnessError::NotInstalled(
+                "Pi CLI: install Pi or set PI_EXECUTABLE (the pi-acp adapter is not used)".into(),
+            ));
+        }
+        Ok(vec![Model {
+            id: "remote-pi-model".into(),
+            label: "Remote Pi model".into(),
+            description: None,
+            provider: None,
+            kind: Default::default(),
+            reasoning_levels: vec![],
+            options: vec![],
+            default: true,
+        }])
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        Err(HarnessError::NotInstalled(
+            "Pi CLI: install Pi or set PI_EXECUTABLE (the pi-acp adapter is not used)".into(),
+        ))
+    }
 }
 
 async fn git(cwd: &std::path::Path, args: &[&str]) {
@@ -3354,6 +3416,126 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
         .await
         .expect_err("A cannot record B's run locally");
     assert!(refused.to_string().contains("no such"), "{refused}");
+
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}
+
+/// Issue #1180: a preset or bot binding naming a harness the target device has
+/// (Pi), saved from a device that does not have it. The settings call is
+/// forwarded to that device, whose own catalog accepts the model, while the
+/// same binding saved on a device without Pi is still refused with the local
+/// binary-not-found error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preset_naming_a_remote_pi_model_is_saved_by_the_devices_engine() {
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+
+    let remote_registry = {
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(InstantHarness(HarnessId::Mock)));
+        registry.register(Arc::new(PresetPiHarness { installed: true }));
+        Arc::new(registry)
+    };
+    let core_b = assemble_with_registry(&dirs.path().join("b"), "device-b", remote_registry);
+    let _host = core_b.start_host_relay(&relay_url);
+
+    let local_registry = {
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(InstantHarness(HarnessId::Mock)));
+        registry.register(Arc::new(PresetPiHarness { installed: false }));
+        Arc::new(registry)
+    };
+    let core_a = assemble_with_registry(&dirs.path().join("a"), "device-a", local_registry);
+    let mut link_config =
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let client = zeron_rpc::memory_client(core_a.rpc_service());
+
+    let saved = client
+        .call(
+            methods::UPDATE_PRESET,
+            serde_json::json!({
+                "presetId": "default",
+                "backend": { "harness": "pi", "model": "remote-pi-model" },
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("UpdatePreset for a remote device saves on that device");
+    assert_eq!(saved["backend"]["harness"], "pi", "{saved}");
+    assert_eq!(saved["backend"]["model"], "remote-pi-model", "{saved}");
+
+    let listed = client
+        .call(
+            methods::LIST_PRESETS,
+            serde_json::json!({ "targetDeviceId": "device-b" }),
+        )
+        .await
+        .expect("ListPresets on device-b");
+    let default = listed["presets"]
+        .as_array()
+        .expect("presets")
+        .iter()
+        .find(|preset| preset["id"] == "default")
+        .expect("default preset");
+    assert_eq!(default["backend"]["model"], "remote-pi-model", "{listed}");
+
+    // A local bot binding to the missing harness is still refused: only the
+    // account-level preset tolerates a harness this device does not have, and
+    // a bot binding aimed at device-b is validated by device-b.
+    client
+        .call(
+            methods::CREATE_BOT,
+            serde_json::json!({
+                "botId": "local-bot",
+                "name": "Local",
+                "backend": { "harness": "mock" },
+            }),
+        )
+        .await
+        .expect("local bot");
+    let refused = client
+        .call(
+            methods::SET_BOT_BINDING,
+            serde_json::json!({
+                "botId": "local-bot",
+                "backend": { "harness": "pi", "model": "remote-pi-model" },
+            }),
+        )
+        .await
+        .expect_err("local binding to a missing harness is refused");
+    assert!(
+        refused.to_string().contains("harness binary not found"),
+        "{refused}"
+    );
+
+    let client_b = zeron_rpc::memory_client(core_b.rpc_service());
+    client_b
+        .call(
+            methods::CREATE_BOT,
+            serde_json::json!({
+                "botId": "remote-bot",
+                "name": "Remote",
+                "backend": { "harness": "mock" },
+            }),
+        )
+        .await
+        .expect("remote bot on B");
+    let saved_bot = client
+        .call(
+            methods::SET_BOT_BINDING,
+            serde_json::json!({
+                "botId": "remote-bot",
+                "backend": { "harness": "pi", "model": "remote-pi-model" },
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("SetBotBinding for device-b is validated by device-b");
+    assert_eq!(saved_bot["backend"]["harness"], "pi", "{saved_bot}");
+    assert_eq!(saved_bot["backend"]["model"], "remote-pi-model", "{saved_bot}");
 
     core_a.shutdown().await;
     core_b.shutdown().await;
