@@ -45,7 +45,6 @@ pub mod subbot;
 pub mod task;
 pub mod tool_output;
 pub mod usage;
-pub mod vault;
 pub mod view;
 pub mod voice;
 pub mod workflow;
@@ -84,7 +83,6 @@ pub use subbot::{
 };
 pub use task::{Task, TaskIssue, TaskStatus, TaskThread};
 pub use usage::*;
-pub use vault::*;
 pub use workflow::{
     ChildStatus, IMPLEMENTER_ROLE, MergeMode, REVIEWER_ROLE, Verdict, WorkflowArtifact,
     WorkflowRun, WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
