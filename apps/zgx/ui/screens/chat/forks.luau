@@ -25,13 +25,11 @@ local M = {}
 -- How much of the neighboring lane shows beside the active chat (and how
 -- tight the lanes sit and the space they leave each side): the forked chat
 -- reads as a lane right beside the conversation, not a sliver at the
--- window's edge. The peeked lane keeps the active chat's prose measure and
--- is anchored toward that visible edge, so it reads as a full conversation
--- continuing offscreen rather than reflowing into the peek slice.
+-- window's edge.
 local PEEK = 200
 local GAP = 8
 local PEEK_SIDE = 8
-local PROSE_EXTRA = 24
+local PEEK_MEASURE = PEEK - 2 * PEEK_SIDE
 
 local row_positions = ui.shared("chat_forks.row_positions", {} :: { [string]: { [string]: { y: number, h: number } } })
 local seams = ui.shared("chat_forks.seams", {} :: { [string]: { fork: boolean, entry: string?, title: string? } })
@@ -402,7 +400,7 @@ local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }):
 			pointer_events = "none",
 		},
 		ui.column {
-			w = lane.w,
+			w = PEEK,
 			h = lane.h,
 			min_h = 0,
 			relative = true,
@@ -410,7 +408,7 @@ local PeekLane = ui.component(function(props: { lane: any, on_open: () -> () }):
 			T.Transcript {
 				id = `fork-transcript-{lane.id}`,
 				measure = function(): number
-					return prefs.conversation_width:get() + PROSE_EXTRA
+					return PEEK_MEASURE
 				end,
 				side = PEEK_SIDE,
 				fade_lead = 12,
@@ -460,7 +458,7 @@ local PeekRoot = ui.component(function(props: { lane: any, on_open: () -> () }):
 			props.on_open()
 		end,
 		ui.column {
-			w = lane.w,
+			w = PEEK,
 			h = lane.h,
 			min_h = 0,
 			relative = true,
@@ -468,7 +466,7 @@ local PeekRoot = ui.component(function(props: { lane: any, on_open: () -> () }):
 			T.Transcript {
 				id = `fork-transcript-{lane.id}`,
 				measure = function(): number
-					return prefs.conversation_width:get() + PROSE_EXTRA
+					return PEEK_MEASURE
 				end,
 				side = PEEK_SIDE,
 				fade_lead = 12,
@@ -726,12 +724,6 @@ local function LayoutView(props: {
 		-- width, and the peeking lane shows PEEK of its conversation.
 		local sides = (if active_idx > 1 then 1 else 0) + (if active_idx < #ordered then 1 else 0)
 		local col_w = math.max(360, w - (PEEK + GAP) * sides)
-		-- The peeked lane renders its transcript at the active chat's prose
-		-- measure inside the full lane width; align its cards toward the
-		-- visible 200px slice so the conversation continues offscreen instead
-		-- of being squeezed into the slice.
-		local prose = prefs.conversation_width:get() + PROSE_EXTRA
-		local card_margin = PEEK_SIDE + math.max(0, (col_w - 2 * PEEK_SIDE - prose) / 2)
 		for i, lane in ordered do
 			lane.index = i
 			lane.active = lane.id == a
@@ -743,13 +735,7 @@ local function LayoutView(props: {
 			end
 			lane.h = math.max(0, body_h - offset_y)
 			lane.display_side = if i < active_idx then "left" elseif i > active_idx then "right" else "center"
-			-- Keep the visible 200px slice at the edge beside the active lane:
-			-- a right peek shows its cards' left edge and continues right
-			-- offscreen; a left peek shows its cards' right edge and continues
-			-- left offscreen.
-			lane.peek_x = if lane.display_side == "left"
-				then math.max(0, col_w - PEEK_SIDE - prose - card_margin)
-				else PEEK_SIDE - card_margin
+			lane.peek_x = if lane.display_side == "left" then math.max(0, col_w - PEEK) else 0
 		end
 		return ordered
 	end)
