@@ -248,6 +248,7 @@ pub enum HarnessUpdatePolicy {
 pub enum HarnessInstallSource {
     Npm,
     Homebrew,
+    Mise,
     Cargo,
     Vendor,
     ManagedByZeron,

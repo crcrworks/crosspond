@@ -28,6 +28,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_JITTER: u64 = 30 * 60;
 const FIRST_RETRY: Duration = Duration::from_secs(5 * 60);
 mod compatibility;
+mod mise;
 mod ownership;
 
 /// How often the published compatibility policy is fetched (see
@@ -197,6 +198,8 @@ enum UpdatePlan {
     },
     /// A Scoop app, updated by that Scoop.
     Scoop(ScoopApp),
+    /// A mise-managed CLI from global floating config, upgraded in its mise data root.
+    Mise(mise::MisePlan),
     /// An npm-packaged CLI, updated by the package manager that owns it.
     Package {
         owner: ownership::PackageOwner,
@@ -236,6 +239,9 @@ impl UpdatePlan {
             ),
             UpdatePlan::Winget { winget, id } => format!("winget:{}:{id}", real(winget)),
             UpdatePlan::Scoop(app) => format!("scoop:{}:{}", real(&app.root), app.app),
+            UpdatePlan::Mise(plan) => {
+                format!("mise:{}:{}:{}", plan.root_key(), plan.tool, real(&plan.launcher))
+            }
             UpdatePlan::Package {
                 owner,
                 launcher,
@@ -263,6 +269,9 @@ impl UpdatePlan {
             UpdatePlan::Winget { .. } | UpdatePlan::Scoop(_) => {
                 Err("Updating replaces the program in place.")
             }
+            // Every mise version lives in its own install folder, and
+            // `--no-prune` keeps the old one while chats still use it.
+            UpdatePlan::Mise(_) => Ok(()),
             UpdatePlan::Package { .. } => Err(REPLACES_FILES),
             UpdatePlan::MuseLauncher(_) => Err("Updating removes the version running chats use."),
             UpdatePlan::Command { executable, .. } => {
@@ -297,6 +306,7 @@ impl UpdatePlan {
             // WinGet runs one install at a time for the whole user.
             UpdatePlan::Winget { .. } => Some("winget".into()),
             UpdatePlan::Scoop(app) => Some(format!("scoop:{}", app.root.display())),
+            UpdatePlan::Mise(plan) => Some(plan.owner_key()),
             UpdatePlan::Package {
                 owner,
                 launcher,
@@ -680,6 +690,19 @@ fn can_apply_update_for(harness: HarnessId, executable: &Path, installed: Option
     .is_ok()
 }
 
+/// The async form of [`update_plan`]: mise eligibility and ownership need its
+/// config and its executable, which takes running the mise CLI.
+async fn update_plan_async(
+    harness: HarnessId,
+    executable: &Path,
+    context: PlanContext<'_>,
+) -> Result<UpdatePlan, String> {
+    if ownership::mise_managed(executable) {
+        return mise::plan(executable).await.map(UpdatePlan::Mise);
+    }
+    update_plan(harness, executable, context)
+}
+
 fn manual_update_command(harness: HarnessId, executable: &Path, can_apply: bool) -> Option<String> {
     if can_apply {
         return None;
@@ -727,6 +750,12 @@ fn manual_update_command(harness: HarnessId, executable: &Path, can_apply: bool)
 /// [`manual_update_command`], with the exact package a system package
 /// manager installed it as, asked of its database.
 async fn manual_command_for(harness: HarnessId, executable: &Path, can_apply: bool) -> Option<String> {
+    if !can_apply && ownership::mise_managed(executable) {
+        return Some(match mise::plan(executable).await {
+            Err(reason) => reason,
+            Ok(_) => ownership::Manual::Mise.instruction().into(),
+        });
+    }
     if !can_apply && system_package_path(executable)
         && let Some(command) = system_package_command(executable).await
     {
@@ -1345,14 +1374,16 @@ impl HarnessUpdateCoordinator {
         } else {
             classify_source(&executable)
         };
-        let plan = update_plan(
+        let mise_managed = ownership::mise_managed(&executable);
+        let plan = update_plan_async(
             harness,
             &executable,
             PlanContext {
                 installed: Some(&installed),
                 channel: None,
             },
-        );
+        )
+        .await;
         let can_apply = plan.is_ok();
         match &plan {
             Ok(plan) => {
@@ -1365,11 +1396,36 @@ impl HarnessUpdateCoordinator {
         if self.settle_if_unmonitored(harness) {
             return Ok(());
         }
+        // A mise install that cannot be upgraded in place (an exact pin, a
+        // project-local config, or a mise we could not identify) stays a
+        // manual row with that reason, rather than falling through to npm's
+        // release feed for a CLI slip that mise owns.
+        if mise_managed && let Err(reason) = &plan {
+            let enabled = self.inner.registry.enabled_set().contains(&harness);
+            let manual_command = reason.clone();
+            self.mutate(harness, |status| {
+                status.installed_version = Some(installed);
+                status.latest_version = None;
+                status.channel = None;
+                status.source = source;
+                status.can_apply = false;
+                status.manual_command = Some(manual_command);
+                status.phase = if status.policy == HarnessUpdatePolicy::Off || !enabled {
+                    HarnessUpdatePhase::Dormant
+                } else {
+                    HarnessUpdatePhase::ManualActionRequired
+                };
+                status.checked_at = Some(now_ms());
+                status.error = None;
+            });
+            return Ok(());
+        }
         // A package manager that owns the install can only deliver what it
         // has published, which trails the vendor's feed by hours or days:
         // that's the release on offer.
         // (mise installed by Homebrew is mise's keg, not the CLI's.)
         let owner_latest = match &plan {
+            Ok(UpdatePlan::Mise(plan)) => Some(mise::latest(plan, &installed).await),
             Ok(UpdatePlan::Winget { winget, id }) => Some(self.winget_latest(winget, id).await),
             Ok(UpdatePlan::Scoop(app)) => Some(app.latest()),
             _ => match homebrew_package(&executable).filter(|_| !ownership::mise_managed(&executable)) {
@@ -1761,14 +1817,15 @@ impl HarnessUpdateCoordinator {
             return Err(self.install_changed(harness));
         }
         let advisory = lock(&self.inner.checked_plans).get(&harness).cloned();
-        let plan = update_plan(
+        let plan = update_plan_async(
             harness,
             &executable,
             PlanContext {
                 installed: current.installed_version.as_deref(),
                 channel: current.channel.as_deref(),
             },
-        )?;
+        )
+        .await?;
         if advisory.as_ref().is_some_and(|advisory| *advisory != plan.identity()) {
             return Err(self.install_changed(harness));
         }
@@ -1884,7 +1941,7 @@ impl HarnessUpdateCoordinator {
             installed_version_of(harness, &executable, provider(harness).version_args)
                 .await
                 .ok();
-        let plan = match update_plan(
+        let plan = match update_plan_async(
             harness,
             &executable,
             PlanContext {
@@ -1893,7 +1950,9 @@ impl HarnessUpdateCoordinator {
                     .or(current.installed_version.as_deref()),
                 channel: current.channel.as_deref(),
             },
-        ) {
+        )
+        .await
+        {
             Ok(plan) if plan.identity() == advisory => plan,
             _ => {
                 drop(lease);
@@ -2039,6 +2098,21 @@ impl HarnessUpdateCoordinator {
             UpdatePlan::MuseLauncher(launcher) => match self.begin_install(harness, &cancel) {
                 Ok(()) => {
                     run_command_output_env(&launcher, &["--version"], UPDATE_TIMEOUT, MUSE_UPDATE_ENV)
+                        .await
+                        .map(drop)
+                }
+                Err(error) => Err(error),
+            },
+            UpdatePlan::Mise(plan) => match self.begin_install(harness, &cancel) {
+                Ok(()) => {
+                    let args = plan.upgrade_args();
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    let env = plan.command_env();
+                    let env: Vec<(&str, &str)> = env
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str()))
+                        .collect();
+                    run_command_output_env(&plan.program, &args, UPDATE_TIMEOUT, &env)
                         .await
                         .map(drop)
                 }
@@ -3249,7 +3323,9 @@ fn parse_homebrew_version(cask: bool, body: &str) -> Result<String, String> {
 fn classify_source(path: &Path) -> HarnessInstallSource {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let text = format!("{}\n{}", path.display(), canonical.display()).to_ascii_lowercase();
-    if text.contains("/.cargo/bin/") {
+    if ownership::mise_managed(path) {
+        HarnessInstallSource::Mise
+    } else if text.contains("/.cargo/bin/") {
         HarnessInstallSource::Cargo
     } else if text.contains("node_modules")
         || text.contains("/.nvm/")
@@ -5959,6 +6035,206 @@ esac
             "not its self-updater"
         );
         coordinator.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    struct MiseFixture {
+        temp: tempfile::TempDir,
+        root: PathBuf,
+        executable: PathBuf,
+        coordinator: super::HarnessUpdateCoordinator,
+    }
+
+    #[cfg(unix)]
+    fn mise_fixture(
+        requested: &str,
+        source: PathBuf,
+        latest: Option<&str>,
+    ) -> MiseFixture {
+        use std::os::unix::fs::PermissionsExt;
+        let tool = "npm:@earendil-works/pi-coding-agent";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("mise");
+        let package_dir = root
+            .join("installs")
+            .join("npm-earendil-works-pi-coding-agent")
+            .join("1.0.0");
+        std::fs::create_dir_all(package_dir.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let version = root.join("version");
+        std::fs::write(&version, "1.0.0\n").unwrap();
+        let executable = package_dir.join("bin/pi");
+        std::fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  --version) cat '{}' ;;\n  *) exit 2 ;;\nesac\n",
+                version.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ls = serde_json::json!({
+            tool: [{
+                "version": "1.0.0",
+                "requested_version": requested,
+                "install_path": package_dir,
+                "source": {"type": "mise.toml", "path": source},
+                "installed": true,
+                "active": true
+            }]
+        });
+        std::fs::write(root.join("ls.json"), ls.to_string()).unwrap();
+        let outdated = match latest {
+            Some(latest) => serde_json::json!({
+                tool: {
+                    "name": tool,
+                    "requested": requested,
+                    "current": "1.0.0",
+                    "latest": latest
+                }
+            })
+            .to_string(),
+            None => "{}".to_string(),
+        };
+        std::fs::write(root.join("outdated.json"), outdated).unwrap();
+        let mise = root.join("bin/mise");
+        std::fs::write(
+            &mise,
+            format!(
+                "#!/bin/sh\n\
+                 root='{}'\n\
+                 case \"$1:$2\" in\n\
+                   ls:--json) cat \"$root/ls.json\" ;;\n\
+                   outdated:--json) printf '%s' \"$3\" > \"$root/outdated-tool\"; cat \"$root/outdated.json\" ;;\n\
+                   upgrade:*) printf '2.0.0\\n' > \"$root/version\"; printf '%s\\n' \"$@\" > \"$root/upgrade-args\" ;;\n\
+                   *) echo \"unexpected mise invocation: $*\" >&2; exit 2 ;;\n\
+                 esac\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&mise, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(ExecutableHarness(executable.clone(), HarnessId::Pi)));
+        let coordinator = super::HarnessUpdateCoordinator::new(temp.path(), registry);
+        MiseFixture {
+            temp,
+            root,
+            executable,
+            coordinator,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_global_floating_mise_install_is_detected_checked_and_upgraded_in_place() {
+        let source = crate::repos::home_dir().join(".config/mise/config.toml");
+        let fixture = mise_fixture("latest", source, Some("2.0.0"));
+        let tool = "npm:@earendil-works/pi-coding-agent";
+
+        // `mise` lives only in the fixture's data root, not PATH: discovery
+        // finds it beside the install without an interactive shell.
+        let plan = super::update_plan_async(
+            HarnessId::Pi,
+            &fixture.executable,
+            super::PlanContext {
+                installed: Some("1.0.0"),
+                channel: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(plan, super::UpdatePlan::Mise(_)));
+        let canonical_root = std::fs::canonicalize(&fixture.root).unwrap();
+        let expected_owner = format!(
+            "mise:{}",
+            canonical_root
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+        );
+        assert_eq!(plan.owner().as_deref(), Some(expected_owner.as_str()));
+
+        fixture.coordinator.check_one(HarnessId::Pi).await.unwrap();
+        let status = fixture.coordinator.status(HarnessId::Pi);
+        assert_eq!(status.installed_version.as_deref(), Some("1.0.0"));
+        assert_eq!(status.latest_version.as_deref(), Some("2.0.0"));
+        assert!(status.can_apply);
+        assert_eq!(status.phase, HarnessUpdatePhase::Available);
+        assert_eq!(status.source, zeron_proto::HarnessInstallSource::Mise);
+        assert_eq!(
+            std::fs::read_to_string(fixture.root.join("outdated-tool")).unwrap(),
+            tool
+        );
+
+        assert_eq!(
+            fixture.coordinator.apply(HarnessId::Pi).await.unwrap(),
+            "2.0.0"
+        );
+        let args = std::fs::read_to_string(fixture.root.join("upgrade-args")).unwrap();
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            vec!["upgrade", tool, "--no-prune"]
+        );
+        assert!(!args.contains("--bump"), "{args}");
+        assert_eq!(
+            std::fs::read_to_string(fixture.root.join("version"))
+                .unwrap()
+                .trim(),
+            "2.0.0"
+        );
+        assert_eq!(
+            fixture.coordinator.status(HarnessId::Pi).phase,
+            HarnessUpdatePhase::Updated
+        );
+        fixture.coordinator.shutdown().await;
+        drop(fixture.temp);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exact_mise_pin_stays_manual_with_a_clear_reason() {
+        let source = crate::repos::home_dir().join(".config/mise/config.toml");
+        let fixture = mise_fixture("1.0.0", source, None);
+        let error = super::mise::plan(&fixture.executable).await.unwrap_err();
+        assert!(error.contains("exact version 1.0.0"), "{error}");
+
+        fixture.coordinator.check_one(HarnessId::Pi).await.unwrap();
+        let status = fixture.coordinator.status(HarnessId::Pi);
+        assert!(!status.can_apply);
+        assert_eq!(status.phase, HarnessUpdatePhase::ManualActionRequired);
+        let reason = status.manual_command.expect("manual reason");
+        assert!(reason.contains("exact version 1.0.0"), "{reason}");
+        assert!(reason.contains("mise"), "{reason}");
+        assert!(!fixture.root.join("outdated-tool").exists());
+        assert!(!fixture.root.join("upgrade-args").exists());
+        fixture.coordinator.shutdown().await;
+        drop(fixture.temp);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_project_local_mise_config_stays_manual_with_a_clear_reason() {
+        let outer = tempfile::tempdir().unwrap();
+        let source = outer.path().join("work/app/.mise.toml");
+        let fixture = mise_fixture("latest", source.clone(), None);
+        let error = super::mise::plan(&fixture.executable).await.unwrap_err();
+        assert!(error.contains("project-local"), "{error}");
+        assert!(error.contains(".mise.toml"), "{error}");
+
+        fixture.coordinator.check_one(HarnessId::Pi).await.unwrap();
+        let status = fixture.coordinator.status(HarnessId::Pi);
+        assert!(!status.can_apply);
+        assert_eq!(status.phase, HarnessUpdatePhase::ManualActionRequired);
+        let reason = status.manual_command.expect("manual reason");
+        assert!(reason.contains("project-local"), "{reason}");
+        assert!(reason.contains(source.to_string_lossy().as_ref()), "{reason}");
+        assert!(!fixture.root.join("upgrade-args").exists());
+        fixture.coordinator.shutdown().await;
+        drop(fixture.temp);
     }
 
     #[cfg(unix)]
