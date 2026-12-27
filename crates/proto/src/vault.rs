@@ -362,9 +362,6 @@ pub enum ConnectionKind {
     Provider,
     Mcp,
     Integration,
-    /// A plugin-owned connection (config classification only): its grant is
-    /// never returned to a plugin VM or script (docs/design/vault.md §5.1).
-    Plugin,
     #[serde(other)]
     Unknown,
 }
@@ -375,7 +372,6 @@ impl ConnectionKind {
             ConnectionKind::Provider => "provider",
             ConnectionKind::Mcp => "mcp",
             ConnectionKind::Integration => "integration",
-            ConnectionKind::Plugin => "plugin",
             ConnectionKind::Unknown => "unknown",
         }
     }

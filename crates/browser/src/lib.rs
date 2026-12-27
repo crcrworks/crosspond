@@ -34,7 +34,7 @@ mod script;
 mod snapshot;
 
 pub use registry::{Limits, Pages, Registry, origin_of};
-pub use script::{ACT, BASE, HANDOFF, SNAPSHOT};
+pub use script::{ACT, BASE, SNAPSHOT};
 
 /// The owner name of a tab the person opened in Crosspond's own browser: it
 /// belongs to no chat, and is still a tab every chat's `browser` may use.
@@ -65,13 +65,6 @@ pub trait Page {
     fn forward(&self) -> Result<(), String>;
     /// Run one of this crate's scripts in the page and answer its JSON.
     async fn evaluate(&self, script: &str) -> Result<String, String>;
-    /// Deliver a person-approved one-time Vault value into its field. The
-    /// host fills and never reads the value back; only the fill's
-    /// `{ok}` answer is returned. Defaults to `evaluate` for hosts whose
-    /// page boundary is a single script channel.
-    async fn handoff(&self, script: &str) -> Result<String, String> {
-        self.evaluate(script).await
-    }
     /// Wait until the page stops loading, or `timeout` passes.
     async fn settle(&self, timeout: Duration) {
         let until = std::time::Instant::now() + timeout;
