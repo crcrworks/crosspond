@@ -1132,20 +1132,15 @@ local function LayoutView(props: {
 			end
 			local at_now = scroll_offset:peek()
 			local target: any = nil
-			local target_idx = 1
 			local best = math.huge
 			for i, lane in list_now do
 				local distance = math.abs(lane_offset(list_now, i) - at_now)
 				if distance < best then
-					target, best, target_idx = lane, distance, i
+					target, best = lane, distance
 				end
 			end
-			if target then
-				if target.active then
-					center_on(list_now, target_idx)
-				else
-					props.on_open(target.id)
-				end
+			if target and not target.active then
+				props.on_open(target.id)
 			end
 		end)
 	end)
@@ -1202,6 +1197,7 @@ local function LayoutView(props: {
 		gap = "$space.1",
 		fade_x = { 16, 16 },
 		overflow_x = "auto",
+		wheel_across = true,
 		ui.row {
 			gap = "$space.1",
 			items = "center",
@@ -1225,6 +1221,7 @@ local function LayoutView(props: {
 		grow = 1,
 		min_h = 0,
 		offset = scroll_offset,
+		wheel_across = true,
 		fade_x = { 16, 16 },
 		on_resize = function(size: { w: number, h: number })
 			local w = math.floor(size.w)
