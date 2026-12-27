@@ -366,7 +366,7 @@ fn version_at_least(version: &str, minimum: &[u64]) -> bool {
 
 /// `name` in `near` first, then on the engine's PATH, then on the login
 /// shell's PATH (an app launched from the Dock has a minimal PATH).
-fn find_program(name: &str, near: &[PathBuf]) -> Option<PathBuf> {
+pub(super) fn find_program(name: &str, near: &[PathBuf]) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         ["cmd", "exe", "ps1"]
             .iter()
