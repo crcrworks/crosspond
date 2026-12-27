@@ -5,8 +5,8 @@
 //! this is the laptop-side equivalent for device-local Vault secrets. It is
 //! registered as a [`RunEnvironment`] so [`crate::registry::HarnessRegistry`]
 //! calls it right before a harness spawns. Every injected value is
-//! registered in [`KnownSecretRegistry`] so streamed output, tool results,
-//! command output, docs and logs redact it.
+//! registered in [`KnownSecretRegistry`] so MCP gateway output, tool results,
+//! command output, doc tails, plugin results and logs redact it.
 //!
 //! Delivery follows `docs/design/vault.md` §4.4: values are either set in the
 //! child process's environment or written to a `0600` file inside a managed
@@ -420,11 +420,6 @@ mod tests {
         }
         let command_redacted = registry.redact_command_output(&format!("$ echo {key}"));
         assert!(!command_redacted.contains(key), "{command_redacted}");
-        let mut stream = registry.streaming();
-        let mut streamed = stream.push(&format!("delta: {} tail", &key[..8]));
-        streamed.push_str(&stream.push(&format!("{key} more")));
-        streamed.push_str(&stream.finish());
-        assert!(!streamed.contains(key), "{streamed}");
         let credential = broker.credential(HarnessId::Pi, None).await.unwrap();
         assert!(credential.starts_with("vault-api:"), "{credential}");
         assert!(!credential.contains(key));

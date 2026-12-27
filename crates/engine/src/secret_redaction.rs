@@ -1,16 +1,15 @@
-//! Known-secret-value registry and streaming holdback.
+//! Known-secret-value registry and byte-stream redaction.
 //!
 //! `zeron_proto::redact` masks *secret-shaped* text (tokens, URLs, env
 //! assignments), but it cannot know an arbitrary credential value the way the
 //! vault does. This module keeps the set of secret values currently known to
-//! the engine and removes them from every model-bound output boundary — MCP
-//! gateway responses, tool results, command output, doc tails, and logs —
-//! *before* `zeron_proto::redact` runs.
+//! the engine and removes them from the output boundaries that apply it — MCP
+//! gateway responses, tool results, command output, doc tails, plugin output,
+//! and logs — *before* `zeron_proto::redact` runs.
 //!
-//! For streaming output, [`StreamingRedactor`] holds back the longest
-//! registered value minus one byte at the end of each chunk, so a secret split
-//! across two deltas is never emitted in pieces. Nothing is held back when no
-//! values are registered, so existing output passes through unchanged.
+//! [`StreamingByteRedactor`] is the only stateful holdback left: the MCP
+//! gateway uses it on raw response bytes so a secret split across chunks is
+//! never forwarded. Chat transcript deltas are not redacted in flight.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -206,12 +205,6 @@ impl KnownSecretRegistry {
         zeron_proto::redact::redact_command_output(&known)
     }
 
-    /// Start a streaming redaction that keeps state across chunks and shares
-    /// this registry.
-    pub fn streaming(&self) -> StreamingRedactor {
-        StreamingRedactor::new(self.clone())
-    }
-
     /// Byte-oriented streaming redaction for MCP gateway bodies.
     pub fn streaming_bytes(&self) -> StreamingByteRedactor {
         StreamingByteRedactor::new(self.clone())
@@ -267,7 +260,6 @@ pub fn redact_output(text: &str) -> String {
 pub fn redact_command_output(text: &str) -> String {
     KnownSecretRegistry::global().redact_command_output(text)
 }
-
 
 /// Non-secret fields that may appear beside credentials in material JSON.
 fn is_non_secret_material_field(field: &str) -> bool {
@@ -380,109 +372,6 @@ fn redact_bytes_with_values(bytes: &[u8], values: &[String]) -> Vec<u8> {
     out
 }
 
-/// Stateful streaming redactor. Feed chunks through [`push`](Self::push) and
-/// call [`finish`](Self::finish) at end of stream.
-///
-/// It holds back up to `longest_registered_value - 1` bytes after each push
-/// (adjusted down to a UTF-8 boundary when necessary). Any secret split across
-/// a chunk boundary therefore stays entirely inside the held tail until its
-/// final byte arrives. With no registered secrets, pushes return the chunk
-/// unchanged and nothing is held.
-pub struct StreamingRedactor {
-    registry: KnownSecretRegistry,
-    pending: String,
-}
-
-impl StreamingRedactor {
-    pub fn new(registry: KnownSecretRegistry) -> Self {
-        Self {
-            registry,
-            pending: String::new(),
-        }
-    }
-
-    /// Streaming redactor over the process-wide registry.
-    pub fn global() -> Self {
-        Self::new(KnownSecretRegistry::global().clone())
-    }
-
-    pub fn registry(&self) -> &KnownSecretRegistry {
-        &self.registry
-    }
-
-    /// Feed a chunk, returning text safe to emit now. The returned pieces
-    /// concatenate (with [`finish`](Self::finish)) to the fully redacted text.
-    pub fn push(&mut self, chunk: &str) -> String {
-        if chunk.is_empty() {
-            return String::new();
-        }
-        if self.registry.is_empty() {
-            // Fast path: nothing registered means nothing to hold back.
-            self.pending.push_str(chunk);
-            return std::mem::take(&mut self.pending);
-        }
-        self.pending.push_str(chunk);
-        let redacted = self.registry.redact(&self.pending);
-        let hold = self.registry.holdback_bytes();
-        if hold == 0 || redacted.len() <= hold {
-            self.pending = redacted;
-            return String::new();
-        }
-        let mut cut = redacted.len() - hold;
-        while cut > 0 && !redacted.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let mut out = redacted[..cut].to_owned();
-        self.pending = redacted[cut..].to_owned();
-        out.shrink_to_fit();
-        out
-    }
-
-    /// Alias for [`push`](Self::push).
-    pub fn push_str(&mut self, chunk: &str) -> String {
-        self.push(chunk)
-    }
-
-    /// Flush everything held back and redact it with the registry's current
-    /// state. Emits the final tail; subsequent pushes start a fresh stream.
-    pub fn finish(&mut self) -> String {
-        if self.pending.is_empty() {
-            return String::new();
-        }
-        let tail = std::mem::take(&mut self.pending);
-        self.registry.redact(&tail)
-    }
-
-    /// Alias for [`finish`](Self::finish).
-    pub fn flush(&mut self) -> String {
-        self.finish()
-    }
-
-    /// Bytes currently held back (never exposed through logs; tests/ops).
-    pub fn pending_len(&self) -> usize {
-        self.pending.len()
-    }
-
-    pub fn is_pending(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
-    /// Apply the generic `zeron_proto::redact` pass to an already-redacted
-    /// stream output (convenience for callers that need both layers).
-    pub fn finish_output(&mut self) -> String {
-        zeron_proto::redact::redact_output(&self.finish())
-    }
-}
-
-impl std::fmt::Debug for StreamingRedactor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StreamingRedactor")
-            .field("pending_len", &self.pending.len())
-            .field("pending", &"<redacted>")
-            .finish()
-    }
-}
-
 /// Byte-preserving streaming redactor used by the MCP gateway. Holds back
 /// `longest - 1` raw bytes so a secret split across arbitrary byte chunks
 /// cannot be forwarded, without decoding non-UTF-8 response bodies.
@@ -558,74 +447,6 @@ impl std::fmt::Debug for StreamingByteRedactor {
     }
 }
 
-/// Convenience: redact one piece of a stream over the process-wide registry.
-/// Prefer keeping a [`StreamingRedactor`] across chunks; a fresh one per chunk
-/// cannot catch secrets split between calls.
-pub fn redact_chunk(chunk: &str) -> String {
-    let mut redactor = StreamingRedactor::global();
-    let mut out = redactor.push(chunk);
-    out.push_str(&redactor.finish());
-    out
-}
-
-/// In-place known-secret pass for a single `AgentEvent`, with streaming state
-/// for text/reasoning deltas. Used at the engine run pipeline before the doc
-/// fold, tool-result handling, and publishing.
-///
-/// `Subagent` wrappers are left for the caller to route to the subagent's own
-/// streaming redactor, so parent and subagent text never share a holdback.
-pub fn redact_event_in_place(
-    event: &mut zeron_proto::AgentEvent,
-    stream: &mut StreamingRedactor,
-) {
-    use zeron_proto::AgentEvent;
-    match event {
-        AgentEvent::TextDelta { text } => {
-            *text = stream.push(text);
-        }
-        AgentEvent::ReasoningDelta { text } => {
-            *text = stream.push(text);
-        }
-        AgentEvent::ToolResult { output, .. } => {
-            if let Some(output) = output {
-                *output = stream.registry().redact(output);
-            }
-        }
-        AgentEvent::Error { message } => {
-            *message = stream.registry().redact(message);
-        }
-        AgentEvent::Done { error, .. } => {
-            // A held-back partial tail reaches the transcript before Done via
-            // `flush_stream_event` at the engine boundary. Error text still
-            // gets the non-streaming known-secret pass here.
-            if let Some(error) = error {
-                *error = stream.registry().redact(error);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Owned-event convenience wrapper around [`redact_event_in_place`].
-pub fn redact_event(
-    mut event: zeron_proto::AgentEvent,
-    stream: &mut StreamingRedactor,
-) -> zeron_proto::AgentEvent {
-    redact_event_in_place(&mut event, stream);
-    event
-}
-
-/// Flush a streaming redactor when a run ends. Returns an optional
-/// `TextDelta` carrying the held-back remainder, to be folded before `Done`.
-pub fn flush_stream_event(stream: &mut StreamingRedactor) -> Option<zeron_proto::AgentEvent> {
-    let tail = stream.finish();
-    if tail.is_empty() {
-        None
-    } else {
-        Some(zeron_proto::AgentEvent::TextDelta { text: tail })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,90 +507,6 @@ mod tests {
         let debug = format!("{registry:?}");
         assert!(!debug.contains("super-secret-value"), "{debug}");
         assert!(debug.contains("<redacted>"), "{debug}");
-        let stream = registry.streaming();
-        let debug = format!("{stream:?}");
-        assert!(debug.contains("<redacted>"), "{debug}");
-    }
-
-    #[test]
-    fn streaming_finds_secret_split_across_chunk_boundaries() {
-        let registry = KnownSecretRegistry::new();
-        let secret = "sk-ant-api03-abcdefghijklmnop";
-        registry.register(secret);
-        // Split at every possible boundary inside the secret, one scenario per
-        // boundary; the concatenated output must never contain the secret.
-        for split in 1..secret.len() {
-            let mut redactor = registry.streaming();
-            let text = format!("before {} after", secret);
-            let cut = "before ".len() + split;
-            let mut emitted = redactor.push(&text[..cut]);
-            assert!(!emitted.contains(secret), "split {split}: {emitted}");
-            emitted.push_str(&redactor.push(&text[cut..]));
-            emitted.push_str(&redactor.finish());
-            assert!(!emitted.contains(secret), "split {split}: {emitted}");
-            assert_eq!(emitted, "before [redacted] after", "split {split}");
-        }
-    }
-
-    #[test]
-    fn streaming_holds_prefix_until_final_chunk_or_flush() {
-        let registry = KnownSecretRegistry::new();
-        registry.register("abcdefgh");
-        let mut redactor = registry.streaming();
-        // Partial value at the end is held back, not emitted.
-        let first = redactor.push("hello abc");
-        assert!(!first.contains("abc"), "partial secret prefix held: {first}");
-        assert!(first.starts_with("he"));
-        assert!(redactor.is_pending());
-        let second = redactor.push("defgh world");
-        assert!(!second.contains("abcdefgh"));
-        let all = first + &second + &redactor.finish();
-        assert_eq!(all, "hello [redacted] world");
-        // Flush emits anything still pending.
-        let mut redactor = registry.streaming();
-        assert_eq!(redactor.push("tail ab"), "");
-        let tail = redactor.finish();
-        assert_eq!(tail, "tail ab");
-        assert!(!redactor.is_pending());
-    }
-
-    #[test]
-    fn streaming_handles_utf8_chunk_boundaries_and_content() {
-        let registry = KnownSecretRegistry::new();
-        registry.register("秘密のトークン");
-        let text = "前秘密のトークン後";
-        let mut redactor = registry.streaming();
-        let mut emitted = String::new();
-        for ch in text.chars() {
-            emitted.push_str(&redactor.push(&ch.to_string()));
-        }
-        emitted.push_str(&redactor.finish());
-        assert_eq!(emitted, "前[redacted]後");
-        assert!(!emitted.contains("秘密のトークン"));
-    }
-
-    #[test]
-    fn streaming_is_a_noop_when_registry_empty() {
-        let registry = KnownSecretRegistry::new();
-        let mut redactor = registry.streaming();
-        assert_eq!(redactor.push("one "), "one ");
-        assert_eq!(redactor.push("two"), "two");
-        assert_eq!(redactor.finish(), "");
-        assert_eq!(redactor.pending_len(), 0);
-    }
-
-    #[test]
-    fn streaming_redacts_multiple_values_and_exact_whole_secret() {
-        let registry = KnownSecretRegistry::new();
-        registry.register("token-a");
-        registry.register("token-b");
-        let mut redactor = registry.streaming();
-        let mut emitted = String::new();
-        for chunk in ["x token-", "a middle token-", "b y", " token-a"] {
-            emitted.push_str(&redactor.push(chunk));
-        }
-        emitted.push_str(&redactor.finish());
-        assert_eq!(emitted, "x [redacted] middle [redacted] y [redacted]");
     }
 
     #[test]
@@ -810,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn process_wide_helpers_and_streaming_redact_event() {
+    fn process_wide_helpers_redact_known() {
         // Use a unique value and clean up even on failure so parallel engine
         // tests aren't affected.
         let value = "engine-global-known-secret-7f3a";
@@ -818,33 +555,6 @@ mod tests {
         let registry = KnownSecretRegistry::global();
         assert!(registry.len() >= 1);
         assert_eq!(redact_known("x engine-global-known-secret-7f3a y"), "x [redacted] y");
-        let mut stream = StreamingRedactor::global();
-        let first = redact_event(
-            zeron_proto::AgentEvent::TextDelta {
-                text: "x engine-global-".into(),
-            },
-            &mut stream,
-        );
-        let zeron_proto::AgentEvent::TextDelta { text } = first else {
-            panic!("expected TextDelta");
-        };
-        let second = redact_event(
-            zeron_proto::AgentEvent::TextDelta {
-                text: "known-secret-7f3a y".into(),
-            },
-            &mut stream,
-        );
-        let zeron_proto::AgentEvent::TextDelta { text: second } = second else {
-            panic!("expected TextDelta");
-        };
-        let tail = flush_stream_event(&mut stream)
-            .map(|event| match event {
-                zeron_proto::AgentEvent::TextDelta { text } => text,
-                _ => String::new(),
-            })
-            .unwrap_or_default();
-        let all = format!("{text}{second}{tail}");
-        assert_eq!(all, "x [redacted] y");
         unregister_known_secret(value);
         assert!(redact_known("x engine-global-known-secret-7f3a y").contains(value));
     }

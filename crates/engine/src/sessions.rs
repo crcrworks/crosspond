@@ -6604,31 +6604,6 @@ fn wake_grace() -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(15))
 }
 
-/// Apply the known-secret pass to one top-level event at the transcript
-/// boundary. Before `Done` closes the turn, flush a held-back tail as its own
-/// `TextDelta` queued ahead of the original `Done`; that tail is already
-/// redacted and must not be pushed back through the streaming redactor.
-/// Returns `false` for a delta the holdback consumed entirely, which folds
-/// nothing and should be skipped.
-fn redact_top_level_event(
-    event: &mut AgentEvent,
-    secret_stream: &mut crate::secret_redaction::StreamingRedactor,
-    prepared_events: &mut std::collections::VecDeque<AgentEvent>,
-) -> bool {
-    let mut flushed_tail = false;
-    if matches!(*event, AgentEvent::Done { .. }) && secret_stream.is_pending() {
-        if let Some(tail) = crate::secret_redaction::flush_stream_event(secret_stream) {
-            let done = std::mem::replace(event, tail);
-            prepared_events.push_front(done);
-            flushed_tail = true;
-        }
-    }
-    if !flushed_tail {
-        crate::secret_redaction::redact_event_in_place(event, secret_stream);
-    }
-    !matches!(event, AgentEvent::TextDelta { text } if text.is_empty())
-}
-
 async fn drive_run(
     inner: Arc<Inner>,
     chat_id: String,
@@ -7665,15 +7640,6 @@ async fn drive_run(
 
     let mut final_completed_turn = None;
     let mut final_outcome = None;
-    // Known-secret registry streaming state for the top-level transcript.
-    // With no registered secrets it is a pass-through; when a secret is
-    // registered, it holds back the longest value minus one byte so a delta
-    // split cannot leak the value.
-    let mut secret_stream = crate::secret_redaction::StreamingRedactor::global();
-    let mut sub_secret_streams: std::collections::HashMap<
-        String,
-        crate::secret_redaction::StreamingRedactor,
-    > = std::collections::HashMap::new();
     let final_status = loop {
         let event: AgentEvent = if let Some(event) = prepared_events.pop_front() {
             event
@@ -8063,15 +8029,6 @@ async fn drive_run(
             };
             event
         };
-        let mut event = event;
-        if let AgentEvent::Subagent { parent_tool_use_id, event: sub_event } = &mut event {
-            let stream = sub_secret_streams
-                .entry(parent_tool_use_id.clone())
-                .or_insert_with(crate::secret_redaction::StreamingRedactor::global);
-            crate::secret_redaction::redact_event_in_place(sub_event.as_mut(), stream);
-        } else if !redact_top_level_event(&mut event, &mut secret_stream, &mut prepared_events) {
-            continue;
-        }
         // Scheduled wake-ups and session crons live in the agent's process.
         self_scheduled.observe(&event, tokio::time::Instant::now());
 
@@ -8190,14 +8147,6 @@ async fn drive_run(
                 }
             }
             let done = matches!(sub_event.as_ref(), AgentEvent::Done { .. });
-            let sub_tail = if done {
-                sub_secret_streams
-                    .remove(parent_tool_use_id)
-                    .map(|mut stream| stream.finish())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
             if done {
                 settled_subagents.insert(parent_tool_use_id.clone());
                 if !chip_streaming {
@@ -8220,12 +8169,6 @@ async fn drive_run(
                     continue;
                 }
                 let was_clean = !sink.dirty;
-                if !sub_tail.is_empty() {
-                    zeron_doc::fold_event_into_parts(
-                        &mut sink.folded,
-                        &AgentEvent::TextDelta { text: sub_tail.clone() },
-                    );
-                }
                 zeron_doc::fold_event_into_parts(&mut sink.folded, sub_event);
                 sink.dirty = true;
                 // A sink waking on its own must arm the same commit window
@@ -10234,46 +10177,125 @@ mod tests {
         assert!(!sink.dirty);
     }
 
-    /// Issue #1177: with a known secret registered, a held-back stream tail
-    /// flushed ahead of `Done` was fed back into the streaming redactor, which
-    /// held it again and emitted empty text, so the loop re-processed the same
-    /// `Done` forever. The flushed tail must reach the transcript once, before
-    /// `Done`, and the boundary must settle.
-    #[test]
-    fn done_after_pending_stream_with_known_secret_settles() {
+    /// Issues #1184 / #1185 / #1186: live streaming events must not pass
+    /// through a stateful known-secret holdback. With a 1-byte secret
+    /// registered (the #1185 shape: `holdback_bytes() == 0`), parent and
+    /// tagged-subagent reasoning/text deltas reach their docs without being
+    /// held for `Done`; reasoning stays in `MessagePart::Reasoning` and
+    /// visible text in `MessagePart::Text`; and `Done` settles the turn without
+    /// looping.
+    #[tokio::test]
+    async fn streaming_events_pass_through_with_known_secret_registered() {
         use super::*;
-        let registry = crate::secret_redaction::KnownSecretRegistry::new();
-        registry.register("engine-done-spin-secret-6c4f2d");
-        let mut stream = registry.streaming();
-        let mut prepared: std::collections::VecDeque<AgentEvent> =
-            std::collections::VecDeque::from([
-                text("hi"),
-                done(DoneStatus::Completed),
-            ]);
-        let mut emitted = Vec::new();
-        let mut steps = 0;
-        while let Some(mut event) = prepared.pop_front() {
-            steps += 1;
-            assert!(
-                steps <= 10,
-                "redaction boundary looped on Done instead of settling"
-            );
-            if !redact_top_level_event(&mut event, &mut stream, &mut prepared) {
-                continue;
-            }
-            match event {
-                AgentEvent::TextDelta { text } => emitted.push(format!("text:{text}")),
-                AgentEvent::Done { .. } => {
-                    emitted.push("done".to_string());
-                    assert!(prepared.is_empty());
-                    break;
-                }
-                other => panic!("unexpected event past the boundary: {other:?}"),
+        struct UnregisterKnownSecret;
+        impl Drop for UnregisterKnownSecret {
+            fn drop(&mut self) {
+                crate::secret_redaction::unregister_known_secret("\u{1}");
             }
         }
-        assert_eq!(emitted, ["text:hi", "done"]);
-        assert!(!stream.is_pending());
-        assert_eq!(steps, 3, "delta held, tail flushed, then Done");
+        // A one-byte value is exactly the holdback==0 shape from #1185. The
+        // control byte won't collide with unrelated tests running in parallel.
+        let secret = "\u{1}";
+        assert_eq!(secret.len(), 1);
+        crate::secret_redaction::register_known_secret(secret);
+        let _unregister = UnregisterKnownSecret;
+
+        let (feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-stream-no-holdback";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let call = |id: &str, name: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            call: zeron_proto::ToolCall::Unknown {
+                name: name.into(),
+                input: None,
+            },
+        };
+        let tagged = |parent: &str, event: AgentEvent| AgentEvent::Subagent {
+            parent_tool_use_id: parent.into(),
+            event: Box::new(event),
+        };
+        for event in [
+            started(),
+            AgentEvent::ReasoningDelta {
+                text: "thought-live".into(),
+            },
+            text("visible-live"),
+            call("sub-1", "Agent: probe"),
+            tagged("sub-1", AgentEvent::UserMessage { text: "go".into() }),
+            tagged(
+                "sub-1",
+                AgentEvent::ReasoningDelta {
+                    text: "sub-thought-live".into(),
+                },
+            ),
+            tagged("sub-1", text("sub-visible-live")),
+        ] {
+            feed.send(event).unwrap();
+        }
+        let parts_of = |doc_id: &str| -> Vec<MessagePart> {
+            core.doc_host
+                .open(doc_id)
+                .ok()
+                .and_then(|h| h.doc().read_entries().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|e| e.parts)
+                .collect()
+        };
+        let sub_doc = subagent_doc_id(chat, "sub-1");
+        let has_kinds = |doc_id: &str, reasoning: &str, visible: &str| {
+            let parts = parts_of(doc_id);
+            let one_reasoning = parts
+                .iter()
+                .filter(|p| matches!(p, MessagePart::Reasoning { text, .. } if text == reasoning))
+                .count();
+            let one_text = parts
+                .iter()
+                .filter(|p| matches!(p, MessagePart::Text { text, .. } if text == visible))
+                .count();
+            one_reasoning == 1
+                && one_text == 1
+                && !parts.iter().any(
+                    |p| matches!(p, MessagePart::Text { text, .. } if text.contains(reasoning)),
+                )
+        };
+        let deliver_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Both streams must commit their deltas while the turn is still open:
+        // a holdback would keep the text pending until Done.
+        while !has_kinds(chat, "thought-live", "visible-live")
+            || !has_kinds(&sub_doc, "sub-thought-live", "sub-visible-live")
+        {
+            assert!(
+                tokio::time::Instant::now() < deliver_deadline,
+                "streamed deltas arrived before Done without holdback"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        feed.send(tagged("sub-1", done(DoneStatus::Completed)))
+            .unwrap();
+        feed.send(done(DoneStatus::Completed)).unwrap();
+        let settle_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.sessions.session_status(chat).map(|s| s.status) != Some(SessionStatus::Idle) {
+            assert!(
+                tokio::time::Instant::now() < settle_deadline,
+                "Done settled the turn once"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(has_kinds(chat, "thought-live", "visible-live"));
+        assert!(has_kinds(&sub_doc, "sub-thought-live", "sub-visible-live"));
+        core.sessions.shutdown().await;
     }
 
     /// Feed-by-hand harness: the test pushes wire events through a channel
