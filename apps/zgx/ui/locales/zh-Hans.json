@@ -822,9 +822,7 @@
       },
       "mark_unread": "标为未读",
       "message_actions": "消息操作",
-      "unread_separator": "未读",
-      "fork": "Fork",
-      "forked": "Forked from {from}"
+      "unread_separator": "未读"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -3852,14 +3850,6 @@
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
       "archive_empty_body": "此机器人从这里启动的线程会显示在这里。"
-    },
-    "forks": {
-      "fork": "Fork",
-      "conversation": "Conversation",
-      "unread": "{n, plural, one {# unread} other {# unread}}",
-      "needs_you": "Needs you",
-      "working": "Working",
-      "failed": "Failed"
     }
   },
   "panel": {

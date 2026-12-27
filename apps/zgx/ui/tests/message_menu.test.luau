@@ -38,10 +38,10 @@ local function pick(app: any, name: string)
 	app:frames(5)
 end
 
-test("a message's right-click menu has Reply, Copy, Fork and Mark unread, in that order", function()
+test("a message's right-click menu has Reply, Copy and Mark unread, in that order", function()
 	local app = open("s2")
 	menu(app, '~"Hi! What shall we work on?"')
-	expect(table.concat(names(app), " | ")).to_be("Reply | Copy message | Fork | Mark unread")
+	expect(table.concat(names(app), " | ")).to_be("Reply | Copy message | Mark unread")
 	pick(app, "Reply")
 	app:frames(20)
 	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
