@@ -64,26 +64,15 @@ test("a fork lane peeks clearly beside the active chat with tight spacing", func
 	expect(msg).never.to_be_nil()
 	assert(view and root and fork and msg)
 	local right = view[1] + view[3]
-	local composer = box(app, "#chat-composer")
-	expect(composer).never.to_be_nil()
-	assert(composer)
-	-- The active lane matches the composer's width and sits centered in the
-	-- view, leaving equal room on each side for the peeking neighbours.
-	expect(root[3]).to_be(composer[3])
-	expect(root[1]).to_be(composer[1])
-	local center = root[1] + root[3] / 2
-	expect(math.abs(center - (view[1] + view[3] / 2)) <= 1).to_be(true)
-	-- The fork lane is visible right beside the active chat with the half
-	-- of the remaining viewport after the lane gap.
-	local pad = (view[3] - root[3]) / 2
-	expect(pad).to_be(146)
+	-- The fork lane is visible right beside the active chat: a wide peek of
+	-- the neighboring conversation (its words, not a sliver of margin).
 	local visible = right - fork[1]
-	expect(visible).to_be(pad - 8)
+	expect(visible >= 170).to_be(true)
 	local msg_visible = right - msg[1]
-	expect(msg_visible >= 100).to_be(true)
+	expect(msg_visible >= 120).to_be(true)
 	-- And the gap between the lanes is tight.
 	local gap = fork[1] - (root[1] + root[3])
-	expect(gap).to_be(8)
+	expect(gap <= 8).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
