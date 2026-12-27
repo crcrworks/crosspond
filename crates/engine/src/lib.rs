@@ -410,8 +410,6 @@ pub struct EngineCore {
     pub plugins: plugins::Plugins,
     /// Managed external MCP servers (Vault + local store + OAuth + loopback gateway).
     pub mcp_servers: Arc<mcp_servers::McpServers>,
-    /// Device-local Vault (`{data_dir}/vault/`).
-    pub local_vault: Arc<local_vault::LocalVault>,
     workspace_scope: WorkspaceScope,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
@@ -1059,19 +1057,9 @@ impl EngineCore {
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
-        let local_vault = Arc::new(
-            local_vault::LocalVault::open(data_dir)
-                .map_err(|err| EngineError::Other(format!("open Local Vault: {err}")))?,
-        );
-        agent_accounts.attach_local_vault(local_vault.clone());
-        registry.set_account_environment(Arc::new(
-            local_vault::CompositeRunEnvironment {
-                parts: vec![
-                    Arc::new(agent_accounts::PinRunEnvironment(agent_accounts.clone())),
-                    Arc::new(local_vault::LocalCredentialBroker::open(data_dir)),
-                ],
-            },
-        ));
+        registry.set_account_environment(Arc::new(agent_accounts::PinRunEnvironment(
+            agent_accounts.clone(),
+        )));
         // A chat's first run asks the plugins that pin (`run.preparing`).
         {
             let agents = plugins.agents().clone();
@@ -1202,7 +1190,6 @@ impl EngineCore {
             local_import,
             plugins,
             mcp_servers,
-            local_vault,
             workspace_scope,
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
@@ -1503,7 +1490,6 @@ impl EngineCore {
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
         .with_mcp_servers(self.mcp_servers.clone())
-        .with_local_vault(self.local_vault.clone())
         .with_github(self.github.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);

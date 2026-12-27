@@ -173,20 +173,7 @@ impl McpServers {
     ) -> Arc<Self> {
         let device_id = device_id.into();
         let http = build_http_client();
-        let local_path = local_store::store_path_for(profile, data_dir);
-        let local_store = match crate::local_vault::LocalVault::open(data_dir) {
-            Ok(vault) => match LocalStore::open_with_vault(local_path.clone(), std::sync::Arc::new(vault)) {
-                Ok(store) => store,
-                Err(err) => {
-                    tracing::warn!(%err, "mcp_servers: Local Vault migration failed; keeping existing store untouched");
-                    LocalStore::open(local_path)
-                }
-            },
-            Err(err) => {
-                tracing::warn!(%err, "mcp_servers: Local Vault unavailable; using legacy local store");
-                LocalStore::open(local_path)
-            }
-        };
+        let local_store = LocalStore::open(local_store::store_path_for(profile, data_dir));
         let presets = presets::default_presets();
 
         let vault_client = if profile.scope() != WorkspaceScope::Local
@@ -249,20 +236,7 @@ impl McpServers {
         vault_client: Option<Arc<VaultClient>>,
     ) -> Arc<Self> {
         let http = build_http_client();
-        let local_path = local_store::store_path_for(profile, data_dir);
-        let local_store = match crate::local_vault::LocalVault::open(data_dir) {
-            Ok(vault) => match LocalStore::open_with_vault(local_path.clone(), std::sync::Arc::new(vault)) {
-                Ok(store) => store,
-                Err(err) => {
-                    tracing::warn!(%err, "mcp_servers: Local Vault migration failed; keeping existing store untouched");
-                    LocalStore::open(local_path)
-                }
-            },
-            Err(err) => {
-                tracing::warn!(%err, "mcp_servers: Local Vault unavailable; using legacy local store");
-                LocalStore::open(local_path)
-            }
-        };
+        let local_store = LocalStore::open(local_store::store_path_for(profile, data_dir));
         let presets = presets::default_presets();
         let (snapshot_tx, _) = watch::channel(McpServersSnapshot::default());
         let manager = Arc::new(Self {
@@ -909,7 +883,6 @@ impl McpServers {
                     },
                     last_error: None,
                     reauth_required: false,
-                    vault_secret_ref: None,
                     updated_at: 0,
                 };
                 self.local_store.upsert(record)?;
@@ -1195,7 +1168,6 @@ impl McpServers {
             } else {
                 false
             },
-            vault_secret_ref: None,
             updated_at: 0,
         };
         self.local_store.upsert(record)?;
