@@ -3155,7 +3155,7 @@ local function Transcript(props: Props): Node
 				open = open_thread,
 			}
 		end
-		-- (Each row's menu offers Reply, Copy, Fork and Mark unread — Copy
+		-- (Each row's menu offers Reply, Copy and Mark unread — Copy
 		-- moved here from the old bottom lane — plus Delete on a person's own
 		-- settled message; a tool's or thought's line opens the same menu for
 		-- what it says.)

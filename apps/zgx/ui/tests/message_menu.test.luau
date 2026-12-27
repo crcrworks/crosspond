@@ -1,4 +1,4 @@
--- A message's right-click menu (issue #709): Reply, Copy, Fork and Mark unread, and
+-- A message's right-click menu (issue #709): Reply, Copy and Mark unread, and
 -- no Reply drawn directly on its lane. Copy copies the message's words; Mark
 -- unread marks the chat unread from that message and draws the transcript's
 -- unread separator above it.
@@ -82,7 +82,7 @@ end)
 test("a person's settled message offers Delete in its menu", function()
 	local app = open("s2")
 	menu(app, '~"Hello there"')
-	expect(table.concat(names(app), " | ")).to_be("Reply | Copy message | Fork | Mark unread | Delete message")
+	expect(table.concat(names(app), " | ")).to_be("Reply | Copy message | Mark unread | Delete message")
 	pick(app, "Delete message")
 	app:frames(20)
 	expect(app:has('~"Delete this message?"')).to_be(true)
