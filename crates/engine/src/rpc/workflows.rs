@@ -1132,7 +1132,7 @@ impl EngineRpc {
     /// issue #240).
     ///
     /// The thread is a chat of the task — a child of the chat that did the work,
-    /// running as the reviewer subbot, read-only and supervised by construction —
+    /// running as the reviewer subbot with that actor's own read-only setting —
     /// and the ledger records it by role before its brief is sent, so a crash in
     /// the window is a brief to send once rather than a thread nothing speaks in.
     /// It persists across review rounds (a reviewer has to remember its own
@@ -1218,10 +1218,10 @@ impl EngineRpc {
             ReviewOpen::Opened { run, thread } => RpcReply::value(&json!({
                 "thread": thread,
                 "run": self.workflow_view(&run),
-                "note": "The review runs in the reviewer subbot's thread, read-only and a child \
-                         of this one: read it back with `workflow_state`, and act on the verdict \
-                         it records. The engine opens it itself when a judged stage's evidence \
-                         is complete, so this path is for a caller that wants it explicitly.",
+                "note": "The review runs in the reviewer subbot's thread, a child of this one: \
+                         read it back with `workflow_state`, and act on the verdict it records. \
+                         The engine opens it itself when a judged stage's evidence is complete, \
+                         so this path is for a caller that wants it explicitly.",
             })),
         }
     }
@@ -1901,12 +1901,13 @@ impl EngineRpc {
         // The thread's construction is what makes it a reviewer: the subbot's
         // binding, the run's own checkout (a review reads the work where it was
         // done — the run's cwd, not the chat row's, which for a bot's
-        // conversation is its home: issue #297), and read-only, supervised
-        // access whatever the subbot's row says — a reviewer that cannot write
-        // is a capability, not a promise.
+        // conversation is its home: issue #297), and the actor's own read-only
+        // capability through the generic subbot setting — a reviewer that cannot
+        // write is a capability, not a promise.
         let mut config = crate::bots::conversation_config(&binding);
-        config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
-        config.access = zeron_proto::AccessMode::Supervised;
+        if crate::subbots::actor_read_only(subbot.as_ref()) {
+            config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        }
         config.plan = false;
         let review_cwd = run.cwd.clone().or_else(|| parent.cwd.clone());
         self.workspace
@@ -2897,11 +2898,11 @@ impl EngineRpc {
             "You are the reviewer thread for workflow run {} (`{}` workflow), stage `{}` \
              (visit {}).\n\n\
              This thread is yours and persists across this task's review rounds. You did not do \
-             this work and you cannot change it: the sandbox is read-only and your only write is \
-             the verdict below. Your memory does not carry between tasks — this thread is the \
-             continuity, and each brief restates the evidence for the stage under review. Read \
-             the deliverables in full — the whole file, not its summary — then judge whether the \
-             stage is complete against the frozen acceptance criteria.\n\n",
+             this work, and your only write in the run is the verdict below. Your memory does not \
+             carry between tasks — this thread is the continuity, and each brief restates the \
+             evidence for the stage under review. Read the deliverables in full — the whole file, \
+             not its summary — then judge whether the stage is complete against the frozen \
+             acceptance criteria.\n\n",
             run.id,
             run.workflow,
             run.stage,
@@ -3734,7 +3735,7 @@ impl EngineRpc {
             reasoning: None,
             model_options: Default::default(),
             sandbox: zeron_proto::SandboxLevel::ReadOnly,
-            access: zeron_proto::AccessMode::Supervised,
+            access: Default::default(),
             plan: false,
         });
         let mut slots: Vec<NewChildSlot> = Vec::new();
@@ -3786,7 +3787,6 @@ impl EngineRpc {
             } else {
                 inherited.sandbox
             };
-            config.access = zeron_proto::AccessMode::Supervised;
             config.plan = false;
             let chat_id = crate::new_id();
             // Where this child runs: the checkout the caller named, or the

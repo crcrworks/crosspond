@@ -1419,7 +1419,8 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
     );
 
     // The review thread is the reviewer subbot's chat of this task: a child of
-    // the one that did the work, in its checkout, read-only by construction.
+    // the one that did the work, in its checkout, following the actor's own
+    // read-only setting and normal conversation configuration.
     let begun = rig
         .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
         .await
@@ -1449,8 +1450,16 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
     );
     assert_eq!(row.subbot_id, None);
     let config = row.config.clone().expect("a configuration");
-    assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
-    assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+    assert_eq!(
+        config.sandbox,
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "an unassigned role follows the bot's normal conversation configuration"
+    );
+    assert_eq!(
+        config.access,
+        zeron_proto::AccessMode::FullAccess,
+        "no reviewer-only permission override"
+    );
 
     // Its session is stamped with the run it reviews — and carries no marker
     // that would offer it the tools of the chat that did the work.
@@ -3060,9 +3069,13 @@ async fn a_stage_fans_out_into_read_only_children_and_the_join_moves_it() {
         assert_eq!(
             config.sandbox,
             zeron_proto::SandboxLevel::ReadOnly,
-            "read-only by construction"
+            "a child is read-only in its sandbox by default"
         );
-        assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+        assert_eq!(
+            config.access,
+            zeron_proto::AccessMode::FullAccess,
+            "a child inherits the work chat's access mode"
+        );
     }
 
     // The stage does not move on an unjoined fan-out, and the refusal names
@@ -4512,6 +4525,155 @@ async fn a_fanout_child_runs_the_work_chat_s_model() {
     assert_eq!(config(&children[1]).model, parent_model);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fanout_child_inherits_the_work_chat_s_access_mode() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let mut parent_config = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .expect("the work chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    parent_config.sandbox = zeron_proto::SandboxLevel::WorkspaceWrite;
+    parent_config.access = zeron_proto::AccessMode::AutoAcceptEdits;
+    rig.core
+        .workspace
+        .set_chat_config(&chat, &parent_config)
+        .expect("set parent config");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["both candidates are sound"] }),
+    ).await, "feature").await;
+    let _run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the diff, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+
+    let writer_cwd = rig.repo.to_str().expect("the repo path").to_string();
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "reader", "brief": "read the diff and report" },
+            { "label": "writer", "brief": "edit a candidate change", "readOnly": false, "cwd": writer_cwd },
+        ]}),
+    )
+    .await;
+    let children = fanned["fanout"]["children"]
+        .as_array()
+        .expect("the children");
+    let config = |child: &Value| {
+        let child_chat = child["chatId"].as_str().expect("a child chat");
+        rig.core
+            .workspace
+            .chat(child_chat)
+            .unwrap()
+            .expect("the child chat exists")
+            .config
+            .clone()
+            .expect("a configuration")
+    };
+    assert_eq!(
+        config(&children[0]).access,
+        zeron_proto::AccessMode::AutoAcceptEdits,
+        "a read-only child inherits the access mode"
+    );
+    assert_eq!(
+        config(&children[0]).sandbox,
+        zeron_proto::SandboxLevel::ReadOnly
+    );
+    assert_eq!(
+        config(&children[1]).access,
+        zeron_proto::AccessMode::AutoAcceptEdits,
+        "a writing child inherits the access mode"
+    );
+    assert_eq!(
+        config(&children[1]).sandbox,
+        zeron_proto::SandboxLevel::WorkspaceWrite
+    );
+}
+
+/// The reviewer's capability comes from the subbot row, not from a reviewer-only
+/// override: a subbot that is not configured read-only gets the ordinary
+/// conversation configuration (write-capable sandbox, full access).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_subbot_that_is_not_read_only_keeps_the_normal_configuration() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    rig.rpc(
+        methods::CREATE_SUBBOT,
+        json!({
+            "subbotId": "ada-writer-reviewer",
+            "name": "writer-reviewer",
+            "scope": "own",
+            "ownerBotId": "ada",
+            "memory": "off",
+            "readOnly": false,
+        }),
+    )
+    .await
+    .expect("createSubbot");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "reviewer", "bot": "ada", "subbot": "ada-writer-reviewer" }),
+    )
+    .await
+    .expect("setRoleBinding");
+
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the diff is safe"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the diff, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let run = rig.store().get(&run_id).unwrap();
+    let thread = run.thread("reviewer").expect("the review thread");
+    assert_eq!(
+        thread.subbot_id.as_deref(),
+        Some("ada-writer-reviewer")
+    );
+    let row = rig
+        .core
+        .workspace
+        .chat(&thread.chat_id)
+        .unwrap()
+        .expect("the review chat exists");
+    let config = row.config.clone().expect("a configuration");
+    assert_eq!(
+        config.sandbox,
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "read_only: false is not overridden to read-only for reviewers"
+    );
+    assert_eq!(
+        config.access,
+        zeron_proto::AccessMode::FullAccess,
+        "no reviewer-only access override"
+    );
+}
+
 /// ADR 0046 §5: a workflow names only roles, and the role's subbot decides what
 /// the review runs on. The thread and the verdict row record that identity, so
 /// "an independent reviewer" is checkable rather than claimed.
@@ -4594,9 +4756,13 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     assert_eq!(
         config.sandbox,
         zeron_proto::SandboxLevel::ReadOnly,
-        "a reviewer cannot write, whatever its subbot row says"
+        "the reviewer subbot's own read-only setting keeps it from writing"
     );
-    assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+    assert_eq!(
+        config.access,
+        zeron_proto::AccessMode::FullAccess,
+        "the subbot gets conversation_config's normal access mode"
+    );
 
     // A subbot named but not serving this bot is refused by name, and the
     // refusal leaves the recorded thread exactly as it was.
@@ -10356,8 +10522,16 @@ async fn a_judged_stage_decides_on_the_decision_roles_model_and_thread() {
     let config = row.config.clone().expect("a configuration");
     assert_eq!(config.model.as_deref(), Some("mock-2"));
     assert_eq!(config.reasoning, Some(ReasoningLevel::High));
-    assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
-    assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+    assert_eq!(
+        config.sandbox,
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "an unassigned decision role follows the normal conversation configuration"
+    );
+    assert_eq!(
+        config.access,
+        zeron_proto::AccessMode::FullAccess,
+        "no decision- or reviewer-only permission override"
+    );
     rig.wait_for("the decision thread's triage brief", |rig| {
         rig.runs().iter().any(|(prompt, _)| {
             prompt.contains("You are the reviewer thread")

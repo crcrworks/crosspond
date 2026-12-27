@@ -111,8 +111,9 @@ certifies a route's evidence: `root-cause` on `bug-fix`, `cause` and `decide` on
 `why`, `measure` on `perf`, `prototype-review` on `prototype`, `spec-review` on
 `spec`, `eval-review` on `eval`, and `visual-review` on `visual-parity`. A judged
 stage's move needs a verdict from a context that
-did not do the work — its decision role's thread of this task, read-only, with
-the frozen criteria and your deliverables in hand. The engine opens that thread
+did not do the work — its decision role's thread of this task, following that
+actor's own read-only setting, with the frozen criteria and your deliverables in
+hand. The engine opens that thread
 and briefs it as soon as the judged stage's deliverables are recorded (and at
 the start for the entry `triage` gate), so it is
 already reading while you stop; you do not open it. That thread records the
@@ -507,8 +508,8 @@ verified from the diff alone, and the next round attaches the captures or
 states why capture was impossible. Non-UI diffs are unaffected — do not ask
 for screenshots on backend-only, test-only or docs-only changes.
 
-- The reviewer thread is the reviewer subbot's own chat of this task, read-only,
-  a child of this one. The thread persists across this task's review rounds, so
+- The reviewer thread is the reviewer subbot's own chat of this task, following
+  that actor's own read-only setting, a child of this one. The thread persists across this task's review rounds, so
   the review that checks your fix is the one that found the problem: the next
   round, and `merge-proposal`, are briefed into that same thread rather than a
   new one. Its memory is the thread's context for this task, not a subbot memory

@@ -820,8 +820,9 @@ pub mod methods {
     /// issue #240).
     ///
     /// The thread is a chat of the task — a child of the chat that did the
-    /// work, running as the reviewer subbot, read-only and supervised by
-    /// construction — recorded in the ledger by role before its brief is sent.
+    /// work, running as the reviewer subbot with that actor's own read-only
+    /// setting and normal conversation configuration — recorded in the ledger
+    /// by role before its brief is sent.
     /// It persists across this task's review rounds. That construction is the
     /// separation: the implementer's thread is never offered a verdict, the
     /// ledger refuses one from any chat but the recorded review thread, and the
