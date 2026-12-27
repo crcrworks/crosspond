@@ -3044,7 +3044,7 @@
     "vault": {
       "title": "Vault",
       "terms": "vault secrets api keys credentials local encrypted keychain storage kill switch audit reveal",
-      "description": "Secrets this device keeps encrypted in its Local Vault. Secrets saved here can be used by Crosspond on this device and by the integrations you allow; anyone using the same OS account can read the vault's files and the running engine's memory. Agents never receive the stored values; the local credential broker and managed MCP gateway inject them where needed.",
+      "description": "Secrets this device keeps encrypted in its Local Vault. Agents never receive the stored values; the local credential broker and managed MCP gateway inject them where needed.",
       "storage": {
         "title": "Storage",
         "terms": "storage keychain key file encrypted secure os",
@@ -3083,25 +3083,6 @@
         "deleted": "{name} deleted",
         "delete_failed": "Couldn't delete the secret",
         "reveal_label": "Reveal {name}"
-      },
-      "connections": {
-        "title": "Connections",
-        "terms": "connections integrations mcp provider oauth remove",
-        "description": "Where stored secrets may be used. Removing a connection stops future use without deleting the sealed secret.",
-        "empty": "No connections yet",
-        "kind_provider": "Provider",
-        "kind_mcp": "MCP server",
-        "kind_plugin": "Plugin",
-        "kind_integration": "Integration",
-        "status_connected": "Connected",
-        "status_needs_reconnect": "Needs reconnect",
-        "status_disabled": "Disabled",
-        "delete_label": "Remove connection {name}",
-        "remove_title": "Remove this connection?",
-        "remove_body": "Agents, MCP servers and plugins can no longer use {name}. The stored secret stays sealed until you delete it.",
-        "remove_action": "Remove",
-        "removed": "{name} removed",
-        "remove_failed": "Couldn't remove the connection"
       },
       "reveal": {
         "title": "Reveal secret",
@@ -4082,16 +4063,7 @@
         "dismiss": "Dismiss {name}",
         "saving": "Saving…"
       },
-      "dismiss_error": "Dismiss",
-      "fill": {
-        "title": "Fill from Vault",
-        "body": "Allow Vault to fill the {field} field on {origin} for {service}?",
-        "approve": "Fill",
-        "cancel": "Cancel",
-        "take_over": "Take the page over instead",
-        "no_account": "No connected Vault account can fill this field for this service.",
-        "failed": "The Vault fill could not be done"
-      }
+      "dismiss_error": "Dismiss"
     },
     "browser_api": {
       "empty": "Enter a website or localhost address.",
@@ -4742,10 +4714,6 @@
           "title": "Run in the background on this device",
           "title_on": "Run in the background on {device}",
           "detail": "So its windows and your agents can use it from any of your devices. It does only what else you allow it."
-        },
-        "vault_use": {
-          "title": "Use your Vault accounts",
-          "detail": "Only the Mail, Google or Apple actions it declares. Installing does not share an account: you still allow each connection in Settings. Sending or deleting asks you first, and it never sees a password, token or key."
         }
       },
       "author": {
@@ -4785,8 +4753,7 @@
         "entry": "Start from a different file",
         "network": "Connect to more places",
         "settings": "Its settings changed",
-        "ui_replace": "Replace {places} with its own",
-        "vault": "Use more Vault accounts or actions"
+        "ui_replace": "Replace {places} with its own"
       },
       "can_anything": "{name}: can do anything you can",
       "full_control": "It can run {name}, which gives it full control of your computer.",
