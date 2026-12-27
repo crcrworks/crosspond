@@ -33,7 +33,7 @@ mod registry;
 mod script;
 mod snapshot;
 
-pub use registry::{Limits, Pages, Registry, origin_of};
+pub use registry::{Limits, Pages, Registry};
 pub use script::{ACT, BASE, SNAPSHOT};
 
 /// The owner name of a tab the person opened in Crosspond's own browser: it
