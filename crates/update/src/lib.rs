@@ -94,6 +94,11 @@ pub fn app_version() -> &'static str {
 /// edge-cached document, so hourly polling is free and bounds how long a
 /// long-running app can sit on a stale release.
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// Foreground returns and system wakes may trigger a check before the hourly
+/// poll is due, but never more often than this measured from the previous
+/// check's start. Switching windows or waking again right after a check costs
+/// nothing.
+const CHECK_TRIGGER_MIN_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Failed checks (offline boot, captive portal, transient edge error) back off
 /// through these delays, then stay at the last one.
 const CHECK_RETRY: [Duration; 4] = [
@@ -2173,6 +2178,13 @@ pub struct Updater {
     /// a fresh look at the wall clock.
     wake_tx: Arc<watch::Sender<u64>>,
     forced: Arc<AtomicBool>,
+    /// A foreground return or system wake asked for a check; the loop runs it
+    /// only if [`CHECK_TRIGGER_MIN_INTERVAL`] has passed since the last check
+    /// began. Coalesced: one flag serves any burst of returns.
+    triggered: Arc<AtomicBool>,
+    /// Minimum spacing between checks started by [`Updater::trigger_check`],
+    /// measured from the last check's start (a field so tests can shorten it).
+    trigger_interval: Duration,
     /// Set by `zeron headless`: this process is the installed service and may
     /// restart itself into a newer installed binary.
     service: Arc<AtomicBool>,
@@ -2208,6 +2220,15 @@ impl Updater {
             Role::Engine { .. } => ENGINE_INITIAL_DELAY,
             Role::Desktop => DESKTOP_INITIAL_DELAY,
         };
+        Self::spawn_role_with(edge_url, role, initial_delay, CHECK_TRIGGER_MIN_INTERVAL)
+    }
+
+    fn spawn_role_with(
+        edge_url: String,
+        role: Role,
+        initial_delay: Duration,
+        trigger_interval: Duration,
+    ) -> Self {
         let version: Arc<str> = match role {
             Role::Engine { .. } => current_version().into(),
             Role::Desktop => app_version().into(),
@@ -2231,6 +2252,8 @@ impl Updater {
             status_tx: Arc::new(status_tx),
             wake_tx: Arc::new(wake_tx),
             forced: Arc::new(AtomicBool::new(false)),
+            triggered: Arc::new(AtomicBool::new(false)),
+            trigger_interval,
             service: Arc::new(AtomicBool::new(false)),
             follows_wakes: Arc::new(AtomicBool::new(false)),
             follows_installs: Arc::new(AtomicBool::new(false)),
@@ -2275,9 +2298,19 @@ impl Updater {
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
-    /// Re-read the wall clock now (window activation, system wake): checks
-    /// only if one is due, so frequent pokes cost nothing.
+    /// Re-read the wall clock now: checks only if the scheduled poll is due,
+    /// so frequent pokes cost nothing.
     pub fn poke(&self) {
+        self.wake_tx
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+    }
+
+    /// A foreground return or system wake asks for a check before the hourly
+    /// poll is due, throttled to at most one check per
+    /// [`CHECK_TRIGGER_MIN_INTERVAL`] from the previous check's start. Returns
+    /// control immediately; the check loop coalesces bursts of calls.
+    pub fn trigger_check(&self) {
+        self.triggered.store(true, Ordering::SeqCst);
         self.wake_tx
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
@@ -2291,12 +2324,13 @@ impl Updater {
         self.poke();
     }
 
-    /// Look at the clock as the machine wakes (`wakes`: the system's wake
-    /// events), so the loop needn't look each minute: a check that came due
-    /// while it slept runs as it wakes, and otherwise the loop sleeps until
-    /// the next one. A service that restarts into a newer installed binary
-    /// still looks each minute unless its installs are heard of too
-    /// ([`Updater::follow_installs`]).
+    /// Hear system wakes (`wakes`: the system's wake events), so the loop
+    /// needn't look each minute: a wake asks for a throttled check
+    /// ([`Updater::trigger_check`]), so a check that came due while it slept —
+    /// or whose last run is older than the trigger interval — runs as it
+    /// wakes, and otherwise the loop sleeps until the next one. A service that
+    /// restarts into a newer installed binary still looks each minute unless
+    /// its installs are heard of too ([`Updater::follow_installs`]).
     pub fn follow_wakes(&self, mut wakes: tokio::sync::broadcast::Receiver<()>) {
         self.follows_wakes.store(true, Ordering::SeqCst);
         let updater = self.clone();
@@ -2310,7 +2344,7 @@ impl Updater {
                 };
                 match woke {
                     Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        updater.poke();
+                        updater.trigger_check();
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         updater.follows_wakes.store(false, Ordering::SeqCst);
@@ -2371,7 +2405,11 @@ impl Updater {
                 let mut superseded = SupersededRestart::default();
                 loop {
                     let forced = self.forced.swap(false, Ordering::SeqCst);
-                    if forced || schedule.due(SystemTime::now()) {
+                    let triggered = self.triggered.swap(false, Ordering::SeqCst);
+                    let now = SystemTime::now();
+                    let triggered = triggered && schedule.trigger_due(now, self.trigger_interval);
+                    if forced || triggered || schedule.due(now) {
+                        schedule.start(now);
                         let ok = self.check_once().await;
                         schedule.record(SystemTime::now(), ok);
                         if ok
@@ -3052,6 +3090,9 @@ async fn artifact_size(edge_url: &str, manifest: &Manifest, file: &str) -> Optio
 struct Schedule {
     /// `None` until the first check: due immediately.
     next_due: Option<SystemTime>,
+    /// When the last check began, for throttling foreground/wake triggers:
+    /// starting a check resets the spacing even if its result is not in yet.
+    last_started: Option<SystemTime>,
     failures: usize,
 }
 
@@ -3085,6 +3126,25 @@ impl Schedule {
                 // A deadline further out than any interval means the clock
                 // jumped backwards; don't wait for it to catch up.
                 Ok(remaining) => remaining.is_zero() || remaining > CHECK_INTERVAL,
+            },
+        }
+    }
+
+    fn start(&mut self, now: SystemTime) {
+        self.last_started = Some(now);
+    }
+
+    /// Whether a foreground/wake request may start a check now: at least
+    /// `min_interval` has passed since the previous check started. With none
+    /// yet, the first request is allowed.
+    fn trigger_due(&self, now: SystemTime, min_interval: Duration) -> bool {
+        match self.last_started {
+            None => true,
+            Some(started) => match now.duration_since(started) {
+                Ok(elapsed) => elapsed >= min_interval,
+                // A clock that jumped backwards must not suppress triggers
+                // until it catches up.
+                Err(_) => true,
             },
         }
     }
@@ -4148,6 +4208,35 @@ mod tests {
     }
 
     #[test]
+    fn foreground_and_wake_triggers_are_throttled_from_the_check_start() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut schedule = Schedule::default();
+        // With no check yet, a trigger is allowed.
+        assert!(schedule.trigger_due(start, CHECK_TRIGGER_MIN_INTERVAL));
+        schedule.start(start);
+        // A trigger within fifteen minutes of the start is suppressed.
+        assert!(!schedule.trigger_due(
+            start + Duration::from_secs(14 * 60 + 59),
+            CHECK_TRIGGER_MIN_INTERVAL
+        ));
+        // The check takes time to finish; the next trigger is measured from
+        // its start, not from when it completed.
+        schedule.record(start + Duration::from_secs(5 * 60), true);
+        assert!(schedule.trigger_due(
+            start + CHECK_TRIGGER_MIN_INTERVAL,
+            CHECK_TRIGGER_MIN_INTERVAL
+        ));
+        // A clock that jumped backwards must not suppress triggers forever.
+        assert!(schedule.trigger_due(
+            start - Duration::from_secs(60),
+            CHECK_TRIGGER_MIN_INTERVAL
+        ));
+        // The hourly schedule stays hourly after a successful check.
+        assert!(!schedule.due(start + Duration::from_secs(59 * 60)));
+        assert!(schedule.due(start + Duration::from_secs(5 * 60) + CHECK_INTERVAL));
+    }
+
+    #[test]
     fn superseded_service_restarts_once_when_quiet() {
         let restarts = std::cell::Cell::new(0);
         let restart = || {
@@ -4469,6 +4558,108 @@ mod tests {
             }
         });
         (base, server)
+    }
+
+    /// Serves `body` for every request and counts them, for trigger tests.
+    async fn serve_counted(
+        body: Vec<u8>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let count = requests.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let body = body.clone();
+                let count = count.clone();
+                tokio::spawn(async move {
+                    let mut request = [0; 4096];
+                    let _ = socket.read(&mut request).await;
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        (base, requests, server)
+    }
+
+    async fn wait_for_requests(
+        requests: &std::sync::atomic::AtomicUsize,
+        expected: usize,
+    ) {
+        let waited = tokio::time::timeout(Duration::from_secs(3), async {
+            while requests.load(Ordering::SeqCst) < expected {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(
+            waited.is_ok(),
+            "expected {expected} request(s), saw {}",
+            requests.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn trigger_checks_are_throttled_while_forced_checks_and_wakes_still_run() {
+        let (base, requests, server) =
+            serve_counted(br#"{"version":"999.0.0","files":{}}"#.to_vec()).await;
+        let trigger_interval = Duration::from_millis(250);
+        let updater = Updater::spawn_role_with(
+            base,
+            Role::Desktop,
+            Duration::from_millis(10),
+            trigger_interval,
+        );
+        // The scheduled initial check runs first and starts the throttle.
+        wait_for_requests(&requests, 1).await;
+
+        // A trigger right after that check's start is suppressed.
+        updater.trigger_check();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+        // Once the interval from the check's start has passed, a trigger
+        // checks even though the hourly poll is not due.
+        tokio::time::sleep(trigger_interval).await;
+        updater.trigger_check();
+        wait_for_requests(&requests, 2).await;
+
+        // A second burst right after it is suppressed.
+        updater.trigger_check();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+        // An explicit check_now is not throttled.
+        updater.check_now();
+        wait_for_requests(&requests, 3).await;
+
+        // A system wake arriving through follow_wakes asks the same throttled
+        // check: suppressed right after a check, runs once the interval passes.
+        let (wake_tx, wake_rx) = tokio::sync::broadcast::channel(4);
+        updater.follow_wakes(wake_rx);
+        wake_tx.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        tokio::time::sleep(trigger_interval).await;
+        wake_tx.send(()).unwrap();
+        wait_for_requests(&requests, 4).await;
+
+        updater.shutdown().await;
+        server.abort();
     }
 
     #[tokio::test]
