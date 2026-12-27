@@ -6604,6 +6604,31 @@ fn wake_grace() -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(15))
 }
 
+/// Apply the known-secret pass to one top-level event at the transcript
+/// boundary. Before `Done` closes the turn, flush a held-back tail as its own
+/// `TextDelta` queued ahead of the original `Done`; that tail is already
+/// redacted and must not be pushed back through the streaming redactor.
+/// Returns `false` for a delta the holdback consumed entirely, which folds
+/// nothing and should be skipped.
+fn redact_top_level_event(
+    event: &mut AgentEvent,
+    secret_stream: &mut crate::secret_redaction::StreamingRedactor,
+    prepared_events: &mut std::collections::VecDeque<AgentEvent>,
+) -> bool {
+    let mut flushed_tail = false;
+    if matches!(*event, AgentEvent::Done { .. }) && secret_stream.is_pending() {
+        if let Some(tail) = crate::secret_redaction::flush_stream_event(secret_stream) {
+            let done = std::mem::replace(event, tail);
+            prepared_events.push_front(done);
+            flushed_tail = true;
+        }
+    }
+    if !flushed_tail {
+        crate::secret_redaction::redact_event_in_place(event, secret_stream);
+    }
+    !matches!(event, AgentEvent::TextDelta { text } if text.is_empty())
+}
+
 async fn drive_run(
     inner: Arc<Inner>,
     chat_id: String,
@@ -8039,27 +8064,13 @@ async fn drive_run(
             event
         };
         let mut event = event;
-        // Before Done closes the turn, flush any held-back tail as its own
-        // TextDelta so the full redacted text still reaches the transcript.
-        if matches!(event, AgentEvent::Done { .. }) && secret_stream.is_pending() {
-            if let Some(tail) = crate::secret_redaction::flush_stream_event(&mut secret_stream) {
-                prepared_events.push_front(event);
-                event = tail;
-            }
-        }
         if let AgentEvent::Subagent { parent_tool_use_id, event: sub_event } = &mut event {
             let stream = sub_secret_streams
                 .entry(parent_tool_use_id.clone())
                 .or_insert_with(crate::secret_redaction::StreamingRedactor::global);
             crate::secret_redaction::redact_event_in_place(sub_event.as_mut(), stream);
-        } else {
-            crate::secret_redaction::redact_event_in_place(&mut event, &mut secret_stream);
-            // A delta whose whole content was held back by the streaming
-            // redactor folds nothing; drop it instead of minting an empty
-            // text part. The held tail is flushed before Done.
-            if matches!(&event, AgentEvent::TextDelta { text } if text.is_empty()) {
-                continue;
-            }
+        } else if !redact_top_level_event(&mut event, &mut secret_stream, &mut prepared_events) {
+            continue;
         }
         // Scheduled wake-ups and session crons live in the agent's process.
         self_scheduled.observe(&event, tokio::time::Instant::now());
@@ -10221,6 +10232,48 @@ mod tests {
         // holds the run loop's commit guard open on a past deadline.
         sink.flush("dev-test");
         assert!(!sink.dirty);
+    }
+
+    /// Issue #1177: with a known secret registered, a held-back stream tail
+    /// flushed ahead of `Done` was fed back into the streaming redactor, which
+    /// held it again and emitted empty text, so the loop re-processed the same
+    /// `Done` forever. The flushed tail must reach the transcript once, before
+    /// `Done`, and the boundary must settle.
+    #[test]
+    fn done_after_pending_stream_with_known_secret_settles() {
+        use super::*;
+        let registry = crate::secret_redaction::KnownSecretRegistry::new();
+        registry.register("engine-done-spin-secret-6c4f2d");
+        let mut stream = registry.streaming();
+        let mut prepared: std::collections::VecDeque<AgentEvent> =
+            std::collections::VecDeque::from([
+                text("hi"),
+                done(DoneStatus::Completed),
+            ]);
+        let mut emitted = Vec::new();
+        let mut steps = 0;
+        while let Some(mut event) = prepared.pop_front() {
+            steps += 1;
+            assert!(
+                steps <= 10,
+                "redaction boundary looped on Done instead of settling"
+            );
+            if !redact_top_level_event(&mut event, &mut stream, &mut prepared) {
+                continue;
+            }
+            match event {
+                AgentEvent::TextDelta { text } => emitted.push(format!("text:{text}")),
+                AgentEvent::Done { .. } => {
+                    emitted.push("done".to_string());
+                    assert!(prepared.is_empty());
+                    break;
+                }
+                other => panic!("unexpected event past the boundary: {other:?}"),
+            }
+        }
+        assert_eq!(emitted, ["text:hi", "done"]);
+        assert!(!stream.is_pending());
+        assert_eq!(steps, 3, "delta held, tail flushed, then Done");
     }
 
     /// Feed-by-hand harness: the test pushes wire events through a channel
