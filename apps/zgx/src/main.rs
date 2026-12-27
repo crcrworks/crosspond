@@ -232,6 +232,7 @@ fn log_panics() {
     let log = std::sync::Mutex::new(zeron_cli::open_log_file("ui").map(|(file, _)| file));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        plugins::errors::record_panic(info.payload());
         if let Ok(mut log) = log.lock()
             && let Some(file) = log.as_mut()
         {
@@ -686,13 +687,19 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     }
     let live = plugins::prepare_live();
     zgx::profile::mark("templates laid");
-    let host = script_host_at(cx, live, "app.luau");
+    // The main window's errors go to its header indicator (`plugins/errors`):
+    // zgx-script's own full-width error banner would sit over the header.
+    let host = plugins::errors::replace_script_banner(script_host_at(cx, live, "app.luau"));
     host.shared("window", "main");
     // Plugins and your templates (src/plugins): the main window's alone.
     plugins::install(cx, &host);
     // The host's own toasts over it (a template in preview, a switch you
-    // didn't make, signing keys, safe mode at launch).
-    let chrome = plugins::host_bar::view(cx, host.shared("zeron.locale", "en").signal());
+    // didn't make, signing keys, safe mode at launch), and the header's error
+    // indicator (outside the scripts' view, clear of the window controls).
+    let locale = host.shared("zeron.locale", "en").signal();
+    let toasts = plugins::host_bar::view(cx, locale);
+    let errors = plugins::errors::install(cx, &host);
+    let chrome = zgx::compose::column().child(toasts).child(errors);
     // Where the app's toasts stand, over the host's (host_bar.rs `follow`).
     let floor = host.shared("toast_floor", 16.);
     // (Cloned for the browser host below, which outlives this window.)
