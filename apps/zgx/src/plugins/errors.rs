@@ -117,7 +117,8 @@ pub fn record_panic(payload: &(dyn std::any::Any + Send)) {
 
 /// Turns off zgx-script's own full-width error banner (`#script-error-banner`)
 /// in the main window: its `error` signal and `on_issue` feed this list
-/// instead. Call before `serve` clones the host.
+/// instead. Call on a fresh host before any install keeps a clone of it
+/// (`ScriptHost::error_banner` consumes a uniquely held host).
 pub fn replace_script_banner(host: ScriptHost) -> ScriptHost {
     host.error_banner(false)
 }
@@ -640,6 +641,19 @@ mod tests {
 
     fn reset() {
         STORE.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    #[test]
+    fn the_main_host_disables_the_script_banner_before_it_is_cloned() {
+        // startup's script_host_at turns the banner off on the fresh host,
+        // before its installs (chat::install, desktop_viewer::install) keep
+        // clones; doing it after a clone panics in ScriptHost::configure.
+        let runtime = Runtime::new();
+        let host = ScriptHost::inline(&runtime, "app", "return ui.text { \"x\" }");
+        let host = replace_script_banner(host);
+        let _kept = host.clone();
+        host.error().set(Some("still reported".into()));
+        assert_eq!(host.error().get().as_deref(), Some("still reported"));
     }
 
     #[test]

@@ -698,8 +698,9 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     let live = plugins::prepare_live();
     zgx::profile::mark("templates laid");
     // The main window's errors go to its header indicator (`plugins/errors`):
-    // zgx-script's own full-width error banner would sit over the header.
-    let host = plugins::errors::replace_script_banner(script_host_at(cx, live, "app.luau"));
+    // `script_host_at` turns zgx-script's full-width error banner off before
+    // any of its installs can keep a clone of the host.
+    let host = script_host_at(cx, live, "app.luau", false);
     host.shared("window", "main");
     // Plugins and your templates (src/plugins): the main window's alone.
     plugins::install(cx, &host);
@@ -829,18 +830,32 @@ fn finished_in_zeron_app() -> bool {
 /// A host for the script `entry` under `ui/`, with what every window gives
 /// its scripts.
 fn script_host(cx: &mut WindowContext, entry: &str) -> ScriptHost {
-    script_host_at(cx, ui_dir().join(entry), entry)
+    script_host_at(cx, ui_dir().join(entry), entry, true)
 }
 
 /// `script_host`, its script at `path` (the main window's, in its template's
-/// folder).
-fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptHost {
+/// folder). `script_error_banner` is false for a window that shows errors in
+/// its own header (`open_main`).
+fn script_host_at(
+    cx: &mut WindowContext,
+    path: PathBuf,
+    entry: &str,
+    script_error_banner: bool,
+) -> ScriptHost {
     // Crosspond's design system, lent to the window's plugins (`@ds`).
     let lent = path.clone();
     // A long chat's heap, past 32 MB, collected aiming for 150% of what's in
     // use rather than Luau's double: its rows' nodes, which the collector
     // can't see the size of, go sooner (zgx #1837, the carry it replaces).
     let host = plugins::lend_design_system(ScriptHost::new(&cx.ui.runtime, path).app_id(APP_ID).large_heap_goal(150), &lent);
+    // Turn off zgx-script's full-width banner while the host is still unique:
+    // `error_banner` consumes a uniquely held host, and the installs below
+    // (`chat::install`, `desktop_viewer::install`) keep clones of it.
+    let host = if script_error_banner {
+        host
+    } else {
+        plugins::errors::replace_script_banner(host)
+    };
     // The network, for `ui.fetch` and remote images: the app's scripts, and
     // plugins granted "network" (zgx's own transport; a plugin without the
     // grant reaches none).
