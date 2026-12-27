@@ -40,19 +40,9 @@ local function tab_ref(id: string): any
 end
 
 local function chat_of(id: string): any
-	local now = sessions.now:get()
-	for _, c in now.chats do
+	for _, c in sessions.now:get().chats do
 		if c.id == id then
 			return c
-		end
-	end
-	-- (A child chat — a fork, a side chat, a thread — is a chat too, listed
-	-- under its parent in `children`.)
-	for _, list in now.children or {} do
-		for _, c in list do
-			if c.id == id then
-				return c
-			end
 		end
 	end
 	return nil
