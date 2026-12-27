@@ -3206,6 +3206,7 @@ local function Transcript(props: Props): Node
 						end
 					end,
 				},
+				{
 					label = locale.t("ds.transcript.mark_unread"),
 					icon = "eye-closed",
 					disabled = props.on_unread == nil,
