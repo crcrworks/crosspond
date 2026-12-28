@@ -7891,6 +7891,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeron-fs"
+version = "0.3.21"
+
+[[package]]
 name = "zeron-launch"
 version = "0.3.31"
 dependencies = [
@@ -7945,6 +7949,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+ "zeron-fs",
  "zeron-proto",
  "zeron-sync",
 ]
@@ -8092,6 +8097,7 @@ dependencies = [
  "zatex",
  "zeron-browser",
  "zeron-cli",
+ "zeron-fs",
  "zeron-launch",
  "zeron-notify",
  "zeron-plugin-guard",
