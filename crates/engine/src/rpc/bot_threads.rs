@@ -860,7 +860,10 @@ impl EngineRpc {
             .workspace_checkout(std::path::Path::new(&space.path), requested)
             .await;
         match verified {
-            Some(found) => Ok(found.to_string_lossy().into_owned()),
+            Some(found) => Ok(crate::repos::plain_chat_cwd(found)
+                .map_err(RpcError::Failed)?
+                .to_string_lossy()
+                .into_owned()),
             None => Err(RpcError::Failed(format!(
                 "{path} is not a worktree of {} (`{}`): name one of that repository's checkouts \
                  (`git worktree list` there), or leave `worktree` out to cut a fresh one",

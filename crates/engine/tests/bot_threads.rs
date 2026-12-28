@@ -2715,7 +2715,8 @@ async fn a_follow_up_thread_can_attach_to_an_existing_worktree() {
         "git worktree add: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let canonical = std::fs::canonicalize(&checkout)
+    let canonical_path = std::fs::canonicalize(&checkout).unwrap();
+    let canonical = zeron_harness::process::plain_current_dir(&canonical_path)
         .unwrap()
         .to_string_lossy()
         .into_owned();
