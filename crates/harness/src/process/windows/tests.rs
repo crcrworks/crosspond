@@ -572,3 +572,49 @@ async fn extensionless_program_in_a_dotted_directory_uses_pathext() {
         .unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn current_dir_helper() {
+    if let Some(marker) = std::env::var_os("ZERON_TEST_CWD_MARKER") {
+        let cwd = std::env::current_dir().unwrap();
+        std::fs::write(marker, cwd.to_string_lossy().as_bytes()).unwrap();
+    }
+}
+
+/// A canonicalized worktree path is `\\?\`-verbatim on Windows; a child
+/// process started there must still receive a plain working directory.
+#[tokio::test]
+async fn canonical_current_dir_is_plain_for_the_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = std::fs::canonicalize(dir.path()).unwrap();
+    assert!(
+        canonical.to_string_lossy().starts_with(r"\\?\"),
+        "precondition: canonical path is verbatim: {}",
+        canonical.display()
+    );
+    let marker = dir.path().join("cwd.txt");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "process::windows::tests::current_dir_helper"])
+        .env("ZERON_TEST_CWD_MARKER", &marker)
+        .current_dir(&canonical)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let prepared = command.prepare().unwrap();
+    let handed = String::from_utf16_lossy(prepared.cwd.as_deref().unwrap())
+        .trim_end_matches('\0')
+        .to_string();
+    assert!(
+        !handed.starts_with(r"\\?\"),
+        "CreateProcessW receives a verbatim current directory: {handed}"
+    );
+    let mut child = command.spawn().expect("spawn in canonical directory");
+    assert!(child.wait().await.unwrap().success());
+    let seen = std::fs::read_to_string(&marker).unwrap();
+    assert!(
+        !seen.starts_with(r"\\?\"),
+        "child received verbatim current directory: {seen}"
+    );
+    assert_eq!(std::fs::canonicalize(&seen).unwrap(), canonical);
+}

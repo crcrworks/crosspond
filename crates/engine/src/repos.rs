@@ -116,7 +116,7 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
 /// `~/.zeron` (a staging profile's is not). Every other folder — a project's
 /// `Space` path, a worktree, a legacy `~` — resolves through [`expand_home`].
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
-    match zeron_proto::projectless::ChatCwd::of(cwd) {
+    let folder = match zeron_proto::projectless::ChatCwd::of(cwd) {
         zeron_proto::projectless::ChatCwd::BotHome => {
             let folder = bot_home_folder(cwd, scratch_root)
                 .ok_or_else(|| format!("could not resolve the bot's home {cwd}"))?;
@@ -126,7 +126,7 @@ pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String,
                     folder.display()
                 )
             })?;
-            Ok(folder.to_string_lossy().into_owned())
+            folder
         }
         zeron_proto::projectless::ChatCwd::Scratch => {
             let name = cwd.trim().rsplit('/').next().unwrap_or_default();
@@ -137,11 +137,21 @@ pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String,
                     folder.display()
                 )
             })?;
-            Ok(folder.to_string_lossy().into_owned())
+            folder
         }
-        zeron_proto::projectless::ChatCwd::Home
-        | zeron_proto::projectless::ChatCwd::Folder => expand_home(cwd).map_err(str::to_string),
-    }
+        zeron_proto::projectless::ChatCwd::Home | zeron_proto::projectless::ChatCwd::Folder => {
+            PathBuf::from(expand_home(cwd).map_err(str::to_string)?)
+        }
+    };
+    Ok(plain_chat_cwd(folder)?.to_string_lossy().into_owned())
+}
+
+/// Windows canonicalize produces `\\?\`-verbatim paths; a chat's working
+/// folder is handed to every harness (and into prompts and session stores),
+/// all of which use its plain drive or UNC spelling.
+pub(crate) fn plain_chat_cwd(folder: PathBuf) -> Result<PathBuf, String> {
+    zeron_harness::process::plain_current_dir(&folder)
+        .map_err(|error| format!("invalid working directory {}: {error}", folder.display()))
 }
 
 /// `{data}/bots`, next to `{data}/scratch` (every caller passes the scratch
@@ -3147,6 +3157,20 @@ mod tests {
         assert!(
             !project.exists(),
             "resolving a workspace folder does not create it"
+        );
+    }
+
+    #[test]
+    fn a_verbatim_chat_cwd_resolves_to_a_plain_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("data").join("scratch");
+        assert_eq!(
+            super::resolve_chat_cwd(r"\\?\C:\work\repo", &scratch).unwrap(),
+            r"C:\work\repo"
+        );
+        assert_eq!(
+            super::resolve_chat_cwd(r"\\?\UNC\server\share\repo", &scratch).unwrap(),
+            r"\\server\share\repo"
         );
     }
 

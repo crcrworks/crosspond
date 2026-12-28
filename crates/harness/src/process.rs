@@ -41,6 +41,62 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+/// A Windows working directory must be in plain drive or UNC form.
+/// Canonicalized worktree paths are `\\?\`-verbatim, and CreateProcessW
+/// current directories do not accept that prefix: cmd.exe treats it as UNC
+/// and silently starts in the Windows directory instead. Reject every other
+/// verbatim namespace rather than reinterpreting a device/volume path.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn plain_current_dir(cwd: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let Some(text) = cwd.to_str() else {
+        if cwd.as_os_str().as_encoded_bytes().starts_with(br"\\?\")
+            || cwd.as_os_str().as_encoded_bytes().starts_with(br"\\.\")
+            || cwd.as_os_str().as_encoded_bytes().starts_with(br"\??\")
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "unsupported verbatim current directory",
+            ));
+        }
+        return Ok(cwd.to_path_buf());
+    };
+    if text.starts_with(r"\\.\") || text.starts_with(r"\??\") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "device namespace is not a valid current directory",
+        ));
+    }
+    let Some(rest) = text.strip_prefix(r"\\?\") else {
+        return Ok(cwd.to_path_buf());
+    };
+    if rest
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\"))
+    {
+        let share = &rest[4..];
+        let mut components = share.split('\\');
+        let valid_share = components.next().is_some_and(|server| !server.is_empty())
+            && components.next().is_some_and(|name| !name.is_empty());
+        if valid_share {
+            return Ok(PathBuf::from(format!(r"\\{share}")));
+        }
+    } else {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "unsupported verbatim current directory",
+    ))
+}
+
 /// Backoff for a Windows process creation that failed transiently.
 #[cfg(any(windows, test))]
 const SPAWN_RETRY_DELAYS: [std::time::Duration; 3] = [
@@ -806,6 +862,50 @@ fn windows_spawn_retries_only_sharing_failures_and_fresh_images() {
     assert!(!spawn_retryable(&Error::from_raw_os_error(2), fresh));
     assert!(!spawn_retryable(&Error::from_raw_os_error(193), fresh));
     assert_eq!(SPAWN_RETRY_DELAYS.len(), 3);
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::plain_current_dir;
+    use std::path::Path;
+
+    #[test]
+    fn plain_current_dir_strips_verbatim_prefixes() {
+        let plain = |p: &str| plain_current_dir(Path::new(p)).unwrap();
+        assert_eq!(plain(r"\\?\C:\work\repo"), Path::new(r"C:\work\repo"));
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\repo"),
+            Path::new(r"\\server\share\repo")
+        );
+        assert_eq!(
+            plain(r"\\?\unc\server\share\repo"),
+            Path::new(r"\\server\share\repo")
+        );
+        assert_eq!(plain(r"C:\work\repo"), Path::new(r"C:\work\repo"));
+        assert_eq!(
+            plain(r"\\server\share\repo"),
+            Path::new(r"\\server\share\repo")
+        );
+    }
+
+    #[test]
+    fn plain_current_dir_rejects_other_verbatim_namespaces() {
+        for cwd in [
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\repo",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\repo",
+            r"\\?\UNC\server",
+            r"\\?\UNC\\share\repo",
+            r"\\?\relative\repo",
+            r"\\.\C:\repo",
+            r"\??\C:\repo",
+        ] {
+            assert_eq!(
+                plain_current_dir(Path::new(cwd)).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput,
+                "accepted {cwd}"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
