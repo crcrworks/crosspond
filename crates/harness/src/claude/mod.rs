@@ -108,6 +108,34 @@ with its task id first, so the person sees this chat waiting rather than finishe
 you leave running on purpose (a dev server, a watcher). Crosspond tools may be deferred: load it \
 with tool search first.";
 
+/// Appended in the bot's own conversation: its shell tool runs with a 30 s
+/// default here (Claude `BASH_DEFAULT_TIMEOUT_MS`), so a long command must be
+/// moved instead of blocking the chat.
+const MAIN_CHAT_BASH_TIMEOUT_NOTE: &str = "\
+In this bot's main conversation, shell commands run with a 30-second default timeout (a thread \
+uses 600 seconds). Long builds, scripts and periodic monitoring belong in a thread \
+(`create_thread`) or an existing automation (`automation`, kind `once` or `recurring`, \
+`thread: child`). If a command times out, check what it may already have changed before retrying it \
+here.";
+
+/// Claude Code shell timeout environment for the run's context, or `None`
+/// outside a chat (keep the CLI's defaults). `BASH_MAX_TIMEOUT_MS` stays at
+/// 600 s so an explicit longer timeout is capped there; the default is kept
+/// below it because Claude makes a default larger than the max the ceiling.
+fn timeout_env(request: &RunRequest) -> Vec<(&'static str, &'static str)> {
+    match zeron_proto::ToolTimeoutContext::from_env_map(&request.env) {
+        zeron_proto::ToolTimeoutContext::Main => vec![
+            ("BASH_DEFAULT_TIMEOUT_MS", "30000"),
+            ("BASH_MAX_TIMEOUT_MS", "600000"),
+        ],
+        zeron_proto::ToolTimeoutContext::Thread => vec![
+            ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
+            ("BASH_MAX_TIMEOUT_MS", "600000"),
+        ],
+        zeron_proto::ToolTimeoutContext::Unknown => Vec::new(),
+    }
+}
+
 /// Locate the device's installed Claude Code CLI: our own PATH, then the
 /// login-shell PATH snapshot (the user's shell init shapes PATH in ways a
 /// GUI/service launch never sees — see [`crate::shell_env`]), then known
@@ -789,6 +817,9 @@ impl ClaudeHarness {
         // from the user's own key, `GH_TOKEN`, …). Never a Claude.ai
         // subscription token: those stay inside the CLI's own login.
         crate::apply_run_env(&mut cmd, &request.env);
+        for (key, value) in timeout_env(request) {
+            cmd.env(key, value);
+        }
         cmd.args(Self::launch_args(request));
         if let Some(resume) = &request.resume {
             cmd.arg(format!("--resume={resume}"));
@@ -835,13 +866,22 @@ impl ClaudeHarness {
             // neither reaches the model before it decides to end a turn:
             // live-probed on 2.1.319, Sonnet never called it with those
             // alone, and Sonnet and Opus both did with this note.
+            let mut appended: Vec<&str> = Vec::new();
             if !config.zeron_left_out
                 && request
                     .mcp
                     .as_ref()
                     .is_some_and(McpServer::waits_on_background)
             {
-                cmd.args(["--append-system-prompt", WAIT_ON_BACKGROUND_NOTE]);
+                appended.push(WAIT_ON_BACKGROUND_NOTE);
+            }
+            if zeron_proto::ToolTimeoutContext::from_env_map(&request.env)
+                == zeron_proto::ToolTimeoutContext::Main
+            {
+                appended.push(MAIN_CHAT_BASH_TIMEOUT_NOTE);
+            }
+            if !appended.is_empty() {
+                cmd.args(["--append-system-prompt", &appended.join("\n\n")]);
             }
             // Delegation goes through that server's side chats only. A bare
             // tool name "removes the matching tools from Claude's context"
@@ -1195,6 +1235,8 @@ impl Harness for ClaudeHarness {
             && Self::launch_args(live) == Self::launch_args(next)
             && caps_context_at_200k(live) == caps_context_at_200k(next)
             && access(live) == access(next)
+            && zeron_proto::ToolTimeoutContext::from_env_map(&live.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&next.env)
     }
     /// Model, context window, effort, fast mode, thinking, ultracode, the
     /// access mode and plan mode all change on the live process
@@ -1206,8 +1248,11 @@ impl Harness for ClaudeHarness {
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
             && live.auto_approve == next.auto_approve
-            // The 200K limit is an environment variable of the process.
+            // The 200K limit and shell timeout defaults are environment
+            // variables of the process.
             && caps_context_at_200k(live) == caps_context_at_200k(next)
+            && zeron_proto::ToolTimeoutContext::from_env_map(&live.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&next.env)
             && strictness(permission_mode(next)) <= strictness(permission_mode(live))
     }
     fn access_modes(&self) -> &[AccessMode] {
@@ -3132,6 +3177,78 @@ mod tests {
         assert_eq!(appended(Some(server(&[waits]))), None);
         assert_eq!(appended(Some(server(&[]))), None);
         assert_eq!(appended(None), None);
+    }
+
+    #[test]
+    fn context_sets_claude_bash_timeout_and_main_gets_the_notice_note() {
+        fn with_context(context: Option<&str>) -> RunRequest {
+            let mut request = RunRequest {
+                reply_to: None,
+                mcp: None,
+                prompt: "hi".into(),
+                harness: None,
+                model: None,
+                reasoning: None,
+                model_options: serde_json::Map::new(),
+                cwd: String::new(),
+                sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                auto_approve: false,
+                access: Default::default(),
+                plan: false,
+                code_mode: false,
+                zeron_mcp_only: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                env: Default::default(),
+                extra_mcp: Vec::new(),
+            };
+            if let Some(context) = context {
+                request
+                    .env
+                    .insert(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.into(), context.into());
+            }
+            request
+        }
+        let env_of = |request: &RunRequest, key: &str| {
+            ClaudeHarness::build_command(std::path::Path::new("claude"), request, false)
+                .as_std()
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let main = with_context(Some("main"));
+        let thread = with_context(Some("thread"));
+        let unknown = with_context(None);
+        assert_eq!(env_of(&main, "BASH_DEFAULT_TIMEOUT_MS").as_deref(), Some("30000"));
+        assert_eq!(env_of(&main, "BASH_MAX_TIMEOUT_MS").as_deref(), Some("600000"));
+        assert_eq!(env_of(&thread, "BASH_DEFAULT_TIMEOUT_MS").as_deref(), Some("600000"));
+        assert_eq!(env_of(&thread, "BASH_MAX_TIMEOUT_MS").as_deref(), Some("600000"));
+        assert_eq!(env_of(&unknown, "BASH_DEFAULT_TIMEOUT_MS"), None);
+        assert_eq!(env_of(&unknown, "BASH_MAX_TIMEOUT_MS"), None);
+
+        let appended = |request: &RunRequest| {
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), request, false);
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            args.iter()
+                .position(|a| a == "--append-system-prompt")
+                .map(|i| args[i + 1].clone())
+        };
+        assert!(appended(&main).unwrap().contains("30-second"));
+        assert!(appended(&main).unwrap().contains("thread: child"));
+        assert_eq!(appended(&thread), None);
+        assert_eq!(appended(&unknown), None);
+
+        // The timeout environment is fixed at launch: a context change needs a
+        // fresh process, never an in-place adoption of the old one.
+        let harness = ClaudeHarness::new();
+        assert!(!harness.same_runtime(&main, &thread));
+        assert!(!harness.reconfigures_in_place(&main, &thread));
+        assert!(harness.same_runtime(&main, &main.clone()));
     }
 }
 

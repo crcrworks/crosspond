@@ -111,6 +111,17 @@ one's output.";
 /// description. The note therefore names the tool and the mode, and says what
 /// `sleep` costs; `crosspond_command_output` takes `wait_secs`, so waiting for the
 /// end needs no sleep between polls either.
+/// Appended in the bot's own conversation only: Pi's `bash` default is 30 s
+/// there (600 s in a thread), so a long command must be moved rather than run
+/// here, and a timeout must be checked for side effects before a retry.
+const MAIN_CHAT_BASH_TIMEOUT_NOTE: &str = "\
+In this bot's main conversation, Pi's `bash` tool runs with a 30-second default timeout (a \
+thread uses 600 seconds). Long builds, test suites and periodic monitoring belong in a thread \
+(`create_thread`) or an existing automation (`automation`, kind `once` or `recurring`, \
+`thread: child`) — move the work there instead of retrying a long command here. If a command \
+times out, check what it may already have changed (files, git state, running services) before \
+retrying it.";
+
 const BACKGROUND_COMMAND_NOTE: &str = "\
 `bash` blocks until its command ends and has no background mode, so a build, a test suite, a \
 server or a watcher run through it spends the turn waiting, and `sleep` is not how to wait for one: \
@@ -449,6 +460,12 @@ impl PiHarness {
         args.push(BASH_CWD_NOTE.to_owned());
         args.push("--append-system-prompt".to_owned());
         args.push(BACKGROUND_COMMAND_NOTE.to_owned());
+        if zeron_proto::ToolTimeoutContext::from_env_map(&request.env)
+            == zeron_proto::ToolTimeoutContext::Main
+        {
+            args.push("--append-system-prompt".to_owned());
+            args.push(MAIN_CHAT_BASH_TIMEOUT_NOTE.to_owned());
+        }
         // Large-window models otherwise compact only near the window edge
         // (contextWindow - 16,384); merge cost-effective per-model reserves
         // into Pi's settings before it starts. Best-effort: a missing or
@@ -572,6 +589,9 @@ impl Harness for PiHarness {
         live.cwd == next.cwd
             && (model(next) || !model(live))
             && (thinking_selected(next) || !thinking_selected(live))
+            // The timeout extension reads its context from the process env.
+            && zeron_proto::ToolTimeoutContext::from_env_map(&live.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&next.env)
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(self.model_catalog(false).await?.models)

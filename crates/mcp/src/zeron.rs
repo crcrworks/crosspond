@@ -43,6 +43,9 @@ const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct Origin {
     pub chat_id: Option<String>,
     pub device_id: Option<String>,
+    /// Whether this run is the bot's main conversation or a thread, so tool
+    /// defaults can be 30 s here and 600 s there.
+    pub timeout_context: zeron_proto::ToolTimeoutContext,
     /// The host launched the agent without its own subagent tools
     /// ([`zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV`]).
     pub side_chats_only: bool,
@@ -137,6 +140,9 @@ impl Origin {
         Self {
             chat_id: read("ZERON_CHAT_ID"),
             device_id: read("ZERON_DEVICE_ID"),
+            timeout_context: zeron_proto::ToolTimeoutContext::parse(
+                read(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV).as_deref(),
+            ),
             side_chats_only: read(zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV).as_deref()
                 == Some("1"),
             waits_on_background: read(zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV)

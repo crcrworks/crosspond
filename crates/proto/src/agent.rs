@@ -944,7 +944,76 @@ impl std::fmt::Debug for McpHttp {
     }
 }
 
+/// Which kind of chat a run is in, for context-specific tool timeouts.
+///
+/// A bot's own conversation (the main chat) is interactive and must not hang
+/// on one long shell call; a thread may legitimately run a build or test suite
+/// for minutes. Manual CLI runs (`Origin::from_env` without the host marker)
+/// are `Unknown` and keep the old fallback default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolTimeoutContext {
+    /// The bot's own conversation with the person (or a top-level chat).
+    Main,
+    /// A thread, child chat, side chat, collaboration or other worker context.
+    Thread,
+    /// No host marker (a human running `zeron mcp` directly, or a probe).
+    #[default]
+    Unknown,
+}
+
+impl ToolTimeoutContext {
+    /// The value carried in [`McpServer::TOOL_TIMEOUT_CONTEXT_ENV`].
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::Main => Some("main"),
+            Self::Thread => Some("thread"),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Parse the marker leniently; anything else is `Unknown`.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("main") => Self::Main,
+            Some("thread") => Self::Thread,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const ENV: &'static str = TOOL_TIMEOUT_CONTEXT_ENV;
+
+    pub fn from_env() -> Self {
+        Self::parse(std::env::var(Self::ENV).ok().as_deref())
+    }
+
+    pub fn from_env_map(env: &std::collections::BTreeMap<String, String>) -> Self {
+        Self::parse(env.get(Self::ENV).map(String::as_str))
+    }
+}
+
+/// The environment marker the engine stamps on both the harness child and
+/// Crosspond's MCP server (`main` or `thread`).
+pub const TOOL_TIMEOUT_CONTEXT_ENV: &str = "ZERON_TOOL_TIMEOUT_CONTEXT";
+
+/// Default timeout for the `run_command` tool in the bot's main conversation.
+pub const MAIN_CHAT_TOOL_TIMEOUT_SECS: u64 = 30;
+/// Default timeout for the `run_command` tool in a thread.
+pub const THREAD_TOOL_TIMEOUT_SECS: u64 = 600;
+/// Default timeout when no chat context is known (manual `zeron mcp`).
+pub const FALLBACK_TOOL_TIMEOUT_SECS: u64 = 120;
+
+/// The bot-facing notice returned when a main-conversation command reaches
+/// the 30-second default timeout. It names both the risk (a command killed
+/// part-way may already have changed files or services) and the way out
+/// (threads and the existing `automation` tool with `thread: child`).
+pub const MAIN_CHAT_TIMEOUT_NOTICE: &str = "This command ran past the 30-second tool timeout of the bot's main conversation and was stopped. It may already have changed files, git state, or running services before it stopped: check what it did before retrying it here. Long-running work and periodic monitoring belong in a thread (`create_thread`) or an existing automation (`automation`, kind `once` or `recurring`, `thread: child`) — move the work there instead of retrying it in this conversation.";
+
 impl McpServer {
+    /// Context marker for tool timeouts: `main` for the bot's own
+    /// conversation, `thread` for a thread or worker chat.
+    pub const TOOL_TIMEOUT_CONTEXT_ENV: &'static str = TOOL_TIMEOUT_CONTEXT_ENV;
+
     /// The stdio proxy's endpoint URL ([`Self::http`]'s, for agents that
     /// only speak stdio).
     pub const URL_ENV: &'static str = "ZERON_MCP_URL";
@@ -2160,5 +2229,27 @@ mod todo_item_tests {
         assert_eq!(TodoStatus::parse("pending"), TodoStatus::Pending);
         assert_eq!(TodoStatus::parse("cancelled"), TodoStatus::Pending);
         assert_eq!(TodoStatus::parse(""), TodoStatus::Pending);
+    }
+
+    #[test]
+    fn tool_timeout_context_round_trips_and_defaults_safely() {
+        use super::ToolTimeoutContext;
+        assert_eq!(ToolTimeoutContext::parse(Some("main")), ToolTimeoutContext::Main);
+        assert_eq!(ToolTimeoutContext::parse(Some("thread")), ToolTimeoutContext::Thread);
+        assert_eq!(ToolTimeoutContext::parse(Some("other")), ToolTimeoutContext::Unknown);
+        assert_eq!(ToolTimeoutContext::parse(None), ToolTimeoutContext::Unknown);
+        assert_eq!(ToolTimeoutContext::Main.as_str(), Some("main"));
+        assert_eq!(ToolTimeoutContext::Thread.as_str(), Some("thread"));
+        assert_eq!(ToolTimeoutContext::Unknown.as_str(), None);
+        let mut env = std::collections::BTreeMap::new();
+        assert_eq!(ToolTimeoutContext::from_env_map(&env), ToolTimeoutContext::Unknown);
+        env.insert(ToolTimeoutContext::ENV.into(), "main".into());
+        assert_eq!(ToolTimeoutContext::from_env_map(&env), ToolTimeoutContext::Main);
+        env.insert(ToolTimeoutContext::ENV.into(), "thread".into());
+        assert_eq!(ToolTimeoutContext::from_env_map(&env), ToolTimeoutContext::Thread);
+        assert_eq!(super::MAIN_CHAT_TOOL_TIMEOUT_SECS, 30);
+        assert_eq!(super::THREAD_TOOL_TIMEOUT_SECS, 600);
+        assert!(super::MAIN_CHAT_TIMEOUT_NOTICE.contains("thread: child"));
+        assert!(super::MAIN_CHAT_TIMEOUT_NOTICE.contains("automation"));
     }
 }

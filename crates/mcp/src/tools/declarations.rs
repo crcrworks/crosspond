@@ -403,17 +403,19 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         }
         super::commands::RUN_COMMAND => {
             "Run a shell command here or on any other online device of the person's \
-             (`list_devices`; a Cloud machine must be awake), like your own shell tool: builds, \
-             tests, git, package managers, scripts, servers. It runs in their shell (PowerShell on \
+             (`list_devices`; a Cloud machine must be awake): builds, tests, git, package \
+             managers, scripts, servers. It runs in their shell (PowerShell on \
              Windows) with the PATH their login shell sets, and no input. The working directory \
-             carries over between commands on a device (`cd` sticks; variables don't); it starts \
-             in `cwd`, or your chat's folder, or home. Returns `output` (stdout and stderr; long \
-             output keeps its start and end), `exitCode` and `timedOut`: what still runs at \
-             `timeout_secs` (default 120, at most 600) is killed with everything it started, and \
-             anything it left running ends with it. For something that keeps running — a dev \
-             server, a watcher, a long build — pass `background: true`: it returns an `id` at once; \
-             read its output with command_output and stop it with stop_command, and it stops when \
-             this chat is archived or deleted. Only a chat with full access may use this."
+             carries over between commands (`cd` sticks; variables don't); it starts in `cwd`, \
+             your chat's folder, or home. Returns `output` (stdout and stderr; long output keeps \
+             its start and end), `exitCode` and `timedOut`: what still runs at `timeout_secs` \
+             (default 30 in main chat, 600 in a thread, 120 outside; max 600) is killed with \
+             everything it started, and anything it left running ends with it. For \
+             something that keeps running — a dev server, a watcher, a long build — pass \
+             `background: true`: it returns an `id` at once; read its output with command_output and \
+             stop it with stop_command, and it stops when this chat is archived or deleted. Only a \
+             chat with full access may use this; move long or periodic work to a thread or an \
+             existing automation (`thread: child`)."
         }
         super::browser::BROWSER => {
             "Crosspond's own browser tabs (not external). `list` every tab in the window (the person's \
@@ -596,7 +598,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::commands::RUN_COMMAND, "command") => Some("The shell command."),
         (super::commands::RUN_COMMAND, "background") => Some("Keep it running; returns an id."),
         (super::commands::RUN_COMMAND, "cwd") => None,
-        (super::commands::RUN_COMMAND, "timeout_secs") => Some("Seconds before it is killed."),
+        (super::commands::RUN_COMMAND, "timeout_secs") => Some("Kill after this many seconds."),
         (super::commands::COMMAND_OUTPUT, "wait_secs") => {
             Some("Seconds to wait for it to end (0-600).")
         }

@@ -23,10 +23,15 @@ Every run appends two notes to Pi's system prompt (`--append-system-prompt`):
   harness.
 
 Every normal run also loads a small extension (`--extension`) that gives Pi's
-`bash` tool a 600 s default timeout when the caller omits `timeout`. Pi 1.5.2
-has no default timeout, so a hung command otherwise blocks the tool call
-indefinitely; an explicit `timeout` (including a longer one for a legitimate
-long build) is preserved exactly.
+`bash` tool a context-aware default timeout when the caller omits `timeout`:
+30 s in the bot's main conversation and 600 s in a thread (600 s outside a
+known chat context). Pi 1.5.2 has no default timeout, so a hung command
+otherwise blocks the tool call indefinitely; an explicit `timeout` (including a
+longer one for a legitimate long build) is preserved exactly. In the main
+conversation, a command that times out at 30 s also gets a result notice saying
+it may already have changed files or services and directing the bot to a
+thread or an existing `automation` (`kind: once`/`recurring`, `thread: child`)
+instead of retrying the long command there.
 
 `PI_ACP_EXECUTABLE` and `PI_ACP_PI_COMMAND` are no longer used. Zeron neither
 installs nor launches `pi-acp`, and existing adapter files need not be deleted.
