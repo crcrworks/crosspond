@@ -3384,6 +3384,11 @@ async fn configure_git_helper(home: &Path, store: &Path) -> bool {
     let value = format!("store --file=\"{}\"", store.display());
     let git = |args: &[&str]| {
         let mut cmd = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.as_std_mut().creation_flags(0x08000000);
+        }
         cmd.args(args)
             .env("HOME", home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -3540,6 +3545,11 @@ async fn configure_git_identity(home: &Path, identity: &GitIdentity) {
         .unwrap_or_else(|| home.join(".config"));
     let git = |args: &[&str]| {
         let mut cmd = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.as_std_mut().creation_flags(0x08000000);
+        }
         cmd.args(args)
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", &xdg_config)

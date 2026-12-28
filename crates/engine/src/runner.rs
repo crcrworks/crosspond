@@ -232,6 +232,11 @@ async fn prepare_checkout_with(
     let mut last = String::new();
     for attempt in 1..=4 {
         let mut clone = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            clone.as_std_mut().creation_flags(0x08000000);
+        }
         // Blobless: every commit and tree, but only the files the checkout
         // needs (older ones come when something asks for them). A Cloud
         // machine reaches GitHub far slower than anything else, and a whole
@@ -289,7 +294,13 @@ async fn prepare_checkout_with(
             None => format!("git checkout -B {branch}"),
         }),
     );
-    let checkout = tokio::process::Command::new("git")
+    let mut checkout = tokio::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        checkout.as_std_mut().creation_flags(0x08000000);
+    }
+    let checkout = checkout
         .arg("-C")
         .arg(path)
         .args(["checkout", "-B", &branch])
@@ -323,7 +334,13 @@ async fn prepare_checkout_with(
 /// `origin/{branch}`, when the session pushed that branch before this clone.
 async fn pushed_session_branch(path: &Path, branch: &str) -> Option<String> {
     let remote = format!("origin/{branch}");
-    let found = tokio::process::Command::new("git")
+    let mut found = tokio::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        found.as_std_mut().creation_flags(0x08000000);
+    }
+    let found = found
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--verify", "--quiet"])
