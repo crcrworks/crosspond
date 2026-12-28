@@ -37,7 +37,7 @@
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
@@ -642,10 +642,48 @@ fn executable(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Extensions Windows can launch directly or through `cmd.exe` (native
+/// images and batch files), in the order the environment's `PATHEXT` names
+/// them. Other PATHEXT entries (`.JS`, `.VBS`, ...) aren't programs this
+/// runner starts; when none are launchable, Windows' default order applies.
+fn windows_extensions(pathext: Option<&str>) -> Vec<String> {
+    const LAUNCHABLE: [&str; 4] = ["exe", "com", "bat", "cmd"];
+    const DEFAULT: [&str; 4] = ["com", "exe", "bat", "cmd"];
+    let mut out: Vec<String> = Vec::new();
+    if let Some(pathext) = pathext {
+        for entry in pathext.split(';') {
+            let ext = entry.trim().trim_start_matches('.');
+            if let Some(known) = LAUNCHABLE.iter().find(|ok| ext.eq_ignore_ascii_case(ok))
+                && !out.iter().any(|seen| seen.eq_ignore_ascii_case(known))
+            {
+                out.push((*known).to_owned());
+            }
+        }
+    }
+    if out.is_empty() {
+        out = DEFAULT.iter().map(|ext| (*ext).to_owned()).collect();
+    }
+    out
+}
+
+/// What to try in each PATH directory for `name` on Windows: the launchable
+/// PATHEXT variants first, the name as given last. An extensionless file
+/// therefore can't shadow a `.exe` beside it, and a name that already ends
+/// in a launchable extension (`tool.exe`, `tool.cmd`) resolves as given.
+fn windows_candidates(name: &str, pathext: Option<&str>) -> Vec<String> {
+    let extension = Path::new(name).extension().and_then(|ext| ext.to_str());
+    if extension.is_some_and(|ext| windows_extensions(None).iter().any(|ok| ext.eq_ignore_ascii_case(ok))) {
+        return vec![name.to_owned()];
+    }
+    let mut names: Vec<String> = windows_extensions(pathext).iter().map(|ext| format!("{name}.{ext}")).collect();
+    names.push(name.to_owned());
+    names
+}
+
 /// Where `name` is on `path`: the first executable file of that name.
 fn find(name: &str, path: &str) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
-        ["", ".exe", ".cmd", ".bat"].iter().map(|ext| format!("{name}{ext}")).collect()
+        windows_candidates(name, std::env::var("PATHEXT").ok().as_deref())
     } else {
         vec![name.to_owned()]
     };
@@ -653,6 +691,77 @@ fn find(name: &str, path: &str) -> Option<PathBuf> {
         .filter(|dir| Path::new(dir).is_absolute())
         .flat_map(|dir| names.iter().map(move |n| Path::new(dir).join(n)))
         .find(|p| executable(p))
+}
+
+/// A batch file Windows can't spawn as an image: it has to run through
+/// `cmd.exe` (otherwise `CreateProcess` fails with ERROR_BAD_EXE_FORMAT, 193).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_batch_script(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// One batch argument, escaped for `cmd.exe` (same rules as the harness's
+/// `quote_batch_argument`): reject CR/LF, double embedded quotes, and
+/// neutralize `%` expansion. Paired with `/e:ON /v:OFF` below.
+fn quote_batch_argument(arg: &str) -> Option<String> {
+    if arg.contains(['\r', '\n']) {
+        return None;
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            slashes += 1;
+        } else {
+            if ch == '"' {
+                out.extend(std::iter::repeat_n('\\', slashes));
+                out.push('"');
+            } else if ch == '%' {
+                // A zero-length substring consumes cmd's expansion parser
+                // without expanding a user-provided %VARIABLE% reference.
+                out.push_str("%%cd:~,");
+            }
+            slashes = 0;
+        }
+        out.push(ch);
+    }
+    out.extend(std::iter::repeat_n('\\', slashes));
+    out.push('"');
+    Some(out)
+}
+
+/// The `/c` command line for running batch `batch_path` with `args`: the
+/// batch path and each argument quoted for `cmd.exe`, inside one outer pair
+/// of quotes (as the harness's `batch_command` builds).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn batch_command_line(batch_path: &Path, args: &[String]) -> Result<String, String> {
+    let path = batch_path.to_str().ok_or_else(|| "A batch program's path isn't text".to_string())?;
+    if path.contains(['"', '%', '\r', '\n']) {
+        return Err(format!("\"{path}\" isn't a batch file this runner can launch safely (a quote, % or line break)"));
+    }
+    let mut line = format!("\"{path}\"");
+    for arg in args {
+        let quoted = quote_batch_argument(arg).ok_or_else(|| "A batch program's args can't hold a CR or LF".to_string())?;
+        line.push(' ');
+        line.push_str(&quoted);
+    }
+    Ok(format!("\"{line}\""))
+}
+
+/// The system's `cmd.exe` (its own directory beside `System32`).
+#[cfg(windows)]
+fn cmd_exe() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = vec![0u16; 32768];
+    // SAFETY: the buffer is valid for the given length.
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len > 0 && len < buffer.len() {
+        let mut path = std::ffi::OsString::from_wide(&buffer[..len]);
+        path.push("\\cmd.exe");
+        return PathBuf::from(path);
+    }
+    PathBuf::from("cmd.exe")
 }
 
 /// Run what `asked` says, if `allowed` names its program and the rules
@@ -717,8 +826,28 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
         gh_args(&args)?;
     }
 
-    let mut command = Command::new(&found);
-    command.args(&args).env("PATH", path).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut command = {
+        #[cfg(windows)]
+        if is_batch_script(&found) {
+            use std::os::windows::process::CommandExt;
+            let line = batch_command_line(&found, &args)?;
+            let mut command = Command::new(cmd_exe());
+            command.args(["/e:ON", "/v:OFF", "/d", "/c"]);
+            command.raw_arg(line);
+            command
+        } else {
+            let mut command = Command::new(&found);
+            command.args(&args);
+            command
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = Command::new(&found);
+            command.args(&args);
+            command
+        }
+    };
+    command.env("PATH", path).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (key, value) in env {
         command.env(key, value);
     }
@@ -738,6 +867,8 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    let mut tree = tree::ProcessTree::new();
+    tree.configure(&mut command);
     let stdin = asked["stdin"].as_str().map(str::to_string);
     command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     let timeout = asked["timeout"]
@@ -746,20 +877,42 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
         .map(|s| Duration::from_secs_f64(s.min(MAX_TIMEOUT.as_secs_f64())))
         .unwrap_or(DEFAULT_TIMEOUT);
     let mut child = command.spawn().map_err(|e| format!("\"{program}\" didn't start: {e}"))?;
+    tree.adopt(&child);
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         // (Written beside the wait: a program reading slowly can't stall it.)
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());
         });
     }
+    // The readers append into shared buffers: after the wait `run` can return
+    // what arrived so far without blocking on a pipe a surviving descendant
+    // still holds open.
     let read = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(pipe) = pipe {
-                let _ = pipe.take(MAX_OUTPUT).read_to_end(&mut bytes);
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let out = Arc::clone(&buffer);
+        let handle = std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut bytes = out.lock().unwrap_or_else(|e| e.into_inner());
+                        let room = MAX_OUTPUT.saturating_sub(bytes.len() as u64) as usize;
+                        if room == 0 {
+                            break;
+                        }
+                        bytes.extend_from_slice(&chunk[..n.min(room)]);
+                        if bytes.len() as u64 >= MAX_OUTPUT {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
             }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
+        });
+        (buffer, handle)
     };
     let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
@@ -768,19 +921,34 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => break status.code().unwrap_or(-1),
             None if start.elapsed() >= timeout => {
-                let _ = child.kill();
+                tree.terminate(&mut child);
                 let _ = child.wait();
                 break -1;
             }
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
+    // How long to wait for the pipes to reach EOF once the program is gone.
+    // A tree kill closes them at once; a descendant that escaped the tree
+    // must not hold `run` past its timeout.
+    const PIPE_GRACE: Duration = Duration::from_millis(250);
+    let collected = |(buffer, handle): (Arc<Mutex<Vec<u8>>>, std::thread::JoinHandle<()>)| {
+        let deadline = Instant::now() + PIPE_GRACE;
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let bytes = buffer.lock().map(|b| b.clone()).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
     Ok(json!({
         "status": status,
-        "stdout": out.join().unwrap_or_default(),
-        "stderr": err.join().unwrap_or_default(),
+        "stdout": collected(out),
+        "stderr": collected(err),
     }))
 }
 
+mod tree;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_tests;
