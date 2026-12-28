@@ -173,20 +173,7 @@ impl McpServers {
     ) -> Arc<Self> {
         let device_id = device_id.into();
         let http = build_http_client();
-        let local_path = local_store::store_path_for(profile, data_dir);
-        let local_store = match crate::local_vault::LocalVault::open(data_dir) {
-            Ok(vault) => match LocalStore::open_with_vault(local_path.clone(), std::sync::Arc::new(vault)) {
-                Ok(store) => store,
-                Err(err) => {
-                    tracing::warn!(%err, "mcp_servers: Local Vault migration failed; keeping existing store untouched");
-                    LocalStore::open(local_path)
-                }
-            },
-            Err(err) => {
-                tracing::warn!(%err, "mcp_servers: Local Vault unavailable; using legacy local store");
-                LocalStore::open(local_path)
-            }
-        };
+        let local_store = LocalStore::open(local_store::store_path_for(profile, data_dir));
         let presets = presets::default_presets();
 
         let vault_client = if profile.scope() != WorkspaceScope::Local
@@ -249,20 +236,7 @@ impl McpServers {
         vault_client: Option<Arc<VaultClient>>,
     ) -> Arc<Self> {
         let http = build_http_client();
-        let local_path = local_store::store_path_for(profile, data_dir);
-        let local_store = match crate::local_vault::LocalVault::open(data_dir) {
-            Ok(vault) => match LocalStore::open_with_vault(local_path.clone(), std::sync::Arc::new(vault)) {
-                Ok(store) => store,
-                Err(err) => {
-                    tracing::warn!(%err, "mcp_servers: Local Vault migration failed; keeping existing store untouched");
-                    LocalStore::open(local_path)
-                }
-            },
-            Err(err) => {
-                tracing::warn!(%err, "mcp_servers: Local Vault unavailable; using legacy local store");
-                LocalStore::open(local_path)
-            }
-        };
+        let local_store = LocalStore::open(local_store::store_path_for(profile, data_dir));
         let presets = presets::default_presets();
         let (snapshot_tx, _) = watch::channel(McpServersSnapshot::default());
         let manager = Arc::new(Self {
@@ -574,7 +548,6 @@ impl McpServers {
                 self.publish_snapshot();
             }
             let local = result?;
-            register_upstream_secrets(&local.headers);
             return Ok(ResolvedUpstream {
                 url: local.url,
                 headers: local.headers,
@@ -597,14 +570,11 @@ impl McpServers {
             .is_some_and(|c| c.auth_kind == "oauth");
 
         match vault.grant_connection(server_id, force_refresh).await {
-            Ok(grant) => {
-                register_upstream_secrets(&grant.headers);
-                Ok(ResolvedUpstream {
-                    url: grant.url,
-                    headers: grant.headers,
-                    is_oauth,
-                })
-            }
+            Ok(grant) => Ok(ResolvedUpstream {
+                url: grant.url,
+                headers: grant.headers,
+                is_oauth,
+            }),
             Err(err) => {
                 if err.is_needs_reconnect() {
                     self.mark_vault_reauth_required(server_id, err.message.clone());
@@ -909,7 +879,6 @@ impl McpServers {
                     },
                     last_error: None,
                     reauth_required: false,
-                    vault_secret_ref: None,
                     updated_at: 0,
                 };
                 self.local_store.upsert(record)?;
@@ -928,18 +897,6 @@ impl McpServers {
                 let scheme = parsed_url.scheme();
                 if scheme != "https" && scheme != "http" {
                     return Err("MCP server URL must use http:// or https://".into());
-                }
-                if scheme == "https" {
-                    // Same SSRF/endpoint contract as the Local Vault and Cloud
-                    // `assertSafeHttpsUrl`: no userinfo, no private/literal IP,
-                    // public host only (custom ports are allowed for MCP).
-                    crate::vault_host::assert_safe_https_url(&raw_url, "MCP server URL", true)?;
-                } else {
-                    // Plain HTTP is only for a loopback MCP server on this device.
-                    let host = parsed_url.host_str().unwrap_or_default();
-                    if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
-                        return Err("MCP server URL must use https:// (http:// is only allowed for localhost)".into());
-                    }
                 }
 
                 // Moved to another origin: a sign-in under way was to the old
@@ -1207,7 +1164,6 @@ impl McpServers {
             } else {
                 false
             },
-            vault_secret_ref: None,
             updated_at: 0,
         };
         self.local_store.upsert(record)?;
@@ -1524,11 +1480,8 @@ fn shown_to(caller: &zeron_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mcp
 }
 
 fn build_http_client() -> reqwest::Client {
-    // Never auto-follow redirects on requests carrying credentials or reaching
-    // a server we validated (Vault §4.4 / `ssrf.ts` parity).
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -1540,21 +1493,6 @@ fn to_unary<T: serde::Serialize>(value: &T) -> Result<RpcReply, RpcError> {
 
 pub(crate) fn is_remote_ready(view: &McpServerView) -> bool {
     view.enabled && (view.status == McpServerStatus::Connected || view.auth_kind == McpAuthKind::None)
-}
-
-/// Put the credential values of a resolved upstream into the engine's
-/// known-secret registry, so responses, tool results, docs, and logs redact
-/// them even when they do not look like a token. Header values and the bare
-/// bearer token are registered; header names are not secret.
-fn register_upstream_secrets(headers: &std::collections::BTreeMap<String, String>) {
-    for value in headers.values() {
-        crate::secret_redaction::register_known_secret(value);
-        if let Some((scheme, token)) = value.split_once(' ')
-            && scheme.eq_ignore_ascii_case("bearer")
-        {
-            crate::secret_redaction::register_known_secret(token);
-        }
-    }
 }
 
 fn build_gateway_mcp_server(
@@ -2710,36 +2648,6 @@ mod tests {
         };
         // (The keyed one has no key stored in this local test: only Personal is ready.)
         assert_eq!(route("linear_personal"), Some(ep.server_url("linear-2")));
-    }
-
-    #[tokio::test]
-    async fn remote_mcp_urls_follow_the_vault_ssrf_contract() {
-        let (_dir, mgr) = local_manager();
-        let server = |name: &str, url: &str| UpsertMcpServerRequest {
-            name: name.into(),
-            transport: McpTransport::Http,
-            url: Some(url.into()),
-            auth_kind: McpAuthKind::None,
-            local_only: true,
-            ..Default::default()
-        };
-        for (name, bad) in [
-            ("plain", "http://mcp.linear.app/mcp"),
-            ("loopback", "https://127.0.0.1/mcp"),
-            ("metadata", "https://169.254.169.254/mcp"),
-            ("userinfo", "https://user:pass@mcp.linear.app/mcp"),
-        ] {
-            assert!(
-                mgr.upsert_server(server(name, bad)).await.is_err(),
-                "{bad} must be refused"
-            );
-        }
-        mgr.upsert_server(server("local", "http://127.0.0.1:9/mcp"))
-            .await
-            .unwrap();
-        mgr.upsert_server(server("remote", "https://mcp.linear.app/mcp"))
-            .await
-            .unwrap();
     }
 
     /// A run lists the vault's servers again once its list is stale, and only

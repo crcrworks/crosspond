@@ -1080,9 +1080,6 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
-    /// Device-local Vault (Settings → Vault); absent in bare test assemblies
-    /// until a handler attaches or opens `settings_dir/vault/`.
-    local_vault: Option<std::sync::Arc<crate::local_vault::LocalVault>>,
     /// The GUI machines this engine holds (issue #412); absent in bare test
     /// assemblies.
     desktops: Option<std::sync::Arc<zeron_desktop::Supervisor>>,
@@ -1182,7 +1179,6 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
-            local_vault: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             bot_dashboards,
@@ -1254,345 +1250,6 @@ impl EngineRpc {
     ) -> Self {
         self.mcp_servers = Some(mcp_servers);
         self
-    }
-
-    /// Attach the device-local Vault service.
-    pub fn with_local_vault(
-        mut self,
-        vault: std::sync::Arc<crate::local_vault::LocalVault>,
-    ) -> Self {
-        self.local_vault = Some(vault);
-        self
-    }
-
-    fn local_vault(&self) -> Result<std::sync::Arc<crate::local_vault::LocalVault>, RpcError> {
-        if let Some(vault) = self.local_vault.clone() {
-            return Ok(vault);
-        }
-        if self.settings_dir.as_os_str().is_empty() {
-            return Err(RpcError::Failed("Local Vault unavailable".into()));
-        }
-        crate::local_vault::LocalVault::open(&self.settings_dir)
-            .map(std::sync::Arc::new)
-            .map_err(|err| RpcError::Failed(format!("Local Vault unavailable: {err}")))
-    }
-
-    async fn local_vault_rpc(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
-        let vault = self.local_vault()?;
-        match method {
-            methods::LOCAL_VAULT_STATUS => RpcReply::value(
-                &vault
-                    .status()
-                    .map_err(|err| RpcError::Failed(err.to_string()))?,
-            ),
-            methods::LOCAL_VAULT_LIST => {
-                let status = vault
-                    .status()
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                let records = vault
-                    .list_views()
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                let connections = vault
-                    .connection_views()
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                RpcReply::value(&serde_json::json!({
-                    "status": status,
-                    "records": records,
-                    "connections": connections,
-                }))
-            }
-            methods::LOCAL_VAULT_REVEAL => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    id: String,
-                    #[serde(default)]
-                    connection_id: Option<String>,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
-                let material = match p.connection_id.as_deref() {
-                    Some(connection) => vault.material_for_use(&p.id, "reveal", Some(connection)),
-                    None => vault.reveal_material(&p.id),
-                }
-                .map_err(|err| RpcError::Failed(err.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "value": material.expose_for_grant() }))
-            }
-            methods::LOCAL_VAULT_DELETE => {
-                #[derive(serde::Deserialize)]
-                struct Params {
-                    id: String,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
-                let connections = vault
-                    .list_connections()
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                for connection in connections {
-                    if connection.auth_ref.as_deref() == Some(p.id.as_str()) {
-                        let _ = vault.delete_connection(&connection.id);
-                    }
-                }
-                let deleted = vault
-                    .delete_secret(&p.id)
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
-            }
-            methods::LOCAL_VAULT_DELETE_CONNECTION => {
-                #[derive(serde::Deserialize)]
-                struct Params {
-                    id: String,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
-                let deleted = vault
-                    .delete_connection(&p.id)
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
-            }
-            methods::LOCAL_VAULT_SET_KILL_SWITCH => {
-                #[derive(serde::Deserialize)]
-                struct Params {
-                    enabled: bool,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {enabled}".into()))?;
-                vault
-                    .set_kill_switch(p.enabled)
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                RpcReply::value(
-                    &vault
-                        .status()
-                        .map_err(|err| RpcError::Failed(err.to_string()))?,
-                )
-            }
-            methods::LOCAL_VAULT_AUDIT => {
-                let entries = vault
-                    .audit()
-                    .map_err(|err| RpcError::Failed(err.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "entries": entries }))
-            }
-            methods::BROWSER_LOGIN_APPROVE => {
-                crate::rpc::browser::approve_login(self, &vault, params).await
-            }
-            methods::BROWSER_LOGIN_PENDING => RpcReply::value(&serde_json::json!({
-                "requests": crate::rpc::browser::pending_login_requests(),
-            })),
-            methods::PLUGIN_VAULT_ALLOW => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    plugin_id: String,
-                    connection_id: String,
-                    #[serde(default)]
-                    actions: Vec<String>,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId, actions}".into()))?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                let grant = host
-                    .allow_connection(&p.plugin_id, &p.connection_id, &p.actions)
-                    .map_err(RpcError::Failed)?;
-                RpcReply::value(&serde_json::json!({
-                    "pluginId": grant.plugin_id,
-                    "connectionId": grant.connection_id,
-                    "actions": grant.actions,
-                }))
-            }
-            methods::PLUGIN_VAULT_REVOKE => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    plugin_id: String,
-                    connection_id: String,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId}".into()))?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                host.revoke_connection(&p.plugin_id, &p.connection_id)
-                    .map_err(RpcError::Failed)?;
-                RpcReply::value(&serde_json::json!({ "revoked": true }))
-            }
-            methods::PLUGIN_VAULT_CONNECTIONS => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    plugin_id: String,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {pluginId}".into()))?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                let connections = host.connections_for_plugin(&p.plugin_id);
-                RpcReply::value(&serde_json::json!({ "connections": connections }))
-            }
-            methods::VAULT_ACTION_GET => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    confirmation_id: String,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {confirmationId}".into()))?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                let info = host
-                    .confirmation(&p.confirmation_id)
-                    .ok_or_else(|| RpcError::Failed("There is no pending confirmation".into()))?;
-                RpcReply::value(&info)
-            }
-            methods::VAULT_ACTION_CONFIRM => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    confirmation_id: String,
-                    allow: bool,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {confirmationId, allow}".into()))?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                // The token stays inside the engine; only the decision is
-                // reported. A cancelled action discards the pending entry.
-                match host.decide_confirmation(&p.confirmation_id, p.allow) {
-                    Ok(_) => RpcReply::value(&serde_json::json!({
-                        "confirmationId": p.confirmation_id,
-                        "confirmed": true,
-                    })),
-                    Err(why) if !p.allow => RpcReply::value(&serde_json::json!({
-                        "confirmationId": p.confirmation_id,
-                        "confirmed": false,
-                        "cancelled": true,
-                        "said": why,
-                    })),
-                    Err(why) => Err(RpcError::Failed(why)),
-                }
-            }
-            methods::VAULT_OAUTH_START => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    service: String,
-                    #[serde(default)]
-                    account_label: Option<String>,
-                    #[serde(default)]
-                    scopes: Vec<String>,
-                    client_id: String,
-                    #[serde(default)]
-                    client_secret: Option<String>,
-                    authorization_endpoint: String,
-                    token_endpoint: String,
-                    redirect_uri: String,
-                    #[serde(default)]
-                    allowed_endpoints: Vec<String>,
-                }
-                let p: Params = serde_json::from_value(params).map_err(|_| {
-                    RpcError::BadParams(
-                        "expected {service, scopes, clientId, authorizationEndpoint, tokenEndpoint, redirectUri, allowedEndpoints}"
-                            .into(),
-                    )
-                })?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                let started = host
-                    .start_oauth(
-                        &p.service,
-                        p.account_label.as_deref(),
-                        &p.scopes,
-                        &p.client_id,
-                        p.client_secret.as_deref(),
-                        &p.authorization_endpoint,
-                        &p.token_endpoint,
-                        &p.redirect_uri,
-                        &p.allowed_endpoints,
-                    )
-                    .map_err(RpcError::Failed)?;
-                RpcReply::value(&started)
-            }
-            methods::VAULT_OAUTH_COMPLETE => {
-                #[derive(serde::Deserialize)]
-                struct Params {
-                    state: String,
-                    code: String,
-                }
-                let p: Params = serde_json::from_value(params)
-                    .map_err(|_| RpcError::BadParams("expected {state, code}".into()))?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                let view = host
-                    .complete_oauth(&p.state, &p.code)
-                    .map_err(RpcError::Failed)?;
-                RpcReply::value(&serde_json::json!({ "connection": view }))
-            }
-            methods::VAULT_CONNECTION_SAVE => {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Params {
-                    service: String,
-                    #[serde(default)]
-                    account_label: Option<String>,
-                    #[serde(default)]
-                    username: Option<String>,
-                    #[serde(default)]
-                    email: Option<String>,
-                    secret: String,
-                    #[serde(default)]
-                    totp_secret: Option<String>,
-                    #[serde(default)]
-                    allowed_endpoints: Vec<String>,
-                }
-                let p: Params = serde_json::from_value(params).map_err(|_| {
-                    RpcError::BadParams(
-                        "expected {service, secret, allowedEndpoints}".into(),
-                    )
-                })?;
-                let host = self
-                    .plugins
-                    .clone()
-                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
-                    .vault_host();
-                let view = host
-                    .save_password_connection(
-                        &p.service,
-                        p.account_label.as_deref(),
-                        p.username.as_deref(),
-                        p.email.as_deref(),
-                        &p.secret,
-                        p.totp_secret.as_deref(),
-                        &p.allowed_endpoints,
-                    )
-                    .map_err(RpcError::Failed)?;
-                RpcReply::value(&serde_json::json!({ "connection": view }))
-            }
-            _ => Err(RpcError::Failed("unknown Local Vault method".into())),
-        }
     }
 
     /// What `GetDirectSync` answers: the runtime's live listener (or off).
@@ -4757,28 +4414,6 @@ impl RpcService for EngineRpc {
             ))
             .await;
         }
-        if matches!(
-            method,
-            methods::LOCAL_VAULT_STATUS
-                | methods::LOCAL_VAULT_LIST
-                | methods::LOCAL_VAULT_REVEAL
-                | methods::LOCAL_VAULT_DELETE
-                | methods::LOCAL_VAULT_DELETE_CONNECTION
-                | methods::LOCAL_VAULT_SET_KILL_SWITCH
-                | methods::LOCAL_VAULT_AUDIT
-                | methods::BROWSER_LOGIN_APPROVE
-                | methods::BROWSER_LOGIN_PENDING
-                | methods::PLUGIN_VAULT_ALLOW
-                | methods::PLUGIN_VAULT_REVOKE
-                | methods::PLUGIN_VAULT_CONNECTIONS
-                | methods::VAULT_ACTION_GET
-                | methods::VAULT_ACTION_CONFIRM
-                | methods::VAULT_OAUTH_START
-                | methods::VAULT_OAUTH_COMPLETE
-                | methods::VAULT_CONNECTION_SAVE
-        ) {
-            return Box::pin(self.local_vault_rpc(method, params)).await;
-        }
         if crate::cloud_client::handles(method) {
             // The person wakes a chat's machine (a size picked, a fresh one):
             // what waited for it goes with its clock started now, however
@@ -5167,47 +4802,23 @@ impl RpcService for EngineRpc {
                     chat_id: String,
                     source_chat_id: String,
                     /// Where the fork hangs in the tree. Defaults to the
-                    /// source's root conversation so forks stay a flat set of
-                    /// sibling lanes instead of nesting indefinitely.
+                    /// source; a side chat's own fork button passes the
+                    /// side chat's parent so the copy lists as a sibling.
                     #[serde(default)]
                     parent_chat_id: Option<String>,
-                    /// The source entry to cut the fork at. Defaults to the
-                    /// last completed assistant entry.
-                    #[serde(
-                        default,
-                        alias = "entryId",
-                        alias = "forkPointEntryId",
-                        alias = "forkPointId",
-                        alias = "boundary",
-                        alias = "boundary_entry_id"
-                    )]
-                    boundary_entry_id: Option<String>,
                 }
                 let p: ForkParams = parse_params(params)?;
+                let parent_chat_id = p
+                    .parent_chat_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or_else(|| p.source_chat_id.clone());
                 let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
                 let source = self
                     .workspace
                     .chat(&p.source_chat_id)
                     .map_err(failed)?
                     .ok_or_else(|| RpcError::Failed("Source chat no longer exists".into()))?;
-                let root_parent =
-                    source.parent_chat_id.clone().unwrap_or_else(|| source.id.clone());
-                // Forks are a flat set of lanes under a root conversation: a
-                // requested child parent is lifted to its own root rather than
-                // nesting, and an omitted one lands under the source's root.
-                let parent_chat_id = p
-                    .parent_chat_id
-                    .clone()
-                    .filter(|id| !id.trim().is_empty())
-                    .map(|id| {
-                        self.workspace
-                            .chat(&id)
-                            .ok()
-                            .flatten()
-                            .map(|row| row.parent_chat_id.clone().unwrap_or(row.id))
-                            .unwrap_or_else(|| root_parent.clone())
-                    })
-                    .unwrap_or(root_parent);
                 if source.device_id != self.doc_host.device_id() {
                     return Err(RpcError::Failed(
                         "Fork must be created on the source device".into(),
@@ -5228,49 +4839,28 @@ impl RpcService for EngineRpc {
                     .doc()
                     .read_entries()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let requested_boundary = p
-                    .boundary_entry_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty());
-                let boundary = match requested_boundary {
-                    Some(id) => entries
-                        .iter()
-                        .position(|entry| entry.id == id)
-                        .ok_or_else(|| {
-                            RpcError::Failed(format!("Fork point message no longer exists: {id}"))
-                        })?,
-                    None => entries
-                        .iter()
-                        .rposition(|entry| {
-                            entry.role == zeron_doc::MessageRole::Assistant
-                                && entry.status == Some(zeron_doc::MessageStatus::Complete)
-                        })
-                        .ok_or_else(|| {
-                            RpcError::Failed(
-                                "Wait for a completed response before starting a side chat"
-                                    .into(),
-                            )
-                        })?,
-                };
-                let fork_point_entry_id = entries[boundary].id.clone();
+                let boundary = entries
+                    .iter()
+                    .rposition(|entry| {
+                        entry.role == zeron_doc::MessageRole::Assistant
+                            && entry.status == Some(zeron_doc::MessageStatus::Complete)
+                    })
+                    .ok_or_else(|| {
+                        RpcError::Failed(
+                            "Wait for a completed response before starting a side chat".into(),
+                        )
+                    })?;
                 let mut chat = source.clone();
                 chat.id = p.chat_id;
                 chat.parent_chat_id = Some(parent_chat_id);
                 chat.title = None; // First side-chat turn receives its own generated title.
-                chat.title_auto = None;
                 chat.archived = false;
                 chat.created_at = chrono::Utc::now();
                 chat.last_message_at = None;
                 chat.last_message_preview = None;
                 chat.last_seen_at = None;
-                chat.unread_count = 0;
-                chat.unread_from = None;
-                chat.sleep = None;
                 chat.harness_session_id = None;
                 chat.harness_session_cwd = None;
-                chat.harness_session_harness = None;
-                chat.child_kind = None;
                 chat.room_gen = Some(2);
                 // Missing rows open on chat2. Persist history before publishing
                 // the registry row so a crash cannot leave a discoverable empty fork.
@@ -5337,7 +4927,6 @@ impl RpcService for EngineRpc {
                                 id: marker_id,
                                 source_chat_id: source.id.clone(),
                                 source_title,
-                                fork_point_entry_id,
                             }],
                             created_at: chrono::Utc::now().timestamp_millis(),
                             device_id: self.doc_host.device_id().to_owned(),

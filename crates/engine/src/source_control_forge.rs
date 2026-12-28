@@ -2618,8 +2618,6 @@ mod tests {
             assert!(init.status.success(), "work checkout initializes");
             local_git(&work, &["config", "user.email", "test@example.com"]);
             local_git(&work, &["config", "user.name", "Test"]);
-            // Keep the fixture's bytes LF on every platform; a runner's
-            // global core.autocrlf must not change what a checkout reads.
             local_git(&work, &["config", "core.autocrlf", "false"]);
             std::fs::write(work.join("file.txt"), "base\n").unwrap();
             local_git(&work, &["add", "."]);

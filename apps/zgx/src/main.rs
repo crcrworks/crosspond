@@ -66,7 +66,6 @@ mod menu_bar;
 mod mermaid;
 mod models;
 mod subbots;
-mod vault;
 mod plugins;
 mod previews;
 mod presets;
@@ -1014,7 +1013,6 @@ fn script_host_at(
     if entry != "intro.luau" {
         agents::install(&host);
         mcp::install(&host);
-        vault::install(&host);
         acp_registry::install(cx, &host);
         github::install(cx, &host);
         // Cloud and Billing (src/cloud.rs): Settings' pages, the new chat's

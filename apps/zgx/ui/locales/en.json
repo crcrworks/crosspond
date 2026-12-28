@@ -822,9 +822,7 @@
       },
       "mark_unread": "Mark unread",
       "message_actions": "Message actions",
-      "unread_separator": "Unread",
-      "fork": "Fork",
-      "forked": "Forked from {from}"
+      "unread_separator": "Unread"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -2772,8 +2770,7 @@
         "error_command": "Enter the command to run.",
         "error_token": "Paste the API key or token.",
         "error_header_line": "\"{line}\" isn't a header. Write it as Name: value.",
-        "error_env_line": "\"{line}\" isn't a variable. Write it as NAME=value.",
-        "stdio_disclosure": "Local commands receive the environment variables and arguments you give them in their own process. Anything you put here, including secrets, is readable by that command."
+        "error_env_line": "\"{line}\" isn't a variable. Write it as NAME=value."
       },
       "remove": {
         "title": "Remove {name}?",
@@ -2838,8 +2835,7 @@
         "notice_add": "An agent asks to add {name}",
         "notice_remove": "An agent asks to remove {name}",
         "notice_enable": "An agent asks to turn on {name}",
-        "notice_disable": "An agent asks to turn off {name}",
-        "secret_exposure": "This command runs on this computer and can read the environment variables and arguments it is given, including any secrets."
+        "notice_disable": "An agent asks to turn off {name}"
       },
       "description": "Tools your agents can use in every chat."
     },
@@ -3039,97 +3035,6 @@
         "default_badge": "Default",
         "default_description": "The Default recipe: what every new bot starts with. Edit it here and every bot made afterwards follows it.",
         "empty": "No presets yet."
-      }
-    },
-    "vault": {
-      "title": "Vault",
-      "terms": "vault secrets api keys credentials local encrypted keychain storage kill switch audit reveal",
-      "description": "Secrets this device keeps encrypted in its Local Vault. Secrets saved here can be used by Crosspond on this device and by the integrations you allow; anyone using the same OS account can read the vault's files and the running engine's memory. Agents never receive the stored values; the local credential broker and managed MCP gateway inject them where needed.",
-      "storage": {
-        "title": "Storage",
-        "terms": "storage keychain key file encrypted secure os",
-        "label": "Encryption key",
-        "os": "Kept in this system's secure storage",
-        "key_file": "Kept in an owner-only key file on this device",
-        "key_file_badge": "Key file",
-        "summary_label": "What it holds",
-        "summary": "{records} secrets · {connections} connections",
-        "notice_title": "Secure system storage is unavailable",
-        "notice_body": "The Local Vault is using a 0600 key file instead of the OS secure store."
-      },
-      "kill_switch": {
-        "title": "Kill switch",
-        "terms": "kill switch disable lock emergency stop decrypt",
-        "label": "Disable Local Vault decryption",
-        "description": "Stops every reveal, injection and decryption until you turn it back on. Stored metadata stays visible.",
-        "on_title": "Local Vault decryption is disabled",
-        "on_body": "Agents and the credential broker cannot decrypt stored secrets while the kill switch is on.",
-        "toast_on": "Local Vault kill switch turned on",
-        "toast_off": "Local Vault kill switch turned off",
-        "toast_failed": "Couldn't change the Local Vault kill switch"
-      },
-      "records": {
-        "title": "Stored secrets",
-        "terms": "records secrets keys tokens list reveal delete",
-        "description": "Each entry's value is sealed. Reveal is a person-only action and is written to the audit log.",
-        "empty": "No secrets stored yet",
-        "empty_description": "Adding an API key or saving a local MCP server's sign-in places it here.",
-        "masked": "{name} ····{suffix}",
-        "kind_api_key": "API key",
-        "kind_mcp": "MCP server",
-        "needs_reconnect": "Needs reconnect",
-        "reveal": "Reveal",
-        "delete_label": "Delete {name}",
-        "deleted": "{name} deleted",
-        "delete_failed": "Couldn't delete the secret",
-        "reveal_label": "Reveal {name}"
-      },
-      "connections": {
-        "title": "Connections",
-        "terms": "connections integrations mcp provider oauth remove",
-        "description": "Where stored secrets may be used. Removing a connection stops future use without deleting the sealed secret.",
-        "empty": "No connections yet",
-        "kind_provider": "Provider",
-        "kind_mcp": "MCP server",
-        "kind_plugin": "Plugin",
-        "kind_integration": "Integration",
-        "status_connected": "Connected",
-        "status_needs_reconnect": "Needs reconnect",
-        "status_disabled": "Disabled",
-        "delete_label": "Remove connection {name}",
-        "remove_title": "Remove this connection?",
-        "remove_body": "Agents, MCP servers and plugins can no longer use {name}. The stored secret stays sealed until you delete it.",
-        "remove_action": "Remove",
-        "removed": "{name} removed",
-        "remove_failed": "Couldn't remove the connection"
-      },
-      "reveal": {
-        "title": "Reveal secret",
-        "body": "Show the stored value for {name}? This is logged in the Vault audit trail and stays only in this dialog.",
-        "action": "Reveal",
-        "done": "Done",
-        "value": "Stored value",
-        "copy": "Copy",
-        "warning": "Never paste a revealed secret into a chat, a log, or an untrusted command.",
-        "failed": "Couldn't reveal the secret"
-      },
-      "remove": {
-        "title": "Delete this secret?",
-        "body": "The stored value for {name} and any connection using it are removed from this device's Local Vault. This can't be undone.",
-        "action": "Delete"
-      },
-      "audit": {
-        "title": "Audit log",
-        "terms": "audit log history operations reveals refused",
-        "description": "Every use, reveal, delete and kill switch change, newest last.",
-        "empty": "No Vault activity yet"
-      },
-      "load_failed": {
-        "title": "Local Vault couldn't be read",
-        "body": "Its status and contents aren't available right now."
-      },
-      "error": {
-        "generic": "Something went wrong with the Local Vault."
       }
     }
   },
@@ -3915,14 +3820,6 @@
       "open": "Open {title}",
       "archive_empty_title": "No threads yet",
       "archive_empty_body": "Threads this bot starts from here appear here."
-    },
-    "forks": {
-      "fork": "Fork",
-      "conversation": "Conversation",
-      "unread": "{n, plural, one {# unread} other {# unread}}",
-      "needs_you": "Needs you",
-      "working": "Working",
-      "failed": "Failed"
     }
   },
   "panel": {
@@ -4082,16 +3979,7 @@
         "dismiss": "Dismiss {name}",
         "saving": "Saving…"
       },
-      "dismiss_error": "Dismiss",
-      "fill": {
-        "title": "Fill from Vault",
-        "body": "Allow Vault to fill the {field} field on {origin} for {service}?",
-        "approve": "Fill",
-        "cancel": "Cancel",
-        "take_over": "Take the page over instead",
-        "no_account": "No connected Vault account can fill this field for this service.",
-        "failed": "The Vault fill could not be done"
-      }
+      "dismiss_error": "Dismiss"
     },
     "browser_api": {
       "empty": "Enter a website or localhost address.",
@@ -4742,10 +4630,6 @@
           "title": "Run in the background on this device",
           "title_on": "Run in the background on {device}",
           "detail": "So its windows and your agents can use it from any of your devices. It does only what else you allow it."
-        },
-        "vault_use": {
-          "title": "Use your Vault accounts",
-          "detail": "Only the Mail, Google or Apple actions it declares. Installing does not share an account: you still allow each connection in Settings. Sending or deleting asks you first, and it never sees a password, token or key."
         }
       },
       "author": {
@@ -4785,8 +4669,7 @@
         "entry": "Start from a different file",
         "network": "Connect to more places",
         "settings": "Its settings changed",
-        "ui_replace": "Replace {places} with its own",
-        "vault": "Use more Vault accounts or actions"
+        "ui_replace": "Replace {places} with its own"
       },
       "can_anything": "{name}: can do anything you can",
       "full_control": "It can run {name}, which gives it full control of your computer.",
