@@ -2618,6 +2618,7 @@ mod tests {
             assert!(init.status.success(), "work checkout initializes");
             local_git(&work, &["config", "user.email", "test@example.com"]);
             local_git(&work, &["config", "user.name", "Test"]);
+            local_git(&work, &["config", "core.autocrlf", "false"]);
             std::fs::write(work.join("file.txt"), "base\n").unwrap();
             local_git(&work, &["add", "."]);
             local_git(&work, &["commit", "-m", "base"]);
@@ -2650,6 +2651,7 @@ mod tests {
             assert!(clone.status.success(), "other clone succeeds");
             local_git(&other, &["config", "user.email", "other@example.com"]);
             local_git(&other, &["config", "user.name", "Other"]);
+            local_git(&other, &["config", "core.autocrlf", "false"]);
             std::fs::write(other.join(file), content).unwrap();
             local_git(&other, &["add", file]);
             local_git(&other, &["commit", "-m", "concurrent change"]);
