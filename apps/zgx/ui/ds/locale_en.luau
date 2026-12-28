@@ -409,6 +409,8 @@ return {
 	["ds.sidebar.switcher.manage"] = "Devices…",
 	["ds.sidebar.switcher.local"] = "This machine",
 	["ds.sidebar.switcher.local_description"] = "Local · Use this computer's own engine instead of a paired computer.",
+	["ds.sidebar.switcher.peer_needed"] = "Viewer pairing · peer pairing needed",
+	["ds.sidebar.switcher.peer_ready"] = "Peer pairing",
 	["ds.git.pull_request"] = "Pull request",
 	["ds.git.file"] = "File",
 	["ds.git.comment_on_line"] = "Comment on line {n}",

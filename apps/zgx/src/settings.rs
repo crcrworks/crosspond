@@ -141,6 +141,7 @@ const ENGINE_METHODS: &[&str] = &[
     "ValidateDirectPairing",
     "ListDirectHosts",
     "AddDirectHost",
+    "EnrollDirectPeer",
     "ActivateDirectHost",
     "DeactivateDirectHost",
     "RemoveDirectHost",
@@ -456,6 +457,21 @@ fn install_direct_sync(host: &ScriptHost) {
             }
             engine::get()
                 .call("AddDirectHost", params)
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.enroll_direct_peer", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.enroll_direct_peer");
+        let id = args.field("id").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("EnrollDirectPeer", json!({ "id": id }))
                 .await
                 .map(|answer| json_value(&answer))
                 .map_err(|error| engine_word(&error))

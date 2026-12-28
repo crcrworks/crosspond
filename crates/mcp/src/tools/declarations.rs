@@ -581,6 +581,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::WORKFLOW_VERDICT, "outcome") => Some("A name the stage declares."),
         (super::bots_admin::CREATE_BOT, "purpose") => Some("What the bot looks after."),
         (super::bots_admin::CREATE_BOT, "projects") => Some("The projects it works in."),
+        (super::bots_admin::CREATE_BOT, "deviceId") => Some("Omit: MCP creation is local-only."),
         (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "bot") => Some("Its id, prefix, or name."),
         (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "toolProfile" | "toolCategories") => None,
         // Fields carried by thread/task creation whose long prose is in the

@@ -1315,7 +1315,8 @@ fn catalog() -> Vec<ToolDef> {
                     "preset": { "type": "string", "description": "A preset (list_presets) to apply instead of Default at birth: all its declared items apply to the new bot." },
                     "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: a new bot copies the device's shared bot default (see read_bot_model_default) into its own binding at creation, and afterwards the harness's own default applies." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort is copied in at creation, or the harness's own applies afterwards." },
-                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), a folder's absolute path, or a GitHub repository URL (https://github.com/owner/repo or owner/repo), which is registered/cloned and linked in the same breath (see add_project). Omit for a bot that works in its home." }
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), a folder's absolute path, or a GitHub repository URL (https://github.com/owner/repo or owner/repo), which is registered/cloned and linked in the same breath (see add_project). Omit for a bot that works in its home." },
+                    "deviceId": { "type": "string", "description": "The engine that should own the new bot. Bot creation over MCP is local-only: omit it, or name this engine's own device; a bot owned by another computer is created there." }
                 },
                 "required": ["name"]
             }),
@@ -7045,6 +7046,35 @@ mod tests {
             assert_eq!(params["purpose"], "You look after the pond site.");
             assert_eq!(params["harness"], "mock");
         }
+
+        // Issue #1200: MCP bot creation is local-only and says so by name
+        // instead of quietly creating on the local engine a caller named for
+        // another host; naming this engine's own device still works.
+        let writes_before = world.writes.lock().unwrap().len();
+        let refused = settings
+            .call(
+                CREATE_BOT_TOOL,
+                json!({ "name": "Remote", "deviceId": "dev-remote" }),
+            )
+            .await
+            .expect_err("MCP cannot create a bot owned by another engine");
+        assert!(
+            refused.to_string().contains("local-only") && refused.to_string().contains("dev-remote"),
+            "{refused}"
+        );
+        assert_eq!(
+            world.writes.lock().unwrap().len(),
+            writes_before,
+            "the refused create wrote nothing"
+        );
+        let local = settings
+            .call(
+                CREATE_BOT_TOOL,
+                json!({ "name": "Local", "deviceId": "dev-local" }),
+            )
+            .await
+            .expect("the local device id is accepted");
+        assert_eq!(local["bot"]["name"], "Local", "{local}");
 
         // Configure: no harness reads and changes nothing; one applies the
         // binding to that bot, by the id the read answered with.

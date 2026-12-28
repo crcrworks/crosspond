@@ -22,6 +22,11 @@ export type Host = {
 	platform: string?,
 	active: boolean?,
 	seenAt: number?,
+	deviceId: string?,
+	hostDeviceId: string?,
+	runsEngine: boolean?,
+	peer: boolean?,
+	pairedBack: boolean?,
 }
 
 export type Props = {
@@ -95,9 +100,11 @@ function M.menu(devices: Props, open: State<boolean>, anchor: Node): Node
 		return read(devices.error, nil)
 	end
 	local function is_active(h: Host): boolean
-		local id = active()
-		if id ~= nil then
-			return id == h.id
+		-- (One source when the caller hands the active id in: the sidebar's
+		-- `direct.active` is the same state its footer names, so a row's own
+		-- `active` field can never make two rows look checked at once.)
+		if devices.active ~= nil then
+			return active() == h.id
 		end
 		return h.active == true
 	end
@@ -122,12 +129,23 @@ function M.menu(devices: Props, open: State<boolean>, anchor: Node): Node
 		local function checked(): boolean
 			return is_active(h:get())
 		end
+		local function description(): string
+			local text = now.address or ""
+			-- (A host paired only with a viewer string is not a peer: a
+			-- thread cannot be placed there until it is enrolled as one.)
+			if now.hostDeviceId ~= nil and now.runsEngine ~= true then
+				text = text .. " · " .. locale.s("ds.sidebar.switcher.peer_needed")
+			elseif now.peer == true then
+				text = text .. " · " .. locale.s("ds.sidebar.switcher.peer_ready")
+			end
+			return text
+		end
 		return Menu.Row {
 			class = "sidebar-device-row",
 			role = "menuitem",
 			icon = icon_of(now.platform),
 			label = now.name,
-			description = now.address or "",
+			description = description(),
 			checked = checked,
 			on_click = function()
 				open:set(false)

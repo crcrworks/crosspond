@@ -515,6 +515,8 @@
       "switcher": {
         "title": "Devices",
         "heading": "Computers",
+        "peer_needed": "Viewer pairing · peer pairing needed",
+        "peer_ready": "Peer pairing",
         "loading": "Loading computers…",
         "failed": "Couldn't load computers",
         "failed_description": "Check that Crosspond is running, then try again.",
@@ -1838,6 +1840,7 @@
       "none": "Nothing here yet.",
       "archive": "Archive",
       "archive_failed": "That bot wasn't archived",
+      "owned_by_host": "Owned by host",
       "limits": {
         "title": "Thread limits",
         "terms": "threads limits fan out fanout parallel turn task open",
@@ -1946,6 +1949,8 @@
         "current": "Using now",
         "last_reached": "Last reached {ago}",
         "runs_engine": "Runs an engine",
+        "peer_needed": "Viewer pairing · peer pairing needed",
+        "enroll_peer": "Enroll as peer",
         "both_ways": "Linked both ways",
         "one_way": "One-way link",
         "switch": "Switch",

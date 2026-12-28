@@ -94,6 +94,43 @@ async fn a_device_asks_and_collects_the_bearer_a_person_approved() {
     assert!(server.pending_pair_requests().is_empty());
 }
 
+/// Issue #1200: an engine enrolling as a peer says `role: "peer"` and carries
+/// its own engine device id, and the host mints the bearer for that id as a
+/// peer — not a viewer row.
+#[tokio::test]
+async fn an_engine_asks_as_a_peer_and_gets_a_peer_bearer_for_its_own_id() {
+    let (server, _dir) = host().await;
+    let fingerprint = server.fingerprint().to_owned();
+    let port = server.port();
+    let approver = tokio::spawn(approve_when_it_asks(server.clone(), "Engine B"));
+
+    let asked = zeron_client::request_peer_pairing(
+        "127.0.0.1",
+        port,
+        &fingerprint,
+        "Engine B",
+        Some("macos"),
+        "device-b",
+    )
+    .await
+    .expect("the peer ask reaches the host");
+    approver.await.unwrap();
+
+    match &asked {
+        PairAsk::Approved { device_id, token } => {
+            assert_eq!(device_id, "device-b", "the bearer names the asking engine");
+            assert!(!token.is_empty());
+        }
+        other => panic!("expected an approval, got {other:?}"),
+    }
+    let paired = server
+        .devices()
+        .into_iter()
+        .find(|device| device.id == "device-b")
+        .expect("the peer row is in the host's list");
+    assert_eq!(paired.role, zeron_sync::direct::server::DeviceWsRole::Peer);
+}
+
 #[tokio::test]
 async fn a_refusal_is_an_answer_and_mints_nothing() {
     let (server, _dir) = host().await;

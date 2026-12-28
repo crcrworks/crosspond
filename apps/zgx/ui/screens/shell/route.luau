@@ -409,7 +409,7 @@ M.device = steady(function(): string?
 	if p and p.device then
 		return p.device
 	end
-	return sessions.here:get()
+	return sessions.default_device()
 end)
 
 -- A new chat with nowhere to work yet (Crosspond's first launch): no project,

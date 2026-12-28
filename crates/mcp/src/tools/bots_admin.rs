@@ -78,6 +78,9 @@ pub(super) struct CreateBotArgs {
     /// item the preset declares (backend, threads, workflow roles) is applied.
     /// Omitted: the **Default** preset applies (issue #1081).
     preset: Option<String>,
+    /// The engine that should own the new bot. MCP bot creation is local-only
+    /// (issue #1200): omit it, or name this engine's own device.
+    device_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +347,18 @@ impl Tools {
     pub(super) async fn create_bot(&self, args: CreateBotArgs) -> anyhow::Result<Value> {
         let name = args.name.trim();
         anyhow::ensure!(!name.is_empty(), "a bot needs a name");
+        if let Some(target) = args
+            .device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+        {
+            let local = self.zeron.local_device_id().await?;
+            anyhow::ensure!(
+                target == local,
+                "bot creation over MCP is local-only: this engine is device `{local}`, so it cannot create a bot owned by `{target}`; create it on that computer, or omit deviceId to make it here"
+            );
+        }
         let preset = args
             .preset
             .as_deref()

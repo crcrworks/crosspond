@@ -16,7 +16,11 @@ use crate::direct_hosts_book::{HostBook, PairedHostRecord, record_for};
 
 impl EngineRpc {
     /// `ListDirectHosts {}` → `{hosts: [{id, name, address, platform?,
-    /// active, seenAt?, deviceId?, runsEngine, pairedBack}], active?, local}`.
+    /// active, seenAt?, deviceId?, hostDeviceId?, peer, runsEngine,
+    /// pairedBack}], active?, local}`. `peer` says whether the row is an
+    /// engine peer (a link a spawn may use) rather than a viewer-only pairing;
+    /// `hostDeviceId` is the host machine's engine device id even on a viewer
+    /// row, so the UI can tell the person a peer pairing is needed (#1200).
     /// `local` is true when no paired host is active (this machine is). This
     /// device's own book; a host's engine answers with its own (usually empty
     /// — a host is an edge, not a viewer).
@@ -48,6 +52,9 @@ impl EngineRpc {
                     "address": host.address,
                     "active": active.as_deref() == Some(host.id.as_str()),
                     "runsEngine": engine.is_some(),
+                    // Whether this row is an engine peer (a direct link a
+                    // spawn may use) rather than a viewer-only pairing.
+                    "peer": engine.is_some(),
                     "pairedBack": match &admitted {
                         Some(admitted) => Value::from(
                             engine.is_some_and(|device| admitted.iter().any(|id| id == device)),
@@ -59,6 +66,9 @@ impl EngineRpc {
                 });
                 if let Some(device) = engine {
                     row["deviceId"] = Value::from(device);
+                }
+                if let Some(host_device) = host.host_device_id.as_deref() {
+                    row["hostDeviceId"] = Value::from(host_device);
                 }
                 if let Some(platform) = host.platform {
                     row["platform"] = Value::from(platform);
@@ -158,6 +168,7 @@ impl EngineRpc {
             "address": record.address,
             "active": book.active().map(|host| host.id) == Some(record.id.clone()),
             "runsEngine": engine.is_some(),
+            "peer": engine.is_some(),
             "pairedBack": match &admitted {
                 Some(admitted) => Value::from(
                     engine.is_some_and(|device| admitted.iter().any(|id| id == device)),
@@ -167,6 +178,9 @@ impl EngineRpc {
         });
         if let Some(device) = engine {
             row["deviceId"] = Value::from(device);
+        }
+        if let Some(host_device) = record.host_device_id.as_deref() {
+            row["hostDeviceId"] = Value::from(host_device);
         }
         if let Some(seen) = seen {
             row["seenAt"] = Value::from(seen);
@@ -222,6 +236,90 @@ impl EngineRpc {
     #[allow(dead_code)]
     pub(super) fn direct_hosts(&self) -> Vec<PairedHostRecord> {
         HostBook::open(self.host_book_path()).hosts()
+    }
+
+    /// `EnrollDirectPeer {id}` → `{ok: true, outcome: "approved"}`: ask the
+    /// paired host `id` to approve this engine as a **peer** (ADR 0084 §1,
+    /// issue #1200). The viewer pairing a person pasted stays a viewer row
+    /// until a person at the host approves this engine's peer ask; then the row
+    /// is replaced with the peer bearer and its engine device id, so a remote
+    /// thread may be placed there. Refused, timed out, or unreachable are
+    /// reported without replacing the row.
+    pub(super) async fn enroll_direct_peer(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let id = host_id(&params)?;
+        let book = self.host_book();
+        let Some(record) = book.hosts().into_iter().find(|host| host.id == id) else {
+            return Err(RpcError::BadParams(format!(
+                "{id} isn't a host this device paired with"
+            )));
+        };
+        let parsed = zeron_sync::direct::Pairing::parse(record.pairing())
+            .map_err(|error| RpcError::BadParams(error.to_string()))?;
+        let name = crate::local_device_name(self.doc_host.device_id());
+        let platform = crate::runner::device_platform();
+        let ask = zeron_client::request_peer_pairing(
+            &parsed.host,
+            parsed.port,
+            &parsed.fingerprint,
+            &name,
+            Some(&platform),
+            self.doc_host.device_id(),
+        )
+        .await
+        .map_err(|error| RpcError::Failed(format!("peer enrollment: {error}")))?;
+        let token = match ask {
+            zeron_client::PairAsk::Approved { token, .. } => token,
+            zeron_client::PairAsk::Refused => {
+                return RpcReply::value(&json!({
+                    "ok": false,
+                    "outcome": "refused",
+                }));
+            }
+            zeron_client::PairAsk::TimedOut => {
+                return RpcReply::value(&json!({
+                    "ok": false,
+                    "outcome": "timed_out",
+                }));
+            }
+        };
+        let peer = zeron_sync::direct::Pairing {
+            host: parsed.host.clone(),
+            port: parsed.port,
+            token,
+            fingerprint: parsed.fingerprint.clone(),
+            name: parsed.name.clone(),
+        };
+        // Over the peer bearer the host identifies itself by its own engine id
+        // (not `host`): that is what a spawn dials.
+        let identity = crate::direct_hosts::direct_self(&peer).await;
+        let added_at = record.added_at;
+        let known_host_device = record.host_device_id.clone();
+        let known_platform = record.platform.clone();
+        let mut record = record_for(
+            &peer,
+            Some(record.name.clone()),
+            known_platform,
+            now_secs(),
+        );
+        record.added_at = added_at;
+        record.device_id = identity
+            .as_ref()
+            .map(|identity| identity.device_id.clone())
+            .or(known_host_device.clone());
+        record.host_device_id = identity
+            .as_ref()
+            .and_then(|identity| identity.host_device_id.clone())
+            .or(known_host_device)
+            .or_else(|| record.device_id.clone());
+        let mut book = HostBook::open(self.host_book_path());
+        book.upsert(record)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let _ = book.mark_seen(&id, now_secs());
+        RpcReply::value(&json!({
+            "ok": true,
+            "outcome": "approved",
+            "id": id,
+        }))
     }
 
     pub(super) fn host_book(&self) -> HostBook {

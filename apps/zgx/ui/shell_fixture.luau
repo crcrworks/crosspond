@@ -9,6 +9,10 @@
 ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
+-- Settings' host calls, answered as the host would (settings_stub.luau).
+-- (Loaded before the shell's modules: the sidebar asks for the paired hosts
+-- as it mounts, which is one of these calls.)
+require("./settings_stub")
 -- Addresses plain to start (hiding is the app's default): the tests read
 -- them, and private_text's turn hiding on themselves.
 ds.PrivateText.hidden:set(false)
@@ -137,7 +141,6 @@ tapi.view = function(props: any): Node
 end
 -- (Before Settings' stand-ins, which put theirs over these: the
 -- registry's sign-in terminal, every other one as here.)
-require("./settings_stub")
 -- The update card's host actions (screens/shell/updates), answered by the
 -- settings stub's host as its own calls are, so they show in
 -- `settings_stub_calls` (tests/updates_card).
@@ -625,15 +628,17 @@ end
 -- sidebar's `+`. The chat is the bot's own — its identity, its device — and
 -- its id comes back for the shell to open.
 local bots_chatted = 0
-stub.new_bot_chat = function(bot: string, title: string?): any
+stub.new_bot_chat = function(bot: string, title: string?, targetDeviceId: string?): any
 	note(`new_bot_chat:{bot}`)
 	bots_chatted += 1
 	local id = `bot-{bot}-new-{bots_chatted}`
 	-- (Named as the engine names it: the bot's own name and which chat it is.)
 	local name = bot
+	local device: string? = targetDeviceId
 	for _, b in model.bots do
 		if b.id == bot then
 			name = b.name or bot
+			device = device or b.device
 			break
 		end
 	end
@@ -641,7 +646,7 @@ stub.new_bot_chat = function(bot: string, title: string?): any
 		id = id,
 		title = if title and title ~= "" then title else `{name} {bots_chatted + 1}`,
 		project = "atlas",
-		device = "mac",
+		device = device or "mac",
 		updated = NOW,
 		created = NOW,
 		agent = "claude",

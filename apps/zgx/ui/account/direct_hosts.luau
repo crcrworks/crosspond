@@ -9,6 +9,7 @@
 --   direct.validate(text)  what a pasted string claims: a promise of
 --                        {name?, host, port, reachable, problem?}
 --   direct.add(text, name?, platform?)  pair with it: a promise of its row
+--   direct.enroll_peer(id)  ask the host to approve this engine as a peer
 --   direct.activate(id)  use it from now on
 --   direct.use_local()   work on this machine, keeping every paired host
 --                        (issue #826)
@@ -35,8 +36,12 @@ export type PairedHost = {
 	-- The peer's own engine device id, when it answered `/direct/self`
 	-- (ADR 0084 §1). A host without one is an edge or a viewer string.
 	deviceId: string?,
-	-- Whether it runs a Crosspond engine, and whether this device's listener
-	-- also lets it in, so the link works both ways (S7).
+	-- The host machine's engine device id, even when this row is only a
+	-- viewer pairing whose own `deviceId` is `host` (ADR 0084 §1).
+	hostDeviceId: string?,
+	-- Whether it is an engine peer (a direct link a spawn may use), and
+	-- whether this device's listener also lets it in (S7).
+	peer: boolean?,
 	runsEngine: boolean?,
 	pairedBack: boolean?,
 }
@@ -77,6 +82,24 @@ local function word(err: any): string
 		return err.message or "failed"
 	end
 	return tostring(err)
+end
+
+-- The engine device id of the active paired host, when this engine works
+-- through one: a peer row's own engine id (ADR 0084 §1). A viewer-only row
+-- has no engine to run a chat on, so it is not a device context.
+function M.engine_device(): string?
+	if M.local_mode:get() then
+		return nil
+	end
+	local active = M.active:get()
+	for _, h in M.hosts:get() or {} do
+		if (active ~= nil and h.id == active) or (active == nil and h.active == true) then
+			if h.peer == true then
+				return h.hostDeviceId or h.deviceId
+			end
+		end
+	end
+	return nil
 end
 
 -- In use first, then by name: the row a person reaches for is at the top.
@@ -196,6 +219,17 @@ function M.activate(id: string)
 		return
 	end
 	switched("settings.activate_direct_host", { id = id })
+end
+
+-- Ask the host `id` to approve this engine as a peer (ADR 0084 §1, issue
+-- #1200): the person at that machine answers in its Settings → Devices, and
+-- the next load shows the row as a peer a thread can be placed on.
+function M.enroll_peer(id: string): any
+	local promise = host.call("settings.enroll_direct_peer", { id = id })
+	promise:after(function()
+		M.load()
+	end)
+	return promise
 end
 
 -- Work on this machine again without forgetting the hosts paired with it
