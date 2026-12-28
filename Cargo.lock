@@ -8741,8 +8741,10 @@ version = "0.3.29"
 name = "zeron-plugin-guard"
 version = "0.3.29"
 dependencies = [
+ "libc",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

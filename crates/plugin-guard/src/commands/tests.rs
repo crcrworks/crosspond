@@ -385,3 +385,69 @@ fn your_checkouts_hooks_run_on_a_commit_and_nowhere_else() {
     assert!(!git_args(&s(&["-C", "/elsewhere", "commit"]), None).unwrap().hooks(&mine));
     assert!(git_args(&s(&["-C", "/work/repo", "commit"]), None).unwrap().hooks(&mine));
 }
+
+/// Repro: a timeout must end the process tree, not only the program it
+/// started — a grandchild still holding stdout/stderr must not keep `run`
+/// waiting once the timeout has passed.
+#[test]
+fn repro_timeout_ends_a_grandchild_holding_the_pipes() {
+    let start = Instant::now();
+    let ran = run_on(
+        &json!({ "program": "sh", "args": ["-c", "sleep 2 & wait"], "timeout": 0.2 }),
+        &allowed(&["sh"]),
+        PATH,
+        &|_| false,
+    )
+    .unwrap();
+    let took = start.elapsed();
+    assert_eq!(ran["status"].as_i64(), Some(-1));
+    assert!(took < Duration::from_secs(1), "run() waited {took:?} for a grandchild holding the pipes");
+}
+
+/// Windows PATH probing: launchable PATHEXT variants first, so an
+/// extensionless file can't shadow a `.exe` beside it.
+#[test]
+fn windows_probe_order_puts_launchable_extensions_before_a_bare_name() {
+    assert_eq!(
+        windows_candidates("tool", None),
+        vec![
+            "tool.com".to_string(),
+            "tool.exe".to_string(),
+            "tool.bat".to_string(),
+            "tool.cmd".to_string(),
+            "tool".to_string()
+        ]
+    );
+    // PATHEXT order is kept (only launchable extensions considered).
+    assert_eq!(
+        windows_candidates("tool", Some(".CMD;.EXE;.JS")),
+        vec!["tool.cmd".to_string(), "tool.exe".to_string(), "tool".to_string()]
+    );
+    // A name that already has a launchable extension resolves as given.
+    assert_eq!(windows_candidates("tool.exe", None), vec!["tool.exe".to_string()]);
+    assert_eq!(windows_candidates("tool.CMD", Some(".EXE;.CMD")), vec!["tool.CMD".to_string()]);
+    // A versioned name with a dot still gets its PATHEXT variants first.
+    let versioned = windows_candidates("python3.12", None);
+    assert_eq!(versioned.first().map(String::as_str), Some("python3.12.com"));
+    assert!(versioned.iter().position(|n| n == "python3.12.exe") < versioned.iter().position(|n| n == "python3.12"));
+    // Unlaunchable PATHEXT falls back to the Windows default order.
+    assert_eq!(windows_candidates("tool", Some(".JS;.VBS")), windows_candidates("tool", None));
+}
+
+#[test]
+fn batch_scripts_are_recognized_and_their_command_line_is_escaped() {
+    assert!(is_batch_script(Path::new(r"C:\tools\shim.cmd")));
+    assert!(is_batch_script(Path::new(r"C:\tools\SHIM.BAT")));
+    assert!(!is_batch_script(Path::new(r"C:\tools\shim.exe")));
+    assert_eq!(quote_batch_argument("a b").as_deref(), Some("\"a b\""));
+    assert_eq!(quote_batch_argument("a\"b").as_deref(), Some("\"a\"\"b\""));
+    assert_eq!(quote_batch_argument("x%Y").as_deref(), Some("\"x%%cd:~,%Y\""));
+    assert_eq!(quote_batch_argument("a\nb"), None);
+    assert_eq!(quote_batch_argument("a\rb"), None);
+    assert_eq!(
+        batch_command_line(Path::new(r"C:\Tools\shim.cmd"), &["a b".to_string()]).unwrap(),
+        "\"\"C:\\Tools\\shim.cmd\" \"a b\"\""
+    );
+    assert!(batch_command_line(Path::new(r"C:\Tools\%PATH%\shim.cmd"), &[]).is_err());
+    assert!(batch_command_line(Path::new(r"C:\Tools\shim.cmd"), &["a\nb".to_string()]).is_err());
+}
