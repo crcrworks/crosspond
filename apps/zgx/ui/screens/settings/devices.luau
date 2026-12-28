@@ -1428,6 +1428,7 @@ end
 
 local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.PairedHost>): Node
 	local id = h:peek().id
+	local enrolling = ui.use_state(false)
 	return ds.Settings.Row {
 		label = function(): string
 			return h:get().name
@@ -1450,6 +1451,8 @@ local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.Paire
 						then ui.t("settings.devices.connect.both_ways"):get()
 						else ui.t("settings.devices.connect.one_way"):get())
 				end
+			elseif h:get().hostDeviceId ~= nil then
+				table.insert(parts, ui.t("settings.devices.connect.peer_needed"):get())
 			end
 			if h:get().active then
 				table.insert(parts, ui.t("settings.devices.connect.in_use"):get())
@@ -1470,6 +1473,27 @@ local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.Paire
 			-- (The host in use has no switch: it is the one already worked
 			-- through. Reactive, so switching to this machine or another host
 			-- updates every row in place.)
+			-- (A viewer-only row needs a peer pairing before a thread can run
+			-- there: this asks the host's person to approve one — issue #1200.)
+			ui.show(function(): boolean
+				return h:get().runsEngine ~= true and h:get().hostDeviceId ~= nil
+			end, ds.Button {
+				ui.t("settings.devices.connect.enroll_peer"),
+				tone = "secondary",
+				size = "sm",
+				busy = enrolling,
+				on_click = function()
+					if enrolling:peek() then
+						return
+					end
+					enrolling:set(true)
+					direct.enroll_peer(id):after(function()
+						enrolling:set(false)
+					end, function()
+						enrolling:set(false)
+					end)
+				end,
+			}),
 			ui.show(function(): boolean
 				return h:get().active ~= true
 			end, ds.Button {

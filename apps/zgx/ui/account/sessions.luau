@@ -299,6 +299,21 @@ end)
 M.here = ui.computed(function(): string?
 	return M.now:get().here
 end)
+-- The device a fresh chat works on: the active paired host when it is a peer
+-- whose engine device is listed, else this machine (issue #1200). Local mode
+-- and a viewer-only pairing always get this machine.
+function M.default_device(devices: { Device }?): string?
+	local direct = require("@account/direct_hosts")
+	local host = direct.engine_device()
+	if host then
+		for _, d in devices or M.now:get().devices or {} do
+			if d.id == host then
+				return host
+			end
+		end
+	end
+	return M.here:get()
+end
 M.state = ui.computed(function(): string
 	return M.now:get().state
 end)
@@ -560,8 +575,14 @@ end
 -- One more chat with a bot (`NewBotChat`, issue #180): its id. The chat runs
 -- the bot's identity (`SetBotBinding`'s binding), so there is nothing else to
 -- choose; its title is the bot's own name and a number unless `title` says.
-function M.new_bot_chat(bot: string, title: string?): any
-	return ui.call("sessions.new_bot_chat", { bot = bot, title = title })
+function M.new_bot_chat(bot: string, title: string?, targetDeviceId: string?): any
+	return ui.call("sessions.new_bot_chat", {
+		bot = bot,
+		title = title,
+		-- (The bot's own device, so the chat is made by the engine that owns
+		-- the bot rather than the local one — issue #1200.)
+		targetDeviceId = targetDeviceId or bot_device(bot),
+	})
 end
 
 function M.mention(chat: string, text: string, title: string?): any

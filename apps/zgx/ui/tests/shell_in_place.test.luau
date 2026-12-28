@@ -683,12 +683,12 @@ test("signed out, the foot says this machine's name; Star on GitHub shows over i
 	local app = open()
 	-- (Signed out, the foot says this machine's name, never "Local":
 	-- issue #436 §4.)
-	expect(app:has(`{SIDE} >> "MacBook Pro"`)).to_be(true)
+	expect(app:has(`{SIDE} >> "Mac Studio"`)).to_be(true)
 	expect(app:has(`{SIDE} >> "Local"`)).to_be(false)
 	expect(app:has(`{SIDE} >> #star-banner`)).to_be(true)
 	-- (Over you at the foot. The foot's own button: a chat's row may name the
 	-- same machine under its lines.)
-	local foot = top_of(app, `{SIDE} >> role:button "MacBook Pro"`, "MacBook Pro")
+	local foot = top_of(app, `{SIDE} >> role:button "Mac Studio"`, "Mac Studio")
 	expect(top_of(app, SIDE, "Star on GitHub") < foot).to_be(true)
 	app:click(`#star-banner >> role:button "Dismiss"`)
 	app:frames(20)
@@ -1096,7 +1096,7 @@ test("the foot's this computer opens Devices, and its settings button toggles se
 	-- This computer: the foot's row opens the device switcher (issue #812);
 	-- its Devices… row opens its Devices page (there is no account page any
 	-- more).
-	app:click('#shell-sidebar >> role:button "MacBook Pro"')
+	app:click('#shell-sidebar >> role:button "Mac Studio"')
 	app:frames(20)
 	expect(app:has("#sidebar-devices-menu")).to_be(true)
 	app:click('#sidebar-devices-menu >> role:menuitem "Devices…"')
@@ -1122,10 +1122,10 @@ test("a settings search keeps the foot's you and settings at the foot", function
 		end
 		return nil
 	end
-	local before = y_of("MacBook Pro")
+	local before = y_of("Mac Studio")
 	expect(before ~= nil).to_be(true)
 	app:type("#settings-search >> role:textbox", "theme")
 	app:frames(30)
-	expect(y_of("MacBook Pro")).to_be(before)
+	expect(y_of("Mac Studio")).to_be(before)
 	expect(app:error()).to_be_nil()
 end)

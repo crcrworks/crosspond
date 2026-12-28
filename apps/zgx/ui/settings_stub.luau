@@ -430,6 +430,19 @@ local answers: { [string]: (arg: any) -> any } = {
 		direct_hosts:set(d)
 		return settled({ ok = true, active = arg.id, ["local"] = false })
 	end,
+	["settings.enroll_direct_peer"] = function(arg: any)
+		local d = hosts_copy()
+		for _, h in d.hosts do
+			if h.id == arg.id then
+				h.runsEngine = true
+				h.peer = true
+				h.deviceId = h.deviceId or "studio"
+				h.hostDeviceId = h.hostDeviceId or "studio"
+			end
+		end
+		direct_hosts:set(d)
+		return settled({ ok = true, outcome = "approved", id = arg.id })
+	end,
 	["settings.deactivate_direct_host"] = function()
 		local d = hosts_copy()
 		d.active = nil
@@ -1113,10 +1126,43 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_stub.viewer_host",
+	title = "Active host is a viewer pairing only",
+	run = function()
+		direct_hosts:set({
+			hosts = {
+				{ id = "studio.example.ts.net:47821", name = "Mac Studio", address = "studio.example.ts.net:47821", platform = "macos", active = true, seenAt = 1793600000, hostDeviceId = "studio" },
+				{ id = "air.example.ts.net:47821", name = "MacBook Air", address = "air.example.ts.net:47821", platform = "macos", active = false },
+			},
+			active = "studio.example.ts.net:47821",
+			["local"] = false,
+			applies = true,
+		} :: any)
+		require("@account/direct_hosts").load(true)
+	end,
+}
+ui.command {
+	id = "settings_stub.peer_host",
+	title = "Active host is an engine peer",
+	run = function()
+		direct_hosts:set({
+			hosts = {
+				{ id = "studio.example.ts.net:47821", name = "Mac Studio", address = "studio.example.ts.net:47821", platform = "macos", active = true, seenAt = 1793600000, deviceId = "studio", hostDeviceId = "studio", runsEngine = true, peer = true },
+				{ id = "air.example.ts.net:47821", name = "MacBook Air", address = "air.example.ts.net:47821", platform = "macos", active = false },
+			},
+			active = "studio.example.ts.net:47821",
+			["local"] = false,
+			applies = true,
+		} :: any)
+		require("@account/direct_hosts").load(true)
+	end,
+}
+ui.command {
 	id = "settings_stub.no_hosts",
 	title = "No paired hosts",
 	run = function()
 		direct_hosts:set({ hosts = {}, ["local"] = true } :: any)
+		require("@account/direct_hosts").load(true)
 	end,
 }
 ui.command {

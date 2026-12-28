@@ -303,9 +303,12 @@ local function bot_row(bot: sessions.Bot, now: State<sessions.Bot>): Node
 		end,
 		description = function(): string
 			local live = now:get()
-			local device = device_name(live.device)
+			local device = device_name(live.device) or live.device
 			local where = if device then ` · {device}` else ""
-			return `@{live.handle}{where}`
+			-- (A merged peer row is the peer engine's bot: its settings are
+			-- owned there, so the row says so beside where it runs.)
+			local owned = if live.here == false then ` · {ui.t("settings.bots.owned_by_host"):get()}` else ""
+			return `@{live.handle}{where}{owned}`
 		end,
 		control = ui.row {
 			gap = "$space.2",

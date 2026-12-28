@@ -3426,6 +3426,55 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
 /// forwarded to that device, whose own catalog accepts the model, while the
 /// same binding saved on a device without Pi is still refused with the local
 /// binary-not-found error.
+/// Issue #1200: `CreateBot` is device-addressable — a bot created for a
+/// paired engine is validated and stored there, not on the caller's engine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_bot_for_another_device_is_created_on_that_devices_engine() {
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let _host = core_b.start_host_relay(&relay_url);
+    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let mut link_config =
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let client = zeron_rpc::memory_client(core_a.rpc_service());
+
+    let created = client
+        .call(
+            methods::CREATE_BOT,
+            serde_json::json!({
+                "botId": "remote-created",
+                "name": "Remote",
+                "backend": { "harness": "mock" },
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("CreateBot for device-b forwards to device-b");
+    assert_eq!(created["id"], "remote-created", "{created}");
+    assert!(
+        core_b
+            .workspace
+            .bot("remote-created")
+            .expect("read bots")
+            .is_some(),
+        "the bot is stored on device-b"
+    );
+    assert!(
+        core_a
+            .workspace
+            .bot("remote-created")
+            .expect("read bots")
+            .is_none(),
+        "and not on the caller's engine"
+    );
+
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_preset_naming_a_remote_pi_model_is_saved_by_the_devices_engine() {
     let (relay_url, _relay) = fake_device_room().await;
@@ -3536,6 +3585,33 @@ async fn a_preset_naming_a_remote_pi_model_is_saved_by_the_devices_engine() {
         .expect("SetBotBinding for device-b is validated by device-b");
     assert_eq!(saved_bot["backend"]["harness"], "pi", "{saved_bot}");
     assert_eq!(saved_bot["backend"]["model"], "remote-pi-model", "{saved_bot}");
+
+    // The catalog/harness detection for that same bot routes to device-b's
+    // engine: its Pi lists the model only B has, while A never reports it.
+    let remote_models = client
+        .call(
+            methods::LIST_MODELS,
+            serde_json::json!({ "harness": "pi", "targetDeviceId": "device-b" }),
+        )
+        .await
+        .expect("ListModels for device-b is answered by device-b's catalog");
+    assert!(
+        remote_models
+            .as_array()
+            .expect("models")
+            .iter()
+            .any(|model| model["id"] == "remote-pi-model"),
+        "{remote_models}"
+    );
+    if let Ok(local_models) = client
+        .call(methods::LIST_MODELS, serde_json::json!({ "harness": "pi" }))
+        .await
+    {
+        assert!(
+            !local_models.to_string().contains("remote-pi-model"),
+            "device-a does not have device-b's model catalog: {local_models}"
+        );
+    }
 
     core_a.shutdown().await;
     core_b.shutdown().await;

@@ -1034,12 +1034,37 @@ local function machine_name(): string
 	return locale.s("shell.sidebar.this_machine")
 end
 
--- You, at the foot: this computer's name. There is no account to name here
+-- The computer this session actually works through: the active paired host,
+-- when one is in use (the same active-host state the Devices switcher marks),
+-- else this machine. Never `"Local"`.
+local function active_host_name(): string?
+	if direct.local_mode:get() then
+		return nil
+	end
+	local active = direct.active:get()
+	for _, h in direct.hosts:get() or {} do
+		if (active ~= nil and h.id == active) or (active == nil and h.active == true) then
+			if h.name and h.name ~= "" then
+				return h.name
+			end
+		end
+	end
+	return nil
+end
+local direct_asked = false
+ui.effect(function()
+	if not direct_asked then
+		direct_asked = true
+		direct.load(true)
+	end
+end)
+
+-- You, at the foot: the computer in use. There is no account to name here
 -- any more (ADR 0083): the foot says which machine you are on, and the
 -- Devices page is where its hosts and pairings live.
 type User = { id: string?, name: string }
 local function user(): User
-	return { name = machine_name() }
+	return { name = active_host_name() or machine_name() }
 end
 
 -- What stands over you at the foot: the engine's update notice (C's

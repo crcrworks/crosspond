@@ -1838,6 +1838,23 @@ async fn a_paired_viewer_wires_a_direct_link_cache_and_forwards_uploads() {
             .has_peer(&host_device),
         "the pasted viewer row is not a peer entry"
     );
+    // The viewer row says it is not a peer and names the host's engine id, so
+    // the UI can say a peer pairing is needed instead of claiming it runs an
+    // engine (issue #1200).
+    let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
+    let listed = rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts on the viewer");
+    let row = listed["hosts"]
+        .as_array()
+        .expect("hosts")
+        .iter()
+        .find(|host| host["hostDeviceId"] == json!(host_device))
+        .expect("the viewer row carries the host's engine id");
+    assert_eq!(row["peer"], json!(false), "{row}");
+    assert_eq!(row["runsEngine"], json!(false), "{row}");
+    assert!(row.get("deviceId").is_none(), "{row}");
 
     let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
     rpc.call(

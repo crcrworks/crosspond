@@ -3174,6 +3174,7 @@ fn forwardable(method: &str) -> bool {
             // that belongs to a remote device. They travel to that device so
             // its own harness catalog validates the binding, instead of the
             // caller's local binary being demanded (issue #1180).
+            | methods::CREATE_BOT
             | methods::SET_BOT_BINDING
             | methods::SET_BOT_THREADS
             | methods::SET_BOT_DECISION_MODEL
@@ -4202,6 +4203,9 @@ impl EngineRpc {
                 let bot_id = id(&["botId", "bot"])?;
                 self.workspace.bot(bot_id).ok().flatten().map(|bot| bot.device_id)
             }
+            // A new bot is made where its home and row live: the caller may
+            // name that device directly (issue #1200).
+            methods::CREATE_BOT => id(&["deviceId", "targetDeviceId"]).map(str::to_owned),
             methods::CREATE_SUBBOT => id(&["deviceId"]).map(str::to_owned),
             methods::CONFIGURE_SUBBOT | methods::SET_SUBBOT_DONE => {
                 let subbot_id = id(&["subbotId", "subbot"])?;
@@ -4271,6 +4275,9 @@ impl RpcService for EngineRpc {
             }
             if method == methods::ADD_DIRECT_HOST {
                 return self.add_direct_host(params).await;
+            }
+            if method == methods::ENROLL_DIRECT_PEER {
+                return self.enroll_direct_peer(params).await;
             }
         }
         // Device-addressed routing: forward calls that target another device over its

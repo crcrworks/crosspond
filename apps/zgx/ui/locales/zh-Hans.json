@@ -515,6 +515,8 @@
       "switcher": {
         "title": "设备",
         "heading": "电脑",
+        "peer_needed": "查看端配对 · 需要节点配对",
+        "peer_ready": "节点配对",
         "loading": "正在加载电脑…",
         "failed": "没能加载电脑",
         "failed_description": "确认 Crosspond 正在运行，然后重试。",
@@ -1866,6 +1868,7 @@
       "none": "这里还没有内容。",
       "archive": "归档",
       "archive_failed": "这个机器人没有归档",
+      "owned_by_host": "归主机所有",
       "limits": {
         "title": "线程上限",
         "terms": "线程 上限 并发 并行 扇出 回合 任务 thread limits fan out parallel turn task",
@@ -1974,6 +1977,8 @@
         "current": "当前使用",
         "last_reached": "上次连接 {ago}",
         "runs_engine": "运行引擎",
+        "peer_needed": "查看端配对 · 需要节点配对",
+        "enroll_peer": "登记为节点",
         "both_ways": "双向已连接",
         "one_way": "单向连接",
         "switch": "切换",

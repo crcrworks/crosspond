@@ -267,13 +267,16 @@ pub mod methods {
     /// change. The content they point at (`BOTS.md` / `MEMORY.md`) is plain
     /// markdown on the owning device, read and written by the `Bot*` calls.
     pub const WATCH_BOTS: &str = "WatchBots";
-    /// `CreateBot {botId, name, backend, conversationChatId?}` → the bot row:
-    /// makes its home directory (`BOTS.md`, `MEMORY.md`) and, when named, makes
-    /// that chat the bot's conversation — whether the chat exists already or is
-    /// created afterwards (`createChat` and `OpenBotConversation` both apply
-    /// the marker and the bot's binding). Idempotent by id. A subbot's id is
-    /// refused: the two are bot-shaped folders under one root, so a bot may not
-    /// take a subbot's id (`CreateSubbot` refuses the other direction).
+    /// `CreateBot {botId, name, backend, conversationChatId?, deviceId?,
+    /// targetDeviceId?}` → the bot row: makes its home directory (`BOTS.md`,
+    /// `MEMORY.md`) and, when named, makes that chat the bot's conversation —
+    /// whether the chat exists already or is created afterwards (`createChat`
+    /// and `OpenBotConversation` both apply the marker and the bot's binding).
+    /// Idempotent by id. `deviceId`/`targetDeviceId` names the owning engine
+    /// the bot is made on and its binding validated by (issue #1200). A
+    /// subbot's id is refused: the two are bot-shaped folders under one root,
+    /// so a bot may not take a subbot's id (`CreateSubbot` refuses the other
+    /// direction).
     pub const CREATE_BOT: &str = "CreateBot";
     /// `RenameBot {botId, name}`, `SetBotArchived {botId, archived}`,
     /// `DeleteBot {botId}` (the row only — its home and conversation stay).
@@ -1156,6 +1159,11 @@ pub mod methods {
     pub const ADD_DIRECT_HOST: &str = "AddDirectHost";
     /// Work with one of them from now on: `{id}` → `{ok, active}`. The
     /// engine dials the active host when it starts.
+    /// Ask a paired host to approve this engine as a peer (issue #1200):
+    /// `{id}` → `{ok, outcome: "approved" | "refused" | "timed_out", id?}`.
+    /// The host's person approves the ask in Settings → Devices there; the row
+    /// then carries the peer bearer and the host's engine device id.
+    pub const ENROLL_DIRECT_PEER: &str = "EnrollDirectPeer";
     pub const ACTIVATE_DIRECT_HOST: &str = "ActivateDirectHost";
     /// Work locally (this machine) instead of a paired host: `{}` →
     /// `{ok, active: null, local: true}`. Every paired host stays in the
@@ -1838,6 +1846,7 @@ pub fn local_only(method: &str) -> bool {
             // dial, and the book behind them is a credential store.
             | methods::LIST_DIRECT_HOSTS
             | methods::ADD_DIRECT_HOST
+            | methods::ENROLL_DIRECT_PEER
             | methods::ACTIVATE_DIRECT_HOST
             | methods::DEACTIVATE_DIRECT_HOST
             | methods::REMOVE_DIRECT_HOST

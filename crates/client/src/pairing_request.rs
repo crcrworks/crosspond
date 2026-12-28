@@ -72,12 +72,53 @@ pub async fn request_pairing(
     name: &str,
     platform: Option<&str>,
 ) -> Result<PairAsk> {
+    request_pairing_as(host, port, fingerprint, name, platform, "viewer", None).await
+}
+
+/// Ask `host:port` to enroll this engine as a peer (ADR 0084 §1, issue #1200):
+/// the ask carries this engine's own device id and `role: "peer"`, so the host
+/// records it as an engine peer in its `HostBook::peer_pairing` once a person
+/// approves it.
+pub async fn request_peer_pairing(
+    host: &str,
+    port: u16,
+    fingerprint: &str,
+    name: &str,
+    platform: Option<&str>,
+    device_id: &str,
+) -> Result<PairAsk> {
+    request_pairing_as(host, port, fingerprint, name, platform, "peer", Some(device_id)).await
+}
+
+async fn request_pairing_as(
+    host: &str,
+    port: u16,
+    fingerprint: &str,
+    name: &str,
+    platform: Option<&str>,
+    role: &str,
+    device_id: Option<&str>,
+) -> Result<PairAsk> {
     let host = host.trim().to_owned();
     let fingerprint = fingerprint.trim().to_ascii_lowercase();
     let name = name.trim().to_owned();
     let platform = platform.map(str::to_owned);
+    let role = role.trim().to_owned();
+    let device_id = device_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     crate::runtime::run(async move {
-        ask_on_the_runtime(&host, port, &fingerprint, &name, platform.as_deref()).await
+        ask_on_the_runtime(
+            &host,
+            port,
+            &fingerprint,
+            &name,
+            platform.as_deref(),
+            &role,
+            device_id.as_deref(),
+        )
+        .await
     })
     .await
 }
@@ -119,13 +160,18 @@ async fn ask_on_the_runtime(
     fingerprint: &str,
     name: &str,
     platform: Option<&str>,
+    role: &str,
+    device_id: Option<&str>,
 ) -> Result<PairAsk> {
     let base = format!("https://{}:{}", host, port);
     let http = zeron_sync::direct::pinned_http_client(fingerprint)
         .map_err(ClientError::InvalidArgument)?;
-    let mut body = json!({ "name": name, "role": "viewer" });
+    let mut body = json!({ "name": name, "role": role });
     if let Some(platform) = platform {
         body["platform"] = Value::from(platform);
+    }
+    if let Some(device_id) = device_id {
+        body["deviceId"] = Value::from(device_id);
     }
     let mut answer = post_ask(&http, &base, &body).await?;
     let deadline = tokio::time::Instant::now() + PAIR_APPROVAL_WAIT;
@@ -140,10 +186,14 @@ async fn ask_on_the_runtime(
         let poll = json!({
             "name": name,
             "platform": platform,
-            "role": "viewer",
+            "role": role,
             "requestId": request_id,
             "requestSecret": secret,
         });
+        let mut poll = poll;
+        if let Some(device_id) = device_id {
+            poll["deviceId"] = Value::from(device_id);
+        }
         tokio::time::sleep(PAIR_POLL_INTERVAL).await;
         answer = post_ask(&http, &base, &poll).await?;
     }
