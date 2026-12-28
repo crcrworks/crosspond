@@ -28,10 +28,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use zgx::compose::{View, button, column, component, modal, row, scroll, switch, text};
+use zgx::compose::{Tasks, View, button, column, component, modal, row, scroll, switch, text};
 use zgx::cursor::Cursor;
 use zgx::issues::IssueKind;
 use zgx::layout::Display;
+use zgx::platform::PlatformService;
 use zgx::reactive::{Effect, Runtime, Signal};
 use zgx::scene::{BoxShadow, Color, NodeId, Rect, Scene, Style, Transform};
 use zgx::semantics::{Live, Role};
@@ -43,6 +44,8 @@ use zgx_script::{ScriptHost, Value};
 
 const DANGER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></g></svg>"#;
 const CLOSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m4.75 4.75 6.5 6.5m0-6.5-6.5 6.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>"#;
+const COPY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><g stroke="currentColor" stroke-width="1.5"><path d="M6.6 11.4c0-2.263 0-3.394.703-4.097C8.006 6.6 9.137 6.6 11.4 6.6h4.8c2.263 0 3.394 0 4.097.703c.703.703.703 1.834.703 4.097v4.8c0 2.263 0 3.394-.703 4.097c-.703.703-1.834.703-4.097.703h-4.8c-2.263 0-3.394 0-4.097-.703C6.6 19.594 6.6 18.463 6.6 16.2z"/><path d="M17.396 6.6c-.005-1.774-.05-2.707-.657-3.314C16.036 2.583 14.905 2.583 12.642 2.583h-3.6c-2.263 0-3.394 0-4.097.703c-.703.703-.703 1.834-.703 4.097v3.6c0 2.263 0 3.394.703 4.097c.433.433.996.587 1.655.635"/></g></svg>"#;
+const CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 const TITLEBAR_H: f32 = 38.;
 const BADGE_H: f32 = 28.;
@@ -54,6 +57,9 @@ const BORDER: f32 = 1.;
 const INNER: f32 = 8.;
 const GAP: f32 = 6.;
 const PILL_H: f32 = 28.;
+/// How long a copied error's check stays shown, as the design system's copy
+/// buttons do.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1400);
 
 /// `the` window's error store. Installed by `install`; also the panic hook's
 /// way in (`record_panic`).
@@ -345,11 +351,18 @@ fn words(value: impl Into<String>, size: f32, line: f32, color: Color) -> View {
     text(value).font_family(FontFamily::from("Geist")).text_size(size).line_height(line).text_color(color).text_wrap(true)
 }
 
-fn dismiss_button(index: usize, label: &str, ink: Ink, run: impl FnMut() + 'static) -> View {
+fn row_button(
+    id: String,
+    label: String,
+    icon: &'static str,
+    ink: Ink,
+    color: Color,
+    run: impl FnMut() + 'static,
+) -> View {
     button()
-        .id(format!("host-errors-dismiss-{index}"))
-        .child(glyph(label, CLOSE, 14., ink.faint))
-        .accessible_label(label.to_string())
+        .id(id)
+        .child(glyph(label.as_str(), icon, 14., color))
+        .accessible_label(label)
         .size(22., 22.)
         .p(0.)
         .items_center()
@@ -362,6 +375,17 @@ fn dismiss_button(index: usize, label: &str, ink: Ink, run: impl FnMut() + 'stat
         .hover(|s| s.bg(ink.hover))
         .active(|s| s.bg(ink.pressed))
         .on_click(run)
+}
+
+fn dismiss_button(index: usize, label: &str, ink: Ink, run: impl FnMut() + 'static) -> View {
+    row_button(
+        format!("host-errors-dismiss-{index}"),
+        label.to_string(),
+        CLOSE,
+        ink,
+        ink.faint,
+        run,
+    )
 }
 
 // ── The view ────────────────────────────────────────────────────────────────
@@ -379,8 +403,14 @@ fn view(
     let list = store.list.clone();
     let open = store.open.clone();
     let scene = store.scene.clone();
-    let (heard, panel_open, theme_area, theme_controls, lang) =
-        (list.clone(), open.clone(), area, controls, locale);
+    let copied = runtime.signal(None::<String>);
+    let generation = Rc::new(Cell::new(0_u64));
+    let platform: Rc<RefCell<Option<PlatformService>>> = Rc::default();
+    let tasks: Rc<RefCell<Option<Tasks>>> = Rc::default();
+    let render_platform = platform.clone();
+    let render_tasks = tasks.clone();
+    let (heard, panel_open, theme_area, theme_controls, lang, copied_now) =
+        (list.clone(), open.clone(), area, controls, locale, copied.clone());
     let stack = switch(
         move || {
             theme_area.get();
@@ -393,13 +423,16 @@ fn view(
                 matches!(lang.get(), Value::Str(l) if l.starts_with("zh")),
                 theme_area.get(),
                 theme_controls.get(),
+                copied_now.get(),
             )
         },
-        move |(items, is_open, dark, chinese, area, controls), _| {
+        move |(items, is_open, dark, chinese, area, controls, copied_message), _| {
             let ink = if dark { DARK } else { LIGHT };
             let title = if chinese { "错误" } else { "Errors" };
             let clear_label = if chinese { "全部清除" } else { "Clear all" };
             let dismiss_label = if chinese { "关闭错误" } else { "Dismiss error" };
+            let copy_label = if chinese { "复制错误" } else { "Copy error" };
+            let copied_label = if chinese { "已复制" } else { "Copied" };
             let top = area
                 .map(|a| a.y + ((a.height - BADGE_H) / 2.).max(0.))
                 .unwrap_or((TITLEBAR_H - BADGE_H) / 2.);
@@ -470,6 +503,7 @@ fn view(
             if is_open && count > 0 {
                 let clear = list.clone();
                 let close = open.clone();
+                let clear_copied = copied.clone();
                 let mut rows = Vec::new();
                 let mut list_h = 8.;
                 for (index, message) in items.iter().enumerate() {
@@ -481,6 +515,15 @@ fn view(
                     let gone = list.clone();
                     let closing = open.clone();
                     let target = message.to_string();
+                    let was_copied = copied_message.as_deref() == Some(message.as_str());
+                    let copy_name = if was_copied { &copied_label } else { &copy_label };
+                    let copy_glyph = if was_copied { CHECK } else { COPY };
+                    let copy_color = if was_copied { ink.text } else { ink.muted };
+                    let copied_target = target.clone();
+                    let copied_signal = copied.clone();
+                    let copy_generation = generation.clone();
+                    let copy_platform = render_platform.clone();
+                    let copy_tasks = render_tasks.clone();
                     let row_view = row()
                         .pointer_events(true)
                         .w_full()
@@ -490,6 +533,39 @@ fn view(
                         .rounded(8.)
                         .bg(ink.fill)
                         .child(words(target.clone(), 12., 16., ink.text).grow().min_w(0.))
+                        .child(row_button(
+                            format!("host-errors-copy-{index}"),
+                            copy_name.to_string(),
+                            copy_glyph,
+                            ink,
+                            copy_color,
+                            move || {
+                                let copied_ok = copy_platform
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|platform| platform.0.set_clipboard_text(copied_target.clone()));
+                                if !copied_ok {
+                                    return;
+                                }
+                                copied_signal.set(Some(copied_target.clone()));
+                                let next = copy_generation.get() + 1;
+                                copy_generation.set(next);
+                                let Some(spawner) = copy_tasks.borrow().clone() else { return };
+                                let copied_signal = copied_signal.clone();
+                                let generation = copy_generation.clone();
+                                let target = copied_target.clone();
+                                spawner.spawn(async move {
+                                    zgx::timer::sleep(COPIED_FOR).await;
+                                    if generation.get() == next {
+                                        copied_signal.update(|current| {
+                                            if current.as_deref() == Some(target.as_str()) {
+                                                *current = None;
+                                            }
+                                        });
+                                    }
+                                });
+                            },
+                        ))
                         .child(dismiss_button(index, &dismiss_label, ink, move || {
                             gone.update(|list| {
                                 if let Some(at) = list.iter().position(|m| m == &target) {
@@ -530,6 +606,7 @@ fn view(
                             .active(|s| s.bg(ink.fill_pressed))
                             .on_click(move || {
                                 clear.set(Vec::new());
+                                clear_copied.set(None);
                                 close.set(false);
                             }),
                     );
@@ -562,7 +639,11 @@ fn view(
         },
     );
     let slot = scene;
-    component(move |_| {
+    let platform_slot = platform;
+    let tasks_slot = tasks;
+    component(move |cx| {
+        *platform_slot.borrow_mut() = cx.try_service::<PlatformService>().map(|p| (*p).clone());
+        *tasks_slot.borrow_mut() = Some(cx.tasks());
         modal("Errors", shown)
             .top_layer()
             .autofocus(false)
@@ -600,7 +681,7 @@ fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zgx_script::testing::TestApp;
+    use zgx_script::testing::{FakeDesktop, TestApp};
 
     fn overlap(a: Rect, b: Rect) -> bool {
         a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
@@ -637,6 +718,36 @@ mod tests {
     fn bounds(app: &mut TestApp, selector: &str) -> Rect {
         let node = app.find(selector).unwrap_or_else(|| panic!("no {selector}"));
         app.ui.scene.borrow().transformed_bounds(node)
+    }
+
+    fn mount_with_desktop() -> (TestApp, Rc<FakeDesktop>) {
+        let desktop = Rc::new(FakeDesktop::default());
+        let service = PlatformService(desktop.clone());
+        let chrome: Rc<RefCell<Option<View>>> = Default::default();
+        let made = chrome.clone();
+        let app = TestApp::wrapped(
+            move |runtime| {
+                let area = runtime.signal(Some(Rect::new(0., 0., 900., 38.)));
+                let controls = runtime.signal(Some(Rect::new(762., 0., 138., 38.)));
+                let locale = runtime.signal(Value::from("en"));
+                let store = Store::new(runtime, None);
+                STORE.with(|slot| *slot.borrow_mut() = Some(store.clone()));
+                *made.borrow_mut() = Some(view(runtime, &store, area, controls, locale));
+                let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/host_toasts_fixture.luau");
+                ScriptHost::new(runtime, path)
+            },
+            move |scripts| {
+                zgx::compose::provide(
+                    service,
+                    crate::plugins::host_bar::compose(chrome.borrow_mut().take().unwrap(), scripts),
+                )
+            },
+        );
+        app.frames(30);
+        assert_eq!(app.error(), None, "the scripts failed");
+        app.ui.scene.borrow_mut().resize(900., 640.);
+        app.frames(4);
+        (app, desktop)
     }
 
     fn reset() {
@@ -700,6 +811,33 @@ mod tests {
         app.frames(4);
         assert!(app.find("#host-errors-button").is_none(), "no errors left: no badge");
         assert!(app.find("#host-errors-panel").is_none(), "no errors left: no panel");
+        reset();
+    }
+
+    #[test]
+    fn an_error_can_be_copied_in_full_and_shows_copied() {
+        reset();
+        let (mut app, desktop) = mount_with_desktop();
+        let mut message = String::from("error opening the project: ");
+        for i in 0..80 {
+            message.push_str(&format!("detail {i}; "));
+        }
+        message.push_str("end");
+        record(&message);
+        app.frames(4);
+        app.click("#host-errors-button");
+        app.frames(4);
+        assert_eq!(desktop.clipboard(), "", "nothing copied before the button is pressed");
+        assert!(app.find("#host-errors-copy-0").is_some(), "per-error copy");
+        assert!(app.find("role:button \"Copy error\"").is_some(), "copy is labelled");
+        app.click("#host-errors-copy-0");
+        app.frames(4);
+        assert_eq!(desktop.clipboard(), message, "the whole message is on the clipboard");
+        assert!(app.find("role:button \"Copied\"").is_some(), "the button shows the copied state");
+        assert!(app.find("#host-errors-dismiss-0").is_some(), "dismiss stays available");
+        app.click("#host-errors-dismiss-0");
+        app.frames(4);
+        assert!(app.find("#host-errors-button").is_none(), "dismissed");
         reset();
     }
 
