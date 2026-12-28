@@ -615,7 +615,7 @@ impl DiskCatalog {
             let path = self.path(device_id);
             let tmp = path.with_extension("json.tmp");
             std::fs::write(&tmp, serde_json::to_vec(catalog).unwrap_or_default())?;
-            std::fs::rename(tmp, path)
+            zeron_fs::rename_replacing(&tmp, &path)
         };
         if let Err(err) = write() {
             tracing::debug!(error = %err, "catalog cache write failed");

@@ -8487,6 +8487,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zeron-doc",
+ "zeron-fs",
  "zeron-preview",
  "zeron-proto",
  "zeron-rpc",
@@ -8607,6 +8608,10 @@ dependencies = [
  "zeron-visual",
  "zip",
 ]
+
+[[package]]
+name = "zeron-fs"
+version = "0.3.21"
 
 [[package]]
 name = "zeron-harness"
@@ -8812,6 +8817,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zeron-doc",
+ "zeron-fs",
  "zeron-proto",
  "zeron-sync",
 ]

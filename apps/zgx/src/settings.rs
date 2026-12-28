@@ -632,7 +632,7 @@ fn keep_wallpaper(
     let target = dir.join(format!("new-chat-{stamp:x}-{}.{ext}", std::process::id()));
     let temp = target.with_extension(format!("{ext}.tmp"));
     if std::fs::write(&temp, &bytes)
-        .and_then(|()| std::fs::rename(&temp, &target))
+        .and_then(|()| zeron_fs::rename_replacing(&temp, &target))
         .is_err()
     {
         let _ = std::fs::remove_file(&temp);
@@ -731,7 +731,7 @@ fn write_settings_at(
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let next = path.with_extension(format!("json.zgx-{}-{id}", std::process::id()));
     std::fs::write(&next, bytes).map_err(|_| ())?;
-    std::fs::rename(&next, path).map_err(|_| {
+    zeron_fs::rename_replacing(&next, path).map_err(|_| {
         let _ = std::fs::remove_file(&next);
     })
 }
