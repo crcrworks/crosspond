@@ -404,6 +404,8 @@ pub trait Harness: Send + Sync {
             && live.mcp == next.mcp
             && live.extra_mcp == next.extra_mcp
             && live.zeron_mcp_only == next.zeron_mcp_only
+            && zeron_proto::ToolTimeoutContext::from_env_map(&live.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&next.env)
     }
     /// The [`AccessMode`]s this driver honors, least to most trusting. A
     /// request for any other runs with full access (the composer offers

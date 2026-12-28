@@ -163,6 +163,10 @@ impl RuntimeConfig {
     ) -> bool {
         self.harness_id == harness_id
             && self.mcp == *mcp
+            // The timeout context is stamped into the harness and MCP server
+            // environments at launch, so a runtime is never shared across it.
+            && zeron_proto::ToolTimeoutContext::from_env_map(&self.request.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&request.env)
             && self.harness.same_runtime(
                 &self.with_mcp(&self.request, &self.mcp),
                 &self.with_mcp(request, mcp),
@@ -184,6 +188,10 @@ impl RuntimeConfig {
         if self.can_route(harness_id, request, mcp) {
             Some(false)
         } else if self.harness_id == harness_id
+            // The timeout context is stamped into the harness and MCP server
+            // environments at launch, so it cannot be adopted in place.
+            && zeron_proto::ToolTimeoutContext::from_env_map(&self.request.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&request.env)
             && self.harness.reconfigures_in_place(&self.request, request)
         {
             Some(true)
@@ -1652,6 +1660,17 @@ impl SessionsEngine {
         // guards go through `code_mode_changed`.
         request.code_mode = false;
         request.zeron_mcp_only = false;
+        // Part of the launch identity, so routing sees it before a parked
+        // runtime is compared or `RuntimeConfig::new` records the request.
+        if let Some(value) = self
+            .inner
+            .tool_timeout_context(chat_id)
+            .as_str()
+        {
+            request
+                .env
+                .insert(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(), value.to_owned());
+        }
         let mcp = self.inner.mcp_runtime_config(chat_id);
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
@@ -4180,6 +4199,33 @@ impl Inner {
         }
     }
 
+    /// Which timeout context a chat row is: a bot's own user-facing
+    /// conversation is `Main`; any child, side chat, collaboration or thread
+    /// is `Thread`. A missing row falls back to `Main`, the stricter 30-second
+    /// default rather than the long Thread timeout.
+    fn tool_timeout_context_of(
+        chat: Option<&zeron_proto::Chat>,
+    ) -> zeron_proto::ToolTimeoutContext {
+        let Some(chat) = chat else {
+            return zeron_proto::ToolTimeoutContext::Main;
+        };
+        if chat.parent_chat_id.is_some()
+            || chat.child_kind.is_some()
+            || chat.bot_chat_kind == Some(zeron_proto::BotChatKind::Thread)
+        {
+            zeron_proto::ToolTimeoutContext::Thread
+        } else {
+            zeron_proto::ToolTimeoutContext::Main
+        }
+    }
+
+    fn tool_timeout_context(&self, chat_id: &str) -> zeron_proto::ToolTimeoutContext {
+        let chat = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten());
+        Self::tool_timeout_context_of(chat.as_ref())
+    }
+
     /// The bot whose own conversation `chat_id` is, when it is one: the
     /// identity behind `message_bot` and `create_thread`, given to the run's
     /// MCP server. Read from the chat's own `botId` and then the bot's row, so
@@ -4437,6 +4483,7 @@ impl Inner {
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
+            timeout_context: self.tool_timeout_context(chat_id),
             side_chats_only,
             waits_on_background: waits,
             delegation: self.delegation(chat_id),
@@ -4506,6 +4553,13 @@ impl Inner {
             env.insert(
                 zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV.to_owned(),
                 "1".to_owned(),
+            );
+        }
+        let timeout_context = self.tool_timeout_context(chat_id);
+        if let Some(value) = timeout_context.as_str() {
+            env.insert(
+                zeron_proto::McpServer::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(),
+                value.to_owned(),
             );
         }
         // The runtime reading these declarations: a harness that drops one it
@@ -7131,6 +7185,12 @@ async fn drive_run(
                     zeron_proto::ORIGIN_ENV.into(),
                     zeron_proto::chat_origin(&chat_id),
                 );
+                if let Some(value) = inner.tool_timeout_context(&chat_id).as_str() {
+                    wire_request.env.insert(
+                        zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(),
+                        value.to_owned(),
+                    );
+                }
                 // A bot's shell may call `zeron vm` (issue #1098): give the
                 // run its chat-bound token and loopback port. The CLI dials
                 // as an agent, never with the app's full token; a human shell
@@ -10027,6 +10087,25 @@ mod tests {
         attached.attached.push("linear".into());
         assert!(!config.can_route(HarnessId::Grok, &initial, &attached));
         assert_eq!(config.route(HarnessId::Grok, &initial, &attached), None);
+
+        // The timeout context is stamped at launch too, so main and thread
+        // never share a runtime that was built for the other default.
+        let mut main = initial.clone();
+        main.env
+            .insert(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.into(), "main".into());
+        let mut thread = main.clone();
+        thread
+            .env
+            .insert(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.into(), "thread".into());
+        let config = RuntimeConfig::new(
+            HarnessId::Grok,
+            &main,
+            mcp.clone(),
+            Arc::new(zeron_harness::AcpHarness::grok()),
+        );
+        assert!(!config.can_route(HarnessId::Grok, &thread, &mcp));
+        assert_eq!(config.route(HarnessId::Grok, &thread, &mcp), None);
+        assert!(config.can_route(HarnessId::Grok, &main, &mcp));
     }
 
     /// Recording the host-stamped launch request must not change how routing
@@ -11496,5 +11575,51 @@ mod tests {
             assert!(row.unseen());
             core.sessions.shutdown().await;
         }
+    }
+
+    #[test]
+    fn tool_timeout_context_follows_the_chat_row() {
+        use zeron_proto::ToolTimeoutContext;
+        let chat = |extra: serde_json::Value| -> zeron_proto::Chat {
+            let mut row = serde_json::json!({
+                "id": "c",
+                "deviceId": "dev",
+                "archived": false,
+                "botId": "ada",
+                "botChatKind": "chat",
+                "createdAt": "2026-01-01T00:00:00Z",
+            });
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().cloned().unwrap_or_default());
+            serde_json::from_value(row).unwrap()
+        };
+        assert_eq!(
+            Inner::tool_timeout_context_of(None),
+            ToolTimeoutContext::Main,
+            "a missing row takes the stricter main timeout"
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(serde_json::json!({})))),
+            ToolTimeoutContext::Main
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(
+                serde_json::json!({"botChatKind": "thread"})
+            ))),
+            ToolTimeoutContext::Thread
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(
+                serde_json::json!({"parentChatId": "ada-main"})
+            ))),
+            ToolTimeoutContext::Thread
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(
+                serde_json::json!({"childKind": "subagent"})
+            ))),
+            ToolTimeoutContext::Thread
+        );
     }
 }

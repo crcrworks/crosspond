@@ -211,7 +211,14 @@ Your runtime's own subagent tools are not Crosspond — Antigravity's\n\
 work they do never becomes a thread, reaches no ledger and never shows in the\n\
 person's list. When the runtime suggests one for investigation or delegation,\n\
 start a thread instead (`create_thread`, or `start_task` when the work is one\n\
-task to see through).\n";
+task to see through).\n\n\
+**Tool timeouts are shorter here than in a thread.** In this conversation a tool's default\n\
+timeout is 30 seconds (a thread gets 600). If a command or tool runs past 30 seconds, check\n\
+what it may already have changed before retrying it here, and move long-running work or\n\
+periodic monitoring into a thread (`create_thread`) or the existing `automation` tool —\n\
+`kind: once` for one deferred run, `kind: recurring` for a schedule, with `thread: child` so\n\
+the run gets its own worker thread and reports back as a result turn. Do not keep retrying a\n\
+long command in the main conversation.\n";
 
 /// What every run is told about a command that may outlive its turn, in every
 /// situation — a thread does the builds, so this is not the conversation's
@@ -236,7 +243,10 @@ it printed, or returning `running` with the output so far when the wait runs out
 `stop_command` ends one. Never wait by sleeping: a `sleep` long enough to cover a build is a turn \
 spent doing nothing, and a blocking call is killed at the agent's own tool timeout instead of \
 being watched. (`run_command` needs this chat's full access; without it no command runs \
-unattended anyway.) Keep `bash` for the short commands whose end the turn has to see.\n";
+unattended anyway.) Keep `bash` for the short commands whose end the turn has to see. In the\n\
+main conversation the foreground default is 30 seconds; for periodic or longer checks, use the\n\
+existing `automation` tool with `thread: child` (or a thread) rather than blocking this\n\
+conversation.\n";
 
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
