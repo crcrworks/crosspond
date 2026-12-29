@@ -201,6 +201,25 @@ impl RuntimeConfig {
     }
 }
 
+/// Stamp the host's tool-timeout context onto a run request. It is part of the
+/// launch identity (the harness and MCP server environments are set from it),
+/// but `RunRequest::env` is `serde(skip)` so a command read back from the
+/// durable queue arrives without it. Routing restamps from the chat row first
+/// so the parked runtime and the next turn are compared on the same value.
+fn stamp_timeout_context(request: &mut RunRequest, context: zeron_proto::ToolTimeoutContext) {
+    match context.as_str() {
+        Some(value) => {
+            request.env.insert(
+                zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(),
+                value.to_owned(),
+            );
+        }
+        None => {
+            request.env.remove(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV);
+        }
+    }
+}
+
 /// A run's live voice calls. They hold its idle reaper off, and each hang-up
 /// wakes the reaper to restart its window from there.
 #[derive(Default)]
@@ -1347,11 +1366,19 @@ impl SessionsEngine {
             return false;
         }
         let mcp = self.inner.mcp_runtime_config(chat_id);
+        let timeout_context = self.inner.tool_timeout_context(chat_id);
+        let request = request.map(|(harness, request)| {
+            let mut request = request.clone();
+            stamp_timeout_context(&mut request, timeout_context);
+            (harness, request)
+        });
         let live = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.runtime_config.harness_id,
                 h.steerable
-                    && request.is_none_or(|(id, r)| h.runtime_config.route(id, r, &mcp).is_some()),
+                    && request
+                        .as_ref()
+                        .is_none_or(|(id, r)| h.runtime_config.route(*id, r, &mcp).is_some()),
             )
         });
         live.is_some_and(|(harness, routable)| routable && !self.steers_mid_turn(harness))
@@ -1662,15 +1689,7 @@ impl SessionsEngine {
         request.zeron_mcp_only = false;
         // Part of the launch identity, so routing sees it before a parked
         // runtime is compared or `RuntimeConfig::new` records the request.
-        if let Some(value) = self
-            .inner
-            .tool_timeout_context(chat_id)
-            .as_str()
-        {
-            request
-                .env
-                .insert(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(), value.to_owned());
-        }
+        stamp_timeout_context(&mut request, self.inner.tool_timeout_context(chat_id));
         let mcp = self.inner.mcp_runtime_config(chat_id);
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
@@ -7185,12 +7204,7 @@ async fn drive_run(
                     zeron_proto::ORIGIN_ENV.into(),
                     zeron_proto::chat_origin(&chat_id),
                 );
-                if let Some(value) = inner.tool_timeout_context(&chat_id).as_str() {
-                    wire_request.env.insert(
-                        zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(),
-                        value.to_owned(),
-                    );
-                }
+                stamp_timeout_context(&mut wire_request, inner.tool_timeout_context(&chat_id));
                 // A bot's shell may call `zeron vm` (issue #1098): give the
                 // run its chat-bound token and loopback port. The CLI dials
                 // as an agent, never with the app's full token; a human shell
