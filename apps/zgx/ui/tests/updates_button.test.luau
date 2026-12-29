@@ -96,6 +96,49 @@ test("Crosspond's row and button wear its full app icon", function()
 	expect(rh).to_be(28)
 end)
 
+test("an already-current Crosspond failure is not listed or skipped", function()
+	local stale = {
+		id = "box-a:zeron",
+		device = "box-a",
+		device_name = "box-a",
+		here = false,
+		connected = true,
+		kind = "zeron",
+		phase = "failed",
+		installed = "0.3.32",
+		latest = "0.3.32",
+		message = "already up to date (0.3.32)",
+		action = "retry",
+		active = false,
+	}
+	local real = {
+		id = "box-b:zeron",
+		device = "box-b",
+		device_name = "box-b",
+		here = false,
+		connected = true,
+		kind = "zeron",
+		phase = "failed",
+		installed = "0.3.32",
+		latest = "0.3.33",
+		message = "The new version crashed",
+		action = "retry",
+		active = false,
+	}
+	local app = open({ row("here", "Claude Code", "claude-code", "update"), stale, real })
+	expect(app:tree("#updates-button")).to_contain("2 updates")
+	app:click("#updates-button")
+	app:frames(10)
+	expect(app:has("#update-row-box-a:zeron")).to_be(false)
+	expect(app:has("#update-skip-box-a:zeron")).to_be(false)
+	expect(app:has("#update-row-box-b:zeron")).to_be(true)
+	app:click("#update-skip-box-b:zeron")
+	app:frames(10)
+	local skipped = app:state("shell_updates_skipped") :: any
+	expect(skipped["box-a:zeron"]).to_be(nil)
+	expect(app:tree("#updates-button")).to_contain("1 update")
+end)
+
 test("the same thing on two devices is one mark", function()
 	local app = open({
 		row("here", "Claude Code", "claude-code", "update"),

@@ -88,10 +88,16 @@ end)
 -- offered then. (A new release, or a new failure, shows again.)
 local skipped = ui.persist("shell_updates_skipped", {} :: { [string]: string })
 
+-- A failed Crosspond row for the version already installed: there is nothing
+-- newer to update to or skip.
+local function already_current(r: any): boolean
+	return r.kind == "zeron" and r.phase == "failed" and r.latest ~= nil and r.latest == r.installed
+end
+
 -- What a row offers that can be skipped; nil: it can't be (it's under way, or
 -- only needs a restart).
 local function skip_token(r: any): string?
-	if r.active or (r.phase ~= "available" and r.phase ~= "failed") then
+	if r.active or (r.phase ~= "available" and r.phase ~= "failed") or already_current(r) then
 		return nil
 	end
 	return r.latest or r.message or r.phase
@@ -204,6 +210,9 @@ local rows = ui.computed(function(): { any }
 	local out: { any } = {}
 	local passed = skipped:get()
 	local function add(r: any)
+		if already_current(r) then
+			return
+		end
 		local token = skip_token(r)
 		if token == nil or passed[r.id] ~= token then
 			table.insert(out, r)
