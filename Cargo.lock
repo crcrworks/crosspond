@@ -8611,7 +8611,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-fs"
-version = "0.3.21"
+version = "0.3.29"
 
 [[package]]
 name = "zeron-harness"
