@@ -1024,7 +1024,8 @@ async fn target_device_id_routes_over_the_relay() {
     );
     assert_eq!(
         std::path::PathBuf::from(saved["effectiveDirectory"].as_str().unwrap()),
-        custom_worktrees.canonicalize().unwrap()
+        zeron_harness::process::plain_current_dir(&custom_worktrees.canonicalize().unwrap())
+            .unwrap()
     );
 
     // Streaming proxy: WatchDocMessages against B's doc from A's IPC surface.
@@ -1274,7 +1275,12 @@ async fn target_device_id_routes_over_the_relay() {
             .as_str()
             .expect("remote setup worktree"),
     );
-    assert!(setup_worktree.starts_with(custom_worktrees.canonicalize().unwrap()));
+    assert!(
+        setup_worktree.starts_with(
+            zeron_harness::process::plain_current_dir(&custom_worktrees.canonicalize().unwrap())
+                .unwrap()
+        )
+    );
     tokio::time::sleep(Duration::from_millis(250)).await;
     let mut setup_stream = client
         .subscribe(
@@ -1303,8 +1309,14 @@ async fn target_device_id_routes_over_the_relay() {
             }
         }
     }
-    let canonical_project = std::fs::canonicalize(&project_root).expect("canonical B project");
-    let canonical_worktree = std::fs::canonicalize(&setup_worktree).expect("canonical B worktree");
+    let canonical_project = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&project_root).expect("canonical B project"),
+    )
+    .expect("plain B project");
+    let canonical_worktree = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&setup_worktree).expect("canonical B worktree"),
+    )
+    .expect("plain B worktree");
     let setup_marker =
         std::fs::read_to_string(setup_worktree.join("setup-marker")).expect("setup marker on B");
     assert!(setup_marker.contains(&format!("ROOT={}", canonical_project.display())));

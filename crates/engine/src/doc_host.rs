@@ -9943,8 +9943,10 @@ impl DocHost {
                 "Project belongs to another device".into(),
             ));
         }
-        let project_root = std::fs::canonicalize(&space.path)?;
-        let requested_root = std::fs::canonicalize(&spec.repo_path)?;
+        let project_root = std::fs::canonicalize(&space.path)
+            .and_then(|path| zeron_harness::process::plain_current_dir(&path))?;
+        let requested_root = std::fs::canonicalize(&spec.repo_path)
+            .and_then(|path| zeron_harness::process::plain_current_dir(&path))?;
         if project_root != requested_root {
             return Err(EngineError::Other(
                 "Project path does not match worktree repository".into(),

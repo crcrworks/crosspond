@@ -6985,10 +6985,13 @@ impl RpcService for EngineRpc {
                     Some(space_id) => {
                         let space = self.local_project_action_space(space_id)?;
                         let space_root = std::fs::canonicalize(&space.path)
+                            .and_then(|path| zeron_harness::process::plain_current_dir(&path))
                             .map_err(|_| RpcError::Failed("Project root is unavailable".into()))?;
-                        let repo_root = std::fs::canonicalize(&p.repo_path).map_err(|_| {
-                            RpcError::Failed("Worktree repository is unavailable".into())
-                        })?;
+                        let repo_root = std::fs::canonicalize(&p.repo_path)
+                            .and_then(|path| zeron_harness::process::plain_current_dir(&path))
+                            .map_err(|_| {
+                                RpcError::Failed("Worktree repository is unavailable".into())
+                            })?;
                         if space_root != repo_root {
                             return Err(RpcError::Failed(
                                 "Worktree repository does not match project space".into(),
@@ -7015,6 +7018,9 @@ impl RpcService for EngineRpc {
                     {
                         Ok(Some(action)) => {
                             let worktree_root = std::fs::canonicalize(&outcome.worktree.path)
+                                .and_then(|path| {
+                                    zeron_harness::process::plain_current_dir(&path)
+                                })
                                 .unwrap_or_else(|_| outcome.worktree.path.clone().into());
                             match crate::project_actions::launch_project_setup_action(
                                 &self.terminals,
@@ -7133,7 +7139,11 @@ impl RpcService for EngineRpc {
                     .ok_or_else(|| {
                         RpcError::Failed("Project chat checkout is unavailable".into())
                     })?;
+                let checkout = zeron_harness::process::plain_current_dir(&checkout).map_err(
+                    |_| RpcError::Failed("Project chat checkout is unavailable".into()),
+                )?;
                 let project_root = std::fs::canonicalize(&space.path)
+                    .and_then(|path| zeron_harness::process::plain_current_dir(&path))
                     .map_err(|_| RpcError::Failed("Project root is unavailable".into()))?;
                 let action = self
                     .project_actions
