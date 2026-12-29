@@ -830,6 +830,29 @@ ui.command {
 		publish()
 	end,
 }
+-- A live bot beside an archived one whose own chat is itself archived:
+-- choosing that chat (from the palette, a link) reveals the archived bot
+-- and the chat in the Bots tab until the chat is left, without restoring
+-- either (the bot stays in `archived_bots`, the chat in `archived`).
+ui.command {
+	id = "fixture.archived_bot_chat",
+	title = "Fixture: an archived bot's archived chat beside a live bot",
+	run = function()
+		model.bots = {
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+		}
+		if not find("bot-umi") then
+			table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", updated = NOW, created = NOW, agent = "claude", bot = "umi", bot_kind = "chat" })
+		end
+		model.archived_bots = {
+			{ id = "oldbot", name = "Old bot", handle = "oldbot", device = "mac", here = true, conversation = "bot-old" },
+		}
+		if not find("bot-old") then
+			table.insert(model.archived, { id = "bot-old", title = "Old draft", project = "atlas", device = "mac", updated = NOW - HOUR, created = NOW - 2 * HOUR, agent = "claude", bot = "oldbot", bot_kind = "chat" })
+		end
+		publish()
+	end,
+}
 -- The built-in Settings bot beside the ordinary ones (issue #666): id
 -- `settings` on every device, named as the engine names it. Its row's menu
 -- is the one bot menu with no Archive.

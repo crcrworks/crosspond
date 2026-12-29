@@ -570,6 +570,65 @@ local bots = ui.computed(function(): { any }
 		end
 		return a.i < b.i
 	end)
+	-- (A chat of an archived bot open now — chosen from the palette or a
+	-- link: the bot and that chat stand in the Bots tab for as long as the
+	-- chat is open, without restoring the bot or the chat. Derived from the
+	-- route alone, so leaving or closing the chat takes the temporary row
+	-- away, and nothing is written anywhere.)
+	local reveal_bot: any = nil
+	local reveal_chat: any = nil
+	local open_id = route.chat:get().session
+	if open_id then
+		local chat: any = nil
+		for _, c in now.chats do
+			if c.id == open_id then
+				chat = c
+				break
+			end
+		end
+		if not chat then
+			for _, c in now.archived or {} do
+				if c.id == open_id then
+					chat = c
+					break
+				end
+			end
+		end
+		if chat then
+			local bot_id = chat.bot
+			if not bot_id then
+				for _, b in now.archived_bots or {} do
+					if b.conversation == open_id then
+						bot_id = b.id
+						break
+					end
+				end
+			end
+			if bot_id then
+				local live = false
+				for _, b in now.bots or {} do
+					if b.id == bot_id then
+						live = true
+						break
+					end
+				end
+				if not live then
+					for _, b in now.archived_bots or {} do
+						local theirs = (chat.bot == b.id and chat.bot_kind == "chat")
+							or (chat.bot_kind == nil and chat.id == b.conversation)
+						if b.id == bot_id and theirs then
+							reveal_bot = b
+							reveal_chat = chat
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+	if reveal_bot then
+		table.insert(listed, { b = reveal_bot, i = #listed + 1 })
+	end
 	for _, entry in listed do
 		local b = entry.b
 		local row: any = {
@@ -660,6 +719,13 @@ local bots = ui.computed(function(): { any }
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end
+		end
+		-- (The chat that revealed this archived bot: it may be archived
+		-- itself (in `now.archived`), so it is not among the live `chats`
+		-- above; it stands under the bot while it is the open one.)
+		if reveal_chat ~= nil and reveal_bot ~= nil and b.id == reveal_bot.id and not seen[reveal_chat.id] then
+			seen[reveal_chat.id] = true
+			table.insert(row.chats, entry(reveal_chat))
 		end
 		-- (The bot's row copies nothing from any chat: not a state, an unread
 		-- count, a thread count or a title (issues #545, #575). Each chat under
