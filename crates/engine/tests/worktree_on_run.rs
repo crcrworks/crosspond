@@ -166,7 +166,10 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     let tmp = tempfile::tempdir().unwrap();
     // Canonicalize: git records canonical paths in worktree gitdir links, and
     // macOS tempdirs live behind the /var → /private/var symlink.
-    let tmp_path = tmp.path().canonicalize().unwrap();
+    // Chat working folders are stored in their plain drive/UNC spelling on
+    // Windows (issue #1188), so compare against the same plain form.
+    let tmp_path =
+        zeron_harness::process::plain_current_dir(&tmp.path().canonicalize().unwrap()).unwrap();
     let worktrees_root = tmp_path.join("Worktrees con espacios 日本語");
 
     let repo_dir = tmp_path.join("repo");
