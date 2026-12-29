@@ -13023,6 +13023,9 @@ fn assert_eq_or_true(updated: &Value, key: &str) {
 struct DecisionRecorder {
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
     choice: Option<String>,
+    /// Successive choices for successive `decide_for` calls (a re-ask after a
+    /// refused verdict takes the next one); the last one repeats.
+    choice_sequence: Mutex<std::collections::VecDeque<String>>,
     /// Whether the harness asks the engine for a stored key before judging,
     /// as the real Decision Model harness does (`decision_needs_api_key`).
     needs_key: bool,
@@ -13084,7 +13087,15 @@ impl Harness for DecisionRecorder {
             let kind = question["type"].as_str().unwrap_or_default();
             let answer = match kind {
                 "choice" => {
-                    let chosen = self.choice.clone().unwrap_or_else(|| {
+                    let sequenced = {
+                        let mut queue = self.choice_sequence.lock().unwrap();
+                        if queue.len() > 1 {
+                            queue.pop_front()
+                        } else {
+                            queue.front().cloned()
+                        }
+                    };
+                    let chosen = sequenced.or_else(|| self.choice.clone()).unwrap_or_else(|| {
                         question["criteria"]
                             .as_object()
                             .into_iter()
@@ -13122,6 +13133,7 @@ async fn a_decision_model_judges_triage_through_typed_questions() {
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: None,
+        choice_sequence: Default::default(),
         needs_key: false,
     }));
     let chat = rig.chat("ada").await;
@@ -13184,8 +13196,147 @@ async fn a_decision_model_judges_triage_through_typed_questions() {
         assert!(question_kinds.contains(&kind), "missing {kind} question: {question_kinds:?}");
     }
     assert!(requests[0]["input"].as_str().unwrap().contains("the parser rejects an unknown stage"));
+    // With no path frozen, every outcome `triage` declares is still offered:
+    // the narrowing is the frozen path's, not the entry stage's (issue #1203).
+    let offered: Vec<String> = requests[0]["questions"]["verdict"]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    for expected in [
+        "feature", "bug-fix", "perf", "why", "refactoring", "swarm-race", "prototype",
+        "spec", "eval", "visual-parity", "escalate",
+    ] {
+        assert!(
+            offered.iter().any(|offered| offered == expected),
+            "unfrozen triage still offers `{expected}`: {offered:?}"
+        );
+    }
 }
 
+/// A run frozen on a path offers the Decision Model only that path's route
+/// outcome and `escalate` at the entry gate (issue #1203): the other route
+/// outcomes are refused by the ledger, so offering them strands `triage` on
+/// the first answer. The input names the frozen path and the selectable
+/// outcomes alongside the questions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frozen_path_offers_only_its_route_and_escalate_to_the_decision_model() {
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+        choice: Some("bug-fix".into()),
+        choice_sequence: Default::default(),
+        needs_key: false,
+    }));
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_DECISION_MODEL,
+        json!({
+            "model": { "harness": "gemini-decision", "model": "gemini-decision-2" },
+        }),
+    )
+    .await
+    .expect("the Decision Model setting accepts Gemini Decision 2");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "bug-fix",
+            "criteria": ["the parser rejects an unknown stage"],
+        }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "reproduce", "bug-fix triage routed to reproduce: {started}");
+    let stored = rig.store().get(run["id"].as_str().unwrap()).unwrap();
+    let verdict = stored.verdicts.last().expect("the recorded verdict");
+    assert_eq!(verdict.word(), "bug-fix");
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let mut offered: Vec<String> = requests[0]["questions"]["verdict"]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    offered.sort();
+    assert_eq!(
+        offered,
+        ["bug-fix".to_string(), "escalate".to_string()],
+        "frozen bug-fix triage offers only its route and escalate: {requests:?}"
+    );
+    let input = requests[0]["input"].as_str().unwrap();
+    assert!(
+        input.contains("frozen on path `bug-fix`"),
+        "the input names the frozen path: {input}"
+    );
+    assert!(
+        input.contains("Selectable outcomes for this stage: bug-fix, escalate"),
+        "the input names the selectable outcomes: {input}"
+    );
+}
+
+/// When the ledger refuses the Decision Model's mapped verdict, the refusal
+/// is carried back into a bounded re-ask and a corrected answer lands
+/// (issue #1203): a first answer naming another route (`feature` on a
+/// `bug-fix`-frozen run) refuses, the re-ask names that refusal, and the
+/// second answer (`bug-fix`) is the one verdict recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_model_reasks_with_the_refusal_when_the_ledger_refuses_its_choice() {
+    let rig = Rig::new();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    rig.core.registry.register(Arc::new(DecisionRecorder {
+        requests: requests.clone(),
+        choice: None,
+        choice_sequence: Mutex::new(
+            ["feature".to_string(), "bug-fix".to_string()]
+                .into_iter()
+                .collect(),
+        ),
+        needs_key: false,
+    }));
+    let chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::SET_DECISION_MODEL,
+        json!({
+            "model": { "harness": "gemini-decision", "model": "gemini-decision-2" },
+        }),
+    )
+    .await
+    .expect("the Decision Model setting accepts Gemini Decision 2");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "bug-fix",
+            "criteria": ["the parser rejects an unknown stage"],
+        }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "reproduce", "the corrected answer routed the run: {started}");
+    let stored = rig.store().get(run["id"].as_str().unwrap()).unwrap();
+    assert_eq!(stored.verdicts.len(), 1, "only the corrected answer was recorded");
+    assert_eq!(stored.verdicts.last().expect("the recorded verdict").word(), "bug-fix");
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "one re-ask after the refusal: {requests:?}");
+    let reask = requests[1]["input"].as_str().unwrap();
+    assert!(
+        reask.contains("refused by the ledger"),
+        "the re-ask carries the refusal: {reask}"
+    );
+    assert!(
+        reask.contains("`feature` selects the `feature` route")
+            && reask.contains("frozen on path `bug-fix`"),
+        "the re-ask names the refused choice and the frozen path: {reask}"
+    );
+}
 
 /// A stage's decision role carries a direct model binding too: the binding is
 /// capability checked (a Decision Model row such as Jev is accepted, never
@@ -13198,6 +13349,7 @@ async fn a_decision_roles_direct_model_binding_accepts_jev_and_judges_with_it() 
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: None,
+        choice_sequence: Default::default(),
         needs_key: false,
     }));
     let chat = rig.chat("ada").await;
@@ -13300,6 +13452,7 @@ transitions:
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: Some("loopBack".into()),
+        choice_sequence: Default::default(),
         needs_key: false,
     }));
     let chat = rig.chat("ada").await;
@@ -13489,6 +13642,7 @@ async fn a_decision_model_binding_reads_the_key_of_the_provider_it_names() {
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: None,
+        choice_sequence: Default::default(),
         needs_key: true,
     }));
     // Two decision keys on this device: one per provider.
@@ -13536,6 +13690,7 @@ async fn a_jev_binding_with_no_jev_key_is_refused_before_a_review_chat() {
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: None,
+        choice_sequence: Default::default(),
         needs_key: true,
     }));
     // Gemini's key alone: it decides for Gemini's models, not Jev's.
@@ -13586,6 +13741,7 @@ async fn a_decision_binding_naming_no_model_decides_with_the_frozen_default() {
     rig.core.registry.register(Arc::new(DecisionRecorder {
         requests: requests.clone(),
         choice: None,
+        choice_sequence: Default::default(),
         needs_key: true,
     }));
     write_decision_key(&rig, "gemini:key:aaaaaaaaaaaaaaaa", "gemini", "AIza-gemini-0001");
