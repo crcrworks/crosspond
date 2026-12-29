@@ -110,6 +110,7 @@ pub const BLOCKED: &[&str] = &[
     "settings.deactivate_direct_host",
     "settings.remove_direct_host",
     "settings.resolve_direct_device",
+    "settings.enroll_direct_peer",
     "projects.clone",
     "projects.add_url",
     "projects.delete",

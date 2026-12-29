@@ -78,10 +78,22 @@ M.scanning = ui.state("direct_scanning", false)
 M.scan_error = ui.state("direct_scan_error", nil :: string?)
 
 local function word(err: any): string
-	if type(err) == "table" or type(err) == "userdata" then
-		return err.message or "failed"
+	if type(err) == "string" then
+		return err
 	end
-	return tostring(err)
+	if type(err) == "table" then
+		local ok, message = pcall(function(): any
+			return err.message
+		end)
+		if ok and type(message) == "string" and message ~= "" then
+			return message
+		end
+	end
+	local ok, text = pcall(tostring, err)
+	if ok and type(text) == "string" and text ~= "" then
+		return text
+	end
+	return "failed"
 end
 
 -- The engine device id of the active paired host, when this engine works
@@ -116,34 +128,49 @@ end
 
 -- Each load's answer counts only while it is the latest.
 local asked = 0
+local function failed(mine: number, err: any)
+	if mine ~= asked then
+		return
+	end
+	local why = word(err)
+	M.status:set("failed")
+	M.error:set(why)
+end
 function M.load(visit: boolean?)
 	asked += 1
 	local mine = asked
 	if visit and #M.hosts:peek() == 0 then
 		M.status:set("loading")
 	end
-	host.call("settings.direct_hosts"):after(function(answer: any)
-		if mine ~= asked then
-			return
-		end
-		ui.batch(function()
-			M.hosts:set(ordered(answer.hosts or {}))
-			M.active:set(answer.active)
-			-- (An older engine has no `local` field; no active host still means
-			-- this machine is what it works as.)
-			M.local_mode:set(if answer["local"] ~= nil then answer["local"] == true else answer.active == nil)
-			M.applies:set(answer.applies ~= false)
-			M.status:set("ready")
-			M.error:set(nil)
+	-- (A host without this action throws synchronously, and a stand-in may
+	-- answer with nil: either way the list falls into its error state instead
+	-- of breaking the shell's mount.)
+	local ok, err = pcall(function()
+		host.call("settings.direct_hosts"):after(function(answer: any)
+			if mine ~= asked then
+				return
+			end
+			if type(answer) ~= "table" then
+				failed(mine, "failed")
+				return
+			end
+			ui.batch(function()
+				M.hosts:set(ordered(answer.hosts or {}))
+				M.active:set(answer.active)
+				-- (An older engine has no `local` field; no active host still means
+				-- this machine is what it works as.)
+				M.local_mode:set(if answer["local"] ~= nil then answer["local"] == true else answer.active == nil)
+				M.applies:set(answer.applies ~= false)
+				M.status:set("ready")
+				M.error:set(nil)
+			end)
+		end, function(err: any)
+			failed(mine, err)
 		end)
-	end, function(err: any)
-		if mine ~= asked then
-			return
-		end
-		local why = word(err)
-		M.status:set(why)
-		M.error:set(why)
 	end)
+	if not ok then
+		failed(mine, err)
+	end
 end
 
 -- Who is out there, not paired yet. A sweep is the tailnet's, so it costs a

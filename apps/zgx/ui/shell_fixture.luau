@@ -9,6 +9,60 @@
 ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
+-- Settings' and the terminal's host calls, answered as the host would
+-- (answered at once, as the host's calls do a beat later).
+local function answered(value: any): any
+	return {
+		after = function(_, ok: (any) -> ())
+			ui.after(0, function()
+				ok(value)
+			end)
+		end,
+	}
+end
+-- (The browser host's one-way actions are not registered in this fixture:
+-- stand them in as no-ops, as panel_home_fixture does.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
+-- (A terminal's host and zgx's terminal, stood in for: an engine terminal
+-- a number, its view a column saying which, as ui/panel_fixture's.)
+local tapi = require("@app/screens/panel/terminal_api") :: any
+local terms = ui.state("fixture_terms", 0)
+local term_sessions: { [string]: any } = {}
+tapi.start = function(_target: any): any
+	terms:add(1)
+	return answered({ command = `bridge term-{terms:peek()}`, claim = `claim-{terms:peek()}` })
+end
+tapi.claimed = function(claim: string): any
+	return answered(`term-{string.match(claim, "%d+")}`)
+end
+tapi.command = function(id: string): any
+	return answered(`bridge {id}`)
+end
+tapi.status = function(): any
+	return answered({ busy = false, exited = false })
+end
+tapi.close = function(): any
+	return answered(nil)
+end
+tapi.write = function(): any
+	return answered(nil)
+end
+tapi.term = function(key: string, options: any?): any
+	local s = term_sessions[key]
+	if not s and options then
+		s = { title = nil, close = function()
+			term_sessions[key] = nil
+		end, focus = function() end }
+		term_sessions[key] = s
+	end
+	return s
+end
+tapi.view = function(props: any): Node
+	return ui.column { grow = 1, label = "Terminal", ui.text { `terminal {props.label}`, literal = true } }
+end
+-- (Before Settings' stand-ins, which put theirs over these: the
+-- registry's sign-in terminal, every other one as here.)
 -- Settings' host calls, answered as the host would (settings_stub.luau).
 -- (Loaded before the shell's modules: the sidebar asks for the paired hosts
 -- as it mounts, which is one of these calls.)
@@ -87,60 +141,6 @@ ui.effect(function()
 		project(store, id, false)
 	end
 end)
--- Settings' host calls, answered as the host would (settings_stub.luau).
--- (Answered at once, as the host's calls do a beat later.)
-local function answered(value: any): any
-	return {
-		after = function(_, ok: (any) -> ())
-			ui.after(0, function()
-				ok(value)
-			end)
-		end,
-	}
-end
--- (The browser host's one-way actions are not registered in this fixture:
--- stand them in as no-ops, as panel_home_fixture does.)
-local browser_api = require("@app/screens/panel/browser_api") :: any
-browser_api.host_call = function(_name: string, _arg: any) end
--- (A terminal's host and zgx's terminal, stood in for: an engine terminal
--- a number, its view a column saying which, as ui/panel_fixture's.)
-local tapi = require("@app/screens/panel/terminal_api") :: any
-local terms = ui.state("fixture_terms", 0)
-local term_sessions: { [string]: any } = {}
-tapi.start = function(_target: any): any
-	terms:add(1)
-	return answered({ command = `bridge term-{terms:peek()}`, claim = `claim-{terms:peek()}` })
-end
-tapi.claimed = function(claim: string): any
-	return answered(`term-{string.match(claim, "%d+")}`)
-end
-tapi.command = function(id: string): any
-	return answered(`bridge {id}`)
-end
-tapi.status = function(): any
-	return answered({ busy = false, exited = false })
-end
-tapi.close = function(): any
-	return answered(nil)
-end
-tapi.write = function(): any
-	return answered(nil)
-end
-tapi.term = function(key: string, options: any?): any
-	local s = term_sessions[key]
-	if not s and options then
-		s = { title = nil, close = function()
-			term_sessions[key] = nil
-		end, focus = function() end }
-		term_sessions[key] = s
-	end
-	return s
-end
-tapi.view = function(props: any): Node
-	return ui.column { grow = 1, label = "Terminal", ui.text { `terminal {props.label}`, literal = true } }
-end
--- (Before Settings' stand-ins, which put theirs over these: the
--- registry's sign-in terminal, every other one as here.)
 -- The update card's host actions (screens/shell/updates), answered by the
 -- settings stub's host as its own calls are, so they show in
 -- `settings_stub_calls` (tests/updates_card).
