@@ -2955,21 +2955,7 @@ impl EngineRpc {
              criteria is the standard, so a line no criterion needs is a finding, while style, \
              naming and structure that would need a future change to matter are not this round's.\n",
         );
-        let declared_outcomes = template.outcomes(&run.stage);
-        let outcomes: Vec<&String> = declared_outcomes
-            .iter()
-            .filter(|outcome| {
-                if template.entry.eq_ignore_ascii_case(&run.stage)
-                    && let Some(frozen) = run.path.as_deref()
-                    && let Some(route) = template.path(outcome.as_str())
-                    && route.entry.eq_ignore_ascii_case(&run.stage)
-                {
-                    route.name.eq_ignore_ascii_case(frozen)
-                } else {
-                    true
-                }
-            })
-            .collect();
+        let outcomes = offered_outcomes(&template, run, &run.stage);
         if !outcomes.is_empty() {
             let routes: Vec<String> = outcomes
                 .iter()
@@ -3074,6 +3060,36 @@ impl EngineRpc {
         if run.artifacts.is_empty() {
             input.push_str("- (the run has handed over nothing yet)\n");
         }
+        // The outcomes the ledger will actually accept for this run: at the
+        // entry stage a path frozen at start narrows the route outcomes to
+        // that path's own (`offered_outcomes`), and naming another route is
+        // refused by `record_verdict`. Say so in the input, not only in the
+        // questions, so the model reads the constraint with the evidence.
+        {
+            let offered = offered_outcomes(&template, run, &run.stage);
+            let declared = template.outcomes(&run.stage);
+            if !declared.is_empty() || run.path.is_some() {
+                input.push_str("\nSelectable outcomes for this stage: ");
+                input.push_str(&if offered.is_empty() {
+                    "(none declared)".to_string()
+                } else {
+                    offered.join(", ")
+                });
+                input.push('\n');
+                if let Some(frozen) = run
+                    .path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                {
+                    input.push_str(&format!(
+                        "This run is frozen on path `{frozen}`: at the entry stage the \
+                         only routable route outcome is that path's own, plus `escalate` \
+                         when declared — an outcome naming any other route is refused.\n"
+                    ));
+                }
+            }
+        }
         // Keep the API request within its 262,144-token context window: a very
         // large deliverable is read up to a bounded share, not sent whole.
         const MAX_ARTIFACT_CHARS: usize = 60_000;
@@ -3109,7 +3125,12 @@ impl EngineRpc {
 
     fn decision_questions(&self, run: &WorkflowRun) -> serde_json::Value {
         let template = workflows::template_of(run);
-        let declared = template.outcomes(&run.stage);
+        let declared = offered_outcomes(&template, run, &run.stage);
+        let frozen_entry = template.entry.eq_ignore_ascii_case(&run.stage)
+            && run
+                .path
+                .as_deref()
+                .is_some_and(|path| !path.trim().is_empty());
         let mut options = serde_json::Map::new();
         if declared.is_empty() {
             options.insert(
@@ -3125,7 +3146,7 @@ impl EngineRpc {
                 json!("The judgment cannot decide: escalate to the person."),
             );
         } else {
-            for outcome in declared {
+            for outcome in &declared {
                 let description = match template.outcome_transition_on_path(
                     &run.stage,
                     outcome.as_str(),
@@ -3150,13 +3171,13 @@ impl EngineRpc {
                     .iter()
                     .any(|outcome| outcome.eq_ignore_ascii_case(word))
             };
-            if routes_bare(TransitionOn::LoopBack) && !already("loopBack") {
+            if !frozen_entry && routes_bare(TransitionOn::LoopBack) && !already("loopBack") {
                 options.insert(
                     "loopBack".into(),
                     json!("Choose bare verdict `loopBack`: the work needs another round and the stage loops back."),
                 );
             }
-            if routes_bare(TransitionOn::Advance) && !already("advance") {
+            if !frozen_entry && routes_bare(TransitionOn::Advance) && !already("advance") {
                 options.insert(
                     "advance".into(),
                     json!("Choose bare verdict `advance`: the stage's work is complete and the stage advances."),
@@ -3272,165 +3293,175 @@ impl EngineRpc {
             .map(|provider| provider.label)
             .unwrap_or("the decision model");
         let key = provider.and_then(|provider| self.agent_accounts.decision_api_key(provider.id));
-        let input = self.decision_input(run);
-        let questions = self.decision_questions(run);
-        let answers = harness
-            .decide_for(key.as_deref(), binding.model.as_deref(), &input, questions)
-            .await
-            .map_err(|error| {
+        // A bounded re-ask when the ledger refuses the mapped verdict
+        // (issue #1203): the refusal goes back into the input so the model can
+        // pick a word the stage actually routes, instead of the run stranding
+        // on its first answer. The attempt count bounds the loop; the last
+        // refusal is returned as the failure.
+        const MAX_DECISION_ATTEMPTS: usize = 3;
+        let base_input = self.decision_input(run);
+        let mut attempt_input = base_input.clone();
+        let mut attempt = 0usize;
+        loop {
+            attempt += 1;
+            let input = attempt_input.clone();
+            let questions = self.decision_questions(run);
+            let answers = harness
+                .decide_for(key.as_deref(), binding.model.as_deref(), &input, questions)
+                .await
+                .map_err(|error| {
+                    RpcError::Failed(format!(
+                        "{provider_label} could not judge stage `{}` of run {}: {error}",
+                        run.stage, run.id
+                    ))
+                })?;
+            let Some(answers_obj) = answers.as_object() else {
+                return Err(RpcError::Failed(format!(
+                    "{provider_label} returned malformed answers: expected a map by question id"
+                )));
+            };
+            let verdict_answer = answers_obj
+                .get("verdict")
+                .or_else(|| {
+                    answers_obj
+                        .values()
+                        .find(|answer| answer.get("type").and_then(serde_json::Value::as_str) == Some("choice"))
+                })
+                .ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "{provider_label} returned no answer for the stage verdict question"
+                    ))
+                })?;
+            let chosen = Self::decision_answer_choice(verdict_answer).ok_or_else(|| {
                 RpcError::Failed(format!(
-                    "{provider_label} could not judge stage `{}` of run {}: {error}",
-                    run.stage, run.id
+                    "{provider_label}'s verdict answer names no choice"
                 ))
             })?;
-        let Some(answers_obj) = answers.as_object() else {
-            return Err(RpcError::Failed(format!(
-                "{provider_label} returned malformed answers: expected a map by question id"
-            )));
-        };
-        let verdict_answer = answers_obj
-            .get("verdict")
-            .or_else(|| {
-                answers_obj
-                    .values()
-                    .find(|answer| answer.get("type").and_then(serde_json::Value::as_str) == Some("choice"))
-            })
-            .ok_or_else(|| {
-                RpcError::Failed(format!(
-                    "{provider_label} returned no answer for the stage verdict question"
-                ))
-            })?;
-        let chosen = Self::decision_answer_choice(verdict_answer).ok_or_else(|| {
-            RpcError::Failed(format!(
-                "{provider_label}'s verdict answer names no choice"
-            ))
-        })?;
-        let template = workflows::template_of(run);
-        let declared = template.outcomes(&run.stage);
-        let (verdict, outcome) = if declared.is_empty() {
-            let verdict = Verdict::parse(&chosen).ok_or_else(|| {
-                RpcError::Failed(format!(
-                    "{provider_label} chose `{chosen}`, which is not a verdict: use advance, loopBack or escalate"
-                ))
-            })?;
-            (verdict, None)
-        } else if let Some(outcome) = declared
-            .iter()
-            .find(|known| known.eq_ignore_ascii_case(chosen.trim()))
-            .cloned()
-        {
-            let verdict = Verdict::parse(&outcome).unwrap_or(Verdict::Advance);
-            (verdict, Some(outcome))
-        } else if let Some(verdict) = Verdict::parse(&chosen) {
-            // A bare verdict (for example `loopBack` on a stage that declares
-            // outcomes but also routes the loopBack trigger): record_verdict
-            // validates whether the stage actually routes that bare trigger.
-            (verdict, None)
-        } else {
-            return Err(RpcError::Failed(format!(
-                "{provider_label} chose `{chosen}`, which is not an outcome or verdict of stage `{}`: it declares {} — a word the stage does not declare routes nowhere, and nothing was moved or counted",
-                run.stage,
-                declared.join(", ")
-            )));
-        };
+            let template = workflows::template_of(run);
+            let declared = template.outcomes(&run.stage);
+            let (verdict, outcome) = if declared.is_empty() {
+                let verdict = Verdict::parse(&chosen).ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "{provider_label} chose `{chosen}`, which is not a verdict: use advance, loopBack or escalate"
+                    ))
+                })?;
+                (verdict, None)
+            } else if let Some(outcome) = declared
+                .iter()
+                .find(|known| known.eq_ignore_ascii_case(chosen.trim()))
+                .cloned()
+            {
+                let verdict = Verdict::parse(&outcome).unwrap_or(Verdict::Advance);
+                (verdict, Some(outcome))
+            } else if let Some(verdict) = Verdict::parse(&chosen) {
+                // A bare verdict (for example `loopBack` on a stage that declares
+                // outcomes but also routes the loopBack trigger): record_verdict
+                // validates whether the stage actually routes that bare trigger.
+                (verdict, None)
+            } else {
+                return Err(RpcError::Failed(format!(
+                    "{provider_label} chose `{chosen}`, which is not an outcome or verdict of stage `{}`: it declares {} — a word the stage does not declare routes nowhere, and nothing was moved or counted",
+                    run.stage,
+                    declared.join(", ")
+                )));
+            };
 
-        let mut scores: Vec<WorkflowScore> = Vec::new();
-        let mut score_notes: Vec<String> = Vec::new();
-        for (index, criterion) in run.criteria.iter().enumerate() {
-            let pass_answer = answers_obj.get(&format!("criterion_{index}_pass"));
-            let score_answer = answers_obj.get(&format!("criterion_{index}_score"));
-            let pass = match pass_answer {
-                Some(answer) => match Self::decision_answer_noul(answer) {
-                    Some(probability) => Some(probability >= 0.5),
-                    None => {
-                        return Err(RpcError::Failed(format!(
-                            "{provider_label}'s answer for criterion `{criterion}` has no pass probability or `noul`"
-                        )));
-                    }
-                },
-                None => None,
-            };
-            let score = match score_answer {
-                Some(answer) => match Self::decision_answer_score(answer) {
-                    Some(value) => {
-                        // The five-level rubric is indexed 0..=4; map it into
-                        // the ledger's 0-100 score. Both decision APIs report
-                        // `score` as a position on the level indices, so this
-                        // `0..=4 → 0..100` mapping is right for both only
-                        // because this rubric has exactly five levels: a
-                        // rubric with another level count must normalize by
-                        // `levels - 1` here, where the rubric is built (the
-                        // harness cannot know the rubric). A value already on
-                        // the 0-100 scale is accepted when a peer returns it so.
-                        let mapped = if (0.0..=4.0).contains(&value) {
-                            value / 4.0 * 100.0
-                        } else {
-                            value
-                        };
-                        Some(mapped.round().clamp(0.0, 100.0) as u32)
-                    }
-                    None => {
-                        return Err(RpcError::Failed(format!(
-                            "{provider_label}'s answer for criterion `{criterion}` has no numeric `score`"
-                        )));
-                    }
-                },
-                None => None,
-            };
-            if pass.is_some() || score.is_some() {
-                let mut note_bits = Vec::new();
-                if let Some(probability) = pass_answer.and_then(Self::decision_answer_noul) {
-                    note_bits.push(format!("P(pass)={probability:.2}"));
-                }
-                if let Some(value) = score_answer.and_then(Self::decision_answer_score) {
-                    note_bits.push(format!("expected level {value:.2}"));
-                }
-                let note = note_bits.join(", ");
-                let row = WorkflowScore {
-                    criterion: criterion.clone(),
-                    pass,
-                    score,
-                    note,
+            let mut scores: Vec<WorkflowScore> = Vec::new();
+            let mut score_notes: Vec<String> = Vec::new();
+            for (index, criterion) in run.criteria.iter().enumerate() {
+                let pass_answer = answers_obj.get(&format!("criterion_{index}_pass"));
+                let score_answer = answers_obj.get(&format!("criterion_{index}_score"));
+                let pass = match pass_answer {
+                    Some(answer) => match Self::decision_answer_noul(answer) {
+                        Some(probability) => Some(probability >= 0.5),
+                        None => {
+                            return Err(RpcError::Failed(format!(
+                                "{provider_label}'s answer for criterion `{criterion}` has no pass probability or `noul`"
+                            )));
+                        }
+                    },
+                    None => None,
                 };
-                score_notes.push(format!(
-                    "{criterion}: {} / score {}",
-                    row.pass.map(|p| if p { "pass" } else { "fail" }).unwrap_or("-"),
-                    row.score.map(|s| s.to_string()).unwrap_or_else(|| "-".into())
-                ));
-                scores.push(row);
-            }
-        }
-        // The judge is named by its provider and the model that answered
-        // (`decide_for` refuses a model no provider here offers, so the
-        // binding's own is the one that did, whether pinned or the default).
-        let judge = match provider {
-            Some(provider) => {
-                // A binding naming the provider alone sends the provider's
-                // listed model, so the reason names that model, not the group.
-                let answered = if model.is_empty() || model.eq_ignore_ascii_case(provider.id) {
-                    provider.model
-                } else {
-                    model
+                let score = match score_answer {
+                    Some(answer) => match Self::decision_answer_score(answer) {
+                        Some(value) => {
+                            // The five-level rubric is indexed 0..=4; map it into
+                            // the ledger's 0-100 score. Both decision APIs report
+                            // `score` as a position on the level indices, so this
+                            // `0..=4 → 0..100` mapping is right for both only
+                            // because this rubric has exactly five levels: a
+                            // rubric with another level count must normalize by
+                            // `levels - 1` here, where the rubric is built (the
+                            // harness cannot know the rubric). A value already on
+                            // the 0-100 scale is accepted when a peer returns it so.
+                            let mapped = if (0.0..=4.0).contains(&value) {
+                                value / 4.0 * 100.0
+                            } else {
+                                value
+                            };
+                            Some(mapped.round().clamp(0.0, 100.0) as u32)
+                        }
+                        None => {
+                            return Err(RpcError::Failed(format!(
+                                "{provider_label}'s answer for criterion `{criterion}` has no numeric `score`"
+                            )));
+                        }
+                    },
+                    None => None,
                 };
-                format!("{} ({answered})", provider.label)
+                if pass.is_some() || score.is_some() {
+                    let mut note_bits = Vec::new();
+                    if let Some(probability) = pass_answer.and_then(Self::decision_answer_noul) {
+                        note_bits.push(format!("P(pass)={probability:.2}"));
+                    }
+                    if let Some(value) = score_answer.and_then(Self::decision_answer_score) {
+                        note_bits.push(format!("expected level {value:.2}"));
+                    }
+                    let note = note_bits.join(", ");
+                    let row = WorkflowScore {
+                        criterion: criterion.clone(),
+                        pass,
+                        score,
+                        note,
+                    };
+                    score_notes.push(format!(
+                        "{criterion}: {} / score {}",
+                        row.pass.map(|p| if p { "pass" } else { "fail" }).unwrap_or("-"),
+                        row.score.map(|s| s.to_string()).unwrap_or_else(|| "-".into())
+                    ));
+                    scores.push(row);
+                }
             }
-            None => format!("the decision model ({model})"),
-        };
-        let reason = if score_notes.is_empty() {
-            format!(
-                "{judge} judged stage `{}`: chose `{}`.",
-                run.stage, chosen
-            )
-        } else {
-            format!(
-                "{judge} judged stage `{}`: chose `{}`. {}",
-                run.stage,
-                chosen,
-                score_notes.join("; ")
-            )
-        };
-        let judged = store
-            .record_verdict(
+            // The judge is named by its provider and the model that answered
+            // (`decide_for` refuses a model no provider here offers, so the
+            // binding's own is the one that did, whether pinned or the default).
+            let judge = match provider {
+                Some(provider) => {
+                    // A binding naming the provider alone sends the provider's
+                    // listed model, so the reason names that model, not the group.
+                    let answered = if model.is_empty() || model.eq_ignore_ascii_case(provider.id) {
+                        provider.model
+                    } else {
+                        model
+                    };
+                    format!("{} ({answered})", provider.label)
+                }
+                None => format!("the decision model ({model})"),
+            };
+            let reason = if score_notes.is_empty() {
+                format!(
+                    "{judge} judged stage `{}`: chose `{}`.",
+                    run.stage, chosen
+                )
+            } else {
+                format!(
+                    "{judge} judged stage `{}`: chose `{}`. {}",
+                    run.stage,
+                    chosen,
+                    score_notes.join("; ")
+                )
+            };
+            let judged = match store.record_verdict(
                 &run.id,
                 verdict,
                 outcome.as_deref(),
@@ -3441,47 +3472,66 @@ impl EngineRpc {
                 Some(review_chat_id),
                 subbot_id.as_deref(),
                 Utc::now(),
-            )
-            .map_err(RpcError::Failed)?;
-        let judged = store
-            .mark_thread_sent(
-                &judged.id,
-                role,
-                Utc::now(),
-            )
-            .map_err(RpcError::Failed)?;
-        let recorded = judged.verdicts.last().cloned();
-        let word = recorded.as_ref().map(|row| row.word().to_string());
-        let moves = recorded.as_ref().is_some_and(|row| row.allows_a_move());
-        let mut driven = Driven::default();
-        match word.as_deref() {
-            Some(_) if !moves => {
-                self.attention(
-                    store,
-                    &judged,
-                    &format!(
-                        "the reviewer of stage `{}` escalated ({}): {} — the run does not move on an escalated verdict, and the person is the one who decides",
-                        judged.stage,
-                        word.as_deref().unwrap_or_default(),
-                        reason
-                    ),
-                    true,
-                    &mut driven,
-                );
-                Ok(store.get(&judged.id).unwrap_or(judged))
-            }
-            Some(word) if outcome.is_some() => {
-                let chosen = outcome.as_deref().unwrap_or(word).to_string();
-                Box::pin(self.drive_outcome(store, &judged, &chosen)).await;
-                Ok(store.get(&judged.id).unwrap_or(judged))
-            }
-            Some("loopBack") => {
-                Box::pin(self.drive(store, &judged, TransitionOn::LoopBack)).await;
-                Ok(store.get(&judged.id).unwrap_or(judged))
-            }
-            _ => {
-                Box::pin(self.drive(store, &judged, TransitionOn::Advance)).await;
-                Ok(store.get(&judged.id).unwrap_or(judged))
+            ) {
+                Ok(judged) => judged,
+                Err(refusal) if attempt < MAX_DECISION_ATTEMPTS => {
+                    let offered = offered_outcomes(&template, run, &run.stage);
+                    attempt_input = format!(
+                        "{base_input}\n\nYour previous answer was refused by the ledger and \
+                         nothing was recorded: {refusal}\nAnswer again, choosing only a \
+                         selectable outcome ({}) or a verdict the stage routes.\n",
+                        offered.join(", ")
+                    );
+                    continue;
+                }
+                Err(refusal) => {
+                    return Err(RpcError::Failed(format!(
+                        "{provider_label}'s answer for stage `{}` of run {} was refused by the \
+                         ledger on every attempt (last refusal): {refusal}",
+                        run.stage, run.id
+                    )));
+                }
+            };
+            let judged = store
+                .mark_thread_sent(
+                    &judged.id,
+                    role,
+                    Utc::now(),
+                )
+                .map_err(RpcError::Failed)?;
+            let recorded = judged.verdicts.last().cloned();
+            let word = recorded.as_ref().map(|row| row.word().to_string());
+            let moves = recorded.as_ref().is_some_and(|row| row.allows_a_move());
+            let mut driven = Driven::default();
+            match word.as_deref() {
+                Some(_) if !moves => {
+                    self.attention(
+                        store,
+                        &judged,
+                        &format!(
+                            "the reviewer of stage `{}` escalated ({}): {} — the run does not move on an escalated verdict, and the person is the one who decides",
+                            judged.stage,
+                            word.as_deref().unwrap_or_default(),
+                            reason
+                        ),
+                        true,
+                        &mut driven,
+                    );
+                    break Ok(store.get(&judged.id).unwrap_or(judged));
+                }
+                Some(word) if outcome.is_some() => {
+                    let chosen = outcome.as_deref().unwrap_or(word).to_string();
+                    Box::pin(self.drive_outcome(store, &judged, &chosen)).await;
+                    break Ok(store.get(&judged.id).unwrap_or(judged));
+                }
+                Some("loopBack") => {
+                    Box::pin(self.drive(store, &judged, TransitionOn::LoopBack)).await;
+                    break Ok(store.get(&judged.id).unwrap_or(judged));
+                }
+                _ => {
+                    Box::pin(self.drive(store, &judged, TransitionOn::Advance)).await;
+                    break Ok(store.get(&judged.id).unwrap_or(judged));
+                }
             }
         }
     }
@@ -6792,18 +6842,29 @@ pub(crate) fn workflow_thread_settled(
     }
 }
 
-/// The reminder a reviewer thread gets when its turn settled `completed`
-/// without recording the verdict the judged stage is waiting on.
-fn review_watchdog_brief(run: &WorkflowRun, stage: &str, visit: u32) -> String {
-    let template = workflows::template_of(run);
-    let outcomes: Vec<&str> = template
+/// The outcomes a judged stage may actually be offered for `run`: the stage's
+/// declared outcomes, narrowed at the entry stage by a path frozen at start.
+///
+/// At the template's entry stage an outcome that names a route selects that
+/// route, and a run frozen on another path cannot accept it (`record_verdict`
+/// refuses it by name) — so only the frozen path's own route outcome is
+/// offered, alongside non-route outcomes such as `escalate`, which pass
+/// through. Away from the entry stage, or with no path frozen, every declared
+/// outcome is offered. The human reviewer brief, the reviewer watchdog brief
+/// and the Decision Model questions all read this one list, so no surface
+/// offers a word the ledger will refuse (issue #1203).
+fn offered_outcomes(
+    template: &WorkflowTemplate,
+    run: &WorkflowRun,
+    stage: &str,
+) -> Vec<String> {
+    template
         .outcomes(stage)
         .iter()
-        .map(String::as_str)
         .filter(|outcome| {
             if template.entry.eq_ignore_ascii_case(stage)
                 && let Some(frozen) = run.path.as_deref()
-                && let Some(route) = template.path(outcome)
+                && let Some(route) = template.path(outcome.as_str())
                 && route.entry.eq_ignore_ascii_case(stage)
             {
                 route.name.eq_ignore_ascii_case(frozen)
@@ -6811,7 +6872,15 @@ fn review_watchdog_brief(run: &WorkflowRun, stage: &str, visit: u32) -> String {
                 true
             }
         })
-        .collect();
+        .cloned()
+        .collect()
+}
+
+/// The reminder a reviewer thread gets when its turn settled `completed`
+/// without recording the verdict the judged stage is waiting on.
+fn review_watchdog_brief(run: &WorkflowRun, stage: &str, visit: u32) -> String {
+    let template = workflows::template_of(run);
+    let outcomes = offered_outcomes(&template, run, stage);
     format!(
         "You are the reviewer thread for workflow run {} (`{}` workflow), stage `{stage}` \
          (visit {visit}). Your turn settled `completed` without recording a verdict for this \
