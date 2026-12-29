@@ -7892,7 +7892,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-fs"
-version = "0.3.29"
+version = "0.3.32"
 
 [[package]]
 name = "zeron-launch"
