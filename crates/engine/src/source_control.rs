@@ -4920,7 +4920,10 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             .await
             .unwrap();
         let worktree = repos.create_worktree(&checkout, "HEAD").await.unwrap();
-        assert!(Path::new(&worktree.path).starts_with(custom_root.canonicalize().unwrap()));
+        assert!(Path::new(&worktree.path).starts_with(
+            zeron_harness::process::plain_current_dir(&custom_root.canonicalize().unwrap())
+                .unwrap()
+        ));
         std::fs::write(
             &fake_gh,
             fake_gh_contents.replace("feature/status", &worktree.branch),
