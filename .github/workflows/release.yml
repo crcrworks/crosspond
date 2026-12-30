@@ -30,9 +30,18 @@ on:
         description: Which to build.
         type: string
         default: macos linux windows
+      tag:
+        description: Existing release tag to publish with (recovery only; e.g. v0.3.33).
+        type: string
+        default: ""
+      recover_run_id:
+        description: Recovery only - reuse the built artifacts of this run and publish tag.
+        type: string
+        default: ""
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   version:
@@ -40,27 +49,41 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: version (the workspace's; a tag's must be it)
         id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           workspace="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "${GITHUB_REF_NAME#v}" != "$workspace" ]; then
-            echo "tag $GITHUB_REF_NAME isn't the workspace's v$workspace"; exit 1
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "${tag#v}" != "$workspace" ]; then
+              echo "tag $tag isn't the workspace's v$workspace"; exit 1
+            fi
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+            if [ "${tag#v}" != "$workspace" ]; then
+              echo "tag $tag isn't the workspace's v$workspace"; exit 1
+            fi
           fi
           echo "version=$workspace" >>"$GITHUB_OUTPUT"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
 
   # Release-time verification gate: cursor-compatibility.yml's Rust half runs
   # the Linux core suite (rust-tests defaults true; passed explicitly so the
   # contract is visible). publish and the tag's TestFlight upload wait on it;
   # TestFlight runs in parallel with the builds and publish.
   cursor-compatibility:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.recover_run_id != '') }}
     uses: ./.github/workflows/cursor-compatibility.yml
     with:
       rust-tests: true
 
   zgx:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.recover_run_id != '') }}
     needs: version
     uses: ./.github/workflows/zgx-build.yml
     secrets: inherit
@@ -138,6 +161,150 @@ jobs:
           test "$(gh api "$endpoint" --jq '.draft')" = false
           test "$(gh api "$endpoint" --jq '.prerelease')" = false
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
+
+  # Recovery path for an upstream action-resolution failure after the tag was
+  # pushed: reuse the artifacts already built by the tag run, package only the
+  # missing Windows release files, and publish the existing tag.
+  recover-windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.recover_run_id != ''
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ZGX_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: zgx-windows-engine-X64
+          path: artifacts/engine
+          run-id: ${{ inputs.recover_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: zgx-windows-zgx-X64
+          path: artifacts/zgx
+          run-id: ${{ inputs.recover_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: package installer and portable app
+        env:
+          FEED: https://github.com/crcrworks/crosspond/releases/latest/download
+        run: |
+          $engine = (Resolve-Path -LiteralPath 'artifacts/engine/zeron.exe').Path
+          $app = (Resolve-Path -LiteralPath 'artifacts/zgx/zeron-zgx.exe').Path
+          ./scripts/package-windows.ps1 -ReleasesUrl $env:FEED -ZgxVersion $env:ZGX_VERSION -ZgxEngine $engine -ZgxApp $app
+      - name: inspect the package
+        env:
+          FEED: https://github.com/crcrworks/crosspond/releases/latest/download
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'unpacked'
+          Expand-Archive -LiteralPath "target/package/zeron-$env:ZGX_VERSION-windows-x86_64.zip" -DestinationPath $dir
+          $interface = (& "$dir/zeron.exe" --version | Out-String).Trim()
+          if ($interface -ne "zeron $env:ZGX_VERSION") { throw "the interface says '$interface'" }
+          $beta = $env:ZGX_VERSION -match '-beta\.\d+$'
+          $files = "$dir/beta/$env:ZGX_VERSION"
+          $engine = (& "$files/engine/zeron.exe" --version | Out-String).Trim()
+          if ($engine -ne "zeron $env:ZGX_VERSION") { throw "the engine says '$engine'" }
+          foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin", "$dir/zeron-update.json")) {
+            if (-not (Test-Path -LiteralPath $path)) { throw "no $path in the package" }
+          }
+          if (Test-Path -LiteralPath "$dir/zeron-atspi-helper") { throw 'the Windows package must not carry the Linux arm64 GUI helper' }
+          if (Test-Path -LiteralPath "$files/ui/tests") { throw 'the tests are in the package' }
+          $feed = (Get-Content -Raw "$dir/zeron-update.json" | ConvertFrom-Json).releases_url
+          if ($feed -ne $env:FEED) { throw "the feed is $feed" }
+          $standalone = "target/package/zeron-$env:ZGX_VERSION-windows-x86_64.exe"
+          if (-not $beta) {
+            $plain = & $standalone --version | Out-String
+            if ($plain.Trim() -ne "zeron $env:ZGX_VERSION") { throw "the standalone says '$plain'" }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zgx-windows-X64
+          path: |
+            target/package/*.zip
+            target/package/*.exe
+          if-no-files-found: error
+
+  publish-recovery:
+    if: github.event_name == 'workflow_dispatch' && inputs.recover_run_id != ''
+    needs: [version, recover-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          pattern: zgx-linux-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ inputs.recover_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          pattern: zgx-macos-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ inputs.recover_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: zgx-windows-X64
+          path: dist
+          merge-multiple: true
+      - name: version guard (tag == artifact version)
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          ver="${RELEASE_TAG#v}"
+          ls dist/
+          for platform in linux-x86_64.tar.gz linux-aarch64.tar.gz \
+              macos-arm64.dmg macos-arm64-app.tar.gz \
+              windows-x86_64.zip windows-x86_64.exe windows-x86_64-setup.exe; do
+            test -f "dist/zeron-$ver-$platform" \
+              || { echo "missing artifact for tag v$ver: $platform — check builds and Cargo.toml version"; exit 1; }
+          done
+          echo "VERSION=$ver" >> "$GITHUB_ENV"
+      - name: updater manifest
+        run: |
+          manifest=$(jq -n --arg version "$VERSION" '{version: $version, minimumMacOS: "13.0", files: {}}')
+          for f in dist/*; do
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            manifest=$(jq --arg name "$(basename "$f")" --arg sha "$sha" \
+              '.files[$name] = {sha256: $sha}' <<<"$manifest")
+          done
+          printf '%s' "$manifest" > manifest.json
+          printf '%s' "$VERSION" > latest.txt
+          cat manifest.json
+          echo "latest.txt: $VERSION"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        id: draft
+        with:
+          name: Crosspond ${{ env.VERSION }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          draft: true
+          prerelease: false
+          generate_release_notes: true
+          overwrite_files: false
+          files: |
+            dist/*
+            manifest.json
+            latest.txt
+      - name: publish the draft (a stable release, the latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          if [ "$(gh api "$endpoint" --jq .draft)" = true ]; then
+            gh api -X PATCH "$endpoint" -F draft=false -F prerelease=false -f make_latest=true --jq '{tag_name, draft, prerelease}'
+          fi
+          test "$(gh api "$endpoint" --jq '.draft')" = false
+          test "$(gh api "$endpoint" --jq '.prerelease')" = false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$RELEASE_TAG"
 
   testflight:
     # Only on a v* tag, in parallel with the builds and publish (it consumes
