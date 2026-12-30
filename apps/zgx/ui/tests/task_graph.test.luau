@@ -35,14 +35,13 @@ test("a workflow graph draws the route's nodes and marks current, visited and fu
 	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
 	expect(app:has("#panel-bot-info-task-graph-controls")).to_be(true)
 	-- Every stage of the frozen route is a node.
-	for _, stage in { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } do
+	for _, stage in { "implement", "review", "fix", "merge-proposal", "merge", "done" } do
 		expect(app:has(`#panel-bot-info-task-graph-node-{stage}`)).to_be(true)
 	end
 	-- The stage the run stands in is current, and says so.
 	expect(app:has(".task-graph-node--current.task-graph-node--review")).to_be(true)
 	expect(app:has('#panel-bot-info-task-graph-now-review >> ~"Now"')).to_be(true)
 	-- The stages its history crossed are visited; the ones ahead are future.
-	expect(app:has(".task-graph-node--visited.task-graph-node--triage")).to_be(true)
 	expect(app:has(".task-graph-node--visited.task-graph-node--implement")).to_be(true)
 	for _, stage in { "fix", "merge-proposal", "merge", "done" } do
 		expect(app:has(`.task-graph-node--future.task-graph-node--{stage}`)).to_be(true)
@@ -130,14 +129,14 @@ test("a workflow graph lays stages out left to right in layers and keeps the cur
 	local app = mount("bot_pane_fixture.luau")
 	open_task(app, "Fix the invoice import")
 	local gx, gy, gw, gh = bounds(app, "#panel-bot-info-task-graph")
-	local _, _, _, node_h = bounds(app, "#panel-bot-info-task-graph-node-triage")
+	local _, _, _, node_h = bounds(app, "#panel-bot-info-task-graph-node-implement")
 	expect(gh >= node_h * 3).to_be(true)
 	local rx, ry, rw, rh = bounds(app, "#panel-bot-info-task-graph-node-review")
 	local nx, ny, nw, nh = bounds(app, "#panel-bot-info-task-graph-now-review")
 	expect(nx >= rx and nx + nw <= rx + rw + 0.5).to_be(true)
 	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
 	-- The forward stages read left to right.
-	local names = { "triage", "implement", "review", "merge-proposal", "merge", "done" }
+	local names = { "implement", "review", "merge-proposal", "merge", "done" }
 	local prev_x: number? = nil
 	for _, stage in names do
 		local x, _, w = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
@@ -152,7 +151,7 @@ test("a workflow graph lays stages out left to right in layers and keeps the cur
 	expect(math.abs(fx - mx) <= 1).to_be(true)
 	expect(math.abs(fy - my) >= fh - 1).to_be(true)
 	-- No two nodes overlap.
-	local all = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" }
+	local all = { "implement", "review", "fix", "merge-proposal", "merge", "done" }
 	for i = 1, #all do
 		local ax, ay, aw, ah = bounds(app, `#panel-bot-info-task-graph-node-{all[i]}`)
 		for j = i + 1, #all do
@@ -167,7 +166,7 @@ end)
 test("a workflow graph draws every stage of the real development template in a layered layout", function()
 	local app = mount("bot_pane_fixture.luau")
 	local stages = {
-		"triage", "implement", "review", "fix", "merge-proposal", "merge", "done",
+		"implement", "review", "fix", "merge-proposal", "merge", "done",
 		"reproduce", "root-cause", "baseline", "change", "measure", "observe",
 		"interrogate", "cause", "decide", "characterize", "restructure", "attempt",
 		"synthesize", "prototype", "prototype-review", "spec", "spec-review",
@@ -180,7 +179,7 @@ test("a workflow graph draws every stage of the real development template in a l
 	app:click('role:button "Open task Fix the development workflow graph"')
 	app:frames(30)
 	local gx, gy, gw, gh = bounds(app, "#panel-bot-info-task-graph")
-	local _, _, _, node_h = bounds(app, "#panel-bot-info-task-graph-node-triage")
+	local _, _, _, node_h = bounds(app, "#panel-bot-info-task-graph-node-implement")
 	local min_x, max_x = nil :: number?, nil :: number?
 	for _, stage in stages do
 		expect(app:has(`#panel-bot-info-task-graph-node-{stage}`)).to_be(true)
@@ -193,7 +192,7 @@ test("a workflow graph draws every stage of the real development template in a l
 	-- stage into one screen), and a sensible height rather than one huge strip.
 	expect((max_x or 0) - (min_x or 0) > gw * 2).to_be(true)
 	expect(gh >= node_h * 8 and gh <= 520).to_be(true)
-	-- No two of the 28 stages overlap.
+	-- No two of the 27 stages overlap.
 	for i = 1, #stages do
 		local ax, ay, aw, ah = bounds(app, `#panel-bot-info-task-graph-node-{stages[i]}`)
 		for j = i + 1, #stages do
@@ -203,7 +202,7 @@ test("a workflow graph draws every stage of the real development template in a l
 		end
 	end
 	-- The main forward route reads left to right.
-	local path = { "triage", "implement", "review", "merge-proposal", "merge", "done" }
+	local path = { "implement", "review", "merge-proposal", "merge", "done" }
 	local prev_x: number? = nil
 	for _, stage in path do
 		local x, _, w = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
@@ -219,7 +218,26 @@ test("a workflow graph draws every stage of the real development template in a l
 	expect(nx >= rx and nx + nw <= rx + rw + 0.5).to_be(true)
 	expect(ny >= ry and ny + nh <= ry + rh + 0.5).to_be(true)
 	expect(app:has("#panel-bot-info-task-graph-edges")).to_be(true)
-	expect(app:has(".task-graph-node--visited.task-graph-node--triage")).to_be(true)
+	expect(app:has(".task-graph-node--visited.task-graph-node--root-cause")).to_be(true)
+	-- Every start node (the template's entry and each path's entry) sits
+	-- vertically at the left edge; no triage fan-out origin remains.
+	local starts = { "implement", "reproduce", "baseline", "observe", "characterize", "attempt", "prototype", "spec", "eval" }
+	local start_x: number? = nil
+	local prev_start_y: number? = nil
+	for _, stage in starts do
+		local sx, sy, sw = bounds(app, `#panel-bot-info-task-graph-node-{stage}`)
+		if start_x == nil then
+			start_x = sx
+		else
+			expect(math.abs(sx - start_x) <= 1).to_be(true)
+		end
+		expect(sw > 0).to_be(true)
+		if prev_start_y ~= nil then
+			expect(sy > prev_start_y).to_be(true)
+		end
+		prev_start_y = sy
+		expect(sx <= min_x + 1).to_be(true)
+	end
 	expect(app:error()).to_be(nil)
 end)
 
@@ -263,8 +281,8 @@ end)
 
 -- (Issue #1076 — the reproduction.) The graph stands at `review` on the ship
 -- route, whose template offers `merge-proposal` next and also `fix` and
--- `merge` from `review`. The run has walked only triage → implement → review.
--- The accent trail must be those two moves and nothing else: the offered
+-- `merge` from `review`. The run has walked only implement → review.
+-- The accent trail must be that move and nothing else: the offered
 -- moves are not history and must not be lit.
 test("a workflow graph lights only the moves its history crossed, not the ones nextStages offers", function()
 	local Trail = require("../screens/panel/task_graph_trail")
@@ -276,14 +294,12 @@ test("a workflow graph lights only the moves its history crossed, not the ones n
 			stage = "review",
 			nextStages = { "fix", "merge", "merge-proposal" },
 			history = {
-				{ to = "triage" },
-				{ from = "triage", to = "implement" },
+				{ to = "implement" },
 				{ from = "implement", to = "review" },
 			},
 		},
 	}
 	local lit = Trail.of(task).crossed
-	expect(lit["triage\0implement"]).to_be(true)
 	expect(lit["implement\0review"]).to_be(true)
 	expect(lit["review\0fix"]).to_be(nil)
 	expect(lit["review\0merge"]).to_be(nil)
@@ -292,7 +308,7 @@ test("a workflow graph lights only the moves its history crossed, not the ones n
 	for _ in pairs(lit) do
 		crossed += 1
 	end
-	expect(crossed).to_be(2)
+	expect(crossed).to_be(1)
 
 	-- A loop the history really took stays lit, first traversal and return,
 	-- while the move still offered from the current stage does not: the
@@ -305,8 +321,7 @@ test("a workflow graph lights only the moves its history crossed, not the ones n
 			stage = "review",
 			nextStages = { "fix", "merge-proposal" },
 			history = {
-				{ to = "triage" },
-				{ from = "triage", to = "implement" },
+				{ to = "implement" },
 				{ from = "implement", to = "review" },
 				{ from = "review", to = "fix" },
 				{ from = "fix", to = "review" },
@@ -320,8 +335,8 @@ test("a workflow graph lights only the moves its history crossed, not the ones n
 
 	-- A row with no history and no run lights nothing at all, rather than
 	-- reading `nextStages` (or anything else) as a trail.
-	expect(Trail.of({ workflow = "ship", stage = "triage" }).crossed["triage\0implement"]).to_be(nil)
-	local none = Trail.of({ workflow = "ship", stage = "triage", run = { id = "r", stage = "triage" } }).crossed
+	expect(Trail.of({ workflow = "ship", stage = "implement" }).crossed["implement\0review"]).to_be(nil)
+	local none = Trail.of({ workflow = "ship", stage = "implement", run = { id = "r", stage = "implement" } }).crossed
 	expect(next(none)).to_be(nil)
 
 	-- Through the mounted task detail too: the graph still draws on the real

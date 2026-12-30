@@ -4,109 +4,110 @@ description: >-
   Use by default for repository work (features, bug fixes, perf, "why",
   refactoring, swarm-race, prototypes, specs, evals, visual parity): run via
   start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks;
-  clarify unclear criteria with the person before starting. Triage picks the
-  path.
+  clarify unclear criteria with the person before starting. Name the start node
+  or path directly.
 ---
 # Development workflow
 
 One procedure for a task of code work, in the shape of the work it turns out to
 be: `feature`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
-`prototype`, `spec`, `eval` or `visual-parity`. The workflow's entry is the
-**`triage` gate**: it routes the run into the subgraph the work needs, and the
-subgraphs are structurally separated (issue #810). The investigation subgraph
-(`observe → interrogate → cause → decide`) has no edge to `implement`, `fix`,
-`merge-proposal`, `merge` or `parity` — the stages that publish a pull request
-or merge one — so an investigation cannot turn into a change by following a
-route. A **path** may
-still narrow where a run starts and which stages it may occupy (issue #419); the
-**engine keeps your position and walks the stages**; you keep the work. The
-template declares each stage's transition, so the engine moves the run when a
-stage's deliverables land, opens the reviewer for a judged stage, and takes the
-step a verdict's word routes to. You do not narrate the walk: record what the
-stage hands over, and read the position back with `workflow_state` rather than
-holding the stage, the fix round, the path or the acceptance criteria in your
-head over a restart. The engine wakes you only when a step is yours — a loop at
-its cap, an escalated verdict, a decision that belongs to the person — and the
-wake says what the ledger refused. If a call is refused, the refusal names the
-reason: read it and correct the call, do not work around it.
+`prototype`, `spec`, `eval` or `visual-parity`. The workflow has no routing
+gate: the starter names the **start node** (or the path whose entry is that
+node), and the run begins there. A **path** narrows the route the run walks
+(issue #419); the **engine keeps your position and walks the stages**; you keep
+the work. The template declares each stage's transition, so the engine moves the
+run when a stage's deliverables land, opens the reviewer for a judged stage, and
+takes the step a verdict's word routes to. The working AI may also choose a next
+node dynamically when the work calls for it (issue #1206). You do not narrate
+the walk: record what the stage hands over, and read the position back with
+`workflow_state` rather than holding the stage, the fix round, the path or the
+acceptance criteria in your head over a restart. The engine wakes you only when
+a step is yours — a loop at its cap, an escalated verdict, a decision that
+belongs to the person — and the wake says what the ledger refused. If a call is
+refused, the refusal names the reason: read it and correct the call, do not work
+around it.
 
-## The entry gate and the paths
+At start, a compact **ledger snapshot** (purpose, acceptance criteria, route and
+decisions so far, and gates not yet passed) is distributed to every non-reviewer
+node's brief. A `role: reviewer` gate gets neither the snapshot nor transition
+targets: it sees only the frozen criteria and the deliverables. The parent work
+thread **deposits** the destination it intends with `advance` (`deposit:
+"<stage>"`); the reviewer answers OK or NG with `workflow_verdict`, OK moves to
+the deposited stage, and NG returns the work to the parent with the notes. Gates
+and caps remain template invariants: `merge` requires a separate-role `review`
+pass, and `confirm` requires the person's approval, so no deposit can skip them.
 
-Every run starts in `triage` (`entry: triage`). The gate is judged from the
-frozen criteria and routes the work into one subgraph by naming one of its
-`outcomes`: `feature`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
-`prototype`, `spec`, `eval`, `visual-parity` or `escalate`. `why` goes to
-`observe` and stays inside the investigation subgraph, which ends in `done` and
-publishes no pull request. `feature` goes to `implement`; after implementation
-the ordinary `review` decides whether the actual diff is genuinely trivial
-(`trivial` → `merge`, the agent-merges stage) or needs the normal merge proposal
-(`standard` → `merge-proposal`), or sends findings back with `loopBack` to
-`fix`. A small change is therefore not declared before the work starts — it is
-observed in the real diff by the reviewer.
+## Start nodes and the paths
 
-A path can still be named at start (`workflow_state` action `start` or
-`start_task` with `path: "bug-fix"`); it is frozen with the criteria and a stage
-outside it is **not entered, not offered by `nextStages`, and not recorded in
-history**. Naming none walks the whole template from `triage`. A name the
-template does not declare is refused by name. The `tiny` path is gone: the
-lightweight route is now the reviewer's `trivial` outcome on `review`.
+Every run starts at a start node: `feature` and `visual-parity` start at
+`implement`; `bug-fix` at `reproduce`; `perf` at `baseline`; `why` at
+`observe`; `refactoring` at `characterize`; `swarm-race` at `attempt`;
+`prototype` at `prototype`; `spec` at `spec`; `eval` at `eval`. The template's
+own entry is `implement`. A path can be named at start (`workflow_state` action
+`start` or `start_task` with `path: "bug-fix"`), or the starter can name a start
+node directly (`start: "review"`); a name the template does not declare is
+refused by name before anything is written. Naming none starts at the template's
+entry. The path is frozen with the criteria; a stage outside it is not offered
+by `nextStages` or taken by a declared transition, but the working AI may still
+move to any declared stage dynamically once the stage's deliverables are in.
+The `tiny` path is gone: the lightweight route is the reviewer's `trivial`
+outcome on `review`.
 
-| path | starts at | stages it may occupy | choose it when |
+| path | starts at | stages it normally walks | choose it when |
 | --- | --- | --- | --- |
-| `feature` (the default route's subgraph) | `triage` | `triage` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | something new is built or changed to a stated goal |
-| `bug-fix` | `triage` | `triage` → `reproduce` → `root-cause` → `fix` → `review` → `merge-proposal` → `merge` → `done` | it is broken and the cause is not named yet |
-| `perf` | `triage` | `triage` → `baseline` → `change` → `measure` → `review` → `fix` → `merge-proposal` → `merge` → `done` | a number is the criterion, and a measurement can end the run |
-| `why` | `triage` | `triage` → `observe` → `interrogate` → `cause` → `decide` → `done` | the answer is an explanation, and "do not change it" is a valid one |
-| `refactoring` | `triage` | `triage` → `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `merge` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
-| `swarm-race` | `triage` | `triage` → `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `merge` → `done` | several independent attempts are compared before one is kept |
-| `prototype` | `triage` | `triage` → `prototype` → `prototype-review` → `done` | a time-boxed experiment or spike records hypotheses and findings and concludes without shipping a change |
-| `spec` | `triage` | `triage` → `spec` → `spec-review` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | a design or specification must be written and pass a judged review before implementation |
-| `eval` | `triage` | `triage` → `eval` → `eval-review` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | an evaluation or benchmark captures measurements and decision criteria before deciding whether to implement |
-| `visual-parity` (`mergeMode: confirm`) | `triage` | `triage` → `implement` → `parity` → `visual-review` → `review` → `fix` → `merge-proposal` → `merge` → `done` | implementation is judged against a visual reference, with parity evidence and a visual/design review before merge |
+| `feature` (the default route's subgraph) | `implement` | `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | something new is built or changed to a stated goal |
+| `bug-fix` | `reproduce` | `reproduce` → `root-cause` → `fix` → `review` → `merge-proposal` → `merge` → `done` | it is broken and the cause is not named yet |
+| `perf` | `baseline` | `baseline` → `change` → `measure` → `review` → `fix` → `merge-proposal` → `merge` → `done` | a number is the criterion, and a measurement can end the run |
+| `why` | `observe` | `observe` → `interrogate` → `cause` → `decide` → `done` | the answer is an explanation, and "do not change it" is a valid one |
+| `refactoring` | `characterize` | `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `merge` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
+| `swarm-race` | `attempt` | `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `merge` → `done` | several independent attempts are compared before one is kept |
+| `prototype` | `prototype` | `prototype` → `prototype-review` → `done` | a time-boxed experiment or spike records hypotheses and findings and concludes without shipping a change |
+| `spec` | `spec` | `spec` → `spec-review` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | a design or specification must be written and pass a judged review before implementation |
+| `eval` | `eval` | `eval` → `eval-review` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | an evaluation or benchmark captures measurements and decision criteria before deciding whether to implement |
+| `visual-parity` (`mergeMode: confirm`) | `implement` | `implement` → `parity` → `visual-review` → `review` → `fix` → `merge-proposal` → `merge` → `done` | implementation is judged against a visual reference, with parity evidence and a visual/design review before merge |
 
 A path is a name over stages the template already declares, never a condition:
 it does not read a score or an artifact, and it cannot add a stage its file does
-not have. Its whole job is to narrow where a run starts and what it may occupy;
+not have. Its job is to narrow where a run starts and what it normally walks;
 the subgraph boundary itself is the graph's topology.
 
-### Triage
+### The start nodes
 
-`triage` is judged once, at the start of the run (its decision thread is opened
-by the engine as soon as the run exists), and it hands over no deliverable of its
-own. The judge reads the frozen criteria and names one of the gate's outcomes:
+Each path's entry is its first stage, and none is a judged routing gate. The
+work stage decides where to go next, or the template's declared transition
+does:
 
-- **`why`** is for an investigation whose answer may be "do not change it"; its
-  subgraph cannot reach `implement` or any pull-request stage.
-- **`feature`** is for new or changed behaviour that will go through
-  `implement → review` and, unless the diff is genuinely trivial, a
-  `merge-proposal`. Do not try to pick a lightweight route at start: `review`
-  decides tiny against the actual diff.
-- **`bug-fix`** is for a defect whose cause is not named yet: reproduce and name
-  the cause before fixing.
-- **`perf`** is for a change judged by a number.
-- **`refactoring`** is for a shape change that must preserve behaviour.
-- **`swarm-race`** is for several independent attempts that must be compared.
-- **`prototype`** is for a time-boxed experiment or spike whose answer is whether
-  an approach is feasible: the report records hypotheses, what was tried and
-  findings, and `prototype-review` concludes the run without publishing or
-  merging a pull request. The subgraph has no `publish-pr` stage.
-- **`spec`** is for writing or refining a design or specification before code:
-  `spec` → `spec-review` is a judged revision loop (at most two
-  `spec-review-spec` rounds), and the review's `advance` hands the approved plan
-  to `implement`.
-- **`eval`** is for building or running an evaluation or benchmark whose
-  measurements and decision criteria decide whether implementation happens:
-  `eval-review` routes `implement`, `conclude` (ending in `done` with no pull
-  request), `needs-more-evidence` (back to `eval`, at most two rounds), or
-  `escalate`.
-- **`visual-parity`** is for work implemented against a visual reference:
-  `parity` captures the evidence, `visual-review` is the judged design review,
-  and the final merge waits for the person (`mergeMode: confirm`).
+- **`why`** begins at `observe`, stays inside the investigation subgraph
+  (`observe → interrogate → cause → decide`), and ends in `done`; its subgraph
+  cannot reach `implement` or any pull-request stage.
+- **`feature`** begins at `implement` and walks `implement → review` and, unless
+  the diff is genuinely trivial, a `merge-proposal`. `review` decides tiny
+  against the actual diff.
+- **`bug-fix`** begins at `reproduce`: reproduce and name the cause before
+  fixing.
+- **`perf`** begins at `baseline`: a change judged by a number.
+- **`refactoring`** begins at `characterize`: a shape change that must preserve
+  behaviour.
+- **`swarm-race`** begins at `attempt`: several independent attempts that must
+  be compared.
+- **`prototype`** begins at `prototype`: a time-boxed experiment or spike whose
+  report records hypotheses, what was tried and findings, and `prototype-review`
+  concludes the run without publishing or merging a pull request. The subgraph
+  has no `publish-pr` stage.
+- **`spec`** begins at `spec`: `spec` → `spec-review` is a judged revision loop
+  (at most two `spec-review-spec` rounds), and the review's `advance` hands the
+  approved plan to `implement`.
+- **`eval`** begins at `eval`: `eval-review` routes `implement`, `conclude`
+  (ending in `done` with no pull request), `needs-more-evidence` (back to `eval`,
+  at most two rounds), or `escalate`.
+- **`visual-parity`** begins at `implement`: `parity` captures the evidence,
+  `visual-review` is the judged design review, and the final merge waits for the
+  person (`mergeMode: confirm`).
 
 ## The judged stages, and the words a judgment may use
 
-`triage` is judged at the start; `review` is judged on every route, and
-`merge-proposal` is judged wherever the route includes it. So is the stage that
+`review` is judged on every route, and `merge-proposal` is judged wherever the
+route includes it. So is the stage that
 certifies a route's evidence: `root-cause` on `bug-fix`, `cause` and `decide` on
 `why`, `measure` on `perf`, `prototype-review` on `prototype`, `spec-review` on
 `spec`, `eval-review` on `eval`, and `visual-review` on `visual-parity`. A judged
@@ -115,8 +116,12 @@ did not do the work — its decision role's thread of this task, following that
 actor's own read-only setting, with the frozen criteria and your deliverables in
 hand. The engine opens that thread
 and briefs it as soon as the judged stage's deliverables are recorded (and at
-the start for the entry `triage` gate), so it is
-already reading while you stop; you do not open it. That thread records the
+the start when the run begins in a judged stage), so it is already reading
+while you stop; you do not open it. The parent work thread deposits the stage it
+intends the gate to move to (`advance` with `deposit: "<stage>"`), which moves
+nothing yet; the reviewer is not told the deposit, sees only the criteria and
+deliverables, and answers OK/NG. An OK takes the deposited destination and an
+NG returns the work to the parent with the reviewer's notes. That thread records the
 verdict with `workflow_verdict` and writes nothing else. You cannot judge your
 own stage: the engine refuses a verdict from the chat walking the run, and this
 chat is not offered the verdict tool at all — identity, not an obstacle to work
@@ -124,9 +129,7 @@ around.
 
 A stage may list **outcomes**: named words its judgment can use, each routed by
 the template to its own next stage (`workflow_state` → `contract.outcomes`).
-`triage` declares the subgraph entries (`why`, `feature`, `bug-fix`, `perf`,
-`refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`, plus
-`escalate`, a wait for the person); `review` declares `trivial` (→ `merge`:
+`review` declares `trivial` (→ `merge`:
 the actual diff is genuinely small, so it goes to the agent-merges stage without
 a proposal), `standard` (→ `merge-proposal`), and `escalate`, and keeps
 `loopBack` for findings that go to `fix`; `root-cause` on `bug-fix` declares `defect` (→ `fix`), `no-change`
@@ -156,16 +159,16 @@ the diff that shows it.
 
 **A judged stage can run on a dedicated decision model.** A bot's settings may
 carry a `decisionModel` binding (set with `SetBotDecisionModel`): when set, the
-thread that judges any workflow stage — `triage` included — runs that model,
+thread that judges any workflow stage — including the start node — runs that model,
 while its identity still follows the stage's decision role and the reviewer
 fallback. When it is unset, the existing resolution runs: the reviewer role
 (subbot and model, then the bot's thread model, then the bot itself — the
 legacy `worker` fallback). A template may also give one stage its own decision
-role with `decisionRole`; the bundled template gives `triage` its own `triage`
-role, so binding that role with `SetRoleBinding` gives triage a dedicated subbot
-or model without changing the reviewer. When this bot binds that role, the
-binding overrides the bot's `decisionModel` for that stage (its model and
-identity both), and an unbound declared role falls back to the reviewer role. A
+role with `decisionRole`; binding that role with `SetRoleBinding` gives that
+stage a dedicated subbot or model without changing the reviewer. When this bot
+binds that role, the binding overrides the bot's `decisionModel` for that stage
+(its model and identity both), and an unbound declared role falls back to the
+reviewer role. A
 binding that names a subbot or model this device cannot run is refused by name,
 never silently replaced. The verdict, outcome, scores and engine validation are the same
 whichever model decides: a malformed verdict, an undeclared outcome or a
@@ -336,12 +339,13 @@ the project has no worktree to work in.
 
 1. `workflow_skill` (`development`) if you have not read this file in this task.
 2. `workflow_state` with `action: "start"`, the task's acceptance criteria (one
-   item per line, as the person stated them), optionally a `task` name, and an
-   optional `path` narrowing the route. The engine writes the run at the entry
-   `triage` gate and **freezes** the criteria and path — and, on
-   seeded `development`, **files the issue** the work is done against (see
-   §2, *The engine files the issue*). The decision thread for `triage` is
-   opened as soon as the run exists. If the person already has an issue, put
+   item per line, as the person stated them), optionally a `task` name, an
+   optional `path` narrowing the route, and an optional `start` naming the start
+   node directly. The engine writes the run at the named start node (or the
+   path's entry, or `implement`) and **freezes** the criteria and path — and, on
+   seeded `development`, **files the issue** the work is done against (see §2,
+   *The engine files the issue*). A judged start node opens its decision thread
+   as soon as the run exists. If the person already has an issue, put
    its number in the criteria or the start `note` (`#292`,
    `crcrworks/crosspond#292`, or the full URL) and the engine adopts that issue
    instead of opening one.
@@ -396,7 +400,7 @@ omitting it; a non-UI change states "not applicable — no UI surface changed".
 Silence is not an exemption. This is lighter than the `visual-parity` path
 (§16): it attaches evidence to the ordinary route, is not a parity diff or
 tolerance judgment, adds no stage, and is not a reason to choose
-`visual-parity` at triage.
+`visual-parity` at start.
 
 When every criterion is met and you have run the checks the repository asks for,
 record the deliverable with `workflow_artifact`:
@@ -421,13 +425,12 @@ Recording it is the handover: the engine moves the run to `review` on the
 `implement-review` edge and opens the review. This is not a formality — the next
 stage reads the artifact, and so does the judge.
 
-**The engine files the issue.** `triage` is the run's entry stage, and
-`development` declares `publish-issue` there, so the engine files the
-task as an issue **when the run starts** — from the frozen criteria, before you
-do any work — and records its URL on the run. This holds for both start paths:
-`workflow_state` `start` and `start_task` run the entry stage's declared steps
-before the run is written, so a task started through `start_task` has its issue
-too. You do not run `gh issue create`,
+**The engine files the issue.** Every path's entry stage declares
+`publish-issue`, so the engine files the task as an issue **when the run
+starts** — from the frozen criteria, before you do any work — and records its
+URL on the run. This holds for both start paths: `workflow_state` `start` and
+`start_task` run the start stage's declared steps before the run is written, so
+a task started through `start_task` has its issue too. You do not run `gh issue create`,
 and you do not file a second issue for the same task: two issues for one run is
 exactly what the step exists to stop. Read it back from `workflow_state` → `issue`
 (or the first `publications` row, step `publish-issue`). A start the forge
@@ -899,8 +902,7 @@ the report is the result the person asked for.
 - **`reproduce`** hands over `repro-report`: a failing check that is the bug,
   run, with the command and what it printed, and the smallest reproduction you
   found. A bug you cannot reproduce is not one to fix: make the report and stop
-  for the person rather than guessing at a cause. The issue was filed at the
-  `triage` entry before this subgraph began.
+  for the person rather than guessing at a cause. The issue was filed at start, when this path's `reproduce` entry ran.
 - **`root-cause`** is judged, and it is where the path branches. Hand over
   `root-cause-report` (the cause, the mechanism, the experiment that excluded the
   alternatives, the blast radius) and the reviewer passes one of the declared
@@ -918,8 +920,7 @@ baseline and its failing check is its proof.
 
 - **`baseline`** hands over `baseline-report`: the number as it stands, measured
   the way the budget will be (the command, the environment, the run), because a
-  baseline taken differently from the measurement is two numbers. The issue was
-  filed at `triage`.
+  baseline taken differently from the measurement is two numbers. The issue was filed at start.
 - **`change`** hands over `change-report`: the smallest change that could move
   the number, with the reasoning about why it addresses the cost.
 - **`measure`** is judged and branches. Hand over `measurement-report` — the same
@@ -960,15 +961,14 @@ this" is a legitimate conclusion (issue #248).
   twice at most; exhausted it takes `on_exhaust: decide-done` to `done`) or
   `escalate`.
 
-A `why` run opens no pull request: the issue was filed at `triage`, and the
+A `why` run opens no pull request: the issue was filed at start, and the
 subgraph has no edge to `implement` or any publishing stage, so never
 `gh pr create` for an investigation.
 
 ## 10. `refactoring`: `characterize` → `restructure` → `review`
 
 - **`characterize`** hands over `characterization-report`: the checks that pin
-  the behaviour you are about to move, run before the move. The issue was filed
-  at `triage`. A run whose code already has coverage does
+  the behaviour you are about to move, run before the move. The issue was filed at start. A run whose code already has coverage does
   not skip this stage by omitting the work: the path either has it or the task is
   a `feature`. If the coverage exists and is named, the report says which checks
   it is.
@@ -981,8 +981,7 @@ subgraph has no edge to `implement` or any publishing stage, so never
 
 - **`attempt`** fans out: several independent attempts at the same work, each a
   child that cannot see the others (`workflow_fanout`, `join: all`), and hands
-  over `attempt-report` joining what each produced. The issue was filed at
-  `triage`.
+  over `attempt-report` joining what each produced. The issue was filed at start.
 - **`synthesize`** hands over `synthesis-report`: which attempt was kept and why,
   what was taken from the others, and what was rejected. `publish-pr` opens the
   pull request here.
@@ -995,8 +994,8 @@ subgraph has no edge to `implement` or any publishing stage, so never
 The lightweight route is no longer a start-time path (issue #810): every change
 goes `implement → review` first, and the reviewer sees the actual diff.
 
-- **`implement`** and **`fix`** are §2 and §4: the issue is filed at `triage`
-  when the run starts, `publish-pr` pushes the branch when `implement` is left,
+- **`implement`** and **`fix`** are §2 and §4: the issue is filed at start,
+  `publish-pr` pushes the branch when `implement` is left,
   and a fix round hands over `fix-report` and pushes its commits to the same
   pull request.
 - **`review`** is §3 and its `outcomes` route on the real diff: `trivial` goes
@@ -1015,8 +1014,7 @@ goes `implement → review` first, and the reviewer sees the actual diff.
 The time-boxed experiment route (issue #783): its artifact is what was learned,
 and it concludes without shipping a change or opening a pull request.
 
-- **`prototype`** is the subgraph entry after `triage`; the issue was filed at
-  `triage`. Hand over
+- **`prototype`** is this path's start node; the issue was filed at start. Hand over
   `prototype-report`: the hypothesis, the experiment and its time box, the
   commands or setup, what was observed, and the feasibility finding. Do not add
   a `publish-pr` — this path has none and nothing is shipped.
@@ -1034,8 +1032,7 @@ and it concludes without shipping a change or opening a pull request.
 The design-before-code route (issue #783): a design or specification is written
 and judged before any implementation starts.
 
-- **`spec`** is the subgraph entry after `triage`; the issue was filed at
-  `triage`. Hand over `spec-report`: the
+- **`spec`** is this path's start node; the issue was filed at start. Hand over `spec-report`: the
   problem and intent, the constraints and invariants, the proposed interfaces and
   behaviour, the alternatives considered, and the checks that will prove the
   implementation. No implementation is expected yet.
@@ -1045,7 +1042,7 @@ and judged before any implementation starts.
   exhausted it takes `on_exhaust: spec-review-implement` to `implement`).
 - **`implement`**, **`review`**, **`fix`**, **`merge-proposal`**, **`merge`** and
   **`done`** are §2–§6: the approved spec is implemented, `publish-pr` opens the pull
-  request when `implement` is left (the issue was already filed at `triage`),
+  request when `implement` is left (the issue was already filed at start),
   and the route inherits the template's `mergeMode: auto`.
 
 ## 15. `eval`: `eval` → `eval-review` → `implement`
@@ -1053,8 +1050,7 @@ and judged before any implementation starts.
 The evaluation-before-implementation route (issue #783): measurements and
 decision criteria are recorded before a judgment says whether to build.
 
-- **`eval`** is the subgraph entry after `triage`; the issue was filed at
-  `triage`. Hand over `eval-report`: the
+- **`eval`** is this path's start node; the issue was filed at start. Hand over `eval-report`: the
   evaluation or benchmark setup, the measurements (the command, environment and
   numbers), and the decision criteria stated before reading the result, plus the
   smallest reproduction of the measurement.
@@ -1073,7 +1069,7 @@ The visual-reference route (issue #783): implementation is checked against a
 visual reference with recorded parity evidence and a judged visual/design review
 before the ordinary review and merge gates.
 
-- **`implement`** is §2: the issue was filed at the `triage` entry, and
+- **`implement`** is §2: the issue was filed at start, and
   `publish-pr` opens the pull request when `implement` is left. On this path the
   `implement-parity` transition sends the work to `parity` instead of directly to
   `review`.
@@ -1099,25 +1095,29 @@ before the ordinary review and merge gates.
 ## Rules the engine enforces (so you do not have to)
 
 - The stage is one the workflow declares; a run in `done` does not move again.
-- The run's path is the set of stages it may occupy: a stage the path excludes is
-  refused by name, and a path the workflow does not declare is refused at the
-  start. A template's declared paths are validated as walks too: every path must
-  include the terminal stage, reach every stage it names from its entry, and let
-  every named stage reach the terminal using only transitions eligible on that
-  path. A run that named no path walks every stage, as before #419.
-- A run frozen on a path at start accepts only that path's triage outcome at the
-  entry gate (or `escalate`): any other outcome whose route would change the
-  path is refused by name, nothing is recorded, and the refusal lists the
-  allowed outcomes; the reviewer brief offers only the compatible ones, so the
-  gate can always recover with a valid verdict.
+- The run's path is the route frozen at start: a path the workflow does not
+  declare is refused at the start, and a stage the path excludes is not offered
+  by `nextStages` or taken by a declared transition. The working AI may still
+  move to any declared stage dynamically once the stage's deliverables are in
+  (issue #1206). A template's declared paths are validated as walks too: every
+  path must include the terminal stage, reach every stage it names from its
+  entry, and let every named stage reach the terminal using only transitions
+  eligible on that path. A run that named no path walks every stage, as before
+  #419.
+- The starter names the start node (or path) directly: an unknown name is refused
+  by name before anything is written, and a run that starts in a judged stage
+  opens its decision thread at start.
 - A judged stage's verdict names one of the outcomes it declares when it declares
   any, and an undeclared name is refused with nothing moved or counted.
-- A hand `advance` is bound to the verdict being spent: a named outcome only
-  moves to the stage that outcome's route declares, and a bare `advance` or
-  `loopBack` only along that word's own declared transition. The transition's
-  declared edge is taken and counted even when the caller omits `edge`, so a
-  manual move cannot bypass a cap or its `on_exhaust` fallback; a named
-  conclusion reached by hand still runs no `publish-pr` step.
+- A hand `advance` names the stage it moves to; when a declared transition for
+  the word exists, its edge is taken and counted even when the caller omits
+  `edge`, so a manual move cannot bypass a cap or its `on_exhaust` fallback. A
+  destination no declared transition routes to is a dynamic move and is accepted
+  once the stage's deliverables are in (issue #1206). A named conclusion reached
+  by hand still runs no `publish-pr` step. On a judged `role: reviewer` gate the
+  parent deposits the intended destination first; the reviewer sees only the
+  criteria and deliverables, OK takes the deposit, and NG returns the work to the
+  parent with the notes.
 - The template declares each transition (`deliverables`, `advance`, `loopBack`),
   and the engine takes the declared step itself. A step the ledger refuses — a
   fix loop past its cap, a `confirm` merge without the person's verdict — is
@@ -1196,8 +1196,8 @@ stage's unspent verdict is posted to that pull request as a `COMMENT` review).
 Merge execution is not an engine step anymore (issue #844): the agent merges in
 the `merge` stage and records the receipt with `workflow_merge`; a YAML still
 declaring `merge-pr` is refused at load with the migration named. The exception
-is the **entry** stage: what it declares runs when the run **starts**, not when
-it is left — that is where `publish-issue` files (or adopts) the task's issue,
+is the **entry** stage — the stage the run starts in: what it declares runs
+when the run **starts**, not when it is left — that is where `publish-issue` files (or adopts) the task's issue,
 and a step the forge refuses there refuses the start, so no run is written
 without the issue it was meant to have. Each result is a `publications` row —
 step, stage, visit, whether it landed, the URL, the pinned head when there is

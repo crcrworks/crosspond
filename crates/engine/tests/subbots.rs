@@ -428,7 +428,7 @@ async fn a_bot_with_seeded_development_shows_its_roles() {
         "{words:?}"
     );
     // The engine's own bot-scoped listing agrees: the seeded file is the bot's
-    // workflow, so its roles (including the entry gate's decision role) show.
+    // workflow, so its roles (implementer, reviewer) show.
     let listed = rig
         .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
         .await
@@ -439,7 +439,7 @@ async fn a_bot_with_seeded_development_shows_its_roles() {
         .iter()
         .filter_map(|row| row["role"].as_str())
         .collect();
-    for role in ["implementer", "reviewer", "triage"] {
+    for role in ["implementer", "reviewer"] {
         assert!(names.contains(&role), "{role} missing from {listed}");
     }
     rig.core.shutdown().await;
@@ -515,7 +515,7 @@ async fn a_bots_role_listing_shows_only_roles_from_its_own_workflows() {
     assert_eq!(rows.len(), 1, "only studio's role is shown: {ada}");
     assert_eq!(rows[0]["role"], json!("critic"), "{ada}");
     assert_eq!(rows[0]["templates"], json!(["studio"]), "{ada}");
-    for hidden in ["implementer", "reviewer", "triage"] {
+    for hidden in ["implementer", "reviewer"] {
         assert!(
             !rows.iter().any(|row| row["role"] == hidden),
             "bundled development's {hidden} leaked into Ada's view: {ada}"

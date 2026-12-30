@@ -3253,26 +3253,8 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
             now,
         )
         .expect("run on B");
-    // The bundled `development` template now enters at the judged `triage`
-    // gate (issue #810), which declares no deliverables: route it into the
-    // `feature` subgraph first, or `implementation-report` is refused by name.
-    workflows
-        .record_verdict(
-            &run.id,
-            zeron_proto::Verdict::Advance,
-            Some("feature"),
-            "a feature change, not an investigation",
-            &[],
-            &[],
-            "person",
-            None,
-            None,
-            now,
-        )
-        .expect("triage verdict on B");
-    workflows
-        .advance(&run.id, "implement", Some("triage-implement"), None, now)
-        .expect("triage to implement on B");
+    // The bundled `development` template starts directly at `implement`
+    // (issue #1206), so hand its deliverable over and move into `review`.
     workflows
         .record_artifact(
             &run.id,
@@ -3286,6 +3268,22 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
     workflows
         .advance(&run.id, "review", Some("implement-review"), None, now)
         .expect("review on B");
+    // One verdict is recorded on B's judged `review` gate so the count below
+    // proves a refused agent call recorded nothing on B.
+    workflows
+        .record_verdict(
+            &run.id,
+            zeron_proto::Verdict::Advance,
+            Some("standard"),
+            "a normal change",
+            &[],
+            &[],
+            "person",
+            None,
+            None,
+            now,
+        )
+        .expect("review verdict on B");
 
     // Each call with targetDeviceId reaches B; the same call locally on A sees
     // nothing, because the ledgers exist only on B.
@@ -3384,7 +3382,7 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
             "{method}: {refused}"
         );
     }
-    // One verdict is already on B's run: the `triage` verdict that seeded it.
+    // One verdict is already on B's run: the `review` verdict that seeded it.
     let seeded_verdicts = workflows.get(&run.id).expect("run B").verdicts.len();
     assert_eq!(
         seeded_verdicts, 1,

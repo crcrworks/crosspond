@@ -478,7 +478,7 @@ local function role_row(raw: any): RoleRow
 		-- and the bundled entry gate's decision role still offer Decision
 		-- Models, as they may decide a judged stage.)
 		local lowered = string.lower(tostring(raw.role or ""))
-		decision = lowered == "reviewer" or lowered == "triage" or lowered == "decision"
+		decision = lowered == "reviewer" or lowered == "decision"
 	end
 	return {
 		role = raw.role,

@@ -541,7 +541,7 @@ fn github_task_row_aggregates_its_issue_and_pull_request() {
     );
 }
 
-/// Issue #950: a task's triage reviewer thread can still sit in the project's
+/// Issue #950: a task's reviewer thread can still sit in the project's
 /// shared checkout, whose current branch has an unrelated pull request. That
 /// reviewer's PR must not be aggregated onto the task row, while the
 /// implementer thread's own PR still is.

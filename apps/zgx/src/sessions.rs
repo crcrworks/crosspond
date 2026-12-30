@@ -5081,9 +5081,9 @@ mod tests {
         done["path"] = json!("feature");
         done["history"] = json!([{ "from": "implement", "to": "review", "verdict": "verdict-1" }]);
         done["template"]["id"] = json!("development");
-        done["template"]["stages"] = json!(["triage", "implement", "review", "done"]);
+        done["template"]["stages"] = json!(["implement", "review", "done"]);
         done["template"]["paths"] = json!([
-            { "name": "feature", "entry": "triage", "stages": ["triage", "implement", "review", "done"] }
+            { "name": "feature", "entry": "implement", "stages": ["implement", "review", "done"] }
         ]);
         let finished = super::task_run(&done, &secs);
         assert_eq!(read(&finished, "finished"), json!(true));
@@ -5092,7 +5092,7 @@ mod tests {
         assert_eq!(read(&finished, "template")["id"], json!("development"));
         assert_eq!(
             read(&finished, "template")["stages"],
-            json!(["triage", "implement", "review", "done"])
+            json!(["implement", "review", "done"])
         );
         assert_eq!(
             read(&finished, "template")["paths"][0]["name"],

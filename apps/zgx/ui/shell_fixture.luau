@@ -938,7 +938,7 @@ ui.command {
 		})
 	end,
 }
--- A task whose triage reviewer thread still stands in the project's shared
+-- A task whose reviewer thread still stands in the project's shared
 -- checkout (its own branch has an unrelated PR), beside the implementer
 -- thread on the task's branch (issue #950).
 ui.command {
@@ -956,7 +956,7 @@ ui.command {
 				child_kind = "subagent", bot = "sora", subbot = "s1", since = at - 10,
 			},
 			{
-				id = "t-review", parent = "t-work", title = "Review · triage · Ship the task PR", device = "mac",
+				id = "t-review", parent = "t-work", title = "Review · review · Ship the task PR", device = "mac",
 				project = "atlas", branch = "zeron/shared-checkout", source_branch = "zeron/shared-checkout",
 				cwd = "/work/atlas", status = "working",
 				updated = at - 5, created = at - 5, agent = "claude",
@@ -975,15 +975,15 @@ ui.command {
 				status = "inProgress",
 				open = true,
 				workflow = "development",
-				stage = "triage",
+				stage = "review",
 				run = {
 					id = "workflow-tk-pr",
 					chatId = "t-work",
-					stage = "triage",
-					summary = "triage (development)",
+					stage = "review",
+					summary = "review (development)",
 					mergeMode = "auto",
 					terminal = "done",
-					nextStages = { "implement" },
+					nextStages = { "merge-proposal" },
 					decisions = { advance = false, loopBack = false, escalate = false },
 					certification = nil,
 					decision = nil,
@@ -991,7 +991,7 @@ ui.command {
 					proposal = nil,
 					threads = {
 						{ role = "implementer", chatId = "t-work" },
-						{ role = "triage", chatId = "t-review" },
+						{ role = "reviewer", chatId = "t-review" },
 					},
 				},
 				criteria = {},

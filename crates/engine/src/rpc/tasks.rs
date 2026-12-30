@@ -58,9 +58,10 @@ impl EngineRpc {
             #[serde(default)]
             workflow: Option<String>,
             /// The named route the task's run walks (issue #419): `feature`,
-            /// `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
             /// `prototype`, `spec`, `eval`, `visual-parity`.
-            /// Omitted is the template's own default route.
+            /// Omitted is the template's own default route; each path starts
+            /// at its own entry stage (issue #1206).
             #[serde(default)]
             path: Option<String>,
             /// The start node the starter names directly (issue #1206): the
@@ -406,8 +407,8 @@ impl EngineRpc {
         let task = store
             .create(new, &templates, limits.max_per_task as usize, Utc::now())
             .map_err(RpcError::Failed)?;
-        // An entry stage that is judged (development's `triage` gate, issue
-        // #810) opens its review once the task row exists, so the reviewer
+        // An entry stage that is judged (issue #810) opens its review once the
+        // task row exists, so the reviewer
         // thread joins the task beside the implementer and reads the run's
         // checkout. The entry review waits for the drain to stamp the thread's
         // worktree on the run before building the reviewer (issue #959).

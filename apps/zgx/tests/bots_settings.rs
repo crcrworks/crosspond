@@ -757,7 +757,7 @@ fn a_bot_with_no_workflow_shows_no_role_rows() {
         "the Workflow roles part is missing: {}",
         app.tree()
     );
-    for role in ["implementer", "reviewer", "triage"] {
+    for role in ["implementer", "reviewer", "decision"] {
         assert!(
             app.find(&format!("#panel-bot-info-role-{role}")).is_none(),
             "workflow-less bot shows role {role}: {}",

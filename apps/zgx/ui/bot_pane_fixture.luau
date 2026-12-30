@@ -1019,21 +1019,19 @@ tasks.seed("z1", {
 			-- stages it may walk, its transitions, and where it has been.)
 			path = "feature",
 			history = {
-				{ to = "triage", at = at - 3600 },
-				{ from = "triage", to = "implement", at = at - 3500 },
+				{ to = "implement", at = at - 3600 },
 				{ from = "implement", to = "review", at = at - 600 },
 			},
 			template = {
 				id = "ship",
 				title = "Ship",
-				entry = "triage",
+				entry = "implement",
 				terminal = "done",
-				stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" },
+				stages = { "implement", "review", "fix", "merge-proposal", "merge", "done" },
 				paths = {
-					{ name = "feature", entry = "triage", stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } },
+					{ name = "feature", entry = "implement", stages = { "implement", "review", "fix", "merge-proposal", "merge", "done" } },
 				},
 				transitions = {
-					{ from = "triage", on = "outcome", outcome = "feature", to = "implement", edge = "triage-implement" },
 					{ from = "implement", on = "deliverables", to = "review", edge = "implement-review" },
 					{ from = "review", on = "outcome", outcome = "standard", to = "merge-proposal", edge = "review-merge" },
 					{ from = "review", on = "loopBack", to = "fix", edge = "review-fix" },
@@ -1197,7 +1195,7 @@ tasks.seed("z1", {
 -- Ada's automations: none until a test asks for one (the card's state with
 -- rows — the one a bot's pane mostly shows — is the section under the title's
 -- hairline, and that hairline is the only one the card draws).
--- A task on the real `development` template (28 stages, 10 paths and all
+-- A task on the real `development` template (27 stages, 10 paths and all
 -- their transitions), for the workflow graph test: a path-frozen run still
 -- draws the whole connected template, in columns, with the current stage
 -- marked.
@@ -1205,18 +1203,8 @@ ui.command {
 	id = "test.bot_pane_development_task",
 	title = "A task on the development workflow",
 	run = function()
-		local stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done", "reproduce", "root-cause", "baseline", "change", "measure", "observe", "interrogate", "cause", "decide", "characterize", "restructure", "attempt", "synthesize", "prototype", "prototype-review", "spec", "spec-review", "eval", "eval-review", "parity", "visual-review" }
+		local stages = { "implement", "review", "fix", "merge-proposal", "merge", "done", "reproduce", "root-cause", "baseline", "change", "measure", "observe", "interrogate", "cause", "decide", "characterize", "restructure", "attempt", "synthesize", "prototype", "prototype-review", "spec", "spec-review", "eval", "eval-review", "parity", "visual-review" }
 		local transitions = {
-			{ from = "triage", to = "implement", on = "outcome", outcome = "feature" },
-			{ from = "triage", to = "reproduce", on = "outcome", outcome = "bug-fix" },
-			{ from = "triage", to = "baseline", on = "outcome", outcome = "perf" },
-			{ from = "triage", to = "observe", on = "outcome", outcome = "why" },
-			{ from = "triage", to = "characterize", on = "outcome", outcome = "refactoring" },
-			{ from = "triage", to = "attempt", on = "outcome", outcome = "swarm-race" },
-			{ from = "triage", to = "prototype", on = "outcome", outcome = "prototype" },
-			{ from = "triage", to = "spec", on = "outcome", outcome = "spec" },
-			{ from = "triage", to = "eval", on = "outcome", outcome = "eval" },
-			{ from = "triage", to = "implement", on = "outcome", outcome = "visual-parity" },
 			{ from = "implement", to = "review", on = "deliverables" },
 			{ from = "review", to = "merge", on = "outcome", outcome = "trivial" },
 			{ from = "review", to = "merge-proposal", on = "outcome", outcome = "standard" },
@@ -1293,22 +1281,28 @@ ui.command {
 				nextStages = { "root-cause" },
 				decisions = { advance = false, loopBack = false, escalate = false },
 				history = {
-					{ to = "triage" },
-					{ from = "triage", to = "implement" },
-					{ from = "implement", to = "review" },
-					{ from = "review", to = "fix" },
-					{ from = "fix", to = "review" },
-					{ from = "review", to = "merge-proposal" },
-					{ from = "merge-proposal", to = "fix" },
+					{ to = "reproduce" },
+					{ from = "reproduce", to = "root-cause" },
 					{ from = "root-cause", to = "reproduce" },
 				},
 				template = {
 					id = "development",
 					title = "Development",
-					entry = "triage",
+					entry = "implement",
 					terminal = "done",
 					stages = stages,
-					paths = { { name = "bug-fix", entry = "triage", stages = stages } },
+					paths = {
+						{ name = "feature", entry = "implement", stages = stages },
+						{ name = "bug-fix", entry = "reproduce", stages = stages },
+						{ name = "perf", entry = "baseline", stages = stages },
+						{ name = "why", entry = "observe", stages = stages },
+						{ name = "refactoring", entry = "characterize", stages = stages },
+						{ name = "swarm-race", entry = "attempt", stages = stages },
+						{ name = "prototype", entry = "prototype", stages = stages },
+						{ name = "spec", entry = "spec", stages = stages },
+						{ name = "eval", entry = "eval", stages = stages },
+						{ name = "visual-parity", entry = "implement", stages = stages },
+					},
 					transitions = transitions,
 				},
 			},

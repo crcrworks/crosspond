@@ -4460,7 +4460,7 @@
       "workflows": {
         "note": "Workflows this bot can attach to a task. Turning Development off hides it from this bot's template list and task starts; the files stay in its home, so turning it back on restores them.",
         "development": "Development workflow",
-        "development_description": "Offer the built-in Development workflow (triage → implement → review → fix → merge-proposal → merge → done) to this bot's tasks.",
+        "development_description": "Offer the built-in Development workflow (implement → review → fix → merge-proposal → merge → done) to this bot's tasks.",
         "summary_on": "Development on",
         "summary_off": "Development off",
         "failed": "The development workflow setting wasn't changed"

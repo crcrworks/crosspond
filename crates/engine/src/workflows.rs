@@ -2822,10 +2822,10 @@ pub struct NewRun {
     /// beside the criteria. `None` is the template's own default route, which is
     /// what every run did before paths existed.
     pub path: Option<String>,
-    /// The stage the starter names as the run's start node (issue #1206):
-    /// `triage` is no longer required to pick a route. When omitted the path's
-    /// entry (or the template's own entry) is used. A name the template does
-    /// not declare is refused by name with nothing written.
+    /// The stage the starter names as the run's start node (issue #1206).
+    /// When omitted the path's entry (or the template's own entry) is used. A
+    /// name the template does not declare is refused by name with nothing
+    /// written.
     pub start: Option<String>,
     /// The template the caller resolved for this bot (`TemplateLibrary`), when
     /// it resolved one: it is frozen into the run as it stood at birth (issue
@@ -3165,15 +3165,16 @@ impl WorkflowStore {
             // The thread the entry stage runs in, recorded by role (ADR 0046
             // §7, issue #240): a run's chat is its implementer's, and the
             // reviewer's thread is recorded when the review is asked for.
-            // When the entry stage is judged and its work role is also its
-            // decision role (a direct start at `review`, for example), the
-            // work chat must not be recorded as the reviewer: the ledger
-            // refuses a judgment from the context that did the work. Leave the
-            // decision thread to be created separately by `open_review`.
-            let work_role = template.role_of(&entry).filter(|role| {
-                !(template.is_judged(&entry)
-                    && role.eq_ignore_ascii_case(template.decision_role_of(&entry)))
-            });
+            // A judged entry stage (a direct start at `review`, for example)
+            // has done no work in its work chat yet: recording that chat under
+            // the stage's role would make it the reviewer (or decision thread)
+            // that judges work it did not do. Leave the decision thread to be
+            // created separately by `open_review`.
+            let work_role = if template.is_judged(&entry) {
+                None
+            } else {
+                template.role_of(&entry)
+            };
             let threads: Vec<WorkflowThread> = match (&chat_id, work_role) {
                 (Some(chat), Some(role)) => vec![WorkflowThread {
                     role: role.to_string(),
@@ -3286,8 +3287,8 @@ impl WorkflowStore {
         })
     }
 
-    /// Select the named path an entry stage's outcome routes the run into
-    /// (issue #810): a default run carries no path until `triage` names its
+    /// Select the named path a judged stage's outcome routes the run into
+    /// (issue #810): a default run carries no path until an outcome names its
     /// subgraph, so the route's path-qualified transitions and merge mode take
     /// effect from here. An explicit path frozen at start is never overridden.
     pub fn set_path(&self, id: &str, path: &str, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
@@ -3885,8 +3886,8 @@ impl WorkflowStore {
                         // A person answering an escalated entry judgment has no
                         // outcome field on the approval card: they take the
                         // route their frozen path names, or the first default
-                        // route the stage declares (issue #810: triage's
-                        // `escalate` answered by the person's `advance`).
+                        // route the stage declares (issue #810: an entry
+                        // gate's `escalate` answered by the person's `advance`).
                         outcome = Some(default);
                     } else {
                         let routed = has_bare
@@ -5256,7 +5257,10 @@ impl WorkflowStore {
             // A dynamic move has no declared edge: never adopt the caller's
             // edge name here, or a caller could label an undeclared jump with
             // an existing edge and slip past the dynamic-hop cap below (and
-            // record a loop count the declared edge never earned).
+            // record a loop count the declared edge never earned). A
+            // compatibility template with no `transitions:` has only its loop
+            // edges to count, so a named edge there is the loop's own count.
+            (Some(named), None) if template.transitions.is_empty() => Some(named.to_string()),
             (Some(_named), None) => None,
             (None, Some(declared)) => Some(declared),
             (None, None) => None,
@@ -6550,52 +6554,13 @@ mod tests {
         run.clone()
     }
 
-    /// A copy of a template with its entry `triage` gate bypassed for the
-    /// behavior tests: they start at the subgraph stage they are exercising,
-    /// while the gate itself is covered by its own tests against the real
-    /// template (issue #810).
-    fn without_triage(mut template: WorkflowTemplate) -> WorkflowTemplate {
-        if !template.entry.eq_ignore_ascii_case("triage") {
-            return template;
-        }
-        template.entry = "implement".into();
-        for path in &mut template.paths {
-            path.entry = match path.name.as_str() {
-                "feature" | "visual-parity" => "implement",
-                "bug-fix" => "reproduce",
-                "perf" => "baseline",
-                "why" => "observe",
-                "refactoring" => "characterize",
-                "swarm-race" => "attempt",
-                "prototype" => "prototype",
-                "spec" => "spec",
-                "eval" => "eval",
-                _ => path.entry.as_str(),
-            }
-            .to_string();
-        }
-        template
-    }
-
-    /// Start a run with the entry gate bypassed so a unit test lands on the
-    /// stage it is about; the gate's own route is tested separately.
+    /// Start a run through the store: the development template now begins at
+    /// its start node directly (issue #1206), so tests land where the run does.
     fn start_routed(
         store: &WorkflowStore,
-        mut new: NewRun,
+        new: NewRun,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
-        let is_development = new.workflow.is_empty()
-            || new.workflow.eq_ignore_ascii_case("development")
-            || new.template.as_ref().is_some_and(|template| {
-                template.id.eq_ignore_ascii_case("development")
-                    || template.entry.eq_ignore_ascii_case("triage")
-            });
-        if is_development {
-            match new.template.take() {
-                Some(template) => new.template = Some(without_triage(template)),
-                None => new.template = Some(without_triage(development_template())),
-            }
-        }
         store.start(new, now)
     }
 
@@ -7717,7 +7682,8 @@ transitions:
             "Use by default for repository work (features, bug fixes, perf, \"why\", \
              refactoring, swarm-race, prototypes, specs, evals, visual parity): run via \
              start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks; \
-             clarify unclear criteria with the person before starting. Triage picks the path."
+             clarify unclear criteria with the person before starting. Name the start node \
+             or path directly."
         );
         assert!(
             template.description.len() <= 360,
@@ -7725,10 +7691,10 @@ transitions:
             template.description.len()
         );
         assert_eq!(template.description, template.view()["description"]);
-        assert_eq!(template.entry, "triage");
+        assert_eq!(template.entry, "implement");
         assert_eq!(template.terminal, "done");
-        // Issue #810: every route starts at the entry `triage` gate and `tiny`
-        // is no longer a start-time path; `review` decides it on the diff.
+        // Issue #1206: the starter names the start node or path directly and
+        // `tiny` is not a start-time path; `review` decides it on the diff.
         assert_eq!(
             template.path_names(),
             [
@@ -7748,35 +7714,42 @@ transitions:
         assert_eq!(
             template.path("feature").map(|path| path.stages.clone()),
             Some(
-                ["triage", "implement", "review", "fix", "merge-proposal", "merge", "done"]
+                ["implement", "review", "fix", "merge-proposal", "merge", "done"]
                     .iter()
                     .map(|stage| stage.to_string())
                     .collect::<Vec<String>>()
             )
         );
-        for path in &template.paths {
-            assert_eq!(path.entry, "triage", "path `{}` starts at triage", path.name);
+        for (path, entry) in [
+            ("feature", "implement"),
+            ("bug-fix", "reproduce"),
+            ("perf", "baseline"),
+            ("why", "observe"),
+            ("refactoring", "characterize"),
+            ("swarm-race", "attempt"),
+            ("prototype", "prototype"),
+            ("spec", "spec"),
+            ("eval", "eval"),
+            ("visual-parity", "implement"),
+        ] {
+            assert_eq!(
+                template.path(path).map(|path| path.entry.as_str()),
+                Some(entry),
+                "path `{path}` starts at `{entry}`"
+            );
         }
-        assert_eq!(template.entry_of(Some("bug-fix")), Some("triage"));
-        assert_eq!(template.entry_of(Some("why")), Some("triage"));
-        assert_eq!(template.entry_of(Some("prototype")), Some("triage"));
-        assert_eq!(template.entry_of(Some("spec")), Some("triage"));
-        assert_eq!(template.entry_of(Some("eval")), Some("triage"));
-        assert_eq!(template.entry_of(Some("visual-parity")), Some("triage"));
+        assert_eq!(template.entry_of(Some("bug-fix")), Some("reproduce"));
+        assert_eq!(template.entry_of(Some("why")), Some("observe"));
+        assert_eq!(template.entry_of(Some("prototype")), Some("prototype"));
+        assert_eq!(template.entry_of(Some("spec")), Some("spec"));
+        assert_eq!(template.entry_of(Some("eval")), Some("eval"));
+        assert_eq!(template.entry_of(Some("visual-parity")), Some("implement"));
+        assert!(!template.knows("triage"), "the triage gate is gone");
         assert_eq!(template.merge_mode, MergeMode::Auto);
         // The edges the markdown's procedure counts, with the one cap.
         // Every path's loop is counted, and only `review-fix` and the two
         // evidence loops are capped (ADR 0023).
         for edge in [
-            "triage-implement",
-            "triage-reproduce",
-            "triage-baseline",
-            "triage-observe",
-            "triage-characterize",
-            "triage-attempt",
-            "triage-prototype",
-            "triage-spec",
-            "triage-eval",
             "implement-review",
             "review-fix",
             "fix-review",
@@ -7838,28 +7811,12 @@ transitions:
         // code.
         assert_eq!(
             template.transitions.len(),
-            56,
+            46,
             "every stage's step is declared, routes included"
         );
-        assert_eq!(template.contracts.len(), 28);
+        assert_eq!(template.contracts.len(), 27);
         // Issue #419: the named outcomes are the routes a judgment may take,
         // and each one has a transition of its own.
-        assert_eq!(
-            template.outcomes("triage"),
-            [
-                "feature".to_string(),
-                "bug-fix".to_string(),
-                "perf".to_string(),
-                "why".to_string(),
-                "refactoring".to_string(),
-                "swarm-race".to_string(),
-                "prototype".to_string(),
-                "spec".to_string(),
-                "eval".to_string(),
-                "visual-parity".to_string(),
-                "escalate".to_string(),
-            ]
-        );
         assert_eq!(
             template.outcomes("review"),
             [
@@ -7867,12 +7824,6 @@ transitions:
                 "standard".to_string(),
                 "escalate".to_string(),
             ]
-        );
-        assert_eq!(
-            template
-                .outcome_transition("triage", "why")
-                .map(|step| step.to.as_str()),
-            Some("observe")
         );
         assert_eq!(
             template
@@ -8086,18 +8037,8 @@ transitions:
         // Issue #1206: the path's stage set no longer filters the destinations
         // offered; the working AI may choose any declared transition target.
         assert_eq!(
-            template.next_stages_on(Some("why"), "triage"),
-            [
-                "implement",
-                "reproduce",
-                "baseline",
-                "observe",
-                "characterize",
-                "attempt",
-                "prototype",
-                "spec",
-                "eval"
-            ]
+            template.next_stages_on(Some("why"), "observe"),
+            ["interrogate"]
         );
         assert_eq!(
             template.next_stages_on(Some("prototype"), "prototype-review"),
@@ -8111,17 +8052,43 @@ transitions:
             template.next_stages_on(Some("eval"), "eval-review"),
             ["implement", "done", "eval"]
         );
-        // The issue is filed at `triage`, the shared entry, and `prototype`
+        // Every path's entry stage files the issue at start, and `prototype`
         // publishes no pull request at all.
+        for entry in [
+            "implement",
+            "reproduce",
+            "baseline",
+            "observe",
+            "characterize",
+            "attempt",
+            "prototype",
+            "spec",
+            "eval",
+        ] {
+            assert!(
+                template
+                    .publishes(entry)
+                    .iter()
+                    .any(|declared| declared.step == PublishStep::Issue),
+                "entry stage `{entry}` files the issue at start"
+            );
+        }
         assert_eq!(
             template
-                .publishes("triage")
+                .publishes("implement")
+                .iter()
+                .map(|declared| declared.step)
+                .collect::<Vec<_>>(),
+            [PublishStep::Issue, PublishStep::PullRequest]
+        );
+        assert_eq!(
+            template
+                .publishes("prototype")
                 .iter()
                 .map(|declared| declared.step)
                 .collect::<Vec<_>>(),
             [PublishStep::Issue]
         );
-        assert!(template.publishes("prototype").is_empty());
         assert!(template.publishes("prototype-review").is_empty());
         for stage in template.stages_of(Some("prototype")) {
             assert!(
@@ -8192,41 +8159,24 @@ transitions:
         );
     }
 
-    /// Issue #810: the run starts at `triage`, and its judged outcome routes
-    /// the run into the chosen subgraph — a `why` outcome reaches the
-    /// investigation stages and cannot jump to implementation.
+    /// Issue #1206: the default start node is `implement` (no triage gate),
+    /// a named path begins at its own start node, and the working AI may still
+    /// move to a declared stage dynamically once its deliverables are in.
     #[test]
-    fn the_entry_triage_gate_routes_the_run_into_its_subgraph() {
+    fn the_default_start_node_is_implement_and_a_dynamic_move_is_allowed() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
         let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
-        assert_eq!(run.stage, "triage");
-        store
-            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
-            .unwrap();
-        let decided = store
-            .record_verdict(
-                &run.id,
-                Verdict::Advance,
-                Some("why"),
-                "the work is an investigation, not a change",
-                &[],
-                &[],
-                "judge-chat",
-                Some("judge-chat"),
-                Some("reviewer"),
-                now,
-            )
-            .unwrap();
-        let why = store
-            .advance(&run.id, "observe", Some("triage-observe"), None, now)
-            .unwrap();
-        assert_eq!(decided.verdicts.last().unwrap().outcome.as_deref(), Some("why"));
+        assert_eq!(run.stage, "implement");
+        assert_eq!(run.path, None);
+        let mut new = new_run("chat:t2", "t2");
+        new.path = Some("why".into());
+        let why = store.start(new, now).unwrap();
         assert_eq!(why.stage, "observe");
-        // Issue #1206: the working AI decides the next node dynamically, so a
-        // stage with no declared transition to `implement` can still move there
-        // once its deliverables are in.
+        // The working AI decides the next node dynamically, so a stage with no
+        // declared transition to `implement` can still move there once its
+        // deliverables are in.
         let handed = hand_over(&store, &why, now);
         let moved = store
             .advance(&handed.id, "implement", None, None, now)
@@ -8393,12 +8343,12 @@ transitions:
             .unwrap_err();
         assert!(refused.contains("already in"), "{refused}");
 
-        // The entry judged stage (`triage`) has no parent work stage: an NG
+        // A run that starts in a judged stage has no parent work stage: an NG
         // there would have nowhere to return, so no deposit is accepted.
-        let entry = store
-            .start(new_run("chat:t2", "t2"), now)
-            .unwrap();
-        assert_eq!(entry.stage, "triage");
+        let mut named = new_run("chat:t2", "t2");
+        named.start = Some("review".into());
+        let entry = store.start(named, now).unwrap();
+        assert_eq!(entry.stage, "review");
         let refused = store
             .deposit_destination(&entry.id, "implement", now)
             .unwrap_err();
@@ -8741,8 +8691,8 @@ transitions:
                 );
             }
         }
-        assert!(template.knows("triage"));
-        assert_eq!(template.entry, "triage");
+        assert!(!template.knows("triage"));
+        assert_eq!(template.entry, "implement");
     }
 
     /// Issue #420: the shipped pair is on disk as build assets — the engine
@@ -8757,11 +8707,11 @@ transitions:
         assert!(DEVELOPMENT_YAML.contains("paths:"));
         assert!(
             DEVELOPMENT_YAML.contains(
-                "stages: [triage, implement, review, fix, merge-proposal, merge, done]"
+                "stages: [implement, review, fix, merge-proposal, merge, done]"
             ),
-            "the default route starts at triage and walks the change subgraph"
+            "the default route starts at implement and walks the change subgraph"
         );
-        assert!(DEVELOPMENT_YAML.contains("entry: triage"));
+        assert!(DEVELOPMENT_YAML.contains("entry: implement"));
         assert!(DEVELOPMENT_YAML.contains("mergeMode: auto"));
         assert!(DEVELOPMENT_YAML.contains("edge: review-fix"));
         // The title and description moved to the procedure's frontmatter: the
@@ -10108,18 +10058,16 @@ transitions:
         // A stage may name the role that decides it, and only a judged stage
         // has a decision to route: the default is the reviewer role.
         let mut decided = development_template();
-        assert_eq!(decided.decision_role_of("triage"), "triage");
-        assert_eq!(decided.declared_decision_role("triage"), Some("triage"));
         assert_eq!(decided.decision_role_of("review"), "reviewer");
         assert_eq!(decided.declared_decision_role("review"), None);
         decided
             .contracts
             .iter_mut()
-            .find(|contract| contract.stage == "triage")
+            .find(|contract| contract.stage == "review")
             .unwrap()
             .decision_role = Some("decision".into());
         validate_template(&decided).expect("a judged stage may name its decision role");
-        assert_eq!(decided.decision_role_of("triage"), "decision");
+        assert_eq!(decided.decision_role_of("review"), "decision");
         assert!(
             refused(|t| t
                 .contracts
@@ -10583,11 +10531,12 @@ transitions:
         template
             .contracts
             .iter_mut()
-            .find(|contract| contract.stage == "triage")
+            .find(|contract| contract.stage == "review")
             .unwrap()
             .decision_role = Some("implementer".into());
         let mut new = new_run("chat:t1", "t1");
         new.template = Some(template);
+        new.start = Some("review".into());
         let run = store.start(new, now).unwrap();
         // The work chat is not recorded as the decision role: it cannot judge
         // the work it did, so the reviewer thread is opened separately.
@@ -10602,7 +10551,7 @@ transitions:
         let opened = store
             .begin_review(&run.id, "another-judge", Some("implementer".into()), now)
             .unwrap();
-        assert_eq!(opened.stage, "triage");
+        assert_eq!(opened.stage, "review");
         assert_eq!(
             opened.thread("implementer").map(|thread| thread.chat_id.as_str()),
             Some("another-judge")
