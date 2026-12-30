@@ -1,8 +1,9 @@
 //! Key providers for Local Vault.
 //!
 //! A provider yields the current 32-byte key (and, during rotation, the
-//! previous one). OS secure storage can implement [`KeyProvider`] later; the
-//! owner-only 0600 key file is the fallback when no OS store is available.
+//! previous one). Platform providers use the macOS Keychain, the Linux Secret
+//! Service, or Windows DPAPI; the owner-only 0600 key file is the fallback when
+//! no OS store is available.
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -573,6 +574,34 @@ mod tests {
         );
         assert_eq!(provider.load_current().unwrap(), [11u8; KEY_LEN]);
         assert!(!provider.is_using_fallback());
+        assert_eq!(provider.storage_kind(), KeyStorageKind::OsSecureStore);
+        assert!(!file_path.exists());
+    }
+
+    struct CorruptOsProvider;
+
+    impl KeyProvider for CorruptOsProvider {
+        fn load_current(&self) -> Result<[u8; KEY_LEN], VaultError> {
+            Err(VaultError::InvalidKey("corrupt OS entry".into()))
+        }
+
+        fn storage_kind(&self) -> KeyStorageKind {
+            KeyStorageKind::OsSecureStore
+        }
+    }
+
+    #[test]
+    fn fallback_provider_surfaces_non_unavailable_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("vault").join("key");
+        let provider = FallbackKeyProvider::new(
+            Box::new(CorruptOsProvider),
+            FileKeyProvider::new(&file_path),
+        );
+        let err = provider.load_current().unwrap_err();
+        assert!(matches!(err, VaultError::InvalidKey(_)), "{err:?}");
+        assert!(!provider.is_using_fallback());
+        assert!(provider.fallback_reason().is_none());
         assert_eq!(provider.storage_kind(), KeyStorageKind::OsSecureStore);
         assert!(!file_path.exists());
     }

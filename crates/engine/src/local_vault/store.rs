@@ -1179,7 +1179,9 @@ fn safe_error_code(err: &VaultError) -> String {
 
 /// OS secure-store provider. On macOS this is the login Keychain via the
 /// `security` command (`security -i` keeps the key off argv); on Linux the
-/// Secret Service via `secret-tool`. Both return `VaultError::Unavailable`
+/// Secret Service via `secret-tool`; on Windows the key is protected with
+/// user-scoped DPAPI (`CryptProtectData` / `CryptUnprotectData`) and kept as a
+/// ciphertext blob in the vault directory. They return `VaultError::Unavailable`
 /// when the store is missing/locked so [`FallbackKeyProvider`] can use the
 /// owner-only key file and Settings can show the notice. Other platforms
 /// currently report unavailable and use the fallback.
@@ -1193,7 +1195,11 @@ fn platform_key_provider(dir: &Path) -> Box<dyn KeyProvider> {
     {
         Box::new(LinuxSecretServiceProvider::new(account))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        Box::new(WindowsDpapiProvider::new(dir, account))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = account;
         Box::new(UnavailableOsProvider)
@@ -1450,6 +1456,270 @@ impl KeyProvider for LinuxSecretServiceProvider {
     }
 }
 
+/// Windows DPAPI provider. The 32-byte key is encrypted with the current
+/// Windows user's DPAPI credentials (the same security boundary as the login
+/// Keychain) and written as a ciphertext blob in the vault directory. Missing
+/// blobs are created atomically; a failed protect means DPAPI is unavailable
+/// and lets [`FallbackKeyProvider`] fall back to the owner-only key file. A
+/// present blob that cannot be unprotected is an error (never silently
+/// replaced with a weaker key).
+#[cfg(target_os = "windows")]
+const DPAPI_KEY_FILE: &str = "key.dpapi";
+#[cfg(target_os = "windows")]
+const DPAPI_PREVIOUS_KEY_FILE: &str = "key.dpapi.previous";
+
+#[cfg(target_os = "windows")]
+struct WindowsDpapiProvider {
+    current_path: PathBuf,
+    previous_path: PathBuf,
+    entropy: Vec<u8>,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsDpapiProvider {
+    fn new(dir: &Path, account: String) -> Self {
+        let entropy = format!("{OS_SERVICE}|{account}|local-vault-key").into_bytes();
+        Self {
+            current_path: dir.join(DPAPI_KEY_FILE),
+            previous_path: dir.join(DPAPI_PREVIOUS_KEY_FILE),
+            entropy,
+        }
+    }
+
+    fn lookup(&self, previous: bool) -> Result<Option<[u8; super::crypto::KEY_LEN]>, VaultError> {
+        let path = if previous {
+            &self.previous_path
+        } else {
+            &self.current_path
+        };
+        match fs::metadata(path) {
+            Ok(meta) => {
+                if !meta.is_file() {
+                    return Err(VaultError::InvalidKey(format!(
+                        "DPAPI key path {} is not a regular file",
+                        path.display()
+                    )));
+                }
+                let blob = fs::read(path)?;
+                dpapi_unprotect_key(&self.entropy, &blob).map(Some)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(VaultError::Io(err)),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl KeyProvider for WindowsDpapiProvider {
+    fn load_current(&self) -> Result<[u8; super::crypto::KEY_LEN], VaultError> {
+        if let Some(key) = self.lookup(false)? {
+            return Ok(key);
+        }
+        let key = random_provider_key()?;
+        let blob = dpapi_protect_key(&self.entropy, &key)?;
+        write_dpapi_blob_atomic(&self.current_path, &blob)?;
+        // Read back: another process may have raced the create, so converge
+        // on the blob that is actually in place.
+        self.lookup(false)?.ok_or_else(|| {
+            VaultError::Unavailable("DPAPI key entry missing after write".into())
+        })
+    }
+
+    fn load_previous(&self) -> Result<Option<[u8; super::crypto::KEY_LEN]>, VaultError> {
+        self.lookup(true)
+    }
+
+    fn storage_kind(&self) -> KeyStorageKind {
+        KeyStorageKind::OsSecureStore
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn dpapi_protect_key(
+    entropy: &[u8],
+    key: &[u8; super::crypto::KEY_LEN],
+) -> Result<Vec<u8>, VaultError> {
+    use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
+
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: key.len() as u32,
+        pbData: key.as_ptr() as *mut u8,
+    };
+    let mut entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(entropy.len())
+            .map_err(|_| VaultError::InvalidKey("DPAPI entropy too large".into()))?,
+        pbData: entropy.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: all input pointers stay alive across the call; DPAPI allocates
+    // `output.pbData`, which is copied out and freed with LocalFree below.
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            &entropy_blob,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        return Err(VaultError::Unavailable(format!(
+            "Windows DPAPI unavailable (CryptProtectData failed: error {code})"
+        )));
+    }
+    let protected = if output.cbData == 0 || output.pbData.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: DPAPI returned a non-null buffer of `output.cbData` bytes.
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec()
+    };
+    if !output.pbData.is_null() {
+        // SAFETY: `output.pbData` was allocated by CryptProtectData.
+        unsafe { LocalFree(output.pbData as *mut core::ffi::c_void) };
+    }
+    if protected.is_empty() {
+        return Err(VaultError::Unavailable(
+            "Windows DPAPI returned an empty protected key".into(),
+        ));
+    }
+    Ok(protected)
+}
+
+#[cfg(target_os = "windows")]
+fn dpapi_unprotect_key(
+    entropy: &[u8],
+    blob: &[u8],
+) -> Result<[u8; super::crypto::KEY_LEN], VaultError> {
+    use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+    };
+
+    if blob.is_empty() {
+        return Err(VaultError::InvalidKey(
+            "DPAPI-protected key file is empty".into(),
+        ));
+    }
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(blob.len())
+            .map_err(|_| VaultError::InvalidKey("DPAPI-protected key blob too large".into()))?,
+        pbData: blob.as_ptr() as *mut u8,
+    };
+    let mut entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(entropy.len())
+            .map_err(|_| VaultError::InvalidKey("DPAPI entropy too large".into()))?,
+        pbData: entropy.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: all input pointers stay alive across the call; DPAPI allocates
+    // `output.pbData`, which is copied out and freed with LocalFree below.
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            &entropy_blob,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        return Err(VaultError::InvalidKey(format!(
+            "Windows DPAPI could not unprotect the Local Vault key (error {code})"
+        )));
+    }
+    let mut decrypted = if output.cbData == 0 || output.pbData.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: DPAPI returned a non-null buffer of `output.cbData` bytes.
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec()
+    };
+    if !output.pbData.is_null() {
+        // SAFETY: `output.pbData` was allocated by CryptUnprotectData.
+        unsafe { LocalFree(output.pbData as *mut core::ffi::c_void) };
+    }
+    let result = if decrypted.len() == super::crypto::KEY_LEN {
+        let mut key = [0u8; super::crypto::KEY_LEN];
+        key.copy_from_slice(&decrypted);
+        Ok(key)
+    } else {
+        Err(VaultError::InvalidKey(format!(
+            "DPAPI-protected key must decrypt to {} bytes, got {}",
+            super::crypto::KEY_LEN,
+            decrypted.len()
+        )))
+    };
+    zeroize_bytes(&mut decrypted);
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn write_dpapi_blob_atomic(target: &Path, blob: &[u8]) -> Result<(), VaultError> {
+    use ring::rand::{SecureRandom as _, SystemRandom};
+
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    create_owner_only_dir(parent)?;
+    let mut nonce = [0u8; 8];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| VaultError::Unavailable("OS random source failed".into()))?;
+    let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let temp = parent.join(format!(
+        ".{}.{}.{}.tmp",
+        target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("key.dpapi"),
+        std::process::id(),
+        suffix
+    ));
+    let result = (|| -> Result<(), VaultError> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = options.open(&temp)?;
+        file.write_all(blob)?;
+        file.sync_all()?;
+        drop(file);
+        match fs::hard_link(&temp, target) {
+            Ok(()) => {
+                let _ = fs::remove_file(&temp);
+                sync_dir(parent)?;
+                Ok(())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another writer linked its blob first; keep theirs.
+                let _ = fs::remove_file(&temp);
+                sync_dir(parent)?;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                Err(VaultError::Io(err))
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1695,5 +1965,82 @@ mod tests {
         assert!(status.using_key_file);
         assert_eq!(status.notice.as_deref(), Some(INSECURE_KEY_FILE_NOTICE));
         assert_eq!(status.storage, "owner_only_file");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_local_vault_uses_dpapi_and_round_trips_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LocalVault::open(dir.path()).unwrap();
+        assert_eq!(vault.storage_kind(), KeyStorageKind::OsSecureStore);
+        assert!(!vault.using_key_file());
+        assert!(vault.security_notice().is_none());
+
+        let provider = platform_key_provider(vault.dir());
+        let key = provider.load_current().unwrap();
+        assert_eq!(provider.load_current().unwrap(), key);
+        let blob = fs::read(vault.dir().join(DPAPI_KEY_FILE)).unwrap();
+        assert!(blob.len() > KEY_LEN);
+        assert!(
+            !blob.windows(KEY_LEN).any(|window| window == &key[..]),
+            "DPAPI blob must not contain the raw master key"
+        );
+        assert!(!vault_key_path(dir.path()).exists());
+
+        vault
+            .put_secret_with_id(
+                "dpapi-secret",
+                SecretKind::ApiKey,
+                "test",
+                "DPAPI",
+                BTreeMap::new(),
+                &SecretMaterial::from_secret("dpapi-secret-value"),
+                SecretStatus::Active,
+            )
+            .unwrap();
+        assert_eq!(vault.reveal("dpapi-secret").unwrap(), "dpapi-secret-value");
+        drop(vault);
+
+        let reopened = LocalVault::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.reveal("dpapi-secret").unwrap(),
+            "dpapi-secret-value"
+        );
+        assert_eq!(reopened.storage_kind(), KeyStorageKind::OsSecureStore);
+        assert!(!vault_key_path(dir.path()).exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_dpapi_reads_previous_protected_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("vault");
+        create_owner_only_dir(&vault_dir).unwrap();
+        let account = sha256_hex(vault_dir.to_string_lossy().as_bytes());
+        let provider = WindowsDpapiProvider::new(&vault_dir, account);
+        let previous = [7u8; KEY_LEN];
+        let blob = dpapi_protect_key(&provider.entropy, &previous).unwrap();
+        fs::write(vault_dir.join(DPAPI_PREVIOUS_KEY_FILE), blob).unwrap();
+        assert_eq!(provider.load_previous().unwrap(), Some(previous));
+        assert_eq!(provider.load_current().unwrap().len(), KEY_LEN);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_dpapi_corruption_is_not_hidden_by_key_file_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("vault");
+        create_owner_only_dir(&vault_dir).unwrap();
+        fs::write(vault_dir.join(DPAPI_KEY_FILE), b"not a dpapi blob").unwrap();
+        let account = sha256_hex(vault_dir.to_string_lossy().as_bytes());
+        let fallback = FileKeyProvider::new(vault_key_path(dir.path()));
+        let provider = FallbackKeyProvider::new(
+            Box::new(WindowsDpapiProvider::new(&vault_dir, account)),
+            fallback,
+        );
+        let err = provider.load_current().unwrap_err();
+        assert!(matches!(err, VaultError::InvalidKey(_)), "{err:?}");
+        assert!(!provider.is_using_fallback());
+        assert!(!vault_key_path(dir.path()).exists());
     }
 }
