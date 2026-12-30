@@ -3169,6 +3169,7 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
                 title: "Task on B".into(),
                 workflow: None,
                 path: None,
+                start: None,
                 criteria: vec![],
                 issue: None,
                 threads: vec![zeron_proto::task::TaskThread {

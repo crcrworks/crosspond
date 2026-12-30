@@ -133,6 +133,7 @@ async fn a_thread_of_a_task_uses_the_tasks_owner_and_a_loose_thread_its_own() {
                 title: "Sign in to the console".into(),
                 workflow: Some("development".into()),
                 path: None,
+                start: None,
                 criteria: vec!["the console is signed in".into()],
                 issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
@@ -183,6 +184,7 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
                 title: "Sign in to the console".into(),
                 workflow: None,
                 path: None,
+                start: None,
                 criteria: vec![],
                 issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
@@ -210,6 +212,7 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
                 title: "A later piece of work".into(),
                 workflow: None,
                 path: None,
+                start: None,
                 criteria: vec![],
                 issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
@@ -586,6 +589,7 @@ async fn a_chat_cannot_reach_another_tasks_machine_by_naming_it() {
                 title: "Sign in".into(),
                 workflow: None,
                 path: None,
+                start: None,
                 criteria: vec![],
                 issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
@@ -863,6 +867,7 @@ async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() 
                 title: "Sign in".into(),
                 workflow: None,
                 path: None,
+                start: None,
                 criteria: vec![],
                 issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
@@ -1115,6 +1120,7 @@ async fn a_bot_defaults_to_its_persistent_headless_vm_and_can_cut_out_an_isolate
                     title: "VPN mail".into(),
                     workflow: None,
                     path: None,
+                    start: None,
                     criteria: vec![],
                     issue: None,
                     threads: vec![zeron_proto::task::TaskThread {
