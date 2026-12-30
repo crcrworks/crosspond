@@ -50,7 +50,8 @@ MCP には、Vault の接続を engine のループバック gateway に解決�
 macOS では Keychain を使うが、Cloud では Keychain を無効にして `credentials.rs` が Vault grant から管理ファイルを作る。
 Codex と Claude Code では refresh token を空にし、Vault を唯一の refresher にする。
 `RunRequest::env` は serde で skip され、session doc、journal、wire に残らない。
-CLI の credential blob には `mcpOAuth`、`mcpOAuthClientConfig`、`pluginSecrets` という sibling key があり、書き換え時に保持されるが、その秘密の共通 Vault への移行先はまだ定義されていない。
+CLI の credential blob には `mcpOAuth`、`mcpOAuthClientConfig` という sibling key があり、書き換え時に保持される。
+旧 `pluginSecrets` は `agent_accounts` の読み書き境界で Local Vault のプラグイン所有接続へ移行し、live blob と保存スロットから除去する。
 
 プラグインは manifest の権限、デバイスごとの同意、専用の同意ウィンドウを持つ。
 `crates/engine/src/plugins/manifest.rs` の `KNOWN_PERMISSIONS` に権限が列挙され、`apps/zgx/src/plugins/consent.rs` と `apps/zgx/ui/consent.luau` が、プラグインやテンプレートのない専用ウィンドウで承認を取る。
@@ -265,7 +266,8 @@ Antigravity の既存 proxy はこのパターンの先例である。
 ローカルで既存の `agent_accounts` が CLI のネイティブなログインを持っている場合、段階 3 まではその保存先を維持する。
 Vault へ移す場合は、プロバイダーごとに「Vault が refresh を持ち、CLI へは空の refresh で短命 access token を渡す」か「CLI のネイティブ保存を唯一の所有者とし、Vault は参照しない」のどちらかに決める。
 両方が refresh token を持つ状態を作らない。
-既存の `agent_accounts` が credential blob を書き換えるとき、`mcpOAuth`、`mcpOAuthClientConfig`、`pluginSecrets` を保持する処理は維持する。
+既存の `agent_accounts` が credential blob を書き換えるとき、`mcpOAuth`、`mcpOAuthClientConfig` を保持する処理は維持する。
+旧 `pluginSecrets` は保持せず Local Vault の接続へ移行し、元の blob とスロットから除去する。
 
 ローカル stdio MCP は、そのプロセスが環境変数や設定ファイルを読めるため、秘密はそのプロセスへ開示される。
 同意画面には、インストールした MCP サーバーが credential を読めることを示す。
@@ -471,7 +473,7 @@ Vault の操作は、次の 4 種類を混ぜない。
 - engine にホストアダプターの境界を作り、Mail、Google、Apple の接続と操作を追加する。OAuth とアプリ固有パスワードの入口は本人の Settings に置き、refresh は Vault だけで行う。
 - 読み取りと下書きは接続 grant で実行し、送信、削除、共有などの外部作用は、内容のハッシュに結び付いた一度限りの確認を必須にする。`input_ledger` の常時許可をこれらの操作へ使わない。
 - `VaultConnections` の `kind: "plugin"` は設定の分類に留め、その grant をプラグインへ返さない。プラグインは型付きホスト操作だけを使う。
-- `agent_accounts` の sibling key にある `pluginSecrets` の利用箇所を確認し、Vault の接続またはホストアダプターへ移す。移行までは既存の保持処理を維持する。
+- `agent_accounts` の sibling key にある `pluginSecrets` の利用箇所を確認し、Vault の接続またはホストアダプターへ移す。洗い出しでは `pluginSecrets` を読む Crosspond プラグインは 0 件だったため、既存の保存値は Local Vault の `ConnectionKind::Plugin` 接続（許可利用者は `host:claude-code` のみ）へ移行し、live blob と保存スロットからは除去する。
 
 完了条件は、ブラウザのスナップショットと tool 返り値に秘密が現れず、プラグインが token やヘッダーを取得できず、Mail の送信と削除が本人の一度限りの確認なしに実行できないことである。
 
@@ -483,7 +485,7 @@ Vault の操作は、次の 4 種類を混ぜない。
   - Codex、Cursor、Devin、OpenCode、Pi、Hermes、Muse、ACP registry、Fx、decision、mock：CLI ネイティブ保存を唯一の所有者とし、zeron は refresh しない。
   - ローカルには Cloud の `credentials.rs` のような管理 token endpoint がないため、ローカル CLI へ空の refresh token を渡す方式は採らない。Cloud の `credentials.rs` は従来どおり短命 access token と空の refresh token を管理ファイルへ書き、Vault の single-flight で更新する。
 - Cloud の `credentials.rs` と同じく、Vault が refresh を持つ場合は短命 access token を管理ファイルへ書き、更新を Vault の single-flight にする。CLI の Keychain や認証ファイルに refresh token が重複しないことをテストする。ローカルでは CLI ネイティブの sibling key をスロットへ複製せず live 側だけに置き、切り替え時に live 側から合成することをテストする。
-- ローカルの API キー、MCP、プラグインの接続を Vault に寄せ、既存の `mcp-servers.json` と CLI の sibling key に秘密が残らないようにする。stage 1 で `mcp-servers.json` から平文秘密を除去済みで、stage 3 の洗い出しでは `pluginSecrets` を読む Crosspond プラグインは 0 件だったため、Claude Code の sibling key は CLI ネイティブの所有者に残し、スロットには複製しない。ローカル Vault の単一接続削除と Settings の Connections 一覧・削除を追加し、秘密を消さずに接続だけ失効できるようにする。
+- ローカルの API キー、MCP、プラグインの接続を Vault に寄せ、既存の `mcp-servers.json` と CLI の sibling key に秘密が残らないようにする。stage 1 で `mcp-servers.json` から平文秘密を除去済みで、stage 3 の洗い出しでは `pluginSecrets` を読む Crosspond プラグインは 0 件だった。旧 `pluginSecrets` は `agent_accounts` が読み書きする境界で Local Vault のプラグイン所有接続へ移行し、live credential blob と保存スロットから除去する。`mcpOAuth` と `mcpOAuthClientConfig` は CLI ネイティブの所有者に残し、スロットには複製しない。ローカル Vault の単一接続削除と Settings の Connections 一覧・削除を追加し、秘密を消さずに接続だけ失効できるようにする。
 - MCP server URL と OAuth discovery の token / authorization / registration endpoint に Vault と同じ HTTPS・公開ホスト検証を適用し、MCP gateway と `agent_accounts` の HTTP client はリダイレクトを自動追跡しない。
 - Cloud runner は引き続き `zeron-vault` の device 鍵、署名 grant、`authorizedDevices`、kill switch を使い、ローカル Vault と契約だけを揃える。`VAULT_KEK`、DO の保存先、macOS Keychain を使わない制約は変えない。
 - デバイス間の秘密同期は実装しない。必要になった時点で、Loro やリレーとは別の暗号化同期プロトコルとして設計する。
@@ -500,7 +502,7 @@ Vault の操作は、次の 4 種類を混ぜない。
 - ブラウザの「Vault に保存」で、アプリがフォーム送信後の値をどう扱うか、パスキーや外部パスワード管理との関係をどうするかは、ブラウザ側の設計で詰める。今回の autofill は既存の sensitive フィールドを緩めない範囲に限る。
 - Mail、Google、Apple の操作分類と provider ごとの scope は、実装前に allowlist としてレビューする。送信と削除を常時許可しない方針は固定する。
 - ホストアダプターを engine 内に置くか、アプリ側の信頼されたプロセスに置くかは、ローカルで engine とアプリが分かれている現状に合わせて決める。どちらでも、秘密の復号と grant 判定を engine の Vault に集める。
-- プラグインの既存 `pluginSecrets` が実際にどのプラグインで使われているかを洗い出し、移行前に互換性の影響を確認する。
+- `pluginSecrets` を読む Crosspond プラグインは 0 件で、保存値は Local Vault のホスト専用接続へ移行済みである。将来プラグインが個別の plugin secret を必要とする場合は、保存済みの不透明な JSON をプラグインへ渡さず、型付きホスト操作のアダプターを追加して接続 grant の対象を絞る。
 
 ## 10. 受け入れ基準との対応
 

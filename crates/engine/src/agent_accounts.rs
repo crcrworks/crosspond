@@ -119,6 +119,7 @@ mod api_keys;
 mod muse;
 mod pins;
 mod oauth;
+mod plugin_secrets;
 mod registry_login;
 #[cfg(test)]
 mod provider_tests;
@@ -158,18 +159,17 @@ const CURSOR_SAND_USAGE: &str = "aiserver.v1.DashboardService/GetSandUsageStatus
 const CURSOR_DEFAULT_BACKEND: &str = "https://api2.cursor.sh";
 
 /// Claude Code stores these next to `claudeAiOauth` in the same credential
-/// blob. Vault stage 3's inventory found no Crosspond plugin reading
-/// `pluginSecrets`, and Claude Code itself is its only writer/owner today, so
-/// these remain CLI-native and are never copied into a slot: the live blob is
-/// the single owner. `compose_claude_credentials` preserves them verbatim
-/// until a plugin host adapter migrates a concrete consumer to a Vault
-/// Connection (docs/design/vault.md §5.5, §8).
+/// blob and shares them across account switches. They remain CLI-native and
+/// are never copied into a slot: the live blob is the single owner.
+/// `compose_claude_credentials` preserves them verbatim. Legacy
+/// `pluginSecrets` is not here — it is migrated into the Local Vault as a
+/// plugin-owned, host-only connection and scrubbed from both live credentials
+/// and saved slots (docs/design/vault.md §5.5, §8).
 const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
     "mcpOAuth",
     "mcpOAuthClientConfig",
     "mcpXaaIdp",
     "mcpXaaIdpConfig",
-    "pluginSecrets",
 ];
 
 /// Who owns the refresh token for a CLI login. One owner per provider, so a
@@ -1219,7 +1219,25 @@ impl AgentAccounts {
                 message,
             });
         }
-        if let Some(detected) = claude {
+        if let Some(mut detected) = claude {
+            if detected
+                .credentials
+                .as_ref()
+                .is_some_and(plugin_secrets::has_claude_plugin_secrets)
+            {
+                match self.migrate_live_claude_plugin_secrets().await {
+                    Ok(true) => {
+                        if let Some(credentials) = detected.credentials.as_mut() {
+                            plugin_secrets::remove_claude_plugin_secrets(credentials);
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(err) => tracing::warn!(
+                        error = %err,
+                        "Claude Code pluginSecrets migration failed; keeping the original credential store"
+                    ),
+                }
+            }
             live(HarnessId::ClaudeCode, &detected);
             if detected.credentials.is_some() {
                 self.snapshot_detected(HarnessId::ClaudeCode, &detected)?;
@@ -1622,11 +1640,22 @@ impl AgentAccounts {
     }
 
     async fn activate_claude(&self, slot: &Slot) -> Result<(), EngineError> {
-        // Slot owns the account login; live owns MCP/plugin OAuth that lives in
-        // the same blob. A wholesale replace would restore stale (or empty)
+        // Slot owns the account login; live owns MCP OAuth that lives in the
+        // same blob. A wholesale replace would restore stale (or empty)
         // mcpOAuth from the target snapshot and force every MCP to re-auth.
-        let (live, _) = self.read_claude_credentials().await;
-        let credentials = compose_claude_credentials(&slot.credentials, live.as_ref());
+        // Legacy pluginSecrets is migrated to the Local Vault from both sides
+        // before either blob is replaced.
+        let (mut live, _) = self.read_claude_credentials().await;
+        if let Some(live) = live.as_mut() {
+            self.migrate_claude_plugin_secrets_value(live, "cli-live")?;
+        }
+        let mut target = slot.credentials.clone();
+        if self.migrate_claude_plugin_secrets_value(&mut target, "slot")? {
+            let mut scrubbed = slot.clone();
+            scrubbed.credentials = target.clone();
+            self.write_slot(&scrubbed)?;
+        }
+        let credentials = compose_claude_credentials(&target, live.as_ref());
         self.write_claude_credentials(&credentials).await?;
         // Merge the identity back into ~/.claude.json — everything else (caches,
         // project history, onboarding flags, mcpServers) is left untouched, which
@@ -1788,8 +1817,9 @@ impl AgentAccounts {
                     ));
                 }
                 if let Some(mut credentials) = live {
-                    // Only the account login goes — machine-shared MCP/plugin
-                    // OAuth in the same blob stays.
+                    // Only the account login goes — machine-shared MCP OAuth
+                    // in the same blob stays (legacy pluginSecrets is migrated
+                    // to the Local Vault by `write_claude_credentials`).
                     if let Some(map) = credentials.as_object_mut() {
                         map.remove("claudeAiOauth");
                     }
@@ -4270,13 +4300,24 @@ impl AgentAccounts {
                 .map(|existing| existing.profile)
                 .unwrap_or_else(|| d.profile.clone()),
         };
-        // Claude Code's CLI-native siblings (`mcpOAuth`, `pluginSecrets`, …)
-        // have exactly one owner: the live blob. Storing a copy in the slot
-        // would duplicate secrets in two files; switching accounts always
-        // composes them from the live file (`compose_claude_credentials`).
+        // Claude Code's CLI-native siblings (`mcpOAuth`, …) have exactly one
+        // owner: the live blob. Storing a copy in the slot would duplicate
+        // secrets in two files; switching accounts always composes them from
+        // the live file (`compose_claude_credentials`). Legacy `pluginSecrets`
+        // is migrated to the Local Vault instead of being copied or dropped.
         let mut credentials = credentials.clone();
         if harness == HarnessId::ClaudeCode {
             strip_claude_shared_credentials(&mut credentials);
+            if let Err(err) =
+                self.migrate_claude_plugin_secrets_value(&mut credentials, &format!("slot:{id}"))
+            {
+                tracing::warn!(
+                    slot = %id,
+                    error = %err,
+                    "Claude pluginSecrets migration failed; leaving the existing slot untouched"
+                );
+                return Ok(());
+            }
         }
         self.write_slot(&Slot {
             id,
@@ -4300,6 +4341,23 @@ impl AgentAccounts {
             serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
         if harness == HarnessId::ClaudeCode {
             strip_claude_shared_credentials(&mut slot.credentials);
+            match self.migrate_claude_plugin_secrets_from_slot(&mut slot) {
+                Ok(true) => {
+                    if let Err(err) = self.write_slot(&slot) {
+                        tracing::warn!(
+                            slot = %slot.id,
+                            error = %err,
+                            "scrubbing migrated Claude pluginSecrets from slot failed"
+                        );
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => tracing::warn!(
+                    slot = %slot.id,
+                    error = %err,
+                    "Claude pluginSecrets migration failed; leaving the original slot untouched"
+                ),
+            }
         }
         self.hydrate_slot_api_key(&mut slot);
         Some(slot)
@@ -4357,10 +4415,38 @@ impl AgentAccounts {
         (read_json(&self.inner.config.claude_creds_file()), None)
     }
 
+    /// Migrate the live Claude credential store's legacy `pluginSecrets` into
+    /// the Local Vault, then rewrite the store without it. Holds Claude Code's
+    /// refresh lock and re-reads before writing so a just-rotated OAuth pair is
+    /// never replaced. Failure leaves the original store untouched.
+    async fn migrate_live_claude_plugin_secrets(&self) -> Result<bool, EngineError> {
+        let _claude_lock = self.claude_refresh_lock().await?;
+        let (live, warning) = self.read_claude_credentials().await;
+        let Some(live) = live else {
+            return Ok(false);
+        };
+        if !plugin_secrets::has_claude_plugin_secrets(&live) {
+            return Ok(false);
+        }
+        if warning.is_some() {
+            return Err(EngineError::Other(
+                "Claude Code's credential store couldn't be read cleanly; plugin secrets were not migrated"
+                    .into(),
+            ));
+        }
+        // `write_claude_credentials` migrates the sibling key before sealing
+        // the rewritten blob, so a Vault failure aborts without a write.
+        self.write_claude_credentials(&live).await?;
+        *lock(&self.inner.claude_credentials) = None;
+        Ok(true)
+    }
+
     async fn write_claude_credentials(
         &self,
         credentials: &serde_json::Value,
     ) -> Result<(), EngineError> {
+        let mut credentials = credentials.clone();
+        self.migrate_claude_plugin_secrets_value(&mut credentials, "cli-live")?;
         let json = credentials.to_string();
         #[cfg(target_os = "macos")]
         if let Some(service) = &self.inner.config.claude_keychain_service {
@@ -4450,11 +4536,26 @@ impl AgentAccounts {
         let mut slots = self.read_slots_raw(harness);
         for slot in &mut slots {
             self.hydrate_slot_api_key(slot);
-            if harness == HarnessId::ClaudeCode
-                && strip_claude_shared_credentials(&mut slot.credentials)
-                && let Err(err) = self.write_slot(slot)
-            {
-                tracing::warn!(slot = %slot.id, error = %err, "scrubbing Claude shared keys from slot failed");
+            if harness == HarnessId::ClaudeCode {
+                let stripped = strip_claude_shared_credentials(&mut slot.credentials);
+                match self.migrate_claude_plugin_secrets_from_slot(slot) {
+                    Ok(migrated) => {
+                        if (stripped || migrated)
+                            && let Err(err) = self.write_slot(slot)
+                        {
+                            tracing::warn!(
+                                slot = %slot.id,
+                                error = %err,
+                                "scrubbing Claude shared keys from slot failed"
+                            );
+                        }
+                    }
+                    Err(err) => tracing::warn!(
+                        slot = %slot.id,
+                        error = %err,
+                        "Claude pluginSecrets migration failed; leaving the original slot untouched"
+                    ),
+                }
             }
         }
         slots
@@ -4470,6 +4571,7 @@ impl AgentAccounts {
         let mut full = slot.clone();
         if full.harness == HarnessId::ClaudeCode {
             strip_claude_shared_credentials(&mut full.credentials);
+            self.migrate_claude_plugin_secrets_from_slot(&mut full)?;
         }
         full.created_at = existing
             .and_then(|e| e.created_at.or(Some(e.saved_at)))
@@ -5003,9 +5105,10 @@ impl AgentAccounts {
             }
         }
         let mut refreshed = slot.clone();
-        // Keep sibling keys (mcpOAuth, pluginSecrets, …) — rewriting the blob
-        // as oauth-only would drop them, and a later activate of this slot
-        // would have nothing to merge if live credentials were also empty.
+        // Keep CLI-native sibling keys (mcpOAuth, …) — rewriting the blob as
+        // oauth-only would drop them, and a later activate of this slot would
+        // have nothing to merge if live credentials were also empty. Legacy
+        // pluginSecrets is migrated by `write_slot` below.
         refreshed.credentials = with_claude_ai_oauth(&slot.credentials, updated);
         refreshed.saved_at = now_ms();
         if let Err(err) = self.write_slot(&refreshed) {
@@ -5532,8 +5635,8 @@ fn codex_window_label(span_seconds: i64) -> &'static str {
     zeron_proto::plan_usage::codex_window_label(span_seconds)
 }
 
-/// Remove CLI-native sibling keys (`mcpOAuth`, `pluginSecrets`, …) from a
-/// saved Claude slot blob. Returns whether anything was removed.
+/// Remove CLI-native sibling keys (`mcpOAuth`, …) from a saved Claude slot
+/// blob. Returns whether anything was removed.
 fn strip_claude_shared_credentials(credentials: &mut serde_json::Value) -> bool {
     let Some(obj) = credentials.as_object_mut() else {
         return false;
@@ -5552,27 +5655,36 @@ fn strip_claude_shared_credentials(credentials: &mut serde_json::Value) -> bool 
 /// `claudeAiOauth` (and any other slot-owned sibling, including
 /// `trustedDeviceToken`) come from `target`. Allowlisted shared keys come
 /// from `live`, presence and absence alike — a key the live blob no longer
-/// holds is not resurrected from the slot. When there is no live JSON object
-/// (or the target is not a Claude OAuth blob), `target` is returned unchanged.
+/// holds is not resurrected from the slot. Legacy `pluginSecrets` is never
+/// composed into the result: it is migrated to the Local Vault instead.
 fn compose_claude_credentials(
     target: &serde_json::Value,
     live: Option<&serde_json::Value>,
 ) -> serde_json::Value {
-    let Some(live_obj) = live.and_then(|v| v.as_object()) else {
-        return target.clone();
-    };
     let Some(target_obj) = target.as_object() else {
         return target.clone();
     };
     if !target_obj.contains_key("claudeAiOauth") {
-        return target.clone();
+        let mut target = target.clone();
+        plugin_secrets::remove_claude_plugin_secrets(&mut target);
+        return target;
     }
+    let Some(live_obj) = live.and_then(|v| v.as_object()) else {
+        let mut composed = serde_json::Map::new();
+        for (key, value) in target_obj {
+            if key != plugin_secrets::CLAUDE_PLUGIN_SECRETS_KEY {
+                composed.insert(key.clone(), value.clone());
+            }
+        }
+        return serde_json::Value::Object(composed);
+    };
     let unrecognized: Vec<&str> = live_obj
         .keys()
         .map(String::as_str)
         .filter(|key| {
             *key != "claudeAiOauth"
                 && *key != "trustedDeviceToken"
+                && *key != plugin_secrets::CLAUDE_PLUGIN_SECRETS_KEY
                 && !CLAUDE_SHARED_CREDENTIAL_KEYS.contains(key)
         })
         .collect();
@@ -5584,7 +5696,9 @@ fn compose_claude_credentials(
     }
     let mut composed = serde_json::Map::new();
     for (key, value) in target_obj {
-        if !CLAUDE_SHARED_CREDENTIAL_KEYS.contains(&key.as_str()) {
+        if key != plugin_secrets::CLAUDE_PLUGIN_SECRETS_KEY
+            && !CLAUDE_SHARED_CREDENTIAL_KEYS.contains(&key.as_str())
+        {
             composed.insert(key.clone(), value.clone());
         }
     }
@@ -7672,7 +7786,6 @@ mod tests {
         let mut credentials = serde_json::json!({
             "claudeAiOauth": { "accessToken": "a", "refreshToken": "r" },
             "mcpOAuth": { "github": { "accessToken": "live" } },
-            "pluginSecrets": { "live": true },
             "trustedDeviceToken": "device",
         });
         assert!(strip_claude_shared_credentials(&mut credentials));
@@ -7680,7 +7793,6 @@ mod tests {
         assert!(credentials.get("claudeAiOauth").is_some());
         assert!(credentials.get("trustedDeviceToken").is_some());
         assert!(credentials.get("mcpOAuth").is_none());
-        assert!(credentials.get("pluginSecrets").is_none());
     }
 
     #[test]
@@ -7701,8 +7813,18 @@ mod tests {
         assert_eq!(composed["claudeAiOauth"]["accessToken"], "alice");
         assert_eq!(composed["trustedDeviceToken"], "alice-device");
         assert_eq!(composed["mcpOAuth"]["github"]["accessToken"], "live");
-        assert_eq!(composed["pluginSecrets"]["live"], true);
-        assert!(composed["pluginSecrets"].get("old").is_none());
+        assert!(composed.get("pluginSecrets").is_none());
+    }
+
+    #[test]
+    fn compose_claude_credentials_without_live_drops_inherited_plugin_secrets() {
+        let target = serde_json::json!({
+            "claudeAiOauth": { "accessToken": "alice" },
+            "pluginSecrets": { "old": true },
+        });
+        let composed = compose_claude_credentials(&target, None);
+        assert_eq!(composed["claudeAiOauth"]["accessToken"], "alice");
+        assert!(composed.get("pluginSecrets").is_none());
     }
 
     #[test]
@@ -8461,6 +8583,22 @@ mod login_tests {
         );
     }
 
+    fn attach_test_vault(
+        accounts: &AgentAccounts,
+        root: &Path,
+    ) -> Arc<crate::local_vault::LocalVault> {
+        use crate::local_vault::{KEY_LEN, LocalVault, MemoryKeyProvider};
+        let vault = Arc::new(
+            LocalVault::with_provider(
+                &config(root).data_dir,
+                Arc::new(MemoryKeyProvider::new([29u8; KEY_LEN])),
+            )
+            .unwrap(),
+        );
+        accounts.attach_local_vault(vault.clone());
+        vault
+    }
+
     fn write_live_claude(root: &Path, uuid: &str, email: &str, token: &str) {
         let config = config(root);
         write(
@@ -8611,9 +8749,11 @@ mod login_tests {
     async fn saved_claude_slots_scrub_cli_shared_credentials_on_read() {
         let tmp = tempfile::tempdir().unwrap();
         let accounts = AgentAccounts::new(config(tmp.path()));
+        let vault = attach_test_vault(&accounts, tmp.path());
         let mut slot = claude_slot("acct-b", "b@example.com", "rt-b", 1);
         slot.credentials["mcpOAuth"] = serde_json::json!({ "github": { "refreshToken": "r" } });
-        slot.credentials["pluginSecrets"] = serde_json::json!({ "old": true });
+        slot.credentials["pluginSecrets"] =
+            serde_json::json!({ "token": "slot-plugin-secret-value" });
         let file = accounts
             .slots_dir(HarnessId::ClaudeCode)
             .unwrap()
@@ -8628,6 +8768,140 @@ mod login_tests {
         let on_disk = read_json(&file).unwrap();
         assert!(on_disk["credentials"].get("mcpOAuth").is_none());
         assert!(on_disk["credentials"].get("pluginSecrets").is_none());
+
+        let connections = vault.list_connections().unwrap();
+        assert_eq!(connections.len(), 1, "{connections:?}");
+        assert_eq!(
+            connections[0].kind,
+            zeron_proto::vault::ConnectionKind::Plugin
+        );
+        assert_eq!(connections[0].service, "claude-code");
+        assert_eq!(
+            connections[0].allowed_consumers,
+            vec!["host:claude-code".to_string()]
+        );
+        let secret_id = connections[0].auth_ref.as_deref().unwrap();
+        assert_eq!(
+            vault.reveal(secret_id).unwrap(),
+            serde_json::json!({ "token": "slot-plugin-secret-value" }).to_string()
+        );
+        let store = std::fs::read_to_string(vault.store_path()).unwrap();
+        let audit = std::fs::read_to_string(
+            vault
+                .store_path()
+                .parent()
+                .unwrap()
+                .join(crate::local_vault::AUDIT_FILE),
+        )
+        .unwrap();
+        assert!(!store.contains("slot-plugin-secret-value"), "{store}");
+        assert!(!audit.contains("slot-plugin-secret-value"), "{audit}");
+        let slot_bytes = std::fs::read_to_string(&file).unwrap();
+        assert!(!slot_bytes.contains("slot-plugin-secret-value"));
+    }
+
+    #[tokio::test]
+    async fn claude_live_plugin_secrets_are_migrated_and_scrubbed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(config(tmp.path()));
+        let vault = attach_test_vault(&accounts, tmp.path());
+        write_live_claude(tmp.path(), "acct-a", "a@example.com", "live-token");
+        let creds_path = config(tmp.path()).claude_creds_file();
+        let mut live = read_json(&creds_path).unwrap();
+        live["pluginSecrets"] = serde_json::json!({ "token": "live-plugin-secret-value" });
+        write(&creds_path, &live.to_string());
+
+        let snapshot = accounts.list(false).await.unwrap();
+        assert!(snapshot.accounts.iter().any(|a| a.harness == HarnessId::ClaudeCode));
+
+        let live = read_json(&creds_path).unwrap();
+        assert!(live.get("pluginSecrets").is_none());
+        assert_eq!(live["mcpOAuth"]["server"], "keep");
+        let slots = accounts.read_slots(HarnessId::ClaudeCode);
+        assert_eq!(slots.len(), 1);
+        assert!(slots[0].credentials.get("pluginSecrets").is_none());
+
+        let connections = vault.list_connections().unwrap();
+        assert_eq!(connections.len(), 1, "{connections:?}");
+        assert_eq!(
+            connections[0].kind,
+            zeron_proto::vault::ConnectionKind::Plugin
+        );
+        let secret_id = connections[0].auth_ref.as_deref().unwrap();
+        assert_eq!(
+            vault.reveal(secret_id).unwrap(),
+            serde_json::json!({ "token": "live-plugin-secret-value" }).to_string()
+        );
+        let store = std::fs::read_to_string(vault.store_path()).unwrap();
+        assert!(!store.contains("live-plugin-secret-value"), "{store}");
+        assert!(!live.to_string().contains("live-plugin-secret-value"));
+    }
+
+    #[tokio::test]
+    async fn claude_plugin_secrets_migration_failure_keeps_every_source_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(config(tmp.path()));
+        let vault = attach_test_vault(&accounts, tmp.path());
+        write_live_claude(tmp.path(), "acct-a", "a@example.com", "live-token");
+        let creds_path = config(tmp.path()).claude_creds_file();
+        let mut live = read_json(&creds_path).unwrap();
+        live["pluginSecrets"] = serde_json::json!({ "token": "live-failure-secret" });
+        write(&creds_path, &live.to_string());
+        let live_before = std::fs::read_to_string(&creds_path).unwrap();
+
+        let mut slot = claude_slot("acct-b", "b@example.com", "rt-b", 1);
+        slot.credentials["pluginSecrets"] =
+            serde_json::json!({ "token": "slot-failure-secret" });
+        let slot_file = accounts
+            .slots_dir(HarnessId::ClaudeCode)
+            .unwrap()
+            .join(format!("{}.json", slot.id));
+        write(&slot_file, &serde_json::to_string(&slot).unwrap());
+        let slot_before = std::fs::read_to_string(&slot_file).unwrap();
+
+        vault.set_kill_switch(true).unwrap();
+        // List and read both tolerate the Vault outage and retain the source.
+        let _ = accounts.list(false).await.unwrap();
+        let slots = accounts.read_slots(HarnessId::ClaudeCode);
+        assert_eq!(slots.len(), 1);
+        assert!(slots[0].credentials.get("pluginSecrets").is_some());
+        assert_eq!(std::fs::read_to_string(&creds_path).unwrap(), live_before);
+        assert_eq!(std::fs::read_to_string(&slot_file).unwrap(), slot_before);
+
+        // Retrying once the Vault is available migrates both copies and
+        // leaves no source secret behind.
+        vault.set_kill_switch(false).unwrap();
+        let _ = accounts.list(false).await.unwrap();
+        let _ = accounts.read_slots(HarnessId::ClaudeCode);
+        let live = read_json(&creds_path).unwrap();
+        assert!(live.get("pluginSecrets").is_none());
+        let on_disk = read_json(&slot_file).unwrap();
+        assert!(on_disk["credentials"].get("pluginSecrets").is_none());
+        let connections = vault.list_connections().unwrap();
+        assert_eq!(connections.len(), 2, "{connections:?}");
+        let mut revealed = std::collections::BTreeSet::new();
+        for connection in &connections {
+            assert_eq!(
+                connection.kind,
+                zeron_proto::vault::ConnectionKind::Plugin
+            );
+            assert_eq!(
+                connection.allowed_consumers,
+                vec!["host:claude-code".to_string()]
+            );
+            let secret_id = connection.auth_ref.as_deref().unwrap();
+            revealed.insert(vault.reveal(secret_id).unwrap());
+        }
+        assert!(
+            revealed.contains(
+                &serde_json::json!({ "token": "live-failure-secret" }).to_string()
+            )
+        );
+        assert!(
+            revealed.contains(
+                &serde_json::json!({ "token": "slot-failure-secret" }).to_string()
+            )
+        );
     }
 
     #[tokio::test]
