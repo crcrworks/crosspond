@@ -38,6 +38,12 @@ local function open_vault(app: any): any
 	return app
 end
 
+local function box(app: any, target: string): { x: number, y: number, w: number, h: number }
+	local line = (app:tree(target):match("[^\n]+")) :: string
+	local x, y, w, h = line:match("(%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+	return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+end
+
 test("Vault: lists masked records, reveals only in a dialog, and logs the reveal", function()
 	local app = open_vault(mount_settings())
 	expect(shows(app, PAGE, "OpenRouter ····WXYZ")).to_be(true)
@@ -59,6 +65,51 @@ test("Vault: lists masked records, reveals only in a dialog, and logs the reveal
 	app:click(`{dialog} >> role:button "Done"`)
 	app:frames(10)
 	expect(app:state("settings_vault_reveal_open")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("Vault: a long audit log scrolls in a bounded virtualized card, newest in view", function()
+	local app = mount_settings()
+	local src = app:state("settings_stub_vault") :: any
+	local seeded = table.clone(src)
+	local seeded_entries = {}
+	for i = 1, 500 do
+		table.insert(seeded_entries, {
+			operation = string.format("audit-op-%04d", i),
+			provider = "p",
+			result = "ok",
+			at = 1793600000000 + i * 1000,
+		})
+	end
+	seeded.entries = seeded_entries
+	app:set_state("settings_stub_vault", seeded)
+	open_vault(app)
+	app:scroll(PAGE, 100000)
+	app:frames(30)
+	expect(box(app, PAGE).h < 6000).to_be(true)
+	expect(box(app, "#vault-audit-scroll").h <= 320).to_be(true)
+	expect(box(app, "#vault-audit-scroll").h > 200).to_be(true)
+	-- Only the rows the card shows (and its overscan) are built.
+	local built = 0
+	for line in app:tree(PAGE):gmatch("[^\n]+") do
+		if line:find("audit-op-", 1, true) then
+			built += 1
+		end
+	end
+	expect(built > 0).to_be(true)
+	expect(built < 40).to_be(true)
+	-- The log reads oldest first, newest last: the newest end shows on open,
+	-- and the card scrolls up to the oldest.
+	expect(shows(app, PAGE, "audit-op-0500")).to_be(true)
+	expect(shows(app, PAGE, "audit-op-0001")).to_be(false)
+	-- End the page's wheel gesture before scrolling the card on its own.
+	app:click("#vault-audit-scroll")
+	app:scroll("#vault-audit-scroll", -100000)
+	app:frames(20)
+	expect(shows(app, PAGE, "audit-op-0001")).to_be(true)
+	expect(shows(app, PAGE, "audit-op-0500")).to_be(false)
+	expect(box(app, "#vault-audit-scroll").h <= 320).to_be(true)
+	expect(box(app, PAGE).h < 6000).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 

@@ -31,6 +31,7 @@ use super::key_provider::{
 };
 
 pub const STORE_VERSION: u32 = 1;
+const AUDIT_CAP: usize = 1000;
 pub const LOCAL_VAULT_ID: &str = "local";
 pub const STORE_FILE: &str = "store.json";
 pub const AUDIT_FILE: &str = "audit.jsonl";
@@ -38,6 +39,13 @@ pub const KILL_SWITCH_FILE: &str = "kill-switch";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn trim_audit(audit: &mut Vec<AuditEntry>) {
+    if audit.len() > AUDIT_CAP {
+        let excess = audit.len() - AUDIT_CAP;
+        audit.drain(0..excess);
+    }
 }
 
 fn now_ms() -> i64 {
@@ -382,7 +390,7 @@ impl LocalVault {
     fn read_disk(&self) -> Result<DiskStore, VaultError> {
         match fs::read(&self.store_path) {
             Ok(bytes) => {
-                let store: DiskStore = serde_json::from_slice(&bytes)
+                let mut store: DiskStore = serde_json::from_slice(&bytes)
                     .map_err(|err| VaultError::Unavailable(format!("store unreadable: {err}")))?;
                 if store.version > STORE_VERSION {
                     return Err(VaultError::Unavailable(format!(
@@ -390,6 +398,7 @@ impl LocalVault {
                         store.version
                     )));
                 }
+                trim_audit(&mut store.audit);
                 Ok(store)
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -445,10 +454,7 @@ impl LocalVault {
 
     fn append_audit(&self, disk: &mut DiskStore, entry: AuditEntry) {
         disk.audit.push(entry.clone());
-        if disk.audit.len() > 1000 {
-            let excess = disk.audit.len() - 1000;
-            disk.audit.drain(0..excess);
-        }
+        trim_audit(&mut disk.audit);
         // Also append to a dedicated 0600 audit log. Never includes secrets.
         let path = self.dir.join(AUDIT_FILE);
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
@@ -1847,6 +1853,35 @@ mod tests {
         for entry in vault.audit().unwrap() {
             assert!(!format!("{entry:?}").contains(secret));
         }
+    }
+
+    #[test]
+    fn read_disk_trims_preexisting_audit_entries_over_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        let mut disk = DiskStore::empty(vault.vault_id());
+        for i in 0..(AUDIT_CAP + 5) {
+            disk.audit.push(AuditEntry {
+                at: i as i64,
+                operation: format!("op-{i}"),
+                record_id: None,
+                connection_id: None,
+                provider: None,
+                result: "ok".into(),
+                generation: 0,
+            });
+        }
+        vault.write_disk(&disk).unwrap();
+        let read = vault.read_disk().unwrap();
+        assert_eq!(read.audit.len(), AUDIT_CAP);
+        assert_eq!(read.audit.first().unwrap().operation, "op-5");
+        assert_eq!(
+            read.audit.last().unwrap().operation,
+            format!("op-{}", AUDIT_CAP + 4)
+        );
+        let audit = vault.audit().unwrap();
+        assert_eq!(audit.len(), AUDIT_CAP);
+        assert_eq!(audit.first().unwrap().operation, "op-5");
     }
 
     #[test]

@@ -5,6 +5,7 @@
 -- a revealed value lives only in its dialog and is never written anywhere.
 
 local ds = require("@ds")
+local material = require("@ds/material")
 local toast = require("@ds/toast")
 local host = require("@app/screens/settings/host")
 local search = require("@app/screens/settings/search")
@@ -1190,12 +1191,79 @@ end
 local AuditRow = ui.component(function(props: { now: State<any> }): Node
 	local now = props.now
 	return ds.Settings.Row {
+		truncate = true,
 		label = function(): string
 			return audit_line(now:get())
 		end,
 		description = function(): string
 			return format_time(now:get().at)
 		end,
+	}
+end)
+
+-- The audit history, oldest first and newest last, in a card whose viewport
+-- grows with its entries up to a fixed cap: past that the list scrolls
+-- inside the card, built with virtualization, and stays at its newest end.
+local AUDIT_MAX_H = 320
+
+local AuditList = ui.component(function(props: { list: State<{ any }> }): Node
+	local list = props.list
+	local row_h = ui.computed(function(): number
+		return ds.Settings.truncated_row_h()
+	end)
+	local function total_h(): number
+		local n = #list:get()
+		if n == 0 then
+			return 0
+		end
+		return n * row_h:get() + (n - 1)
+	end
+	return ui.column {
+		w_full = true,
+		rounded = "$radius.xl",
+		bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
+		border = 1,
+		border_color = "$zeron.settings.edge",
+		overflow = "hidden",
+		ui.scroll {
+			id = "vault-audit-scroll",
+			w_full = true,
+			h = function(): number
+				return math.min(total_h(), AUDIT_MAX_H)
+			end,
+			max_h = AUDIT_MAX_H,
+			follow = true,
+			scrollbar = true,
+			overscroll = "contain",
+			fade = { 12, 12 },
+			fade_overflow = true,
+			ui.list {
+				data = list,
+				heights = function(): { number }
+					local out: { number } = {}
+					local h = row_h:get()
+					for i in list:get() do
+						out[i] = h + (if i > 1 then 1 else 0)
+					end
+					return out
+				end,
+				row_text = function(i: number): string
+					local e = list:peek()[i]
+					return if e ~= nil then `{audit_line(e)}\t{format_time(e.at)}` else ""
+				end,
+				w_full = true,
+				virtualize = "ancestor",
+				row = function(_e: any, i: State<number>, now: State<any>): Node
+					return ui.column {
+						w_full = true,
+						ui.show(function(): boolean
+							return i:get() > 1
+						end, ds.Settings.Rule()),
+						AuditRow { now = now },
+					}
+				end,
+			},
+		},
 	}
 end)
 
@@ -2027,21 +2095,16 @@ function M.view(): Node
 		search.anchor("audit", ds.Settings.Section {
 			title = ui.t("settings.vault.audit.title"),
 			description = ui.t("settings.vault.audit.description"),
-			ds.Settings.Group {
-				ui.show(function(): boolean
-					return #entries:get() == 0
-				end, ds.Settings.Row {
+			ui.show(function(): boolean
+				return #entries:get() == 0
+			end, ds.Settings.Group {
+				ds.Settings.Row {
 					label = ui.t("settings.vault.audit.empty"),
-				}),
-				ui.each(entries, function(_e: any, _i: number, row: State<any>): Node
-					return AuditRow { now = row }
-				end, {
-					key = function(e: any): string
-						return tostring((e.operation or "") .. ":" .. tostring(e.at or "") .. ":" .. tostring(e.record_id or ""))
-					end,
-					w_full = true,
-				}),
-			},
+				},
+			}),
+			ui.show(function(): boolean
+				return #entries:get() > 0
+			end, AuditList { list = entries }),
 		}),
 		reveal_dialog(),
 		remove_dialog(),
