@@ -87,7 +87,9 @@ Heavier verification is focused where it protects what ships:
 
 - `release.yml` publishes a `v*` tag only after `cursor-compatibility.yml`
   runs its Rust core test half (`rust-tests: true`) and every platform build
-  succeeds; the internal TestFlight upload is called after publish.
+  succeeds; the internal TestFlight upload starts as soon as
+  `cursor-compatibility` passes, in parallel with the platform builds and
+  publish (it consumes no release artifacts).
 - `testflight.yml` has no pull-request trigger. It uploads on a `v*` tag via
   `release.yml` or a manual dispatch from `main`, always on the dedicated
   self-hosted Mac and inside the `apple-release` environment.
@@ -458,8 +460,11 @@ Create a ruleset targeting `main` (Settings -> Rules -> Rulesets):
 The repository has 10 GB of Actions cache. When it is full, GitHub evicts the
 least recently used entries. Only `main` saves caches, so pull requests can't
 push out the caches that `main` seeds. There is one cache per build: ZGX
-(Linux, plus `zgx-cli`), Linux core, Linux voice, one shared by the Windows
-jobs, macOS native, iOS core and simulator, and Android.
+(Linux, plus `zgx-cli`), Linux core, Linux voice, the Windows engine and zgx
+app jobs (separate parallel builds), macOS native, iOS core and simulator, and
+Android. Hosted runners pass `cache-bin: false` so `CARGO_HOME/bin` does not
+spend quota, and `zgx-cache-seed.yml` validates both `Cargo.lock` files with
+`--locked` before building and never saves caches on a failed seed.
 
 ## Locally
 

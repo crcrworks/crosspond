@@ -53,7 +53,8 @@ jobs:
 
   # Release-time verification gate: cursor-compatibility.yml's Rust half runs
   # the Linux core suite (rust-tests defaults true; passed explicitly so the
-  # contract is visible). publish and the tag's TestFlight upload wait on it.
+  # contract is visible). publish and the tag's TestFlight upload wait on it;
+  # TestFlight runs in parallel with the builds and publish.
   cursor-compatibility:
     uses: ./.github/workflows/cursor-compatibility.yml
     with:
@@ -139,8 +140,10 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
 
   testflight:
-    # Only on a v* tag, after the release is published; internal testers only.
-    needs: publish
+    # Only on a v* tag, in parallel with the builds and publish (it consumes
+    # no release artifacts); internal testers only.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, cursor-compatibility]
     uses: ./.github/workflows/testflight.yml
     secrets: inherit
     with:
