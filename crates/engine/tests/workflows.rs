@@ -10284,6 +10284,53 @@ transitions:
 }
 
 
+/// Issue #1206: the compact ledger snapshot lists every judged gate a dynamic
+/// move may still enter, even when the run's frozen path does not include it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ledger_snapshot_lists_gates_outside_the_frozen_path() {
+    let rig = Rig::new();
+    let _chat = rig.chat("ada").await;
+    rig.rpc(
+        methods::START_TASK,
+        json!({
+            "botId": "ada",
+            "title": "Fix the parser",
+            "brief": "make the parser refuse an unknown stage",
+            "workflow": "development",
+            "path": "feature",
+            "criteria": ["the parser rejects an unknown stage"],
+        }),
+    )
+    .await
+    .expect("startTask");
+    rig.wait_for("the work thread's ledger snapshot", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("### Ledger snapshot (compact)")
+                && prompt.contains("Gates not yet passed")
+        })
+    })
+    .await;
+    let (prompt, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| {
+            prompt.contains("### Ledger snapshot (compact)")
+                && prompt.contains("Gates not yet passed")
+        })
+        .expect("the work thread's ledger snapshot");
+    let gates = prompt
+        .split("- Gates not yet passed:")
+        .nth(1)
+        .expect("the snapshot lists gates not yet passed")
+        .split("\n\n")
+        .next()
+        .expect("the gates list ends the snapshot");
+    assert!(
+        gates.contains("`root-cause`"),
+        "a judged gate outside the frozen path is still a dynamic destination: {gates}"
+    );
+}
+
 /// Issue #1206: the compact ledger snapshot reaches the work thread (purpose,
 /// criteria, route so far, gates not yet passed), and the reviewer's brief
 /// carries neither it nor the destination the parent deposited: the reviewer

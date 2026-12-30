@@ -45,7 +45,7 @@ Every run starts at a start node: `feature` and `visual-parity` start at
 `prototype` at `prototype`; `spec` at `spec`; `eval` at `eval`. The template's
 own entry is `implement`. A path can be named at start (`workflow_state` action
 `start` or `start_task` with `path: "bug-fix"`), or the starter can name a start
-node directly (`start: "review"`); a name the template does not declare is
+node directly (`start: "reproduce"`); a name the template does not declare is
 refused by name before anything is written. Naming none starts at the template's
 entry. The path is frozen with the criteria; a stage outside it is not offered
 by `nextStages` or taken by a declared transition, but the working AI may still

@@ -78,8 +78,9 @@ mergeMode: auto
 # the pull-request flow.
 
 # The named routes (issue #419). A run freezes the path it started on beside its
-# criteria; a stage outside that path is not entered, not offered by
-# `next_stages` and not recorded in history. The routes are names over the
+# criteria. A path's stage set filters what `next_stages` offers and which
+# declared transitions belong to the route, while the working AI may still move
+# to any declared stage dynamically (issue #1206). The routes are names over the
 # stages and transitions above — not a graph of their own — and naming none walks
 # the template's own entry and every stage (what `development` always did).
 #
@@ -445,8 +446,9 @@ contracts:
 # `deliverables` is the handover, `advance` and `loopBack` are the judgment's
 # two words, and `outcome` takes one of a stage's declared names (issue #419).
 # A move a declared transition cannot make — a capped loop, a `confirm` merge
-# without the person's verdict, a destination the run's path excludes — wakes
-# the run's chat.
+# without the person's verdict, or a declared transition the run's path does
+# not offer — wakes the run's chat. A stage no declared transition names is a
+# dynamic move the working AI may take even outside the path (issue #1206).
 transitions:
   # The default route.
   - from: implement

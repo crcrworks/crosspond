@@ -86,10 +86,10 @@ impl EngineRpc {
             chat_id: Option<String>,
             #[serde(default)]
             workflow: Option<String>,
-            /// The named route the run walks (issue #419): `feature`, `tiny`,
+            /// The named route the run starts on (issue #419): `feature`,
             /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
-            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is
-            /// the template's own default route; a name it does not declare is
+            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is the
+            /// template's own default route; a name it does not declare is
             /// refused by name.
             #[serde(default)]
             path: Option<String>,
@@ -6645,9 +6645,6 @@ fn ledger_snapshot(
     let mut any_gate = false;
     for stage in &template.stages {
         if !template.is_judged(stage) {
-            continue;
-        }
-        if !template.path_includes(run.path.as_deref(), stage) {
             continue;
         }
         if stage.eq_ignore_ascii_case(&run.stage) && run.unspent_verdict(&run.stage).is_some() {

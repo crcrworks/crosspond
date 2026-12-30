@@ -474,9 +474,9 @@ local function role_row(raw: any): RoleRow
 	if type(raw.decision) == "boolean" then
 		decision = raw.decision
 	else
-		-- (An older host/fixture that does not send the flag: the default judge
-		-- and the bundled entry gate's decision role still offer Decision
-		-- Models, as they may decide a judged stage.)
+		-- (An older host/fixture that does not send the flag: the reviewer and
+		-- decision roles still offer Decision Models, as they may decide a
+		-- judged stage.)
 		local lowered = string.lower(tostring(raw.role or ""))
 		decision = lowered == "reviewer" or lowered == "decision"
 	end

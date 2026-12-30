@@ -2814,9 +2814,9 @@ pub struct NewRun {
     /// of the chat row.
     pub cwd: Option<String>,
     pub workflow: String,
-    /// The named route the run walks (issue #419): `feature`, `tiny`,
-    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`,
-    /// `spec`, `eval`, `visual-parity`. The engine refuses
+    /// The named route the run starts on (issue #419): `feature`, `bug-fix`,
+    /// `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`,
+    /// `visual-parity`. The engine refuses
     /// a name the template does not declare, and starts the run at the path's
     /// entry with the path frozen
     /// beside the criteria. `None` is the template's own default route, which is

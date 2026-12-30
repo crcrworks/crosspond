@@ -784,7 +784,7 @@ pub struct Bot {
     #[serde(default, skip_serializing_if = "crate::BotThreads::is_empty")]
     pub threads: crate::BotThreads,
     /// The legacy per-bot Decision Model that decides this bot's workflow
-    /// judged stages (`triage`, `review`, `merge-proposal`, …). Settings → Bot
+    /// judged stages (`review`, `merge-proposal`, …). Settings → Bot
     /// now edits the device-wide common Decision Model (`GetDecisionModel` /
     /// `SetDecisionModel`), which wins for every bot when set; this row value
     /// is kept readable (and written only through the legacy
