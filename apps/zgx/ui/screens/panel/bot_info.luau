@@ -1185,6 +1185,9 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 					id = `panel-bot-info-role-model-{row.role}`,
 					w_full = true,
 					ds.ModelSetting {
+						-- (The same field-shaped control as the Conversation and
+						-- Threads pickers: one trigger shape for every model row.)
+						tone = "field",
 						model = function(): string
 							return role_model_value(row.override_model)
 						end,
@@ -1479,8 +1482,8 @@ local function model_fields(id: string): Node
 		id = "panel-bot-info-model",
 		w_full = true,
 		ds.ModelSetting {
-			-- (A field-shaped control, as the workflow-role rows' Select: a
-			-- setting row one reads as clickable without hovering it.)
+			-- (A field-shaped control, as the workflow-role rows: a setting row
+			-- one reads as clickable without hovering it.)
 			tone = "field",
 			model = function(): string
 				return wired(binding())
