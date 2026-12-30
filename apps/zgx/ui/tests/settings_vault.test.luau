@@ -157,3 +157,220 @@ test("Vault: connections are listed and can be removed without deleting their se
 	expect(app:has(`{PAGE} >> role:button "Remove connection notion"`)).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
+
+local function count_called(app: any, entry: string): number
+	local n = 0
+	for _, c in calls(app) do
+		if c == entry then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function any_asked_prefix(app: any, prefix: string): boolean
+	for _, c in calls(app) do
+		if string.sub(c, 1, #prefix) == prefix then
+			return true
+		end
+	end
+	return false
+end
+
+local function seed_mail_connection(app: any)
+	local src = app:state("settings_stub_vault") :: any
+	local connections = {}
+	for _, c in src.connections do
+		table.insert(connections, c)
+	end
+	table.insert(connections, {
+		id = "conn-mail-work",
+		kind = "app_password",
+		service = "mail",
+		status = "connected",
+		account_label = "Work mail",
+		allowed_endpoints = { "https://mail.example" },
+	})
+	app:set_state("settings_stub_vault", {
+		status = src.status,
+		records = src.records,
+		connections = connections,
+		entries = src.entries,
+		grants = src.grants,
+		confirmations = src.confirmations,
+		pending_oauth = src.pending_oauth,
+	})
+end
+
+test("Vault: adding an app-password connection calls vault.save_connection and keeps the secret out of the page", function()
+	local app = open_vault(mount_settings())
+	app:click(`{PAGE} >> role:button "Add connection"`)
+	app:frames(20)
+	local dialog = 'role:dialog "Add connection"'
+	expect(app:has(dialog)).to_be(true)
+	app:fill(`{dialog} >> role:textbox "Account label"`, "Work mail")
+	app:fill(`{dialog} >> role:textbox "App password"`, "fixture-app-password-1234")
+	app:fill(`{dialog} >> role:textbox "Allowed endpoints"`, "https://mail.example")
+	app:frames(5)
+	app:click(`{dialog} >> role:button "Save connection"`)
+	app:frames(120)
+	expect(asked(app, "vault.save_connection")).to_be(true)
+	expect(app:state("settings_vault_connect_open")).to_be(false)
+	local connections = app:state("settings_vault_connections") :: any
+	expect(#connections).to_be(3)
+	local found = false
+	for _, c in connections do
+		if c.account_label == "Work mail" then
+			found = true
+		end
+	end
+	expect(found).to_be(true)
+	expect(shows(app, PAGE, "Work mail")).to_be(true)
+	expect(shows(app, PAGE, "fixture-app-password-1234")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("Vault: OAuth sign-in starts, opens the authorization URL, and completes", function()
+	local app = open_vault(mount_settings())
+	app:click(`{PAGE} >> role:button "Add connection"`)
+	app:frames(20)
+	local dialog = 'role:dialog "Add connection"'
+	app:click(`{dialog} >> role:radio "OAuth sign-in"`)
+	app:frames(10)
+	app:fill(`{dialog} >> role:textbox "Account label"`, "Google work")
+	app:fill(`{dialog} >> role:textbox "Scopes"`, "https://mail.google.com/")
+	app:fill(`{dialog} >> role:textbox "OAuth client ID"`, "client-123")
+	app:fill(`{dialog} >> role:textbox "Authorization endpoint"`, "https://accounts.example.com/authorize")
+	app:fill(`{dialog} >> role:textbox "Token endpoint"`, "https://accounts.example.com/token")
+	app:fill(`{dialog} >> role:textbox "Allowed endpoints"`, "https://gmail.googleapis.com")
+	app:frames(5)
+	app:click(`{dialog} >> role:button "Start sign-in"`)
+	app:frames(80)
+	expect(asked(app, "vault.oauth_start")).to_be(true)
+	expect(any_asked_prefix(app, "open_url:https://accounts.example.com/authorize")).to_be(true)
+	expect(app:state("settings_vault_oauth_phase")).to_be("code")
+	app:fill(`{dialog} >> role:textbox "Authorization code"`, "auth-code-1234")
+	app:frames(5)
+	app:click(`{dialog} >> role:button "Finish sign-in"`)
+	app:frames(120)
+	expect(asked(app, "vault.oauth_complete")).to_be(true)
+	expect(app:state("settings_vault_connect_open")).to_be(false)
+	expect(shows(app, PAGE, "Google work")).to_be(true)
+	expect(shows(app, PAGE, "fixture-oauth-token-oauth-1")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("Vault: a plugin can be allowed one connection and some actions, then revoked", function()
+	local app = mount_settings()
+	seed_mail_connection(app)
+	open_vault(app)
+	app:set_state("plugins", {
+		state = "ready",
+		list = {
+			{
+				id = "mail-helper",
+				name = "Mail Helper",
+				status = "on",
+				permissions = { "vault.use" },
+				allowed = { "vault.use" },
+				vault = { services = { "mail" }, actions = { "mail.list", "mail.read", "mail.send" } },
+			},
+		},
+	})
+	app:resize(1200, 1600)
+	app:frames(40)
+	expect(shows(app, PAGE, "Mail Helper")).to_be(true)
+	expect(asked(app, "vault.plugin_connections")).to_be(true)
+	app:click(`{PAGE} >> role:button "Allow connection for Mail Helper"`)
+	app:frames(20)
+	local dialog = 'role:dialog "Allow connection for Mail Helper"'
+	expect(app:has(dialog)).to_be(true)
+	expect(shows(app, dialog, "Work mail")).to_be(true)
+	app:click(`{dialog} >> role:checkbox "mail.send"`)
+	app:frames(10)
+	app:click(`{dialog} >> role:button "Allow"`)
+	app:frames(120)
+	expect(asked(app, "vault.plugin_allow")).to_be(true)
+	expect(app:state("settings_vault_grant_open")).to_be(false)
+	local v = app:state("settings_stub_vault") :: any
+	expect(#v.grants).to_be(1)
+	expect(v.grants[1].pluginId).to_be("mail-helper")
+	expect(v.grants[1].connectionId).to_be("conn-mail-work")
+	local has_send = false
+	for _, a in v.grants[1].actions do
+		if a == "mail.send" then
+			has_send = true
+		end
+	end
+	expect(has_send).to_be(false)
+	app:frames(40)
+	expect(shows(app, PAGE, "Mail Helper · Work mail")).to_be(true)
+	app:click(`{PAGE} >> role:button "Revoke Mail Helper from Work mail"`)
+	app:frames(120)
+	expect(asked(app, "vault.plugin_revoke")).to_be(true)
+	expect(#(app:state("settings_stub_vault") :: any).grants).to_be(0)
+	expect(shows(app, PAGE, "Mail Helper · Work mail")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("Vault: external action confirmation is reviewed, granted once, and cannot be granted again", function()
+	local app = open_vault(mount_settings())
+	app:scroll(PAGE, 4000)
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Review confirmation"`)
+	app:frames(20)
+	local dialog = 'role:dialog "Confirm external action"'
+	expect(app:has(dialog)).to_be(true)
+	app:fill(`{dialog} >> role:textbox "Confirmation code"`, "confirm-mail-send-1")
+	app:frames(5)
+	app:click(`{dialog} >> role:button "Review"`)
+	app:frames(80)
+	expect(asked(app, "vault.action_get")).to_be(true)
+	expect(shows(app, dialog, "Send Weekly update to ada@example.com")).to_be(true)
+	expect(shows(app, dialog, "mail.send")).to_be(true)
+	app:click(`{dialog} >> role:button "Confirm once"`)
+	app:frames(100)
+	expect(asked(app, "vault.action_confirm")).to_be(true)
+	expect(app:state("settings_vault_confirm_phase")).to_be("confirmed")
+	expect(shows(app, dialog, "Action confirmed")).to_be(true)
+	local v = app:state("settings_stub_vault") :: any
+	expect(v.confirmations[1].confirmed).to_be(true)
+	app:click(`{dialog} >> role:button "Done"`)
+	app:frames(30)
+	expect(app:state("settings_vault_confirm_open")).to_be(false)
+
+	-- Looking the same confirmation up again shows it was already given; the
+	-- confirm button is disabled and no second action is sent.
+	app:scroll(PAGE, 4000)
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Review confirmation"`)
+	app:frames(20)
+	app:fill(`{dialog} >> role:textbox "Confirmation code"`, "confirm-mail-send-1")
+	app:frames(5)
+	app:click(`{dialog} >> role:button "Review"`)
+	app:frames(80)
+	expect(app:state("settings_vault_confirm_phase")).to_be("review")
+	expect(shows(app, dialog, "Already confirmed")).to_be(true)
+	expect(app:tree(`{dialog} >> role:button "Already confirmed"`)).to_contain("disabled")
+	expect(count_called(app, "vault.action_confirm")).to_be(1)
+	expect(app:error()).to_be_nil()
+end)
+
+test("Vault: cancelling an external action discards it through vault.action_confirm", function()
+	local app = open_vault(mount_settings())
+	app:scroll(PAGE, 4000)
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Review confirmation"`)
+	app:frames(20)
+	local dialog = 'role:dialog "Confirm external action"'
+	app:fill(`{dialog} >> role:textbox "Confirmation code"`, "confirm-mail-send-1")
+	app:frames(5)
+	app:click(`{dialog} >> role:button "Review"`)
+	app:frames(80)
+	app:click(`{dialog} >> role:button "Cancel action"`)
+	app:frames(100)
+	expect(asked(app, "vault.action_confirm")).to_be(true)
+	expect(app:state("settings_vault_confirm_open")).to_be(false)
+	expect(#(app:state("settings_stub_vault") :: any).confirmations).to_be(0)
+	expect(app:error()).to_be_nil()
+end)
