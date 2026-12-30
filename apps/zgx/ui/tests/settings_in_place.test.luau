@@ -44,6 +44,11 @@ local function open(page: string?): any
 	app:command("shell.settings")
 	app:frames(20)
 	if page then
+		-- (About stands at the list's foot, past its fold at this window's size.)
+		if page == "About & updates" then
+			app:scroll(NAV, 400)
+			app:frames(10)
+		end
 		app:click(`{NAV} >> role:tab "{page}"`)
 		app:frames(30)
 	end
