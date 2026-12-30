@@ -10518,6 +10518,35 @@ async fn the_ledger_snapshot_reaches_the_work_thread_but_never_the_reviewer() {
         Some("merge-proposal")
     );
     let review = review_tools(&rig, &review_chat, &run_id);
+    // The parent sees the deposited destination; the reviewer's view hides it
+    // so nothing it reads can steer the judgment.
+    let parent_state = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        parent_state["run"]["destination"], "merge-proposal",
+        "the parent sees its deposit: {parent_state}"
+    );
+    let reviewer_state = call(&review, "workflow_state", json!({})).await;
+    assert!(
+        reviewer_state["run"]
+            .get("destination")
+            .is_none_or(Value::is_null),
+        "the reviewer's view hides the deposited destination: {reviewer_state}"
+    );
+    let refusal = refused(
+        &review,
+        "advance",
+        json!({ "deposit": "merge" }),
+    )
+    .await;
+    assert!(
+        refusal.contains("review thread") || refusal.contains("deposit"),
+        "a review thread cannot deposit a destination: {refusal}"
+    );
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().destination.as_deref(),
+        Some("merge-proposal"),
+        "the refused deposit changed nothing"
+    );
     call(
         &review,
         "workflow_verdict",
@@ -10530,6 +10559,258 @@ async fn the_ledger_snapshot_reaches_the_work_thread_but_never_the_reviewer() {
             .is_some_and(|run| run.stage == "merge-proposal" && run.destination.is_none())
     })
     .await;
+    // The next work brief carries the deposit instruction, and the ledger
+    // snapshot's "gates not yet passed" drops the gates already passed.
+    rig.wait_for("the merge-proposal work brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("stage `merge-proposal` (visit 1)")
+                && prompt.contains("deposit")
+                && prompt.contains("### Ledger snapshot (compact)")
+        })
+    })
+    .await;
+    let (merge_proposal_prompt, _) = rig
+        .runs()
+        .into_iter()
+        .rev()
+        .find(|(prompt, _)| {
+            prompt.contains("stage `merge-proposal` (visit 1)")
+                && prompt.contains("### Ledger snapshot (compact)")
+        })
+        .expect("the merge-proposal brief");
+    assert!(
+        merge_proposal_prompt.contains("deposit"),
+        "the parent's judged-stage brief explains the deposit: {merge_proposal_prompt}"
+    );
+    let gates = merge_proposal_prompt
+        .split("- Gates not yet passed:")
+        .nth(1)
+        .expect("the snapshot lists gates not yet passed")
+        .split("\n\n")
+        .next()
+        .expect("the gates list ends the snapshot");
+    assert!(
+        gates.contains("merge-proposal"),
+        "the current gate still lies ahead: {gates}"
+    );
+    assert!(
+        !gates.contains("`review`") && !gates.contains("`triage`"),
+        "passed gates are not listed again: {gates}"
+    );
+}
+
+/// Issue #1206 blocker: an unknown named start is refused before the forge is
+/// called, a named start owns its own start publication instead of the
+/// template's entry, and a template may declare `publish-issue` on a stage a
+/// run starts in directly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_start_is_refused_before_the_forge_and_a_named_start_owns_its_issue() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let refusal = refused(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "start": "shipping",
+            "criteria": ["the start is validated first"],
+        }),
+    )
+    .await;
+    assert!(refusal.contains("shipping"), "{refusal}");
+    assert!(refusal.contains("implement"), "lists the stages: {refusal}");
+    assert!(
+        rig.forge.requests().is_empty(),
+        "an unknown start files nothing on the forge: {:?}",
+        rig.forge.requests()
+    );
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert!(state["run"].is_null(), "no run was written: {state}");
+
+    // Starting directly at `implement` does not run `triage`'s publish-issue
+    // and stamps the draft history with `implement`, not `triage`.
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "start": "implement",
+            "criteria": ["start at implement directly"],
+        }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "implement");
+    assert_eq!(started["run"]["history"][0]["to"], "implement");
+    assert_eq!(started["run"]["history"][0]["from"], json!(null));
+    assert!(
+        rig.forge.requests().is_empty(),
+        "implement declares no at-start forge step: {:?}",
+        rig.forge.requests()
+    );
+
+    // A directly named start stage may own its publish-issue.
+    let bob = rig.chat("bob").await;
+    rig.write_template(
+        "bob",
+        "issue-start",
+        "\
+title: Issue Start
+entry: draft
+terminal: shipped
+stages: [draft, review, shipped]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+    publishes: [publish-issue]
+",
+        "A procedure that starts at draft.",
+    );
+    let bob_tools = rig.tools(&bob);
+    let custom = call(
+        &bob_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "issue-start",
+            "start": "draft",
+            "criteria": ["the named start files its own issue"],
+        }),
+    )
+    .await;
+    assert_eq!(custom["run"]["stage"], "draft");
+    assert_eq!(custom["run"]["publications"][0]["step"], "publish-issue");
+    assert_eq!(custom["run"]["publications"][0]["stage"], "draft");
+    let request = rig.forge.requests().pop().expect("the named start's issue");
+    assert_eq!(request.stage, "draft");
+}
+
+/// Issue #1206 blocker: starting directly on a judged stage whose work role is
+/// also its decision role must not deadlock. The work chat is not recorded as
+/// the reviewer; the engine opens a separate review thread whose verdict moves
+/// the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_start_on_a_judged_reviewer_stage_is_reviewed_by_a_separate_thread() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "start": "review",
+            "criteria": ["start directly at the reviewer stage"],
+        }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "review");
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let run = rig.store().get(&run_id).expect("the run");
+    let review_thread = run
+        .thread("reviewer")
+        .expect("the engine opened a separate reviewer thread");
+    assert_ne!(
+        review_thread.chat_id, chat,
+        "the work chat is never its own reviewer"
+    );
+    assert_eq!(
+        run.thread_of_chat(&chat)
+            .map(|thread| thread.role.as_str()),
+        None,
+        "the work chat is not recorded as the decision role"
+    );
+    let review = review_tools(&rig, &review_thread.chat_id, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "OK", "reason": "the criteria hold" }),
+    )
+    .await;
+    rig.wait_for("the reviewer's OK to move the direct start", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "merge-proposal")
+    })
+    .await;
+}
+
+/// Issue #1206 blocker: an NG on a deposited gate returns to the parent even
+/// when the verdict also names a declared outcome; the outcome's own route
+/// must not send the rejected work forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deposited_gates_ng_with_an_outcome_returns_to_the_parent() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "path": "feature",
+                "criteria": ["an NG with an outcome returns to the parent"],
+            }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowReview");
+    let review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    call(
+        &tools,
+        "advance",
+        json!({ "deposit": "merge-proposal" }),
+    )
+    .await;
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "NG",
+            "outcome": "standard",
+            "reason": "the edge case is untested",
+        }),
+    )
+    .await;
+    rig.wait_for("NG with an outcome to return to the parent", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.stage == "implement" && run.destination.is_none()
+        })
+    })
+    .await;
+    let returned = rig.store().get(&run_id).unwrap();
+    assert_eq!(
+        returned.verdicts.last().unwrap().outcome.as_deref(),
+        Some("standard")
+    );
+    assert_eq!(
+        returned.verdicts.last().unwrap().reason,
+        "the edge case is untested"
+    );
 }
 
 /// Issue #810's follow-up: a judged stage can name a dedicated decision role,
@@ -11510,11 +11791,11 @@ transitions:
 
 /// A `decisionRole` naming the role the work chat is recorded under must not
 /// adopt that chat as the decision thread: the work context cannot judge its
-/// own stage. The engine refuses the collision by name and records the
-/// refusal on the run instead of exposing a review thread that can never
-/// produce an accepted verdict.
+/// own stage. The ledger leaves that role unrecorded for the work chat, so
+/// opening the gate creates a separate review thread under the decision role
+/// (issue #1206 blocker).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
+async fn a_decision_role_naming_the_work_thread_opens_a_separate_reviewer_thread() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let mut template = zeron_engine::workflows::development_template();
@@ -11546,26 +11827,25 @@ async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
         "{started}"
     );
     assert_eq!(
-        started["run"]["reviewRunning"], false,
-        "the work chat is not an open decision thread: {started}"
+        started["run"]["reviewRunning"], true,
+        "a separate decision thread is open: {started}"
     );
     let run = rig.store().get(&run_id).expect("the run");
-    assert_eq!(
-        run.threads.len(),
-        1,
-        "only the entry implementer thread is recorded: {:?}",
+    assert_eq!(run.stage, "triage");
+    assert!(
+        run.threads.iter().all(|thread| thread.chat_id != chat),
+        "the work chat is not recorded as the decision thread: {:?}",
         run.threads
     );
-    assert_eq!(run.threads[0].role, "implementer");
-    assert_eq!(run.threads[0].chat_id, chat);
-    assert_eq!(run.stage, "triage");
-    let attention = run.attention.expect("the collision is recorded on the run");
+    let decision = run
+        .thread("implementer")
+        .expect("the decision role's own thread");
+    assert_ne!(decision.chat_id, chat);
+    assert_eq!(decision.role, "implementer");
     assert!(
-        attention.reason.contains("work thread")
-            && attention.reason.contains("implementer")
-            && attention.reason.contains("cannot judge it"),
-        "the refusal names the role and why: {}",
-        attention.reason
+        run.attention.is_none(),
+        "the separate thread needs no collision attention: {:?}",
+        run.attention
     );
 }
 

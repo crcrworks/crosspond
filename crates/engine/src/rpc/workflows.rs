@@ -176,6 +176,22 @@ impl EngineRpc {
                 .map(|entry| entry.template.clone())
                 .ok_or_else(|| RpcError::Failed(library.unknown(named)))?
         };
+        // Validate a directly named start stage before any forge step runs
+        // (issue #1206): an unknown start must not file or adopt an issue before
+        // the ledger refuses it.
+        if let Some(named) = p
+            .start
+            .as_deref()
+            .map(str::trim)
+            .filter(|named| !named.is_empty())
+            && template.stage_name(named).is_none()
+        {
+            return Err(RpcError::Failed(format!(
+                "`{named}` is not a stage of the {} workflow: use {}",
+                template.id,
+                template.stages.join(", ")
+            )));
+        }
         // What the entry stage declares runs before the run exists: the task's
         // issue is filed from the words it is about to be started with, so a
         // start the forge refuses leaves no half-open run behind.
@@ -695,6 +711,7 @@ impl EngineRpc {
             .map(str::trim)
             .filter(|destination| !destination.is_empty())
         {
+            self.refuse_review_write(&store, "deposit a destination")?;
             let deposited = store
                 .deposit_destination(&run.id, destination, Utc::now())
                 .map_err(RpcError::Failed)?;
@@ -2400,15 +2417,23 @@ impl EngineRpc {
         if run.live_fanout().is_some() || template.transitions.is_empty() {
             return driven;
         }
-        // A deposited destination wins over the named outcome on an OK
-        // (advance) verdict (issue #1206): the parent chose where the gate
-        // moves, and the reviewer judged only the criteria and diff.
+        // A deposited destination wins over the named outcome on both the OK
+        // (advance) and NG (loopBack) verdicts (issue #1206): the parent chose
+        // where the gate moves, and the reviewer judged only the criteria and
+        // diff. An NG returns to the parent stage even when the verdict also
+        // named an outcome, rather than following that outcome's route.
         if run.destination.is_some()
-            && run
-                .unspent_verdict(&run.stage)
-                .is_some_and(|verdict| verdict.verdict == Verdict::Advance)
+            && let Some(verdict) = run.unspent_verdict(&run.stage)
         {
-            return self.drive(store, run, TransitionOn::Advance).await;
+            match verdict.verdict {
+                Verdict::Advance => {
+                    return self.drive(store, run, TransitionOn::Advance).await;
+                }
+                Verdict::LoopBack => {
+                    return self.drive(store, run, TransitionOn::LoopBack).await;
+                }
+                Verdict::Escalate => {}
+            }
         }
         // An entry outcome may name a route (`visual-parity`): select that
         // path now, so its path-qualified gates and merge mode are in force for
@@ -4665,11 +4690,17 @@ impl EngineRpc {
         // Only the steps that belong to a start run here: a pull request or a
         // review is a stage's gate, and running one before the work exists
         // would publish nothing worth reading.
-        // A start on a path begins where the path begins (issue #419): the
+        // A start on a path begins where the path begins (issue #419), and a
+        // start that names its stage directly begins there (issue #1206): the
         // issue is filed by that stage's `publish-issue`, not by the template's
         // own entry, which the run never visits.
-        let start_stage = template
-            .entry_of(started.path.as_deref())
+        let start_stage = started
+            .start
+            .as_deref()
+            .map(str::trim)
+            .filter(|named| !named.is_empty())
+            .and_then(|named| template.stage_name(named))
+            .or_else(|| template.entry_of(started.path.as_deref()))
             .unwrap_or(&template.entry);
         let declarations: Vec<PublishDeclaration> = template
             .publishes(start_stage)
@@ -4688,12 +4719,9 @@ impl EngineRpc {
         // store's to assign, so a placeholder that never reaches the ledger is
         // enough — the text does not depend on it beyond naming the run.
         let cwd = self.resolve_cwd(started.cwd.as_deref());
-        // The stage the run will actually start in: a start on a path begins
-        // where that path begins (issue #419), and the issue's text says so.
-        let start_stage = template
-            .entry_of(started.path.as_deref())
-            .unwrap_or(&template.entry)
-            .to_string();
+        // The stage the run will actually start in, spelled as the template
+        // spells it; the issue's text and the draft history name that stage.
+        let start_stage = start_stage.to_string();
         let draft = WorkflowRun {
             id: "workflow-start".to_string(),
             task_id: started.task_id.clone(),
@@ -6170,10 +6198,18 @@ impl EngineRpc {
             },
         );
         object.insert("paths".into(), json!(template.path_names()));
-        object.insert(
-            "destination".into(),
-            json!(run.destination),
-        );
+        // The deposited destination is the parent's word for the engine, not
+        // the reviewer's input (issue #1206): a review thread never sees it.
+        let reviewer_viewing = super::bot_threads::calling_chat().is_some_and(|calling| {
+            run.thread_of_chat(&calling).is_some_and(|thread| {
+                run.chat_id.as_deref() != Some(thread.chat_id.as_str())
+            })
+        });
+        if reviewer_viewing {
+            object.remove("destination");
+        } else {
+            object.insert("destination".into(), json!(run.destination));
+        }
         object.insert(
             "nextStages".into(),
             if template.is_finished(&run.stage) {
@@ -6611,10 +6647,31 @@ fn ledger_snapshot(
         if !template.is_judged(stage) {
             continue;
         }
+        if !template.path_includes(run.path.as_deref(), stage) {
+            continue;
+        }
         if stage.eq_ignore_ascii_case(&run.stage) && run.unspent_verdict(&run.stage).is_some() {
             continue;
         }
         if template.is_finished(stage) {
+            continue;
+        }
+        // A judged stage the run has already left is a gate it passed: its
+        // verdict or route is in the history, and listing it again would say
+        // the gate still lies ahead. A stage revisited after a loop is not
+        // passed for the current visit.
+        let last_entry = run
+            .history
+            .iter()
+            .rposition(|step| step.to.eq_ignore_ascii_case(stage));
+        let last_leave = run.history.iter().rposition(|step| {
+            step.from
+                .as_deref()
+                .is_some_and(|from| from.eq_ignore_ascii_case(stage))
+        });
+        if let (Some(leave), entry) = (last_leave, last_entry)
+            && entry.is_none_or(|entry| leave > entry)
+        {
             continue;
         }
         any_gate = true;
@@ -6806,6 +6863,15 @@ fn stage_brief_from(
     if let Some(note) = finishing_note(template, &run.stage, run.path.as_deref(), false) {
         prompt.push('\n');
         prompt.push_str(&note);
+    }
+    if template.is_judged(&run.stage) {
+        prompt.push_str(
+            "\nTo choose where this judged gate moves on its OK, deposit that destination with \
+             `advance` (`deposit: \"<stage>\"`): it moves nothing now, the reviewer is not told \
+             it, its OK moves the run there, and its NG returns the work to you with its notes. \
+             A deposit is refused on the run's entry stage, where there is no earlier work stage \
+             to return an NG to.",
+        );
     }
     prompt.push_str(
         "\nThe engine takes the next step itself: it sends the run to the next stage the template \

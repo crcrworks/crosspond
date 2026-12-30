@@ -84,6 +84,13 @@ const KEEP_WAITS: usize = 50;
 /// subjects so a run cannot park on unbounded facts.
 pub const MAX_OPEN_WAITS: usize = 4;
 
+/// How many times a run may take the same undeclared dynamic move between two
+/// stages before the ledger refuses another crossing (issue #1206). Declared
+/// loops carry their own template caps; a dynamic pair has no declared limit,
+/// so this is the guard that keeps arbitrary hops from becoming an unbounded
+/// loop. It matches the bundled skill's three-round review-fix cap.
+const MAX_DYNAMIC_HOPS: u32 = 3;
+
 /// Fan-outs one run keeps, and children one fan-out may have (issue #89). A
 /// stage fans out a handful of independent children, not a swarm of hundreds:
 /// each one is a chat the engine builds and pays for.
@@ -2273,30 +2280,10 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
             }
         }
         // `publish-issue` files the task, which is a thing a run has once
-        // (issue #362): declared on a stage after the entry stage it would run
-        // when the work is already under way, and a second issue beside the
-        // first is the duplicate the step exists to prevent. The entry stage is
-        // where `StartWorkflow` runs it — the template's own, or a path's, since
-        // a run started on a path begins wherever that path begins (issue #419).
-        let is_a_start = contract.stage.eq_ignore_ascii_case(template.entry.trim())
-            || template
-                .paths
-                .iter()
-                .any(|path| contract.stage.eq_ignore_ascii_case(path.entry.trim()));
-        if contract
-            .publishes
-            .iter()
-            .any(|declared| declared.step == PublishStep::Issue)
-            && !is_a_start
-        {
-            return Err(format!(
-                "`{id}` publishes `publish-issue` on `{}`, and that is not an entry stage \
-                 (`{}`): the issue is filed when the run starts, so the step belongs on the \
-                 stage a run is started in",
-                contract.stage,
-                template.entry.trim()
-            ));
-        }
+        // (issue #362). Any stage may be a run's start when the starter names it
+        // directly (issue #1206), so `publish-issue` is allowed on any stage;
+        // it runs only when a run actually starts there (`at_start`), never
+        // when the run later leaves it.
         // A published step has to be one the run can take there (issue #292):
         // `post-review` writes the stage's verdict to the forge, so a stage
         // that declares no judgment has nothing to post and the run would
@@ -3178,7 +3165,16 @@ impl WorkflowStore {
             // The thread the entry stage runs in, recorded by role (ADR 0046
             // §7, issue #240): a run's chat is its implementer's, and the
             // reviewer's thread is recorded when the review is asked for.
-            let threads: Vec<WorkflowThread> = match (&chat_id, template.role_of(&entry)) {
+            // When the entry stage is judged and its work role is also its
+            // decision role (a direct start at `review`, for example), the
+            // work chat must not be recorded as the reviewer: the ledger
+            // refuses a judgment from the context that did the work. Leave the
+            // decision thread to be created separately by `open_review`.
+            let work_role = template.role_of(&entry).filter(|role| {
+                !(template.is_judged(&entry)
+                    && role.eq_ignore_ascii_case(template.decision_role_of(&entry)))
+            });
+            let threads: Vec<WorkflowThread> = match (&chat_id, work_role) {
                 (Some(chat), Some(role)) => vec![WorkflowThread {
                     role: role.to_string(),
                     chat_id: chat.clone(),
@@ -3356,6 +3352,35 @@ impl WorkflowStore {
                     template.stages.join(", ")
                 )
             })?;
+            if !template.is_judged(&run.stage) {
+                return Err(format!(
+                    "stage `{}` declares no judgment: there is no reviewer gate to hold a \
+                     destination for — advance names the stage it moves to",
+                    run.stage
+                ));
+            }
+            if canonical.eq_ignore_ascii_case(&run.stage) {
+                return Err(format!(
+                    "`{canonical}` is the stage this run is already in: a deposited destination \
+                     is where the reviewer's OK moves the run, so name a stage it can move to"
+                ));
+            }
+            let has_parent = run.history.iter().rev().any(|step| {
+                step.to.eq_ignore_ascii_case(&run.stage)
+                    && step
+                        .from
+                        .as_deref()
+                        .is_some_and(|from| !from.eq_ignore_ascii_case(&run.stage))
+            });
+            if !has_parent {
+                return Err(format!(
+                    "stage `{}` is where this run started: it has no parent work stage to return \
+                     an NG to, so a deposited destination would have no rejection path — leave \
+                     the verdict to the template's declared route, or advance to the stage you \
+                     intend when it is judged",
+                    run.stage
+                ));
+            }
             run.destination = Some(canonical.to_string());
             run.updated_at = now;
             Ok(run.clone())
@@ -3829,6 +3854,11 @@ impl WorkflowStore {
                             step.from.eq_ignore_ascii_case(&run.stage) && step.on == on
                         })
                     });
+                    // On a deposited gate the parent chose the destination and
+                    // the reviewer's OK/NG moves the run there or back to the
+                    // parent (issue #1206): the verdict does not need to name an
+                    // outcome to route, even on a stage that declares outcomes.
+                    let deposited = run.destination.is_some() && verdict != Verdict::Escalate;
                     if let Some(inherited) = inherited {
                         outcome = Some(inherited);
                     } else if !has_bare
@@ -3860,6 +3890,7 @@ impl WorkflowStore {
                         outcome = Some(default);
                     } else {
                         let routed = has_bare
+                            || deposited
                             || (verdict == Verdict::Escalate
                                 && declared_outcomes
                                     .iter()
@@ -5241,6 +5272,52 @@ impl WorkflowStore {
                  (`workflow_skill`) for what to do instead of another round (propose \
                  what is there, or stop and ask the person; another round is a new task, \
                  not a rewrite of this one)"
+            ));
+        }
+        // A dynamic move has no declared loop edge and so no template cap
+        // (issue #1206): the same undeclared pair crossed repeatedly is still a
+        // loop, and this guard stops it before another crossing is written.
+        if selected.is_none() {
+            let count = run
+                .history
+                .iter()
+                .filter(|step| {
+                    step.edge.is_none()
+                        && step
+                            .from
+                            .as_deref()
+                            .is_some_and(|from| from.eq_ignore_ascii_case(&run.stage))
+                        && step.to.eq_ignore_ascii_case(stage)
+                })
+                .count() as u32;
+            if count >= MAX_DYNAMIC_HOPS {
+                return Err(format!(
+                    "`{}` -> `{stage}` is a dynamic transition, not a declared edge, and this \
+                     run has taken it {count} times: at most {MAX_DYNAMIC_HOPS} crossings are \
+                     allowed — take a declared transition with its loop cap, or stop and ask \
+                     the person",
+                    run.stage
+                ));
+            }
+        }
+        // If the template declares a merge stage, a dynamic move may not jump
+        // straight to the terminal stage and skip the merge stage and its
+        // verified receipt (issue #1206). A declared route to the terminal
+        // stage remains the template's own choice.
+        if selected.is_none()
+            && template.is_finished(stage)
+            && !template.is_merge_stage(&run.stage)
+            && let Some(merge) = template
+                .stages
+                .iter()
+                .find(|candidate| template.is_merge_stage(candidate))
+        {
+            return Err(format!(
+                "stage `{stage}` ends the run, and the {} workflow declares a merge stage \
+                 (`{merge}`) before it: a dynamic move cannot skip the merge stage and its \
+                 verified `{MERGE_RECEIPT}` — take the declared route through `{merge}` and \
+                 record the receipt with `workflow_merge`",
+                template.id
             ));
         }
         // A merge stage moves on its verified receipt, never on a bare
@@ -8195,9 +8272,12 @@ transitions:
             .begin_review(&reviewing.id, "judge-chat", Some("reviewer".into()), now)
             .unwrap();
         let deposited = store
-            .deposit_destination(&reviewing.id, "done", now)
+            .deposit_destination(&reviewing.id, "merge-proposal", now)
             .unwrap();
-        assert_eq!(deposited.destination.as_deref(), Some("done"));
+        assert_eq!(
+            deposited.destination.as_deref(),
+            Some("merge-proposal")
+        );
         store
             .record_verdict(
                 &reviewing.id,
@@ -8212,8 +8292,13 @@ transitions:
                 now,
             )
             .unwrap();
-        let moved = store.advance(&reviewing.id, "done", None, None, now).unwrap();
-        assert_eq!(moved.stage, "done", "OK takes the deposited destination");
+        let moved = store
+            .advance(&reviewing.id, "merge-proposal", None, None, now)
+            .unwrap();
+        assert_eq!(
+            moved.stage, "merge-proposal",
+            "OK takes the deposited destination"
+        );
         assert_eq!(moved.destination, None, "the deposit is consumed by the move");
 
         // NG: rejected work returns to the parent stage with its notes.
@@ -8225,7 +8310,9 @@ transitions:
         store
             .begin_review(&reviewing.id, "judge-chat", Some("reviewer".into()), now)
             .unwrap();
-        store.deposit_destination(&reviewing.id, "done", now).unwrap();
+        store
+            .deposit_destination(&reviewing.id, "merge-proposal", now)
+            .unwrap();
         store
             .record_verdict(
                 &reviewing.id,
@@ -8257,10 +8344,286 @@ transitions:
             .deposit_destination(&reviewing.id, "shipping", now)
             .unwrap_err();
         assert!(refused.contains("shipping"), "{refused}");
+        let (simple, _) = parse_template(
+            "title: Simple\nentry: work\nterminal: done\nstages: [work, done]\n",
+            "simple",
+        )
+        .unwrap();
+        let mut simple_new = new_run("chat:t3", "t3");
+        simple_new.workflow = "simple".into();
+        simple_new.template = Some(simple);
+        let simple_run = store.start(simple_new, now).unwrap();
+        let done = store
+            .advance(&simple_run.id, "done", None, None, now)
+            .unwrap();
         let refused = store
-            .deposit_destination(&moved.id, "review", now)
+            .deposit_destination(&done.id, "work", now)
             .unwrap_err();
-        assert!(refused.contains("finished") || refused.contains("ends it"), "{refused}");
+        assert!(
+            refused.contains("finished") || refused.contains("ends it"),
+            "{refused}"
+        );
+    }
+
+    /// Issue #1206 concerns: a deposit belongs to a judged gate that has a
+    /// parent work stage to return an NG to; an unjudged stage, the current
+    /// stage, and a run's entry judged stage (no parent) are refused by name.
+    #[test]
+    fn deposit_refuses_unjudged_current_and_entry_judged_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
+        let refused = store
+            .deposit_destination(&run.id, "review", now)
+            .unwrap_err();
+        assert!(refused.contains("declares no judgment"), "{refused}");
+        assert!(refused.contains("advance"), "{refused}");
+
+        let run = hand_over(&store, &run, now);
+        let reviewing = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        let refused = store
+            .deposit_destination(&reviewing.id, "review", now)
+            .unwrap_err();
+        assert!(refused.contains("already in"), "{refused}");
+
+        // The entry judged stage (`triage`) has no parent work stage: an NG
+        // there would have nowhere to return, so no deposit is accepted.
+        let entry = store
+            .start(new_run("chat:t2", "t2"), now)
+            .unwrap();
+        assert_eq!(entry.stage, "triage");
+        let refused = store
+            .deposit_destination(&entry.id, "implement", now)
+            .unwrap_err();
+        assert!(refused.contains("where this run started"), "{refused}");
+        assert!(refused.contains("parent work stage"), "{refused}");
+    }
+
+    /// Issue #1206 blocker: an NG on a deposited gate returns to the parent
+    /// even when the verdict also carries a declared outcome; the outcome's
+    /// own route must not take the rejected work forward.
+    #[test]
+    fn a_deposited_gates_ng_with_an_outcome_returns_to_the_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let reviewing = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        store
+            .begin_review(&reviewing.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        store
+            .deposit_destination(&reviewing.id, "merge-proposal", now)
+            .unwrap();
+        store
+            .record_verdict(
+                &reviewing.id,
+                Verdict::LoopBack,
+                Some("standard"),
+                "the edge case is untested",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let returned = store
+            .advance(&reviewing.id, "implement", None, None, now)
+            .unwrap();
+        assert_eq!(
+            returned.stage, "implement",
+            "NG returns to the parent, not along `standard`'s route"
+        );
+        assert_eq!(returned.destination, None);
+    }
+
+    /// Issue #1206 concerns: on a deposited gate a stage that declares named
+    /// outcomes still takes bare OK/NG verdicts (the aliases of advance and
+    /// loopBack) because the deposit supplies the destination and the parent
+    /// return; without a deposit the stage still requires an outcome name.
+    #[test]
+    fn a_deposited_outcome_stage_accepts_bare_ok_and_ng() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let yaml = "\
+title: Gate
+entry: work
+terminal: done
+stages: [work, check, done]
+contracts:
+  - stage: work
+    role: implementer
+    produces: [report]
+  - stage: check
+    role: reviewer
+    judged: true
+    decisionRole: reviewer
+    outcomes: [pass-route]
+transitions:
+  - { from: work, on: deliverables, to: check }
+  - { from: check, on: outcome, outcome: pass-route, to: done }
+";
+        let (template, _) = parse_template(yaml, "gate").expect("the gate template loads");
+        let mut new = new_run("chat:t1", "t1");
+        new.workflow = "gate".into();
+        new.template = Some(template.clone());
+        let run = store.start(new, now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let checking = store
+            .advance(&run.id, "check", None, None, now)
+            .unwrap();
+        store
+            .begin_review(&checking.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        let refused = store
+            .record_verdict(
+                &checking.id,
+                Verdict::Advance,
+                None,
+                "the criteria hold",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("declares the outcomes"), "{refused}");
+        assert_eq!(Verdict::parse("OK"), Some(Verdict::Advance));
+        assert_eq!(Verdict::parse("NG"), Some(Verdict::LoopBack));
+
+        store
+            .deposit_destination(&checking.id, "done", now)
+            .unwrap();
+        store
+            .record_verdict(
+                &checking.id,
+                Verdict::Advance,
+                None,
+                "the criteria hold",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let moved = store.advance(&checking.id, "done", None, None, now).unwrap();
+        assert_eq!(moved.stage, "done");
+        assert_eq!(moved.destination, None);
+
+        let mut new = new_run("chat:t2", "t2");
+        new.workflow = "gate".into();
+        new.template = Some(template);
+        let run = store.start(new, now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let checking = store
+            .advance(&run.id, "check", None, None, now)
+            .unwrap();
+        store
+            .begin_review(&checking.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        store
+            .deposit_destination(&checking.id, "done", now)
+            .unwrap();
+        store
+            .record_verdict(
+                &checking.id,
+                Verdict::LoopBack,
+                None,
+                "another round is needed",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let returned = store
+            .advance(&checking.id, "work", None, None, now)
+            .unwrap();
+        assert_eq!(returned.stage, "work");
+        assert_eq!(returned.destination, None);
+    }
+
+    /// Issue #1206 blocker: a dynamic move may not jump straight to the
+    /// terminal stage when the template declares a merge stage; the run has
+    /// to take the declared route through `merge` and record its receipt.
+    #[test]
+    fn a_dynamic_move_cannot_skip_a_declared_merge_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let reviewing = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        let fixing = step(&store, &reviewing, "fix", Some("review-fix"), now);
+        let fixing = hand_over(&store, &fixing, now);
+        let refused = store
+            .advance(&fixing.id, "done", None, None, now)
+            .unwrap_err();
+        assert!(refused.contains("merge stage"), "{refused}");
+        assert!(refused.contains("merge-receipt"), "{refused}");
+        assert!(refused.contains("workflow_merge"), "{refused}");
+        let still = store.get(&fixing.id).unwrap();
+        assert_eq!(still.stage, "fix");
+    }
+
+    /// Issue #1206 blocker: repeated undeclared dynamic moves between the same
+    /// two stages are capped like a loop, so arbitrary hops cannot repeat
+    /// forever without a declared edge or its `on_exhaust` fallback.
+    #[test]
+    fn dynamic_transitions_are_capped_when_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let yaml = "\
+title: Hops
+entry: a
+terminal: done
+stages: [a, b, c, done]
+transitions:
+  - { from: a, on: deliverables, to: b }
+  - { from: a, on: advance, to: c }
+  - { from: b, on: deliverables, to: done }
+  - { from: c, on: deliverables, to: done }
+";
+        let (template, _) = parse_template(yaml, "hops").unwrap();
+        let mut new = new_run("chat:t1", "t1");
+        new.workflow = "hops".into();
+        new.template = Some(template);
+        let initial = store.start(new, now).unwrap();
+        let mut run = store
+            .advance(&initial.id, "b", None, None, now)
+            .unwrap();
+        for _ in 0..MAX_DYNAMIC_HOPS {
+            run = store.advance(&run.id, "c", None, None, now).unwrap();
+            run = store.advance(&run.id, "b", None, None, now).unwrap();
+        }
+        let before = run.history.len();
+        let refused = store.advance(&run.id, "c", None, None, now).unwrap_err();
+        assert!(refused.contains("dynamic transition"), "{refused}");
+        assert!(
+            refused.contains(&format!("{MAX_DYNAMIC_HOPS}")),
+            "{refused}"
+        );
+        let still = store.get(&run.id).unwrap();
+        assert_eq!(still.stage, "b");
+        assert_eq!(still.history.len(), before);
     }
 
     /// Issue #810: the investigation subgraph is structurally separated from
@@ -9289,10 +9652,11 @@ transitions:
     }
 
     /// A template declares its forge steps by name, and each way of getting
-    /// that wrong is a load error: a step the engine does not take, a
+    /// that wrong is a load error: a step the engine does not take and a
     /// `post-review` on a stage that never declares a judgment — a review of
-    /// nothing (issue #292) — and a `publish-issue` anywhere but the entry
-    /// stage, which is the only place a run is filed from (issue #362).
+    /// nothing (issue #292). A `publish-issue` may be declared on any stage
+    /// because any stage can be named as the start (issue #1206), but it only
+    /// runs when a run actually starts there.
     #[test]
     fn a_bot_home_template_declares_the_forge_steps_it_publishes() {
         let dir = tempfile::tempdir().unwrap();
@@ -9417,10 +9781,16 @@ transitions:
             judged.error
         );
         let late = library
-            .rejection("issue-late")
-            .expect("the issue step after the entry stage");
-        assert!(late.error.contains("publish-issue"), "{}", late.error);
-        assert!(late.error.contains("entry stage"), "{}", late.error);
+            .get("issue-late")
+            .expect("a publish-issue on a stage that can be a start is allowed");
+        assert_eq!(
+            late.template.publishes("review"),
+            [PublishDeclaration::skip(PublishStep::Issue)]
+        );
+        assert_eq!(
+            late.template.publishes("draft"),
+            []
+        );
         // Issue #844: `merge-pr` is refused at load, naming the `merge` stage
         // and `workflow_merge`, and the template is not offered.
         let legacy = library
@@ -10151,16 +10521,24 @@ transitions:
         let mut new = new_run("chat:t1", "t1");
         new.template = Some(template);
         let run = store.start(new, now).unwrap();
+        // The work chat is not recorded as the decision role: it cannot judge
+        // the work it did, so the reviewer thread is opened separately.
+        assert!(run.thread("implementer").is_none());
         let refused = store
-            .begin_review(&run.id, "another-judge", Some("implementer".into()), now)
+            .begin_review(&run.id, "t1", Some("implementer".into()), now)
             .unwrap_err();
         assert!(
-            refused.contains("work chat") && refused.contains("implementer"),
+            refused.contains("cannot judge it") && refused.contains("t1"),
             "{refused}"
         );
-        let run = store.get(&run.id).unwrap();
-        assert_eq!(run.stage, "triage");
-        assert!(run.thread("reviewer").is_none());
+        let opened = store
+            .begin_review(&run.id, "another-judge", Some("implementer".into()), now)
+            .unwrap();
+        assert_eq!(opened.stage, "triage");
+        assert_eq!(
+            opened.thread("implementer").map(|thread| thread.chat_id.as_str()),
+            Some("another-judge")
+        );
     }
 
     #[test]
