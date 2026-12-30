@@ -354,6 +354,38 @@ case "$promptline" in
   emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
   ;;
 
+*scenario:elicitation-form*)
+  # Antigravity's ask_question wire shape: qN choices + qN_other write-in.
+  # Normal runs must advertise form elicitation and round-trip the answers.
+  has "$INIT_LINE" '"elicitation":{"form":{}}' || exit 1
+  emit '{"id":95,"method":"elicitation/create","params":{"mode":"form","message":"The agent has 2 questions.","requestedSchema":{"type":"object","properties":{"q2":{"type":"array","title":"Which drinks?","items":{"anyOf":[{"const":"1","title":"Tea"},{"const":"2","title":"Coffee"}]}},"q2_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Which drinks?"},"q1":{"type":"string","title":"Which research should run?","oneOf":[{"const":"1","title":"(Recommended) Skip research"},{"const":"2","title":"Run research"}]},"q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Which research should run?"}}}}}'
+  read -r ans || exit 1
+  { has "$ans" '"id":95' && has "$ans" '"action":"accept"' && has "$ans" '"q1":"2"' && has "$ans" '"q2":["1","2"]' && has "$ans" '"q2_other":"Oolong"'; } ||
+    { emit "{\"id\":$pid,\"result\":{\"stopReason\":\"refusal\"}}"; exit 0; }
+  update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"form answered"}}'
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  ;;
+
+*scenario:elicitation-cancel*)
+  has "$INIT_LINE" '"elicitation":{"form":{}}' || exit 1
+  emit '{"id":96,"method":"elicitation/create","params":{"mode":"form","message":"The agent has 1 question.","requestedSchema":{"type":"object","properties":{"q1":{"type":"string","title":"Proceed?","enum":["Yes","No"]}}}}}'
+  read -r ans || exit 1
+  { has "$ans" '"id":96' && has "$ans" '"action":"cancel"'; } ||
+    { emit "{\"id\":$pid,\"result\":{\"stopReason\":\"refusal\"}}"; exit 0; }
+  update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"form cancelled"}}'
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  ;;
+
+*scenario:elicitation-decline*)
+  has "$INIT_LINE" '"elicitation":{"form":{}}' || exit 1
+  emit '{"id":97,"method":"elicitation/create","params":{"mode":"form","message":"Nested?","requestedSchema":{"type":"object","properties":{"nested":{"type":"object"}}}}}'
+  read -r ans || exit 1
+  { has "$ans" '"id":97' && has "$ans" '"action":"decline"'; } ||
+    { emit "{\"id\":$pid,\"result\":{\"stopReason\":\"refusal\"}}"; exit 0; }
+  update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"form declined"}}'
+  emit "{\"id\":$pid,\"result\":{\"stopReason\":\"end_turn\"}}"
+  ;;
+
 *scenario:steer-ext*)
   update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first"}}'
   read -r steerline || exit 1
