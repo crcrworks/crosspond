@@ -3244,6 +3244,7 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
                 cwd: None,
                 workflow: "development".into(),
                 path: None,
+                start: None,
                 template: Some(template),
                 criteria: vec!["the task is judged where it runs".into()],
                 note: None,

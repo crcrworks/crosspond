@@ -8478,7 +8478,7 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
 /// that path begins, and a stage the path excludes is never entered, never
 /// offered by `nextStages`, and never recorded in history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_on_a_path_never_enters_a_stage_the_path_excludes() {
+async fn a_run_on_a_path_starts_where_it_starts_and_keeps_its_route() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
@@ -8500,34 +8500,19 @@ async fn a_run_on_a_path_never_enters_a_stage_the_path_excludes() {
     // The path is a name over stages the template already declares.
     assert_eq!(started["run"]["paths"][0], "feature", "{started}");
     assert_eq!(started["run"]["nextStages"], json!(["review"]));
-    for excluded in ["reproduce", "measure", "characterize", "attempt"] {
-        assert!(
-            !started["run"]["nextStages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|stage| stage == excluded),
-            "a `feature` run is offered `{excluded}`: {started}"
-        );
-    }
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
-    // A stage the path excludes is refused by name, and nothing moves.
+    // Issue #1206: the path no longer hard-blocks a destination stage set;
+    // what stops a move here is the missing deliverable, not the path.
     let refusal = refused(
         &tools,
         "advance",
         json!({ "stage": "measure", "edge": "implement-review" }),
     )
     .await;
-    assert!(refusal.contains("measure"), "{refusal}");
-    assert!(refusal.contains("feature"), "{refusal}");
+    assert!(refusal.contains("implementation-report"), "{refusal}");
     let run = rig.store().get(&run_id).unwrap();
     assert_eq!(run.stage, "implement");
-    assert!(
-        run.history.iter().all(|step| step.to != "measure"),
-        "an excluded stage is never recorded: {:?}",
-        run.history
-    );
 
     // The default walk is unchanged: the same deliverables and edges as before
     // paths existed, because `feature` is the route the template always walked.
@@ -10348,7 +10333,7 @@ transitions:
 /// stage the declared transitions do not allow on the run's path, while a
 /// declared path-modified transition is still taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manual_advance_cannot_jump_to_an_undeclared_path_transition() {
+async fn a_manual_advance_follows_declared_path_transitions_and_allows_dynamic_destinations() {
     const STRICT_YAML: &str = "\
 title: Strict
 entry: draft
@@ -10397,14 +10382,11 @@ transitions:
     ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
-    // `fix` is in the tiny path's stage set, but `draft` declares no transition
-    // to it; the hand advance is refused before anything moves.
+    // Issue #1206: a stage with no declared transition out of `draft` is a
+    // dynamic destination the working AI may name; what refuses this move is
+    // the missing draft-report, not the absence of a declared transition.
     let refusal = refused(&tools, "advance", json!({ "stage": "fix" })).await;
-    assert!(refusal.contains("declared transition"), "{refusal}");
-    assert!(
-        refusal.contains("fix") && refusal.contains("draft"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("draft-report"), "{refusal}");
     assert_eq!(rig.store().get(&run_id).unwrap().stage, "draft");
 
     let reviewing = call(
@@ -10441,6 +10423,114 @@ transitions:
     assert_eq!(run.loop_count("review-fix"), 1);
 }
 
+
+/// Issue #1206: the compact ledger snapshot reaches the work thread (purpose,
+/// criteria, route so far, gates not yet passed), and the reviewer's brief
+/// carries neither it nor the destination the parent deposited: the reviewer
+/// judges the criteria and the deliverables alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ledger_snapshot_reaches_the_work_thread_but_never_the_reviewer() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "path": "feature",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    rig.wait_for("the work thread's ledger snapshot", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("### Ledger snapshot (compact)")
+                && prompt.contains("the parser rejects an unknown stage")
+                && prompt.contains("Route so far")
+                && prompt.contains("Gates not yet passed")
+        })
+    })
+    .await;
+
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowReview");
+    let review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    rig.wait_for("the reviewer's brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `review` (visit 1)")
+        })
+    })
+    .await;
+    let (reviewer_prompt, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `review` (visit 1)")
+        })
+        .expect("the reviewer's brief");
+    assert!(
+        !reviewer_prompt.contains("Ledger snapshot")
+            && !reviewer_prompt.contains("Route so far")
+            && !reviewer_prompt.contains("Gates not yet passed"),
+        "the reviewer gets no ledger snapshot: {reviewer_prompt}"
+    );
+
+    // The parent deposits the destination with the engine; the reviewer is
+    // not told it, and its OK moves the run there.
+    let deposited = call(
+        &tools,
+        "advance",
+        json!({ "deposit": "merge-proposal" }),
+    )
+    .await;
+    assert_eq!(
+        deposited["run"]["destination"], "merge-proposal",
+        "{deposited}"
+    );
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().destination.as_deref(),
+        Some("merge-proposal")
+    );
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "OK", "reason": "the criteria hold" }),
+    )
+    .await;
+    rig.wait_for("the deposited destination", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "merge-proposal" && run.destination.is_none())
+    })
+    .await;
+}
 
 /// Issue #810's follow-up: a judged stage can name a dedicated decision role,
 /// and that role's per-bot binding supplies both its model and identity. Triage

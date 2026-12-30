@@ -1928,7 +1928,6 @@ impl WorkflowTemplate {
                         (TransitionOn::Outcome, None) => false,
                         _ => true,
                     }
-                    && self.path_includes(path, &step.to)
             })
             .collect();
         if let Some(named) = path {
@@ -2001,7 +2000,6 @@ impl WorkflowTemplate {
             .iter()
             .map(String::as_str)
             .filter(|stage| !stage.eq_ignore_ascii_case(from.trim()))
-            .filter(|stage| self.path_includes(path, stage))
             .collect()
     }
 
@@ -2095,9 +2093,6 @@ impl WorkflowTemplate {
         stage: &str,
         path: Option<&str>,
     ) -> Vec<&WorkflowTransition> {
-        if !self.path_includes(path, stage) {
-            return Vec::new();
-        }
         self.transitions
             .iter()
             .filter(|step| {
@@ -2327,8 +2322,10 @@ impl Verdict {
 
     pub fn parse(text: &str) -> Option<Verdict> {
         match text.trim().to_ascii_lowercase().as_str() {
-            "advance" | "pass" | "done" => Some(Verdict::Advance),
-            "loopback" | "loop-back" | "loop_back" | "loop" | "fix" => Some(Verdict::LoopBack),
+            "advance" | "pass" | "done" | "ok" => Some(Verdict::Advance),
+            "loopback" | "loop-back" | "loop_back" | "loop" | "fix" | "ng" => {
+                Some(Verdict::LoopBack)
+            }
             "escalate" | "escalation" | "human" => Some(Verdict::Escalate),
             _ => None,
         }
@@ -2805,12 +2802,18 @@ pub struct WorkflowRun {
     /// The named route the run walks (issue #419): `feature`, `tiny`,
     /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`,
     /// `spec`, `eval`, `visual-parity`. Frozen with the
-    /// criteria at start, so the stages it excludes are never entered, offered
-    /// or recorded. `None` for a
+    /// criteria at start. `None` for a
     /// run that named none (the template's own default route) and for a row
     /// written before paths existed: those walk every stage, as they always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The destination the parent work thread deposited with the engine for
+    /// the current judged gate (issue #1206). It is held here rather than shown
+    /// to the reviewer, so the reviewer judges only the criteria and the diff;
+    /// an `OK` verdict advances to this stage and an `NG` returns the work to
+    /// the parent. Cleared when the run moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
     /// The template as it stood when the run started (issue #145): the stages,
     /// the counted edges, the contracts. It is a copy rather than a lookup, so
     /// editing the YAML afterwards does not change a run in flight. `None` for a
@@ -3494,6 +3497,7 @@ mod tests {
             cwd: None,
             workflow: "development".into(),
             path: None,
+            destination: None,
             stage: "implement".into(),
             criteria: vec!["tests pass".into()],
             criteria_frozen_at: Some(now),
@@ -3680,12 +3684,11 @@ mod tests {
             template.next_stages_on(Some("feature"), "implement"),
             vec!["review"]
         );
-        // A stage whose steps all land outside the path offers nothing, which
-        // is the truth rather than a list the run cannot take.
-        assert!(
-            template
-                .next_stages_on(Some("perf"), "implement")
-                .is_empty()
+        // Issue #1206: the path's stage set no longer hard-blocks a
+        // destination; the working AI may choose any declared transition target.
+        assert_eq!(
+            template.next_stages_on(Some("perf"), "implement"),
+            vec!["review"]
         );
         assert_eq!(
             template.next_stages_on(Some("perf"), "measure"),

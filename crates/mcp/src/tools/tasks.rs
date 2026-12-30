@@ -48,6 +48,12 @@ pub(super) struct StartTaskArgs {
     /// `visual-parity`), when the workflow declares paths
     /// (issue #419).
     path: Option<String>,
+    /// The start node the starter names directly (issue #1206): the stage the
+    /// run begins in (`implement`, `reproduce`, `observe`, …). Omitted is the
+    /// path's entry or the template's own entry. A name the template does not
+    /// declare is refused by name before any thread starts.
+    #[serde(alias = "startNode", alias = "entry")]
+    start: Option<String>,
     /// Required with a workflow: the acceptance criteria, frozen at the start.
     criteria: Option<Vec<String>>,
     /// The GitHub issue this task is linked to (issue #861): its URL
@@ -119,6 +125,7 @@ impl Tools {
                     "brief": args.brief.trim(),
                     "workflow": args.workflow,
                     "path": args.path,
+                    "start": args.start,
                     "criteria": args.criteria,
                     "issue": args.issue,
                     "project": args.project,

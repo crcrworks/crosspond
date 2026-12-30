@@ -696,6 +696,7 @@ pub(crate) fn started_run(criteria: &[&str], note: Option<&str>) -> WorkflowRun 
         cwd: None,
         workflow: "development".into(),
         path: None,
+        destination: None,
         template: None,
         stage: "implement".into(),
         criteria: criteria.iter().map(|c| c.to_string()).collect(),

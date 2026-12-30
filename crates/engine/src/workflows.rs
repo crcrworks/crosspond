@@ -2835,6 +2835,11 @@ pub struct NewRun {
     /// beside the criteria. `None` is the template's own default route, which is
     /// what every run did before paths existed.
     pub path: Option<String>,
+    /// The stage the starter names as the run's start node (issue #1206):
+    /// `triage` is no longer required to pick a route. When omitted the path's
+    /// entry (or the template's own entry) is used. A name the template does
+    /// not declare is refused by name with nothing written.
+    pub start: Option<String>,
     /// The template the caller resolved for this bot (`TemplateLibrary`), when
     /// it resolved one: it is frozen into the run as it stood at birth (issue
     /// #145). `None` takes the bundled `<workflow>`.
@@ -3119,10 +3124,27 @@ impl WorkflowStore {
             // name rather than two rows a later read cannot tell apart.
             path = Some(canonical.to_string());
         }
-        let entry = template
-            .entry_of(path.as_deref())
-            .unwrap_or(&template.entry)
-            .to_string();
+        let named_start = new
+            .start
+            .as_deref()
+            .map(str::trim)
+            .filter(|stage| !stage.is_empty());
+        let entry = match named_start {
+            Some(named) => template
+                .stage_name(named)
+                .ok_or_else(|| {
+                    format!(
+                        "`{named}` is not a stage of the {} workflow: use {}",
+                        template.id,
+                        template.stages.join(", ")
+                    )
+                })?
+                .to_string(),
+            None => template
+                .entry_of(path.as_deref())
+                .unwrap_or(&template.entry)
+                .to_string(),
+        };
         let criteria = clean_criteria(&new.criteria);
         let note = clean_note(new.note);
         let cwd = new
@@ -3178,6 +3200,7 @@ impl WorkflowStore {
                 cwd,
                 workflow: template.id.clone(),
                 path: path.clone(),
+                destination: None,
                 template: Some(template.clone()),
                 stage: entry.clone(),
                 criteria_frozen_at: (!criteria.is_empty()).then_some(now),
@@ -3291,6 +3314,49 @@ impl WorkflowStore {
                 ));
             };
             run.path = Some(canonical.to_string());
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Deposit the destination the parent work thread intends the current
+    /// judged gate to move to (issue #1206). The reviewer never sees it: its
+    /// brief carries only criteria and deliverables, and an `OK` verdict moves
+    /// the run to this stage while `NG` sends the work back to the parent.
+    /// Cleared when the run moves. Refused by name for a stage the template
+    /// does not declare, an empty destination, or a finished run.
+    pub fn deposit_destination(
+        &self,
+        id: &str,
+        destination: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let named = destination.trim().to_string();
+        if named.is_empty() {
+            return Err("a deposited destination needs the stage to move to".into());
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let template = template_of(run);
+            if template.is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {id} is in `{}`, which ends it: it accepts no destination",
+                    run.stage
+                ));
+            }
+            let canonical = template.stage_name(&named).ok_or_else(|| {
+                format!(
+                    "`{named}` is not a stage of the {} workflow: use {}",
+                    template.id,
+                    template.stages.join(", ")
+                )
+            })?;
+            run.destination = Some(canonical.to_string());
             run.updated_at = now;
             Ok(run.clone())
         })
@@ -4774,14 +4840,10 @@ impl WorkflowStore {
                 run.stage
             ));
         }
-        if !template.path_includes(run.path.as_deref(), stage) {
-            return Err(format!(
-                "`{stage}` is not on the `{}` path this run walks: it may occupy {} — a stage \
-                 the path excludes is not entered, not offered and not recorded",
-                run.path.as_deref().unwrap_or_default(),
-                template.stages_of(run.path.as_deref()).join(", ")
-            ));
-        }
+        // Path stage sets no longer hard-block a destination (issue #1206):
+        // the working AI decides the next node dynamically, and a stage the
+        // path did not list can still be entered. Path modifiers below still
+        // prefer their declared edge, and caps still guard counted loops.
         // Declared transitions move the run (issue #301, #653): when the
         // template declares them, a hand `advance` may only take a step the
         // template actually declares out of this stage on this run's path.
@@ -4835,7 +4897,11 @@ impl WorkflowStore {
                             })
                     })
                 });
-            if !declared && !exhausted_fallback {
+            let declared_to_stage = template.transitions.iter().any(|step| {
+                step.from.eq_ignore_ascii_case(&run.stage)
+                    && step.to.eq_ignore_ascii_case(stage)
+            });
+            if !declared && !exhausted_fallback && declared_to_stage {
                 let on_path = match run.path.as_deref() {
                     Some(path) => format!(" on path `{path}`"),
                     None => String::new(),
@@ -4934,13 +5000,83 @@ impl WorkflowStore {
                     run.stage, verdict.id, verdict.reason
                 ));
             }
-            // A manual move is bound to the verdict it consumes (issue review):
-            // a named outcome takes its own route, and a bare `advance` or
-            // `loopBack` takes that word's declared transition — never another
-            // trigger's edge out of the same stage. The selected transition is
-            // also what supplies the counted edge and its cap / on_exhaust
-            // fallback, so omitting the edge cannot bypass the cap.
-            if !template.transitions.is_empty() {
+            // A deposited destination wins on an `OK` (advance) verdict (issue
+            // #1206): the parent handed the engine the stage it intends to move
+            // to before the reviewer judged, so the reviewer's brief never
+            // carried it. If a declared transition exists to that destination
+            // it still supplies the counted edge and cap; otherwise this is a
+            // dynamic move.
+            let parent_stage = || {
+                run.history
+                    .iter()
+                    .rev()
+                    .find(|step| {
+                        step.to.eq_ignore_ascii_case(&run.stage) && step.from.is_some()
+                    })
+                    .and_then(|step| step.from.clone())
+                    .or_else(|| template.entry_of(run.path.as_deref()).map(str::to_string))
+                    .unwrap_or_else(|| template.entry.clone())
+            };
+            let deposited = (verdict.verdict == Verdict::Advance)
+                .then_some(run.destination.as_deref())
+                .flatten()
+                .and_then(|dest| template.stage_name(dest));
+            if run.destination.is_some() && verdict.verdict == Verdict::LoopBack {
+                // An NG on a deposited gate rejects the work and sends it back
+                // to the parent work thread with the reviewer's notes (issue
+                // #1206); the parent decides the next node after reading them.
+                let parent = parent_stage();
+                if !parent.eq_ignore_ascii_case(stage) {
+                    return Err(format!(
+                        "the reviewer rejected stage `{}` ({}): an NG returns the work to the \
+                         parent stage `{parent}`, and this move names `{stage}` — take the \
+                         parent, where the next node is decided",
+                        run.stage, verdict.id
+                    ));
+                }
+                selected = template
+                    .transitions
+                    .iter()
+                    .find(|step| {
+                        step.from.eq_ignore_ascii_case(&run.stage)
+                            && step.to.eq_ignore_ascii_case(&parent)
+                            && step.on == TransitionOn::LoopBack
+                            && template
+                                .transition_candidates(
+                                    &run.stage,
+                                    step.on,
+                                    run.path.as_deref(),
+                                    step.outcome.as_deref(),
+                                )
+                                .iter()
+                                .any(|candidate| std::ptr::eq(*candidate, *step))
+                    })
+                    .cloned();
+            } else if let Some(dest) = deposited {
+                if !dest.eq_ignore_ascii_case(stage) {
+                    return Err(format!(
+                        "the parent deposited `{dest}` as this gate's destination, and this \
+                         move names `{stage}`: take the deposited destination or clear it"
+                    ));
+                }
+                selected = template
+                    .transitions
+                    .iter()
+                    .find(|step| {
+                        step.from.eq_ignore_ascii_case(&run.stage)
+                            && step.to.eq_ignore_ascii_case(dest)
+                            && template
+                                .transition_candidates(
+                                    &run.stage,
+                                    step.on,
+                                    run.path.as_deref(),
+                                    step.outcome.as_deref(),
+                                )
+                                .iter()
+                                .any(|candidate| std::ptr::eq(*candidate, *step))
+                    })
+                    .cloned();
+            } else if !template.transitions.is_empty() {
                 let (on, outcome) = match verdict.outcome.as_deref() {
                     Some(outcome) => (TransitionOn::Outcome, Some(outcome)),
                     None => match verdict.verdict {
@@ -4981,14 +5117,20 @@ impl WorkflowStore {
                         selected = Some(chosen.step);
                     }
                     TransitionSelection::None => {
-                        return Err(format!(
-                            "stage `{}` declares no `{}` transition for the verdict {} ({}): \
-                             a manual advance takes the transition the verdict's word routes to",
-                            run.stage,
-                            on.as_str(),
-                            verdict.word(),
-                            verdict.id
-                        ));
+                        // A dynamic NG (loopBack) with no declared return edge
+                        // goes back to the parent work thread (issue #1206):
+                        // the parent decides the next node after reading the
+                        // reviewer's notes.
+                        if verdict.verdict != Verdict::LoopBack {
+                            return Err(format!(
+                                "stage `{}` declares no `{}` transition for the verdict {} ({}): \
+                                 a manual advance takes the transition the verdict's word routes to",
+                                run.stage,
+                                on.as_str(),
+                                verdict.word(),
+                                verdict.id
+                            ));
+                        }
                     }
                     TransitionSelection::Refused { reason, .. } => return Err(reason),
                 }
@@ -5026,14 +5168,24 @@ impl WorkflowStore {
                 found = Some(step.clone());
                 break;
             }
-            let Some(step) = found else {
-                return Err(format!(
-                    "`{stage}` is not an eligible transition out of `{}` on this run's path: \
-                     its `when` condition does not hold for the run's ledger facts",
-                    run.stage
-                ));
-            };
-            selected = Some(step);
+            match found {
+                Some(step) => selected = Some(step),
+                None => {
+                    let declared_to_stage = template.transitions.iter().any(|step| {
+                        step.from.eq_ignore_ascii_case(&run.stage)
+                            && step.to.eq_ignore_ascii_case(stage)
+                    });
+                    if declared_to_stage {
+                        return Err(format!(
+                            "`{stage}` is not an eligible transition out of `{}` on this run's \
+                             path: its `when` condition does not hold for the run's ledger facts",
+                            run.stage
+                        ));
+                    }
+                    // Dynamic destination (issue #1206): no declared transition
+                    // names this target, so the working AI chooses it freely.
+                }
+            }
         }
         // The edge is resolved to the workflow's own spelling before
         // anything reads or writes it (ADR 0023): a caller's `Review-Fix`
@@ -6134,6 +6286,9 @@ fn apply_move(run: &mut WorkflowRun, plan: PlannedMove, note: Option<String>, no
         wait.superseded_by = Some(format!("stage:{}", plan.to));
     }
     run.stage = plan.to.clone();
+    // A deposited destination belongs to the gate the run just passed; it is
+    // consumed by the move and never leaks into the next stage (issue #1206).
+    run.destination = None;
     // The exception the parent was woken about belonged to the stage the run
     // just left: a move is the answer, so a later visit raises its own (issue
     // #301).
@@ -6225,6 +6380,7 @@ mod tests {
             cwd: None,
             workflow: template.id.clone(),
             path: None,
+            destination: None,
             template: Some(template.clone()),
             stage: stage.into(),
             criteria_frozen_at: Some(now),
@@ -6257,6 +6413,7 @@ mod tests {
             cwd: None,
             workflow: "development".into(),
             path: None,
+            start: None,
             template: None,
             criteria: vec!["tests pass".into(), "the issue's list is covered".into()],
             note: None,
@@ -7113,28 +7270,24 @@ mod tests {
         assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
     }
 
-    /// A manual `advance` may only take a declared transition when the template
-    /// declares transitions (issue #784): an undeclared jump is refused, and
-    /// path-scoped transitions are resolved through the run's path. Templates
-    /// with no transitions keep the compatibility path.
+    /// Issue #1206: the working AI decides the next node dynamically, so a
+    /// move to a stage with no declared transition out of the current stage is
+    /// allowed when the deliverables are in. Path-scoped transitions still
+    /// resolve through the run's path; templates with no transitions keep the
+    /// compatibility path.
     #[test]
-    fn a_manual_advance_cannot_jump_to_an_undeclared_transition() {
+    fn a_manual_advance_may_take_a_dynamic_destination() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
         let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = hand_over(&store, &run, now);
-        // `implement` declares only `implement -> review`; `fix` is in the
-        // feature path but is not a declared move out of `implement`.
-        let refused = store
-            .advance(&run.id, "fix", Some("review-fix"), None, now)
-            .unwrap_err();
-        assert!(refused.contains("declared transition"), "{refused}");
-        assert!(
-            refused.contains("fix") && refused.contains("implement"),
-            "{refused}"
-        );
-        assert_eq!(store.get(&run.id).unwrap().stage, "implement");
+        // `implement` declares only `implement -> review`; the working AI may
+        // still choose `fix` dynamically (issue #1206).
+        let moved = store
+            .advance(&run.id, "fix", None, None, now)
+            .unwrap();
+        assert_eq!(moved.stage, "fix");
 
         // A path modifier overrides an unqualified edge: on `tiny`,
         // `review -> done` is replaced by `review -> fix`, so `done` is not a
@@ -7787,7 +7940,13 @@ transitions:
             Some(MergeMode::Auto)
         );
         assert_eq!(template.finishing_mode("review", None), Some(MergeMode::Auto));
-        assert_eq!(template.finishing_mode("review", Some("why")), None);
+        // Issue #1206: the path's stage set no longer hard-blocks a destination,
+        // so a finishing move declared from `review` is still a candidate on
+        // any path; path modifiers still choose the edge.
+        assert_eq!(
+            template.finishing_mode("review", Some("why")),
+            Some(MergeMode::Auto)
+        );
         let words = |stage: &str, path: Option<&str>| {
             template
                 .finishing_transitions(stage, path)
@@ -7797,7 +7956,7 @@ transitions:
         };
         assert_eq!(words("merge-proposal", Some("feature")), ["advance"]);
         assert_eq!(words("review", Some("feature")), ["trivial"]);
-        assert!(words("review", Some("why")).is_empty());
+        assert!(!words("review", Some("why")).is_empty());
         assert_eq!(words("root-cause", Some("bug-fix")), ["no-change"]);
         assert_eq!(words("measure", Some("perf")), ["budget-met"]);
         assert_eq!(words("decide", Some("why")), ["conclusion"]);
@@ -7809,7 +7968,10 @@ transitions:
             template.finishing_mode("prototype-review", Some("prototype")),
             Some(MergeMode::Auto)
         );
-        assert_eq!(template.finishing_mode("review", Some("prototype")), None);
+        assert_eq!(
+            template.finishing_mode("review", Some("prototype")),
+            Some(MergeMode::Auto)
+        );
         assert_eq!(
             template.finishing_mode("merge-proposal", Some("visual-parity")),
             Some(MergeMode::Confirm)
@@ -7840,10 +8002,21 @@ transitions:
             template.next_stages_on(Some("visual-parity"), "review"),
             ["merge", "merge-proposal", "fix"]
         );
+        // Issue #1206: the path's stage set no longer filters the destinations
+        // offered; the working AI may choose any declared transition target.
         assert_eq!(
             template.next_stages_on(Some("why"), "triage"),
-            ["observe"],
-            "the why path's triage only offers its own subgraph"
+            [
+                "implement",
+                "reproduce",
+                "baseline",
+                "observe",
+                "characterize",
+                "attempt",
+                "prototype",
+                "spec",
+                "eval"
+            ]
         );
         assert_eq!(
             template.next_stages_on(Some("prototype"), "prototype-review"),
@@ -7970,13 +8143,124 @@ transitions:
             .unwrap();
         assert_eq!(decided.verdicts.last().unwrap().outcome.as_deref(), Some("why"));
         assert_eq!(why.stage, "observe");
-        let refused = store
-            .advance(&run.id, "implement", None, None, now)
-            .unwrap_err();
-        assert!(
-            refused.contains("declared transition") && refused.contains("observe"),
-            "a why subgraph cannot jump to implement: {refused}"
+        // Issue #1206: the working AI decides the next node dynamically, so a
+        // stage with no declared transition to `implement` can still move there
+        // once its deliverables are in.
+        let handed = hand_over(&store, &why, now);
+        let moved = store
+            .advance(&handed.id, "implement", None, None, now)
+            .unwrap();
+        assert_eq!(moved.stage, "implement");
+    }
+
+    /// Issue #1206: the starter names the start node directly — no triage gate
+    /// is needed to pick a route, and a name the template does not declare is
+    /// refused by name with nothing written.
+    #[test]
+    fn a_run_starts_at_the_start_node_the_starter_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut new = new_run("chat:t1", "t1");
+        new.start = Some("Review".into());
+        let run = start_routed(&store, new, now).unwrap();
+        assert_eq!(run.stage, "review", "the named start node, case-insensitively");
+        assert_eq!(run.path, None, "no path was named");
+        assert_eq!(run.destination, None);
+
+        let mut unknown = new_run("chat:t2", "t2");
+        unknown.start = Some("shipping".into());
+        let refused = store.start(unknown, now).unwrap_err();
+        assert!(refused.contains("shipping"), "{refused}");
+        assert!(refused.contains("implement"), "lists the stages: {refused}");
+        assert!(store.of_task("chat:t2").is_none(), "no run was written");
+    }
+
+    /// Issue #1206: the parent deposits the intended destination with the
+    /// engine before the reviewer judges. The reviewer's OK moves the run to
+    /// that stage and clears the deposit; NG returns the work to the parent
+    /// stage with the reviewer's notes and clears it too.
+    #[test]
+    fn a_deposited_destination_moves_on_ok_and_ng_returns_to_the_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let reviewing = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        assert_eq!(reviewing.stage, "review");
+        store
+            .begin_review(&reviewing.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        let deposited = store
+            .deposit_destination(&reviewing.id, "done", now)
+            .unwrap();
+        assert_eq!(deposited.destination.as_deref(), Some("done"));
+        store
+            .record_verdict(
+                &reviewing.id,
+                Verdict::Advance,
+                None,
+                "the criteria hold",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let moved = store.advance(&reviewing.id, "done", None, None, now).unwrap();
+        assert_eq!(moved.stage, "done", "OK takes the deposited destination");
+        assert_eq!(moved.destination, None, "the deposit is consumed by the move");
+
+        // NG: rejected work returns to the parent stage with its notes.
+        let second = start_routed(&store, new_run("chat:t2", "t2"), now).unwrap();
+        let second = hand_over(&store, &second, now);
+        let reviewing = store
+            .advance(&second.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        store
+            .begin_review(&reviewing.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        store.deposit_destination(&reviewing.id, "done", now).unwrap();
+        store
+            .record_verdict(
+                &reviewing.id,
+                Verdict::LoopBack,
+                None,
+                "the edge case is untested",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let returned = store
+            .advance(&reviewing.id, "implement", None, None, now)
+            .unwrap();
+        assert_eq!(returned.stage, "implement", "NG returns to the parent");
+        assert_eq!(returned.destination, None);
+        assert_eq!(
+            returned.verdicts.last().unwrap().reason,
+            "the edge case is untested",
+            "the parent reads the reviewer's notes"
         );
+
+        // A deposit for an unknown stage is refused by name, and a finished
+        // run accepts none.
+        let refused = store
+            .deposit_destination(&reviewing.id, "shipping", now)
+            .unwrap_err();
+        assert!(refused.contains("shipping"), "{refused}");
+        let refused = store
+            .deposit_destination(&moved.id, "review", now)
+            .unwrap_err();
+        assert!(refused.contains("finished") || refused.contains("ends it"), "{refused}");
     }
 
     /// Issue #810: the investigation subgraph is structurally separated from
@@ -10462,21 +10746,13 @@ transitions:
                 .any(|stage| *stage == "measure" || *stage == "characterize"),
             "a `bug-fix` run is never offered another route's stage"
         );
-        // The stage the path excludes is refused by name, before anything moves.
-        let refused = store
-            .advance(&run.id, "measure", Some("reproduce-root-cause"), None, now)
-            .unwrap_err();
-        assert!(refused.contains("measure"), "{refused}");
-        assert!(refused.contains("bug-fix"), "{refused}");
-        assert_eq!(store.get(&run.id).unwrap().stage, "reproduce");
-        assert_eq!(
-            store
-                .get(&run.id)
-                .unwrap()
-                .loops
-                .get("reproduce-root-cause"),
-            None
-        );
+        // Issue #1206: the path no longer hard-blocks a destination stage; the
+        // working AI may choose a stage the path did not list dynamically, once
+        // the stage's deliverables are in.
+        let handed = hand_over(&store, &run, now);
+        let moved = store.advance(&handed.id, "measure", None, None, now).unwrap();
+        assert_eq!(moved.stage, "measure");
+        assert_eq!(moved.path.as_deref(), Some("bug-fix"));
         // A path the template does not declare is refused at start, by name.
         let mut unknown = new_run("chat:t2", "t2");
         unknown.path = Some("hotfix".into());

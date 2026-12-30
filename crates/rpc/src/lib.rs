@@ -757,6 +757,9 @@ pub mod methods {
     /// `publications` row. A step the forge refuses refuses the start — no run
     /// is left behind claiming an issue the forge does not have — while a run
     /// with nowhere to publish to skips it under `on_unavailable` (ADR 0061).
+    /// `start` names the start node directly (issue #1206): omitted is the
+    /// path's entry or the template's own entry, and an undeclared stage is
+    /// refused by name before any run is written.
     pub const START_WORKFLOW: &str = "StartWorkflow";
     /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when the task
     /// has none): the stage a task is in, its loop counts, whether a loop's
@@ -789,6 +792,11 @@ pub mod methods {
     /// repository, a remote that is not GitHub — is the one refusal the template
     /// can forgive: the step's `on_unavailable` (`skip` when omitted) decides
     /// between recording the omission and refusing the move.
+    ///
+    /// A judged gate's parent may instead deposit the intended destination
+    /// (`deposit`, issue #1206): it is held on the run and never shown to the
+    /// reviewer, whose `OK` moves the run there and whose `NG` returns the work
+    /// to the parent stage with its notes. A deposit alone moves nothing.
     pub const ADVANCE_WORKFLOW: &str = "AdvanceWorkflow";
     /// `SetWorkflowCriteria {run? | task?, criteria}` → the run: freeze the
     /// acceptance criteria. Accepted once (a run started without them), then
