@@ -2650,6 +2650,31 @@ impl DocHost {
         }
     }
 
+    /// Settle what a closed task's workflow run still holds (issue #1041): drop
+    /// its person-facing attention and cancel pending workflow cards. Shared by
+    /// an explicit status move and the automatic close when a chat is archived.
+    pub fn settle_closed_task(&self, task: &zeron_proto::task::Task) {
+        if !task.status.is_closed() {
+            return;
+        }
+        let Some(workflows) = self.workflows() else {
+            return;
+        };
+        let run = task
+            .workflow_run_id
+            .as_deref()
+            .and_then(|id| workflows.get(id))
+            .or_else(|| workflows.of_task(&task.task_id));
+        let Some(run) = run else {
+            return;
+        };
+        if let Err(error) = workflows.clear_attention(&run.id, chrono::Utc::now()) {
+            tracing::warn!(run = %run.id, task = %task.task_id, %error,
+                "a closed task's workflow attention was not cleared");
+        }
+        self.cancel_workflow_input_requests(&run.id, zeron_proto::InputActor::system());
+    }
+
     /// Hand a resolved workflow approval card to the RPC service's person
     /// verdict path. The verdict word is `advance`/`loopBack`/`escalate`.
     async fn consume_input_request(

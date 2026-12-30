@@ -516,23 +516,7 @@ impl EngineRpc {
         // Closing the task ends the run's wait for a person and its pending
         // workflow cards (issue #1041): the run keeps its history and position,
         // but a closed task's card must not stay answerable.
-        if moved.status.is_closed()
-            && let Some(workflows) = self.doc_host.workflows()
-        {
-            let run = moved
-                .workflow_run_id
-                .as_deref()
-                .and_then(|id| workflows.get(id))
-                .or_else(|| workflows.of_task(&moved.task_id));
-            if let Some(run) = run {
-                if let Err(error) = workflows.clear_attention(&run.id, Utc::now()) {
-                    tracing::warn!(run = %run.id, task = %moved.task_id, %error,
-                        "a closed task's workflow attention was not cleared");
-                }
-                self.doc_host
-                    .cancel_workflow_input_requests(&run.id, zeron_proto::InputActor::system());
-            }
-        }
+        self.doc_host.settle_closed_task(&moved);
         RpcReply::value(&json!({ "task": self.task_view(&moved) }))
     }
 

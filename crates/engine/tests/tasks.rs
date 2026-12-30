@@ -679,3 +679,179 @@ async fn another_bots_conversation_cannot_read_or_move_a_task() {
     let after = call(&tools, "tasks", json!({ "task": task_id.clone() })).await;
     assert_eq!(after["tasks"][0]["status"], "inProgress", "{after}");
 }
+
+/// Archiving a task's parent conversation closes every open task that belongs
+/// to it as `cancelled`; tasks already done or cancelled keep their state and
+/// closing time, and another bot's task is untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_parent_chat_cancels_its_open_tasks_but_leaves_closed_ones() {
+    let rig = Rig::new();
+    let ada = rig.chat("ada").await;
+    let grace = rig.chat("grace").await;
+    let tools = rig.tools(&ada);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "still open", "brief": "A read-only check." }),
+    )
+    .await;
+    let open_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "finished", "brief": "A read-only check." }),
+    )
+    .await;
+    let done_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "update_task",
+        json!({ "task": done_id.clone(), "status": "done" }),
+    )
+    .await;
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "abandoned", "brief": "A read-only check." }),
+    )
+    .await;
+    let cancelled_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "update_task",
+        json!({ "task": cancelled_id.clone(), "status": "cancelled" }),
+    )
+    .await;
+    let done_before = rig.store().get(&done_id).unwrap();
+    let cancelled_before = rig.store().get(&cancelled_id).unwrap();
+
+    // Another bot's task is not tied to ada's conversation.
+    let other_tools = rig.tools_as(&grace, Some("grace"));
+    let started = call(
+        &other_tools,
+        "start_task",
+        json!({ "title": "grace's work", "brief": "A read-only check." }),
+    )
+    .await;
+    let other_id = started["task"]["taskId"].as_str().unwrap().to_string();
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": ada, "archived": true }),
+    )
+    .await
+    .expect("archive the parent chat");
+
+    let closed = rig.store().get(&open_id).expect("the open task");
+    assert_eq!(closed.status, zeron_proto::TaskStatus::Cancelled, "{closed:?}");
+    assert!(closed.closed_at.is_some(), "{closed:?}");
+    assert_eq!(
+        rig.store().get(&done_id).unwrap(),
+        done_before,
+        "a done task is not touched"
+    );
+    assert_eq!(
+        rig.store().get(&cancelled_id).unwrap(),
+        cancelled_before,
+        "an already cancelled task is not touched"
+    );
+    assert_eq!(
+        rig.store().get(&other_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress,
+        "another bot's task is not tied to this chat"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Archiving a task's child thread — including the chat a workflow run works
+/// in — cancels that task, while a sibling task under the same conversation
+/// stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_task_thread_chat_cancels_its_task() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "plain thread", "brief": "A read-only check." }),
+    )
+    .await;
+    let plain_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    let plain_chat = started["thread"]["childChatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "workflow thread",
+            "brief": "Make the change, with a test.",
+            "workflow": "development",
+            "criteria": ["the change is tested"],
+        }),
+    )
+    .await;
+    let workflow_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    let workflow_chat = started["thread"]["childChatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "sibling", "brief": "A read-only check." }),
+    )
+    .await;
+    let sibling_id = started["task"]["taskId"].as_str().unwrap().to_string();
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": plain_chat, "archived": true }),
+    )
+    .await
+    .expect("archive the plain task's thread");
+    assert_eq!(
+        rig.store().get(&plain_id).unwrap().status,
+        zeron_proto::TaskStatus::Cancelled
+    );
+    assert_eq!(
+        rig.store().get(&workflow_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress
+    );
+    assert_eq!(
+        rig.store().get(&sibling_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress
+    );
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": workflow_chat, "archived": true }),
+    )
+    .await
+    .expect("archive the workflow task's chat");
+    assert_eq!(
+        rig.store().get(&workflow_id).unwrap().status,
+        zeron_proto::TaskStatus::Cancelled
+    );
+    assert_eq!(
+        rig.store().get(&sibling_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress,
+        "archiving one task's thread leaves its sibling open"
+    );
+    assert!(
+        !rig.core
+            .workspace
+            .chat(&chat)
+            .unwrap()
+            .expect("the conversation")
+            .archived,
+        "the parent conversation itself was not archived"
+    );
+    rig.core.shutdown().await;
+}
