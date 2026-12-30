@@ -1169,6 +1169,19 @@ pub fn input_outcome(
                 .find(|a| a.question_id == question.id)
                 .map(|a| a.labels.iter().filter(|l| !l.trim().is_empty()).collect())
                 .unwrap_or_default();
+            if question.kind == crate::UserInputKind::VaultSecret {
+                let skipped = given.is_empty();
+                return AnswerLine {
+                    label: answer_label(question, questions),
+                    answer: if skipped {
+                        "Skipped".to_owned()
+                    } else {
+                        "Saved in this device's Local Vault".to_owned()
+                    },
+                    typed: false,
+                    skipped,
+                };
+            }
             let typed = given.iter().any(|l| !question.options.contains(l));
             let answer = if given.is_empty() {
                 "Skipped".to_owned()
@@ -1520,6 +1533,44 @@ mod input_outcome_tests {
         };
         assert!(parsed[0].answer.ends_with("…”"), "{}", parsed[0].answer);
         assert!(parsed[0].answer.chars().count() <= ANSWER_DISPLAY_MAX + 3);
+    }
+
+    #[test]
+    fn a_vault_secret_answer_does_not_render_the_reference_as_typed_text() {
+        let mut vault = question(
+            "q-vault-secret",
+            "Vault secret",
+            "This value is saved straight into this device's Local Vault.",
+            &[],
+        );
+        vault.kind = crate::UserInputKind::VaultSecret;
+        let reference = "chat-input-req-123";
+        let InputOutcome::Answered(parsed) = input_outcome(
+            &[vault],
+            true,
+            Some(&[answer("q-vault-secret", &[reference])]),
+        ) else {
+            panic!("answered");
+        };
+        let line = &parsed[0];
+        assert_eq!(line.label, "Vault secret");
+        assert!(!line.typed, "the saved Vault reference is not typed input");
+        assert!(!line.skipped);
+        assert!(
+            !line.answer.contains(reference),
+            "the Vault reference must not render as an answer: {}",
+            line.answer
+        );
+        assert!(
+            !line.answer.starts_with('“'),
+            "the Vault answer must not be quoted as generic typed text: {}",
+            line.answer
+        );
+        assert!(
+            !line.answer.is_empty() && line.answer != "Skipped",
+            "an answered Vault secret still has a result line: {}",
+            line.answer
+        );
     }
 }
 

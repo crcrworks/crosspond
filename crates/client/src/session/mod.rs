@@ -939,6 +939,7 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
                 ..
             } = part
                 && !questions.is_empty()
+                && !zeron_proto::is_vault_secret(questions)
             {
                 return Some(InputRequest {
                     entry_id: entry.id.clone(),
@@ -2448,5 +2449,72 @@ mod reply_target_tests {
         let excerpt = reply_excerpt(&long);
         assert_eq!(excerpt.chars().count(), 180);
         assert!(excerpt.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod open_input_tests {
+    use super::*;
+
+    fn input_entry(id: &str, request_id: &str, kind: zeron_proto::UserInputKind) -> Arc<Entry> {
+        Arc::new(Entry {
+            id: id.into(),
+            rev: 1,
+            message: Arc::new(SessionMessageEntry {
+                answers: None,
+                speaker_bot_id: None,
+                reply_to: None,
+                id: id.into(),
+                role: MessageRole::Assistant,
+                parts: vec![MessagePart::Input {
+                    id: format!("{id}-part"),
+                    request_id: request_id.into(),
+                    questions: vec![zeron_proto::UserInputQuestion {
+                        id: "q".into(),
+                        header: if kind == zeron_proto::UserInputKind::VaultSecret {
+                            "Vault secret".into()
+                        } else {
+                            "Question".into()
+                        },
+                        question: "Enter a value".into(),
+                        kind,
+                        ..Default::default()
+                    }],
+                    resolved: false,
+                    answers: None,
+                }],
+                created_at: 1_000,
+                device_id: "host".into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            }),
+            echo: None,
+            append: None,
+        })
+    }
+
+    #[test]
+    fn a_vault_secret_request_never_opens_the_generic_input_card() {
+        let entries = vec![input_entry(
+            "e-vault",
+            "r-vault",
+            zeron_proto::UserInputKind::VaultSecret,
+        )];
+        assert!(
+            open_input(&entries).is_none(),
+            "VaultSecret must not surface through the plain open_input/RespondInput path"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_question_still_opens_the_generic_input_card() {
+        let entries = vec![input_entry(
+            "e-question",
+            "r-question",
+            zeron_proto::UserInputKind::Question,
+        )];
+        let open = open_input(&entries).expect("ordinary question card");
+        assert_eq!(open.request_id, "r-question");
     }
 }
