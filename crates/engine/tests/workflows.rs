@@ -10582,6 +10582,13 @@ async fn the_ledger_snapshot_reaches_the_work_thread_but_never_the_reviewer() {
         merge_proposal_prompt.contains("deposit"),
         "the parent's judged-stage brief explains the deposit: {merge_proposal_prompt}"
     );
+    assert!(
+        merge_proposal_prompt.contains(
+            "Do not ask for a review and do not call `advance` to move the run"
+        ) && merge_proposal_prompt
+            .contains("the one `advance` call this stage asks of you is the `deposit` above"),
+        "the judged-stage brief does not contradict its deposit instruction: {merge_proposal_prompt}"
+    );
     let gates = merge_proposal_prompt
         .split("- Gates not yet passed:")
         .nth(1)

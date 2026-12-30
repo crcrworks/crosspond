@@ -6873,14 +6873,26 @@ fn stage_brief_from(
              to return an NG to.",
         );
     }
-    prompt.push_str(
-        "\nThe engine takes the next step itself: it sends the run to the next stage the template \
-         declares when this stage's deliverables are recorded, and it opens and briefs the \
-         reviewer for a judged stage. Do not ask for a review and do not call `advance` — the \
-         position is read back with `workflow_state`, and the engine wakes you only when it \
-         cannot take the step (a loop cap, an escalated verdict, or a wait the template declares \
-         for the person).",
-    );
+    if template.is_judged(&run.stage) {
+        prompt.push_str(
+            "\nThe engine takes the next step itself: it sends the run to the next stage the \
+             template declares when this stage's deliverables are recorded, and it opens and \
+             briefs the reviewer for a judged stage. Do not ask for a review and do not call \
+             `advance` to move the run — the one `advance` call this stage asks of you is the \
+             `deposit` above, which moves nothing. The position is read back with \
+             `workflow_state`, and the engine wakes you only when it cannot take the step (a \
+             loop cap, an escalated verdict, or a wait the template declares for the person).",
+        );
+    } else {
+        prompt.push_str(
+            "\nThe engine takes the next step itself: it sends the run to the next stage the \
+             template declares when this stage's deliverables are recorded, and it opens and \
+             briefs the reviewer for a judged stage. Do not ask for a review and do not call \
+             `advance` — the position is read back with `workflow_state`, and the engine wakes \
+             you only when it cannot take the step (a loop cap, an escalated verdict, or a wait \
+             the template declares for the person).",
+        );
+    }
     prompt
 }
 

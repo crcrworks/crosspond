@@ -5253,7 +5253,11 @@ impl WorkflowStore {
                 }
                 Some(declared)
             }
-            (Some(named), None) => Some(named.to_string()),
+            // A dynamic move has no declared edge: never adopt the caller's
+            // edge name here, or a caller could label an undeclared jump with
+            // an existing edge and slip past the dynamic-hop cap below (and
+            // record a loop count the declared edge never earned).
+            (Some(_named), None) => None,
             (None, Some(declared)) => Some(declared),
             (None, None) => None,
         };
@@ -8624,6 +8628,70 @@ transitions:
         let still = store.get(&run.id).unwrap();
         assert_eq!(still.stage, "b");
         assert_eq!(still.history.len(), before);
+    }
+
+    /// Issue #1206 re-review blocker: naming an existing edge on an undeclared
+    /// dynamic move must not bypass the dynamic-hop cap or pollute the
+    /// declared edge's count.
+    #[test]
+    fn a_named_edge_cannot_bypass_the_dynamic_hop_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let yaml = "\
+title: Hops
+entry: a
+terminal: done
+stages: [a, b, c, done]
+loops:
+  - edge: a-b
+  - edge: a-c
+  - edge: b-done
+  - edge: c-done
+transitions:
+  - { from: a, on: deliverables, to: b, edge: a-b }
+  - { from: a, on: advance, to: c, edge: a-c }
+  - { from: b, on: deliverables, to: done, edge: b-done }
+  - { from: c, on: deliverables, to: done, edge: c-done }
+";
+        let (template, _) = parse_template(yaml, "hops").unwrap();
+        let mut new = new_run("chat:t1", "t1");
+        new.workflow = "hops".into();
+        new.template = Some(template);
+        let initial = store.start(new, now).unwrap();
+        let mut run = store
+            .advance(&initial.id, "b", Some("a-b"), None, now)
+            .unwrap();
+        assert_eq!(run.loop_count("a-b"), 1);
+        for _ in 0..MAX_DYNAMIC_HOPS {
+            // `a-b` is a known edge, but neither of these moves is declared:
+            // the edge name is not adopted and the hop cap still counts them.
+            run = store
+                .advance(&run.id, "c", Some("a-b"), None, now)
+                .unwrap();
+            assert_eq!(run.history.last().unwrap().edge, None);
+            run = store
+                .advance(&run.id, "b", Some("a-b"), None, now)
+                .unwrap();
+            assert_eq!(run.history.last().unwrap().edge, None);
+        }
+        let before = run.history.len();
+        let refused = store
+            .advance(&run.id, "c", Some("a-b"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("dynamic transition"), "{refused}");
+        assert!(
+            refused.contains(&format!("{MAX_DYNAMIC_HOPS}")),
+            "{refused}"
+        );
+        let still = store.get(&run.id).unwrap();
+        assert_eq!(still.stage, "b");
+        assert_eq!(still.history.len(), before);
+        assert_eq!(
+            still.loop_count("a-b"),
+            1,
+            "the dynamic moves did not count as the declared edge"
+        );
     }
 
     /// Issue #810: the investigation subgraph is structurally separated from
