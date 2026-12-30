@@ -73,14 +73,23 @@ pub fn host_window_options() -> zgx_desktop::WindowOptions {
 
 /// The door and its queue, kept while the window lives.
 pub struct Host {
-    #[allow(dead_code)]
     door: Door,
+    data_dir: Option<std::path::PathBuf>,
     queue: Arc<(Mutex<Queue>, Condvar)>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(data_dir) = &self.data_dir {
+            door::remove(data_dir, &self.door);
+        }
+    }
 }
 
 impl Host {
     /// Open the door and start serving it. `data_dir` is where the engine looks
-    /// (`browser-host.json`); `None` serves without writing (a test).
+    /// (`browser-host.json` and this host's own `browser-host-{pid}-{port}.json`);
+    /// `None` serves without writing (a test).
     pub fn open(data_dir: Option<std::path::PathBuf>, version: impl Into<String>) -> std::io::Result<Arc<Self>> {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let answering = queue.clone();
@@ -132,7 +141,7 @@ impl Host {
         let calls = answering.clone();
         let handoffs = answering;
         let door = door::serve_with_handoff(
-            data_dir,
+            data_dir.clone(),
             version,
             move |owner: &str, call: BrowserCall| {
                 enqueue(
@@ -161,7 +170,11 @@ impl Host {
                 .and_then(|answer| answer)
             },
         )?;
-        Ok(Arc::new(Self { door, queue }))
+        Ok(Arc::new(Self {
+            door,
+            data_dir,
+            queue,
+        }))
     }
 
     /// The door as the engine finds it (written at `open`), and the queue the
@@ -248,6 +261,25 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_host_takes_down_only_its_own_door() {
+        let dir = std::env::temp_dir().join(format!("zeron-browser-host-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = Host::open(Some(dir.clone()), "test").unwrap();
+        let second = Host::open(Some(dir.clone()), "test").unwrap();
+        let first_door = first.door().clone();
+        drop(second);
+        assert_eq!(
+            door::read(&dir).map(|door| door.port),
+            Some(first_door.port),
+            "closing the second host must leave the first host's door in place"
+        );
+        drop(first);
+        assert!(door::read(&dir).is_none(), "closing the last host leaves no door");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_call_crosses_from_the_door_to_the_windows_thread_and_back() {

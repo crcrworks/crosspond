@@ -96,6 +96,47 @@ async fn a_call_reaches_the_apps_door_as_the_calling_chat() {
     assert_eq!(&*seen.lock().unwrap(), &["chat-a:list".to_string()]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_live_door_is_found_when_another_hosts_stale_door_was_written_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let app = zeron_browser::door::serve(
+        Some(dir.path().to_path_buf()),
+        "test",
+        |owner, call| {
+            Ok(BrowserReply {
+                action: call.verb(),
+                said: Some(format!("hello {owner}")),
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+    let _ = &app;
+    // A second app opened its door in the same data dir, wrote the shared
+    // legacy path, and vanished before this call.
+    zeron_browser::door::write(
+        dir.path(),
+        &zeron_browser::door::Door {
+            port: 1,
+            token: "gone".into(),
+            pid: 4_194_303,
+            version: "old".into(),
+        },
+    )
+    .unwrap();
+    let reply = as_agent(
+        &core,
+        "chat-a",
+        methods::BROWSER,
+        json!({ "action": "list" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["said"], "hello chat-a", "{reply}");
+}
+
 #[tokio::test]
 async fn a_call_that_names_no_chat_has_no_tab() {
     let dir = tempfile::tempdir().unwrap();

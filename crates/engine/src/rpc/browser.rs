@@ -303,25 +303,35 @@ impl EngineRpc {
         }
     }
 
-    /// The app's door, as it last wrote it, when its window is alive: a stale
-    /// file left by a window that closed is forgotten rather than dialled.
+    /// The app's door, when its window is alive: a stale file left by a
+    /// window that closed is removed rather than dialled, while another live
+    /// host's door in the same data dir stays discoverable.
     fn browser_door(&self) -> Result<door::Door, RpcError> {
         let data_dir = self.repos.data_dir().to_path_buf();
-        let Some(host) = door::read(&data_dir) else {
+        let candidates = door::read_all(&data_dir);
+        if candidates.is_empty() {
             return Err(RpcError::Failed(
                 "the browser's tabs are open in Crosspond's window, and it isn't running: open the app, or ask the person to"
                     .to_owned(),
             ));
-        };
-        if host.pid != 0 && !process_alive(host.pid) {
-            // (A door left by a window that closed: the next launch writes
-            // its own, so this only saves a caller a dial that cannot answer.)
-            door::forget(&data_dir);
-            return Err(RpcError::Failed(
-                "Crosspond's window has closed: its browser tabs went with it".to_owned(),
-            ));
         }
-        Ok(host)
+        let mut live = None;
+        for host in candidates {
+            if host.pid != 0 && !process_alive(host.pid) {
+                // (A door left by a window that closed: remove only that door,
+                // so another live app sharing the data dir stays found.)
+                door::remove(&data_dir, &host);
+                continue;
+            }
+            if live.is_none() {
+                live = Some(host);
+            }
+        }
+        live.ok_or_else(|| {
+            RpcError::Failed(
+                "Crosspond's window has closed: its browser tabs went with it".to_owned(),
+            )
+        })
     }
 
     /// Every bot browser tab the window holds, for the person's viewer (issue
@@ -590,6 +600,11 @@ impl EngineRpc {
 fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
+        // (A pid above pid_t::MAX would wrap to a negative pid, and signal 0
+        // on -1 probes every process the caller may signal.)
+        if pid > libc::pid_t::MAX as u32 {
+            return false;
+        }
         // SAFETY: signal 0 asks about the process and does nothing to it.
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
@@ -658,5 +673,8 @@ mod tests {
         // reading.)
         #[cfg(target_os = "linux")]
         assert!(!process_alive(4_194_303));
+        // A pid above pid_t::MAX must not wrap to a negative pid_t.
+        #[cfg(unix)]
+        assert!(!process_alive(u32::MAX));
     }
 }

@@ -16,6 +16,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -121,25 +122,97 @@ pub fn host_file(data_dir: &Path) -> PathBuf {
     data_dir.join(HOST_FILE)
 }
 
-/// The door as the app last wrote it, if any (a stale one is the dial's to
-/// discover, and [`serve`] rewrites its own on every start).
-pub fn read(data_dir: &Path) -> Option<Door> {
-    let bytes = std::fs::read(host_file(data_dir)).ok()?;
+/// This host's own door file. Two apps (or two windows) can share one data
+/// dir without one taking the other's door away when it exits.
+fn instance_file(data_dir: &Path, door: &Door) -> PathBuf {
+    data_dir.join(format!("browser-host-{}-{}.json", door.pid, door.port))
+}
+
+fn door_files(data_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name != HOST_FILE && !(name.starts_with("browser-host-") && name.ends_with(".json")) {
+            continue;
+        }
+        let when = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        files.push((when, entry.path()));
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    files.into_iter().map(|(_, path)| path).collect()
+}
+
+fn read_file(path: &Path) -> Option<Door> {
+    let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// The app writes (or, at shutdown, removes) its door.
-pub fn write(data_dir: &Path, door: &Door) -> std::io::Result<()> {
-    let path = host_file(data_dir);
-    let aside = path.with_extension("json.part");
-    std::fs::write(&aside, serde_json::to_vec(door)?)?;
-    std::fs::rename(&aside, &path)
+fn same_door(a: &Door, b: &Door) -> bool {
+    a.pid == b.pid && a.port == b.port && a.token == b.token
 }
 
-/// The app takes its door down (a window that closed): the next launch
-/// writes its own.
+/// Every door written in `data_dir`, newest first. Both the shared legacy
+/// file and each host's own file are read; duplicates of the same door (the
+/// legacy copy and its own file) collapse to one.
+pub fn read_all(data_dir: &Path) -> Vec<Door> {
+    let mut doors: Vec<Door> = Vec::new();
+    for path in door_files(data_dir) {
+        let Some(door) = read_file(&path) else { continue };
+        if !doors.iter().any(|seen| same_door(seen, &door)) {
+            doors.push(door);
+        }
+    }
+    doors
+}
+
+/// The newest door as the app last wrote it, if any (a stale one is the
+/// dial's to discover, and [`serve`] writes its own on every start).
+pub fn read(data_dir: &Path) -> Option<Door> {
+    read_all(data_dir).into_iter().next()
+}
+
+fn write_atomic(path: &Path, door: &Door) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let aside = path.with_extension(format!("json.part-{}-{n}", std::process::id()));
+    std::fs::write(&aside, serde_json::to_vec(door)?)?;
+    if let Err(err) = std::fs::rename(&aside, path) {
+        let _ = std::fs::remove_file(&aside);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Write the shared legacy door path (kept so older engines and readers still
+/// see the most recent host).
+pub fn write(data_dir: &Path, door: &Door) -> std::io::Result<()> {
+    write_atomic(&host_file(data_dir), door)
+}
+
+/// Take down the files belonging to this door only. The shared legacy path is
+/// removed only when it still names this door, so another live host's door
+/// stays discoverable.
+pub fn remove(data_dir: &Path, door: &Door) {
+    let _ = std::fs::remove_file(instance_file(data_dir, door));
+    let legacy = host_file(data_dir);
+    if read_file(&legacy).is_some_and(|current| same_door(&current, door)) {
+        let _ = std::fs::remove_file(legacy);
+    }
+}
+
+/// Take down every door in `data_dir` (a data dir being cleaned up): the next
+/// launch writes its own.
 pub fn forget(data_dir: &Path) {
-    let _ = std::fs::remove_file(host_file(data_dir));
+    for path in door_files(data_dir) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// What runs a call, shared by the door's per-connection threads.
@@ -187,7 +260,14 @@ pub fn serve_with_handoff(
         version: version.into(),
     };
     if let Some(dir) = &data_dir {
-        write(dir, &door)?;
+        // (Own file first: it survives another app overwriting the shared
+        // legacy path, and a later exit removes only this host's door.)
+        let own = instance_file(dir, &door);
+        write_atomic(&own, &door)?;
+        if let Err(err) = write(dir, &door) {
+            let _ = std::fs::remove_file(&own);
+            return Err(err);
+        }
     }
     // **One thread per connection.** The door is the way in, not the queue:
     // two chats' pages are two pages, and the per-tab queues in the registry
@@ -422,6 +502,47 @@ mod tests {
         assert_eq!(tabs.len(), 2);
         assert_eq!(tabs[0].owner, "chat-a");
         assert_eq!(tabs[1].web.as_deref(), Some("bot-chatb-1"));
+    }
+
+    /// Two app processes share one data dir, so both open a door there. The
+    /// second one's door file is the one the engine reads; when that process
+    /// has gone and the engine removes its stale door, the first process is
+    /// still running and serving calls, but nothing points at it any more.
+    #[test]
+    fn a_live_door_survives_another_hosts_stale_file_being_forgotten() {
+        let dir = std::env::temp_dir().join(format!("zeron-door-repro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = serve(Some(dir.clone()), "test", one_reply).unwrap();
+        // A second app opened its own door in the same data dir, taking the
+        // shared legacy path, and later vanished.
+        let stale = Door {
+            port: 1,
+            token: "gone".into(),
+            pid: 4_194_303,
+            version: "old".into(),
+        };
+        write(&dir, &stale).unwrap();
+        // The engine saw that pid gone and took down that door only.
+        remove(&dir, &stale);
+        assert_eq!(
+            read(&dir).map(|door| door.port),
+            Some(live.port),
+            "the first app is still running and serving, but its door is no longer where the engine looks"
+        );
+        // (It really is still serving, not just a stale struct.)
+        assert!(
+            ask(
+                &live,
+                "chat-a",
+                BrowserCall {
+                    action: "list".into(),
+                    ..Default::default()
+                },
+            )
+            .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
