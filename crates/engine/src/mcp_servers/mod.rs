@@ -758,6 +758,7 @@ impl McpServers {
                 to_unary(&shown_to(&caller, snap))
             }
             methods::UPSERT_MCP_SERVER => {
+                reject_raw_secret_params(&params, true)?;
                 let req: UpsertMcpServerRequest = parse_params(params)?;
                 let snap = self
                     .upsert_server(req)
@@ -782,6 +783,7 @@ impl McpServers {
                 to_unary(&snap)
             }
             methods::REQUEST_MCP_CHANGE => {
+                reject_raw_secret_params(&params, false)?;
                 let req: zeron_proto::RequestMcpChangeParams = parse_params(params)?;
                 let view = self.request_change(req).await.map_err(RpcError::Failed)?;
                 to_unary(&view)
@@ -853,11 +855,56 @@ impl McpServers {
         ))
     }
 
+    /// Check a Vault secret reference using metadata only (never decrypts or
+    /// returns the value). Shared by agent requests and direct upserts.
+    pub(super) fn validate_vault_secret_ref(&self, raw_ref: &str) -> Result<String, String> {
+        let vault = self
+            .local_store
+            .vault()
+            .ok_or_else(|| "the Local Vault is not available on this device".to_owned())?;
+        local_store::validate_vault_secret_ref(vault, raw_ref)
+    }
+
     /// Create or update an MCP server in Vault or Local storage.
     pub async fn upsert_server(
         &self,
         req: UpsertMcpServerRequest,
     ) -> Result<McpServersSnapshot, String> {
+        let mut req = req;
+        if let Some(raw_ref) = req.vault_secret_ref.clone() {
+            if req.transport == McpTransport::Stdio {
+                return Err(
+                    "a Vault secret reference is for a remote MCP server, not a command".into(),
+                );
+            }
+            let has_raw = req
+                .bearer_token
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
+                || req.headers.values().any(|v| !v.trim().is_empty())
+                || req.env.values().any(|v| !v.trim().is_empty())
+                || req
+                    .oauth_client_secret
+                    .as_deref()
+                    .is_some_and(|v| !v.is_empty());
+            if has_raw {
+                return Err(
+                    "raw secrets must not be sent: pass only a Vault secret reference (vault_secret_ref)"
+                        .into(),
+                );
+            }
+            if req.command.as_deref().is_some_and(|c| !c.trim().is_empty())
+                && req.url.as_deref().is_none_or(|u| u.trim().is_empty())
+            {
+                return Err(
+                    "a Vault secret reference is for a remote MCP server, not a command".into(),
+                );
+            }
+            req.vault_secret_ref = Some(self.validate_vault_secret_ref(&raw_ref)?);
+            if req.auth_kind != McpAuthKind::Headers {
+                req.auth_kind = McpAuthKind::Bearer;
+            }
+        }
         let name = req.name.trim().to_owned();
         if name.is_empty() {
             return Err("server name must not be empty".into());
@@ -954,8 +1001,10 @@ impl McpServers {
                 }
 
                 // Decide storage: Vault when available, not marked local_only,
-                // and URL is HTTPS (Vault rejects non-HTTPS URLs).
-                let vault = if !req.local_only && scheme == "https" {
+                // and URL is HTTPS (Vault rejects non-HTTPS URLs). A server
+                // attached to an existing Local Vault secret stays local so
+                // the reference resolves host-side without copying the value.
+                let vault = if req.vault_secret_ref.is_none() && !req.local_only && scheme == "https" {
                     self.vault_client()
                 } else {
                     None
@@ -1172,6 +1221,11 @@ impl McpServers {
             Vec::new()
         };
 
+        let vault_secret_ref = match req.vault_secret_ref.clone() {
+            Some(raw_ref) => Some(self.validate_vault_secret_ref(&raw_ref)?),
+            None if same_auth => existing.as_ref().and_then(|e| e.vault_secret_ref.clone()),
+            None => None,
+        };
         let record = LocalMcpServer {
             id: id.to_owned(),
             name,
@@ -1207,7 +1261,7 @@ impl McpServers {
             } else {
                 false
             },
-            vault_secret_ref: None,
+            vault_secret_ref,
             updated_at: 0,
         };
         self.local_store.upsert(record)?;
@@ -1532,6 +1586,62 @@ fn build_http_client() -> reqwest::Client {
         .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Reject raw credentials at the RPC edge before they can reach a request,
+/// persistent store, log, or agent-visible reply. A vault reference is the
+/// only credential input accepted when adding a keyed server.
+fn reject_raw_secret_params(params: &Value, allow_known_raw: bool) -> Result<(), RpcError> {
+    let Some(object) = params.as_object() else {
+        return Ok(());
+    };
+    let present = |key: &str| {
+        object.get(key).is_some_and(|value| match value {
+            Value::Null => false,
+            Value::String(s) => !s.trim().is_empty(),
+            _ => true,
+        })
+    };
+    for key in [
+        "token",
+        "key",
+        "apiKey",
+        "api_key",
+        "secret",
+        "secretValue",
+        "secret_value",
+        "password",
+        "accessToken",
+        "access_token",
+    ] {
+        if present(key) {
+            return Err(RpcError::Failed(
+                "raw secrets must not be sent: pass only a Vault secret reference (vault_secret_ref)"
+                    .into(),
+            ));
+        }
+    }
+    if !allow_known_raw {
+        let raw_field = ["bearerToken", "bearer_token", "oauthClientSecret", "oauth_client_secret"]
+            .iter()
+            .any(|key| present(key));
+        let raw_map = ["headers", "env"].iter().any(|key| {
+            object
+                .get(*key)
+                .and_then(Value::as_object)
+                .is_some_and(|map| map.values().any(|value| match value {
+                    Value::String(s) => !s.trim().is_empty(),
+                    _ => true,
+                }))
+        });
+        if raw_field || raw_map {
+            return Err(RpcError::Failed(
+                "raw secrets must not be sent: pass only a Vault secret reference (vault_secret_ref)"
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn to_unary<T: serde::Serialize>(value: &T) -> Result<RpcReply, RpcError> {

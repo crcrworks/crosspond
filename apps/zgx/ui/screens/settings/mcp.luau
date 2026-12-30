@@ -1945,7 +1945,11 @@ local function request_detail(r: mcp.Request): string?
 			.. "\n"
 			.. ui.t("settings.mcp.requests.secret_exposure"):get()
 	elseif r.url then
-		return r.url
+		local lines = { r.url }
+		if r.vaultSecretRef and r.vaultSecretRef ~= "" then
+			table.insert(lines, ui.t("settings.mcp.requests.uses_vault_secret", { reference = r.vaultSecretRef }):get())
+		end
+		return table.concat(lines, "\n")
 	end
 	return nil
 end

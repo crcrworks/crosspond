@@ -34,10 +34,10 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         ToolDef {
             name: REQUEST_MCP_CHANGE,
             description: concat!(
-                "Ask to change the person's MCP servers: add one (a preset by id, a remote server by https URL that signs in with OAuth or needs nothing, or a command run on this device), remove one, or turn one on or off (by id or agentName, from list_mcp_servers). ",
+                "Ask to change the person's MCP servers: add one (a preset by id, a remote server by https URL that signs in with OAuth, needs nothing, or uses an existing Vault secret, or a command run on this device), remove one, or turn one on or off (by id or agentName, from list_mcp_servers). ",
                 "Nothing changes until the person allows it in Crosspond's window, which shows them what you asked and why: you can't allow it for them. ",
                 "Once allowed, a server that signs in opens its sign-in in their browser. ",
-                "A server that takes an API key can't be asked for (it would carry the key): ask the person to add it in Settings → MCP. ",
+                "For a server that takes an API key or headers, pass vault_secret_ref naming an existing Vault secret — never a raw key or token (you never see the value); the host resolves it only after the person allows it. ",
                 "With wait_secs, waits up to that long for their answer (and, for a sign-in, for them to finish it) and says how it went; otherwise returns at once with the request's id: call again with the same change to see it, or list_mcp_servers. ",
                 "New servers reach agents in chats started after they're connected."
             ),
@@ -47,7 +47,8 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                     "action": { "type": "string", "enum": ["add", "remove", "enable", "disable"] },
                     "preset": { "type": "string", "description": "add: a preset's id (list_mcp_servers' presets), e.g. linear." },
                     "url": { "type": "string", "description": "add: a remote MCP server's https URL." },
-                    "auth": { "type": "string", "enum": ["oauth", "none"], "description": "add with url: how it signs in (default oauth)." },
+                    "auth": { "type": "string", "enum": ["oauth", "none", "bearer", "headers"], "description": "add with url: how it signs in (default oauth). bearer/headers need vault_secret_ref." },
+                    "vault_secret_ref": { "type": "string", "description": "add with url: the id of an existing Vault secret to sign in with (bearer/headers), never a raw key or token." },
                     "command": { "type": "string", "description": "add: a command that runs a stdio MCP server on this device, e.g. npx." },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "add with command: its arguments." },
                     "name": { "type": "string", "description": "add: its name (a preset's own when omitted)." },
@@ -72,6 +73,8 @@ struct RequestArgs {
     url: Option<String>,
     #[serde(default)]
     auth: Option<String>,
+    #[serde(default, alias = "vaultSecretRef")]
+    vault_secret_ref: Option<String>,
     #[serde(default)]
     command: Option<String>,
     #[serde(default)]
@@ -98,17 +101,56 @@ fn change_params(args: &RequestArgs) -> Result<Value, String> {
     };
     let mut params = match args.action.as_str() {
         "add" => {
-            let auth = match args.auth.as_deref() {
+            let vault_ref = match args.vault_secret_ref.as_deref() {
                 None => None,
-                Some("oauth") => Some("oauth"),
-                Some("none") => Some("none"),
-                Some(other) => return Err(format!("auth: oauth or none, not {other}")),
+                Some(raw) => {
+                    let reference = raw.trim();
+                    if reference.is_empty()
+                        || reference.len() > 256
+                        || reference
+                            .chars()
+                            .any(|c| c.is_control() || c.is_whitespace())
+                    {
+                        return Err(
+                            "vault_secret_ref: give the id of an existing Vault secret, never a key or token"
+                                .into(),
+                        );
+                    }
+                    Some(reference)
+                }
             };
+            let auth = match (args.auth.as_deref(), vault_ref) {
+                (None, Some(_)) => Some("bearer"),
+                (None, None) => None,
+                (Some("oauth"), None) => Some("oauth"),
+                (Some("none"), None) => Some("none"),
+                (Some("bearer"), Some(_)) => Some("bearer"),
+                (Some("headers"), Some(_)) => Some("headers"),
+                (Some("bearer"), None) | (Some("headers"), None) => {
+                    return Err(
+                        "auth: bearer/headers needs vault_secret_ref (the id of an existing Vault secret, never the key itself)"
+                            .into(),
+                    );
+                }
+                (Some("oauth"), Some(_)) | (Some("none"), Some(_)) => {
+                    return Err("auth: oauth/none takes no vault_secret_ref".into());
+                }
+                (Some(other), _) => {
+                    return Err(format!("auth: oauth, none, bearer or headers, not {other}"))
+                }
+            };
+            if vault_ref.is_some() && (args.preset.is_some() || args.command.is_some()) {
+                return Err(
+                    "vault_secret_ref: for a custom https url server, not a preset or command"
+                        .into(),
+                );
+            }
             json!({
                 "action": "add",
                 "preset": args.preset,
                 "url": args.url,
                 "authKind": auth,
+                "vaultSecretRef": vault_ref,
                 "command": args.command,
                 "args": args.args,
                 "name": args.name,
@@ -301,6 +343,16 @@ mod tests {
         );
         assert!(change_params(&args(json!({"action": "remove"}))).is_err());
         assert!(change_params(&args(json!({"action": "add", "url": "https://x", "auth": "bearer"}))).is_err());
+        assert_eq!(
+            change_params(&args(json!({"action": "add", "url": "https://x.test/mcp", "auth": "bearer", "vault_secret_ref": "api-key:acme:0123456789abcdef"}))).unwrap(),
+            json!({"action": "add", "url": "https://x.test/mcp", "authKind": "bearer", "vaultSecretRef": "api-key:acme:0123456789abcdef"})
+        );
+        assert_eq!(
+            change_params(&args(json!({"action": "add", "url": "https://x.test/mcp", "vault_secret_ref": "api-key:acme:0123456789abcdef"}))).unwrap(),
+            json!({"action": "add", "url": "https://x.test/mcp", "authKind": "bearer", "vaultSecretRef": "api-key:acme:0123456789abcdef"})
+        );
+        assert!(change_params(&args(json!({"action": "add", "url": "https://x.test/mcp", "auth": "none", "vault_secret_ref": "api-key:acme:0123456789abcdef"}))).is_err());
+        assert!(change_params(&args(json!({"action": "add", "url": "https://x.test/mcp", "vault_secret_ref": "   "}))).is_err());
         assert!(change_params(&args(json!({"action": "rename"}))).is_err());
         // A key is never something to pass.
         assert!(serde_json::from_value::<RequestArgs>(json!({"action": "add", "token": "sk"})).is_err());

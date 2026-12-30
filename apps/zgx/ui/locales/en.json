@@ -2844,7 +2844,8 @@
         "notice_remove": "An agent asks to remove {name}",
         "notice_enable": "An agent asks to turn on {name}",
         "notice_disable": "An agent asks to turn off {name}",
-        "secret_exposure": "This command runs on this computer and can read the environment variables and arguments it is given, including any secrets."
+        "secret_exposure": "This command runs on this computer and can read the environment variables and arguments it is given, including any secrets.",
+        "uses_vault_secret": "Signs in with your Vault secret “{reference}”. The host resolves it; its value is never shown to the agent."
       },
       "description": "Tools your agents can use in every chat."
     },

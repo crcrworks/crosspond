@@ -2874,7 +2874,8 @@
         "notice_remove": "一个智能体请求移除 {name}",
         "notice_enable": "一个智能体请求开启 {name}",
         "notice_disable": "一个智能体请求关闭 {name}",
-        "secret_exposure": "此命令在本电脑上运行，可以读取传给它的环境变量和参数，包括任何密钥。"
+        "secret_exposure": "此命令在本电脑上运行，可以读取传给它的环境变量和参数，包括任何密钥。",
+        "uses_vault_secret": "使用你的 Vault 密钥“{reference}”登录。主机负责解析，代理永远看不到它的值。"
       },
       "description": "代理可在每个聊天中使用的工具。"
     },

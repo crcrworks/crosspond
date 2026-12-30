@@ -451,6 +451,76 @@ fn apply_bundle(server: &mut LocalMcpServer, value: &serde_json::Value) {
     }
 }
 
+/// Apply material from an existing Vault secret referenced by `vault_secret_ref`.
+/// Supports the MCP credential bundle shape as well as common provider shapes
+/// (a bare key string, `{ "key": ... }`, `{ "accessToken": ... }`, or a
+/// `{ "headers": { ... } }` map). Never logs or returns the value.
+fn apply_external_material(server: &mut LocalMcpServer, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::String(token) if !token.is_empty() => {
+            if server.auth_kind == McpAuthKind::Headers {
+                server
+                    .headers
+                    .insert("Authorization".into(), format!("Bearer {token}"));
+            } else {
+                server.bearer_token = Some(token.clone());
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let is_bundle = map.contains_key("kind")
+                || map.contains_key("bearerToken")
+                || map.contains_key("headers")
+                || map.contains_key("env")
+                || map.contains_key("oauth");
+            if is_bundle {
+                apply_bundle(server, value);
+            } else {
+                let token = [
+                    "apiKey",
+                    "api_key",
+                    "key",
+                    "token",
+                    "accessToken",
+                    "access_token",
+                    "value",
+                ]
+                .iter()
+                .find_map(|k| map.get(*k).and_then(|v| v.as_str()))
+                .filter(|s| !s.is_empty());
+                if let Some(token) = token {
+                    if server.auth_kind == McpAuthKind::Headers {
+                        server
+                            .headers
+                            .insert("Authorization".into(), format!("Bearer {token}"));
+                    } else {
+                        server.bearer_token = Some(token.to_owned());
+                    }
+                }
+            }
+            if server.auth_kind == McpAuthKind::Bearer
+                && server
+                    .bearer_token
+                    .as_deref()
+                    .is_none_or(|t| t.trim().is_empty())
+            {
+                if let Some((_, value)) = server
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                {
+                    if let Some((scheme, token)) = value.split_once(' ')
+                        && scheme.eq_ignore_ascii_case("bearer")
+                        && !token.trim().is_empty()
+                    {
+                        server.bearer_token = Some(token.trim().to_owned());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn seal_server_secrets(vault: &LocalVault, server: &mut LocalMcpServer) -> Result<(), String> {
     let secret_id = vault_secret_id(&server.id);
     let value = bundle_value(server);
@@ -506,6 +576,105 @@ fn seal_server_secrets(vault: &LocalVault, server: &mut LocalMcpServer) -> Resul
     server.vault_secret_ref = Some(secret_id);
     scrub_secrets(server);
     Ok(())
+}
+
+/// Check that `raw` names an active Local Vault secret without decrypting
+/// or echoing the reference/value in errors. Returns the trimmed reference.
+pub(super) fn validate_vault_secret_ref(vault: &LocalVault, raw: &str) -> Result<String, String> {
+    let reference = raw.trim();
+    if reference.is_empty()
+        || reference.len() > 256
+        || reference
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(
+            "give an existing Vault secret reference (its id, never the secret value)".into(),
+        );
+    }
+    let status = vault
+        .status()
+        .map_err(|_| "the Local Vault could not be read".to_owned())?;
+    if status.kill_switch {
+        return Err("Vault is disabled by the kill switch".into());
+    }
+    let record = vault
+        .record(reference)
+        .map_err(|_| "the Vault secret reference could not be read".to_owned())?
+        .ok_or_else(|| "no Vault secret matches that reference".to_owned())?;
+    if record.status != SecretStatus::Active || record.encrypted_material().trim().is_empty() {
+        return Err("that Vault secret is not active".into());
+    }
+    let connections = vault
+        .list_connections()
+        .map_err(|_| "the Local Vault could not be read".to_owned())?;
+    if connections
+        .iter()
+        .any(|c| c.auth_ref.as_deref() == Some(reference) && c.status != ConnectionStatus::Connected)
+    {
+        return Err("that Vault secret's connection is not connected".into());
+    }
+    Ok(reference.to_owned())
+}
+
+/// Point an MCP server at an existing Vault secret instead of duplicating it
+/// into the server's own derived record. The secret value is never read here;
+/// only the host-side resolution boundary decrypts it.
+fn attach_server_secret(
+    vault: &LocalVault,
+    server: &mut LocalMcpServer,
+    raw_ref: &str,
+) -> Result<(), String> {
+    let reference = validate_vault_secret_ref(vault, raw_ref)?;
+    let record = vault
+        .record(&reference)
+        .map_err(|_| "the Vault secret reference could not be read".to_owned())?
+        .ok_or_else(|| "no Vault secret matches that reference".to_owned())?;
+    let mut allowed_consumers = vec!["gateway".to_owned()];
+    if let Some(keys) = record.identifiers.get("headerKeys") {
+        for key in keys.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+            allowed_consumers.push(format!("header:{key}"));
+        }
+    }
+    let endpoints = server.url.clone().into_iter().collect::<Vec<_>>();
+    vault
+        .put_connection(Connection {
+            id: vault_connection_id(&server.id),
+            kind: ConnectionKind::Mcp,
+            service: server.name.clone(),
+            allowed_endpoints: endpoints,
+            auth_ref: Some(reference.clone()),
+            scopes: Vec::new(),
+            account_label: server.account_label.clone(),
+            allowed_devices: Vec::new(),
+            allowed_consumers,
+            status: ConnectionStatus::Connected,
+            generation: 0,
+            created_at: 0,
+            updated_at: 0,
+        })
+        .map_err(|_| "could not attach the Vault secret to the MCP server".to_owned())?;
+    server.vault_secret_ref = Some(reference);
+    scrub_secrets(server);
+    Ok(())
+}
+
+fn is_derived_secret_ref(server: &LocalMcpServer) -> bool {
+    server
+        .vault_secret_ref
+        .as_deref()
+        .is_none_or(|r| r == vault_secret_id(&server.id))
+}
+
+fn seal_or_attach_server_secrets(vault: &LocalVault, server: &mut LocalMcpServer) -> Result<(), String> {
+    let external = server
+        .vault_secret_ref
+        .clone()
+        .filter(|r| *r != vault_secret_id(&server.id));
+    match external {
+        Some(reference) => attach_server_secret(vault, server, &reference),
+        None => seal_server_secrets(vault, server),
+    }
 }
 
 fn remove_server_vault(vault: &LocalVault, server_id: &str) {
@@ -640,7 +809,10 @@ impl LocalStore {
         };
         let connection_id = vault_connection_id(&server.id);
         match vault.material_for_use(&secret_ref, "mcp_use", Some(&connection_id)) {
-            Ok(material) => apply_bundle(server, material.expose_for_grant()),
+            Ok(material) if is_derived_secret_ref(server) => {
+                apply_bundle(server, material.expose_for_grant())
+            }
+            Ok(material) => apply_external_material(server, material.expose_for_grant()),
             Err(err) => {
                 tracing::warn!(
                     server = %server.id,
@@ -656,10 +828,12 @@ impl LocalStore {
     /// fails, neither the old file nor the old sealed record is changed.
     pub fn upsert(&self, mut server: LocalMcpServer) -> Result<McpServerView, String> {
         server.updated_at = now_ms();
-        let view = server.to_view();
         if let Some(vault) = &self.vault {
-            seal_server_secrets(vault, &mut server)?;
+            seal_or_attach_server_secrets(vault, &mut server)?;
         }
+        let mut preview = server.clone();
+        self.hydrate(&mut preview);
+        let view = preview.to_view();
         let mut servers = lock(&self.servers);
         let old_hydrated = self.snapshot_hydrated(&servers);
         if let Some(existing) = servers.iter_mut().find(|s| s.id == server.id) {
@@ -672,7 +846,7 @@ impl LocalStore {
             if let Some(vault) = &self.vault {
                 if let Some(old) = old_hydrated.iter().find(|s| s.id == server.id) {
                     let mut old = old.clone();
-                    let _ = seal_server_secrets(vault, &mut old);
+                    let _ = seal_or_attach_server_secrets(vault, &mut old);
                 } else {
                     remove_server_vault(vault, &server.id);
                 }
@@ -756,7 +930,7 @@ impl LocalStore {
         server.updated_at = now_ms();
         let view = server.to_view();
         if let Some(vault) = &self.vault {
-            seal_server_secrets(vault, &mut server)?;
+            seal_or_attach_server_secrets(vault, &mut server)?;
         }
         servers[index] = server.clone();
         if let Err(err) = self.persist_locked(&servers) {
@@ -764,7 +938,7 @@ impl LocalStore {
             if let Some(vault) = &self.vault {
                 if let Some(old) = old_hydrated.iter().find(|s| s.id == id) {
                     let mut old = old.clone();
-                    let _ = seal_server_secrets(vault, &mut old);
+                    let _ = seal_or_attach_server_secrets(vault, &mut old);
                 }
             }
             return Err(err);
@@ -796,7 +970,7 @@ impl LocalStore {
         server.last_error = None;
         server.updated_at = now_ms();
         if let Some(vault) = &self.vault {
-            seal_server_secrets(vault, &mut server)?;
+            seal_or_attach_server_secrets(vault, &mut server)?;
         }
         servers[index] = server;
         if let Err(err) = self.persist_locked(&servers) {
@@ -804,7 +978,7 @@ impl LocalStore {
             if let Some(vault) = &self.vault {
                 if let Some(old) = old_hydrated.get(index) {
                     let mut old = old.clone();
-                    let _ = seal_server_secrets(vault, &mut old);
+                    let _ = seal_or_attach_server_secrets(vault, &mut old);
                 }
             }
             return Err(err);

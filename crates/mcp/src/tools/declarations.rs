@@ -535,14 +535,12 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              thread; one from the working chat is refused by name."
         }
         super::mcp_servers::REQUEST_MCP_CHANGE => {
-            "Ask to change the person's MCP servers: `add` one (a `preset` by id, a remote server \
-             by https `url`, or a `command` run on this device), `remove`, `enable` or `disable` \
-             one (by id or agentName). Nothing changes until the person allows it in Crosspond's \
-             window, which shows what you asked and why: you cannot allow it for them, and a server \
-             that signs in opens its sign-in in their browser. A server that takes an API key \
-             cannot be asked for (it would carry the key): ask the person to add it in Settings → \
-             MCP. With `wait_secs` it waits for their answer, otherwise it returns the \
-             request's `id`."
+            "Ask to change the person's MCP servers: `add` (a `preset` by id, remote https `url`, \
+             or `command` here), `remove`, `enable`, `disable` (by id or agentName). Keyed servers \
+             take `vault_secret_ref` (an existing Vault secret's id, never its value; the host \
+             resolves it). Nothing changes until the person allows it in Crosspond's window; a \
+             sign-in opens in their browser. `wait_secs` waits for the answer; otherwise returns \
+             the request `id`."
         }
         _ => return None,
     })
@@ -635,7 +633,12 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::WORKFLOW_FANOUT, _) => None,
         (super::WORKFLOW_WAIT, _) => None,
         (super::WORKFLOW_MERGE, _) => None,
-        (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => {
+            Some("`oauth` (default), `none`, or `bearer`/`headers`.")
+        }
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "vault_secret_ref") => {
+            Some("An existing Vault secret's id.")
+        }
         (super::mcp_servers::REQUEST_MCP_CHANGE, "wait_secs") => {
             Some("Seconds to wait (default 0).")
         }
