@@ -31,7 +31,7 @@ use zeron_doc::{
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, InputActor, InputGrantSpec, InputRequestRecord,
-    InputRequestMetadata, RunRequest, Session, SessionStatus, UserInputAnswer,
+    InputRequestMetadata, RunRequest, Session, SessionStatus, UserInputAnswer, UserInputKind,
     UserInputQuestion,
 };
 use zeron_proto::collaboration::TurnFailureKind;
@@ -2976,6 +2976,11 @@ impl SessionsEngine {
                         return Ok(RespondInputOutcome::Unknown);
                     }
                     target_chat = row.chat_id.clone();
+                    if row.kind == UserInputKind::VaultSecret {
+                        return Ok(RespondInputOutcome::Rejected(
+                            "a Vault secret request is answered only through RespondVaultSecret in this device's app".into(),
+                        ));
+                    }
                     match ledger.resolve(request_id, answers.clone(), actor, grant, now) {
                         Ok(row) => resolved = Some(row),
                         Err(crate::input_ledger::LedgerError::NotFound) => {}

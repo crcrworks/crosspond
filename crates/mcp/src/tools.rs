@@ -35,6 +35,7 @@ mod desktop;
 mod memory;
 mod delegation;
 mod mcp_servers;
+mod vault_secret;
 mod plugins;
 mod tasks;
 mod themes;
@@ -1545,6 +1546,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(desktop::catalog());
     tools.extend(browser::catalog());
     tools.extend(mcp_servers::catalog());
+    tools.extend(vault_secret::catalog());
     tools
 }
 
@@ -2726,6 +2728,9 @@ impl Tools {
             }
             tool if mcp_servers::NAMES.contains(&tool) => {
                 return self.mcp_servers(tool, args).await;
+            }
+            tool if vault_secret::NAMES.contains(&tool) => {
+                return self.vault_secret(tool, args).await;
             }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;
@@ -5303,6 +5308,33 @@ mod tests {
                         .push((method.into(), params.clone()));
                     RpcReply::Value(self.stats.clone().unwrap_or_default())
                 }
+                methods::REQUEST_VAULT_SECRET => {
+                    let service = params["service"].as_str().unwrap_or("chat");
+                    let label = params["label"].as_str().unwrap_or("Secret");
+                    RpcReply::Value(json!({
+                        "request": {
+                            "id": "vault-req-1",
+                            "chatId": "chat-alpha-1",
+                            "kind": "vault_secret",
+                            "status": "pending",
+                            "service": service,
+                            "secretKind": params["kind"].as_str().unwrap_or("api_key"),
+                            "label": label,
+                            "reason": params["reason"],
+                            "requiresHuman": true,
+                        }
+                    }))
+                }
+                methods::GET_VAULT_SECRET_REQUEST => RpcReply::Value(json!({
+                    "request": {
+                        "id": params["requestId"].clone(),
+                        "kind": "vault_secret",
+                        "status": "answered",
+                        "vaultSecretRef": "chat-input-vault-req-1",
+                    },
+                    "status": "answered",
+                    "vaultSecretRef": "chat-input-vault-req-1",
+                })),
                 methods::LIST_AUTOMATIONS => {
                     self.reads
                         .lock()
@@ -10553,4 +10585,57 @@ mod tests {
             "dev-local"
         );
     }
+
+    #[tokio::test]
+    async fn request_vault_secret_opens_a_card_and_returns_only_its_reference() {
+        let world = Arc::new(World::default());
+        let agent = agent_tools(world.clone(), origin("chat-alpha-1"));
+        let asked = agent
+            .call(
+                "request_vault_secret",
+                json!({
+                    "service": "openrouter",
+                    "label": "API key",
+                    "kind": "api_key",
+                    "reason": "Call the model"
+                }),
+            )
+            .await
+            .expect("ask for a secret");
+        assert_eq!(asked["request"]["id"], "vault-req-1");
+        assert_eq!(asked["status"], "pending");
+        assert_eq!(asked["request"]["kind"], "vault_secret");
+        assert!(asked["vaultSecretRef"].is_null());
+        assert!(!asked.to_string().contains("secret value"));
+
+        // Waiting polls GetVaultSecretRequest and returns only the created
+        // reference — never the secret that the person typed in the card.
+        let waited = agent
+            .call(
+                "request_vault_secret",
+                json!({ "service": "openrouter", "label": "API key", "wait_secs": 5 }),
+            )
+            .await
+            .expect("wait for the card");
+        assert_eq!(waited["status"], "answered");
+        assert_eq!(waited["vaultSecretRef"], "chat-input-vault-req-1");
+        assert_eq!(waited["vault_secret_ref"], "chat-input-vault-req-1");
+        assert!(waited.get("secret").is_none());
+
+        // The tool declaration promises masking and a reference-only return.
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == "request_vault_secret")
+            .expect("offered in a bot's conversation");
+        assert!(def.description.contains("never enters the chat"), "{}", def.description);
+        assert!(def.description.contains("vault_secret_ref"), "{}", def.description);
+        // A tool connection with no chat cannot show a card.
+        let chatless = tools(world, Origin::default());
+        let refused = chatless
+            .call("request_vault_secret", json!({ "service": "openrouter" }))
+            .await
+            .expect_err("no chat to show a card in");
+        assert!(refused.contains("names no chat"), "{refused}");
+    }
+
 }

@@ -894,9 +894,16 @@
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
       "multi": "选择一个或多个选项。",
-      "pending": "{approvals} 件批准 · {questions} 个问题",
+      "pending": "{approvals} 个审批 · {questions} 个问题",
+      "pending_vault": "{approvals} 个审批 · {questions} 个问题 · {vaults} 个密钥卡片",
       "prev": "上一个请求",
-      "next": "下一个请求"
+      "next": "下一个请求",
+      "vault": "密钥",
+      "vault_field": "密钥值",
+      "vault_placeholder": "在此粘贴密钥",
+      "vault_note": "直接保存到本机的本地密钥库，不会进入聊天、模型上下文或任何日志。",
+      "vault_save": "保存到密钥库",
+      "vault_cancel": "取消"
     },
     "composer_cargo": {
       "remove": "移除 {name}",

@@ -1579,6 +1579,14 @@ pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
     questions.iter().any(|q| q.kind.is_approval())
 }
 
+/// Whether these questions ask for a secret to be written straight into the
+/// Local Vault (a Vault card). Decided from the structured kind alone.
+pub fn is_vault_secret(questions: &[UserInputQuestion]) -> bool {
+    questions
+        .iter()
+        .any(|q| q.kind == crate::UserInputKind::VaultSecret)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputAnswer {

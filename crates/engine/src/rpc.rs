@@ -5067,6 +5067,9 @@ impl RpcService for EngineRpc {
                 self.list_input_requests(params)
             }
             methods::RESPOND_INPUT => Box::pin(self.respond_input_rpc(params)).await,
+            methods::REQUEST_VAULT_SECRET => self.request_vault_secret(params),
+            methods::GET_VAULT_SECRET_REQUEST => self.get_vault_secret_request(params),
+            methods::RESPOND_VAULT_SECRET => self.respond_vault_secret(params),
             methods::CANCEL_INPUT_REQUEST => self.cancel_input_request(params),
             methods::LIST_INPUT_GRANTS => self.list_input_grants(params),
             methods::REVOKE_INPUT_GRANT => self.revoke_input_grant(params),

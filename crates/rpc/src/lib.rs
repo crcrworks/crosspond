@@ -158,6 +158,20 @@ pub mod methods {
     pub const LIST_INPUT_GRANTS: &str = "ListInputGrants";
     /// `RevokeInputGrant {id}` → `{grant}`: revoke an "Always allow" grant.
     pub const REVOKE_INPUT_GRANT: &str = "RevokeInputGrant";
+    /// `RequestVaultSecret {chatId?, service, label?, kind?, reason?}` →
+    /// `{request}`: ask the person for a secret in the chat's composer. The
+    /// card is answered only by the host's `RespondVaultSecret`; the secret
+    /// value never crosses this surface. A bot may ask in its own chat.
+    pub const REQUEST_VAULT_SECRET: &str = "RequestVaultSecret";
+    /// `GetVaultSecretRequest {requestId}` → `{request, status,
+    /// vaultSecretRef?}`: poll a Vault card. Carries only the created
+    /// reference (or cancellation), never the secret value.
+    pub const GET_VAULT_SECRET_REQUEST: &str = "GetVaultSecretRequest";
+    /// `RespondVaultSecret {requestId, secret}` → `{request, vaultSecretRef}`:
+    /// the person's masked Vault card submit. The engine writes the value
+    /// straight into this device's Local Vault and records only the created
+    /// reference; only this device's app may call it, never a peer or agent.
+    pub const RESPOND_VAULT_SECRET: &str = "RespondVaultSecret";
     /// `WarmStart {chatId, request, typed}` → `{outcome}`: start (or renew) a
     /// new chat's agent before its first message, for the id the chat will
     /// be created with (engine `warm_start`).
@@ -2001,6 +2015,12 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
+            // Vault input cards: an agent may ask in its own chat and poll for
+            // the created reference; answering is the person's app alone
+            // (`RESPOND_VAULT_SECRET` is not in this list).
+            | methods::REQUEST_VAULT_SECRET
+            | methods::GET_VAULT_SECRET_REQUEST
+            | methods::RESPOND_VAULT_SECRET
     )
 }
 
@@ -2365,6 +2385,11 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
+            // Vault input cards: an agent may ask in its own chat and poll for
+            // the created reference; answering is the person's app alone
+            // (`RespondVaultSecret` isn't here).
+            | methods::REQUEST_VAULT_SECRET
+            | methods::GET_VAULT_SECRET_REQUEST
             // Themes: data only (no consent: a theme can't run anything),
             // read, made, changed, deleted (yours only) and worn. Not the
             // window's watch.
@@ -2817,6 +2842,18 @@ mod tests {
             &serde_json::Value::Null
         ));
         assert!(!agent_allowed(methods::RESOLVE_MCP_REQUEST));
+    }
+
+    #[test]
+    fn vault_secret_cards_are_device_local_and_only_the_app_answers_them() {
+        for method in [methods::REQUEST_VAULT_SECRET, methods::GET_VAULT_SECRET_REQUEST] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(agent_allowed(method), "{method}");
+        }
+        assert!(local_only(methods::RESPOND_VAULT_SECRET));
+        assert!(peer_refused(methods::RESPOND_VAULT_SECRET, &serde_json::Value::Null));
+        assert!(!agent_allowed(methods::RESPOND_VAULT_SECRET));
     }
 
     #[test]

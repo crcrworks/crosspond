@@ -43,9 +43,10 @@ export type Draft = Transcript.Draft
 -- What the agent asks, waiting on an answer: an approval, or a question.
 export type Ask = {
 	request: string,
-	kind: "approval" | "question",
+	kind: "approval" | "question" | "vault",
 	approval: any?,
 	question: any?,
+	vault: any?,
 }
 export type Session = {
 	id: string,
@@ -342,6 +343,22 @@ function M.answer(id: string, request: string, answer: { values: { string }, tex
 		values = answer.values,
 		text = answer.text,
 	}))
+end
+
+-- A Vault secret card's masked submit: the host writes the value straight
+-- into this device's Local Vault and closes the card with only its reference.
+function M.answer_vault(id: string, request: string, secret: string)
+	quietly(ui.call("chat.respond", {
+		id = id,
+		request = request,
+		decision = "secret",
+		text = secret,
+	}))
+end
+
+-- A Vault secret card closed without entering anything.
+function M.cancel_vault(id: string, request: string)
+	quietly(ui.call("chat.cancel_vault", { id = id, request = request }))
 end
 
 function M.configure(id: string, patch: { [string]: any })

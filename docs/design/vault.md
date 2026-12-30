@@ -383,6 +383,33 @@ harness へは引き続きループバック gateway の token だけを渡し�
 stdio MCP の引数へ秘密を置かない。
 移行はロック内で行い、途中で失敗したら古いストアを壊さずに読み込める状態を残す。
 
+### 5.6 Vault 入力カード
+
+チャット中にボットが秘密情報（API キー、トークン、パスワードなど）を必要としたとき、ボットは**共通の入力カード基盤**の一種として Vault 入力カードを依頼する。
+専用のダイアログや別系統の承認 UI は作らない。
+
+- 構造化種別: `UserInputKind::VaultSecret`（`vault_secret`）。
+  承認種別（`is_approval`）には含めず、`requires_human_by_default()` は Vault カードで常に真になる。
+  `input_ledger` の既存の `requires_human` 強制、自己解決禁止、always-allow grant 不可（承認種別のみ許可）をそのまま受ける。
+- RPC:
+  - `RequestVaultSecret { chatId?, service, label?, kind?, reason? }` → `{ request }`。ボットは自分のチャットでのみ依頼でき、同じチャットの同じ `service`・`label` の未解決カードがあればそれを返す。
+  - `GetVaultSecretRequest { requestId }` → `{ request, status, vaultSecretRef? }`。ボットは自分のチャットのカードだけを参照できる。返るのは状態と、解決済みなら保存された `vault_secret_ref` のみ。
+  - `RespondVaultSecret { requestId, secret }` → `{ request, vaultSecretRef }`。このデバイスのアプリ（`Caller::Local` かつ人間）だけが呼べる。ボット・プラグイン・peer からは拒否する。
+  - キャンセルは既存の `CancelInputRequest` を使い、`answers = []` で閉じる。取消時に秘密は保存されない。
+  - 上記 3 メソッドは `local_only`（peer relay へ転送しない）。`RequestVaultSecret` と `GetVaultSecretRequest` だけを `agent_allowed` に含める。
+- 入力とマスク:
+  - zgx の composer ピル内で Vault カードを表示し、`ds/text_field.luau` の `password = true`（マスクと表示切替）で入力する。チャットの下書き（プレーンテキストの `ui.textarea`）は Vault カード表示中は使わない。
+  - 値は composer のローカル状態にのみ保持し、送信時に `RespondVaultSecret` へ直接渡す。
+- 保存と漏えい防止:
+  - `RespondVaultSecret` はホスト側で `LocalVault::put_secret_with_id`（ID は `chat-input-{requestId}`）により Local Vault に直接保存する。値は `SecretMaterial` として扱い、`register_material` により既知秘密値レジストリへ登録される。
+  - `input-requests.json`、Loro ドキュメントの `MessagePart::Input`、transcript、ログ、RPC 応答、ボット／LLM への応答のいずれにも生の値は書かない。カードの answer は作成された `vault_secret_ref`（レコード ID）1 件のみをラベルとして持つ。
+  - 保存後に台帳の解決が競合して失敗した場合は、保存直後のレコードを削除して孤立した秘密を残さない。
+  - `RespondInput`（共通の回答コマンド）では `VaultSecret` 種別のカードを解決できない。必ず `RespondVaultSecret`（このデバイスのアプリ）を通る。
+- ボット向けツール:
+  - MCP ツール `request_vault_secret { service, label?, kind?, reason?, wait_secs? }` はカードを依頼して `request` を返し、必要なら最大 600 秒まで 2 秒間隔で状態を確認する。
+  - 返すのは `vaultSecretRef`（既存 MCP の `vault_secret_ref` と同じ参照 ID）と状態だけで、秘密値は返さない。
+  - 既存の `vault_secret_ref` 登録（MCP サーバー設定の参照検証・kill switch 拒否）と同じ参照を使う。
+
 ## 6. Redaction 仕様
 
 ### 6.1 二段の redaction

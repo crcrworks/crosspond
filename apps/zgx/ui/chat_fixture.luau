@@ -1946,6 +1946,17 @@ stub.deny = function(id: string, request: string)
 	note(`deny:{id}:{request}`)
 end
 stub.answer = function() end
+-- A Vault secret card's submit: only its length is noted, never the value.
+stub.answer_vault = function(id: string, request: string, secret: string): any
+	note(`vault_submit:{id}:{request}:{#secret}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
+stub.cancel_vault = function(id: string, request: string): any
+	note(`vault_cancel:{id}:{request}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
 -- A queued message sent on (steered in): noted; `steer_fails` makes the
 -- next one not go.
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
@@ -2421,6 +2432,28 @@ ui.command {
 			who = "GPT-5.5",
 			from = "Sep 8, 1:43 PM",
 		}
+	end,
+}
+ui.command {
+	id = "ask_vault_secret",
+	title = "The agent asks for a Vault secret",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "v1",
+					kind = "vault",
+					vault = {
+						service = "openrouter",
+						label = "API key",
+						secret_kind = "api_key",
+						title = "Enter the API key secret for openrouter",
+						detail = "The assistant needs it to call the model.",
+						text = "This value is saved straight into this device's Local Vault. It never enters the chat, the model's context, or any log.",
+					},
+				},
+			})
+		end
 	end,
 }
 ui.command {

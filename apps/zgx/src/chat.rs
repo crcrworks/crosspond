@@ -30,7 +30,8 @@
 //!                                 or the bot's (issue #428)
 //!   chat.interrupt(id)
 //!   chat.respond({ id, request, decision = "once" | "always" | "deny" |
-//!                  "answer", values?, text? })
+//!                  "answer" | "secret", values?, text? })
+//!   chat.cancel_vault({ id, request })
 //!   chat.configure({ id, model?, effort?, fast?, access?, plan? })
 //!   chat.queue({ id, op = "remove" | "send" | "move", item, to? })
 //!
@@ -1560,6 +1561,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             chats.respond_child(args).await.map(|_| Value::Nil).map_err(String::from)
         }
     });
+    // A Vault secret card cancelled by the person: the card closes with no
+    // reference, and nothing is written to the Local Vault.
+    let pick = which.clone();
+    host.async_action("chat.cancel_vault", move |args| {
+        let v = pick(&args);
+        { let allowed = crate::plugins::preview::refuse("chat.cancel_vault"); async move { allowed?; v.cancel_vault_card(args).await.map(|_| Value::Nil).map_err(String::from) } }
+    });
     // A question's Back: its page before again, with what was picked there.
     let back = which.clone();
     host.async_action("chat.question_back", move |args| {
@@ -1889,9 +1897,23 @@ impl Chats {
                         .is_some_and(|qs| is_approval(qs))
                 })
                 .count();
+            let vaults = parts
+                .iter()
+                .filter(|p| {
+                    p["questions"]
+                        .as_array()
+                        .is_some_and(|qs| is_vault_secret(qs))
+                })
+                .count();
             let total = parts.len();
-            let questions = total.saturating_sub(approvals);
-            let kind: &'static str = if approvals > 0 { "approval" } else { "question" };
+            let questions = total.saturating_sub(approvals).saturating_sub(vaults);
+            let kind: &'static str = if approvals > 0 {
+                "approval"
+            } else if vaults > 0 {
+                "vault"
+            } else {
+                "question"
+            };
             asks.insert(id.clone(), kind);
             ask_parts.insert(id.clone(), first.clone());
             counts.insert(
@@ -1900,6 +1922,7 @@ impl Chats {
                     "total": total,
                     "approvals": approvals,
                     "questions": questions,
+                    "vaults": vaults,
                 }),
             );
         }
@@ -2063,6 +2086,7 @@ impl Chats {
             let words = questions.first().and_then(|q| q["question"].as_str()).unwrap_or_default();
             let approval = is_approval(questions);
             let meta = &questions.first().map(|q| &q["metadata"]).unwrap_or(&Json::Null);
+            let vault = is_vault_secret(questions);
             let (command, detail) = if approval {
                 (
                     meta["command"].as_str().map(str::to_owned),
@@ -2071,15 +2095,31 @@ impl Chats {
                         .map(str::to_owned)
                         .or_else(|| Some(words.to_owned())),
                 )
+            } else if vault {
+                (
+                    None,
+                    meta["reason"]
+                        .as_str()
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| Some(words.to_owned())),
+                )
             } else {
                 (None, Some(words.to_owned()))
             };
             let options = pickable(questions).into_iter().map(Value::from).collect::<Vec<_>>();
+            let kind = if approval {
+                "approval"
+            } else if vault {
+                "vault"
+            } else {
+                "question"
+            };
             (
                 id.as_str(),
                 Value::record([
                     ("request", opt(part["requestId"].as_str())),
-                    ("kind", Value::from(if approval { "approval" } else { "question" })),
+                    ("kind", Value::from(kind)),
                     ("command", opt(command.as_deref())),
                     ("detail", opt(detail.as_deref())),
                     ("options", Value::List(options.into())),
@@ -4391,6 +4431,30 @@ impl View {
                 .map(|p| p["questions"].as_array().cloned().unwrap_or_default())
                 .ok_or("missing")?
         };
+        if decision == "secret" || is_vault_secret(&questions) {
+            let secret = args.field("text").map(text).unwrap_or_default();
+            let result = if secret.is_empty() {
+                Err("the secret value is empty".to_string())
+            } else {
+                engine::get()
+                    .call(
+                        "RespondVaultSecret",
+                        json!({ "requestId": request, "secret": secret }),
+                    )
+                    .await
+                    .map(|_| ())
+            };
+            if let Some(open) = self.open.borrow_mut().as_mut() {
+                open.answers.clear();
+                open.answering = None;
+            }
+            if result.is_ok() {
+                self.mark_answered(&id, &request);
+            } else {
+                self.publish_session();
+            }
+            return result.map_err(|error| crate::engine::outcome(&error));
+        }
         let grant = (decision == "always").then(|| json!({ "scope": "always" }));
         let answers: Vec<Json> = match decision.as_str() {
             // The engine allows once: Yes is all it takes.
@@ -4447,23 +4511,42 @@ impl View {
             open.answering = None;
         }
         if result.is_ok() {
-            let chats = CHATS.with(Rc::clone);
-            chats.answered.borrow_mut().insert(request.clone());
-            {
-                let mut pending = chats.pending_parts.borrow_mut();
-                if let Some(parts) = pending.get_mut(&id) {
-                    parts.retain(|p| p["requestId"].as_str() != Some(request.as_str()));
-                    if parts.is_empty() {
-                        pending.remove(&id);
-                    }
-                }
-            }
-            let snapshot = chats.pending_parts.borrow().clone();
-            chats.apply_pending_asks(snapshot);
+            self.mark_answered(&id, &request);
         } else {
             self.publish_session();
         }
         result
+    }
+
+    /// Forget an answered card locally so the composer leaves it at once; the
+    /// ledger's next snapshot catches up.
+    fn mark_answered(&self, id: &str, request: &str) {
+        let chats = CHATS.with(Rc::clone);
+        chats.answered.borrow_mut().insert(request.to_owned());
+        {
+            let mut pending = chats.pending_parts.borrow_mut();
+            if let Some(parts) = pending.get_mut(id) {
+                parts.retain(|p| p["requestId"].as_str() != Some(request));
+                if parts.is_empty() {
+                    pending.remove(id);
+                }
+            }
+        }
+        let snapshot = chats.pending_parts.borrow().clone();
+        chats.apply_pending_asks(snapshot);
+    }
+
+    async fn cancel_vault_card(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+        let id = args.field("id").map(text).unwrap_or_default();
+        let request = args.field("request").map(text).unwrap_or_default();
+        let result = engine::get()
+            .call("CancelInputRequest", json!({ "requestId": request }))
+            .await
+            .map(|_| ());
+        if result.is_ok() {
+            self.mark_answered(&id, &request);
+        }
+        result.map_err(|error| crate::engine::outcome(&error))
     }
 
     /// Back a page in the question being answered (the shipping app's
@@ -8173,9 +8256,16 @@ fn asked<'a>(mut newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a Jso
 /// question (also when the ask isn't among them).
 fn ask_kind<'a>(newest_first: impl Iterator<Item = &'a Json>) -> &'static str {
     match asked(newest_first).and_then(|p| p["questions"].as_array()) {
+        Some(questions) if is_vault_secret(questions) => "vault",
         Some(questions) if is_approval(questions) => "approval",
         _ => "question",
     }
+}
+
+fn is_vault_secret(questions: &[Json]) -> bool {
+    // Structured kind only: a Vault card is the host's masked secret entry,
+    // always answered by the person in the app, never by a bot.
+    questions.iter().any(|q| q["kind"].as_str() == Some("vault_secret"))
 }
 
 fn is_approval(questions: &[Json]) -> bool {
@@ -8194,7 +8284,7 @@ fn is_approval(questions: &[Json]) -> bool {
 /// answers are its own) or anything longer, answered in its chat.
 fn pickable(questions: &[Json]) -> Vec<&str> {
     let [q] = questions else { return Vec::new() };
-    if is_approval(questions) || q["multiSelect"].as_bool() == Some(true) {
+    if is_vault_secret(questions) || is_approval(questions) || q["multiSelect"].as_bool() == Some(true) {
         return Vec::new();
     }
     let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
@@ -8216,6 +8306,38 @@ fn single(questions: &[Json], label: &str) -> Vec<Json> {
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
+    if is_vault_secret(questions) {
+        let q = &questions[0];
+        let meta = &q["metadata"];
+        let title = meta["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Enter a secret");
+        let service = meta["vaultService"].as_str().unwrap_or_default();
+        let secret_kind = meta["vaultKind"].as_str().unwrap_or("api_key");
+        let label = meta["vaultLabel"].as_str().filter(|l| !l.is_empty());
+        let detail = meta["reason"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .or_else(|| q["note"].as_str().filter(|n| !n.is_empty()));
+        let mut fields = vec![
+            ("title", Value::from(title)),
+            ("service", Value::from(service)),
+            ("secret_kind", Value::from(secret_kind)),
+        ];
+        if let Some(label) = label {
+            fields.push(("label", Value::from(label)));
+        }
+        if let Some(detail) = detail {
+            fields.push(("detail", Value::from(detail)));
+        }
+        fields.push(("text", Value::from(q["question"].as_str().unwrap_or_default())));
+        return Some(Value::record([
+            ("request", Value::from(request)),
+            ("kind", Value::from("vault")),
+            ("vault", Value::record(fields)),
+        ]));
+    }
     if is_approval(questions) {
         let q = &questions[0];
         let meta = &q["metadata"];
@@ -8370,8 +8492,17 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
                     )
                 })
                 .count();
+            let vaults = open_asks
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a.field("kind"),
+                        Some(Value::Str(kind)) if kind.as_ref() == "vault"
+                    )
+                })
+                .count();
             let total = open_asks.len();
-            json!({ "total": total, "approvals": approvals, "questions": total.saturating_sub(approvals) })
+            json!({ "total": total, "approvals": approvals, "questions": total.saturating_sub(approvals).saturating_sub(vaults), "vaults": vaults })
         });
     let ask_counts = json_value(ask_counts_json);
     let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
