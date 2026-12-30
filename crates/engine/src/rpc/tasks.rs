@@ -63,6 +63,12 @@ impl EngineRpc {
             /// Omitted is the template's own default route.
             #[serde(default)]
             path: Option<String>,
+            /// The start node the starter names directly (issue #1206): the
+            /// stage the run begins in. Omitted is the path's entry (or the
+            /// template's own entry). A name the template does not declare is
+            /// refused by name before any thread starts.
+            #[serde(default, alias = "startNode", alias = "entry")]
+            start: Option<String>,
             #[serde(default)]
             criteria: Option<Vec<String>>,
             /// The GitHub issue this task is linked to up front (issue #861):
@@ -131,6 +137,7 @@ impl EngineRpc {
             title: p.title,
             workflow: p.workflow,
             path: p.path,
+            start: p.start,
             criteria: p.criteria.unwrap_or_default(),
             issue: linked_issue,
             threads: Vec::new(),
@@ -146,11 +153,20 @@ impl EngineRpc {
         // the subbot this bot's binding puts on the entry stage's role
         // (`implementer` for the bundled workflow), else the bot itself. A
         // plain task names no workflow and so no role, and runs as it did.
-        let entry_role = prepared
-            .template
-            .as_ref()
-            .and_then(|template| template.role_of(&template.entry))
-            .map(str::to_string);
+        let entry_role = prepared.template.as_ref().and_then(|template| {
+            let entry = prepared
+                .start
+                .as_deref()
+                .and_then(|stage| template.stage_name(stage))
+                .or_else(|| {
+                    prepared
+                        .path
+                        .as_deref()
+                        .and_then(|path| template.entry_of(Some(path)))
+                })
+                .unwrap_or(&template.entry);
+            template.role_of(entry)
+        }).map(str::to_string);
         // Resolved through the one chain (issue #387, issue #641): this bot's
         // own binding → the bot's thread model, with the acting subbot resolved
         // on its own axis first. The account's shared binding is only a birth
@@ -259,6 +275,7 @@ impl EngineRpc {
                         cwd,
                         workflow: workflow.clone(),
                         path: prepared.path.clone(),
+                        start: prepared.start.clone(),
                         template: prepared.template.clone(),
                         criteria: prepared.criteria.clone(),
                         note: Some(note.clone()),

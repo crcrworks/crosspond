@@ -8478,7 +8478,7 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
 /// that path begins, and a stage the path excludes is never entered, never
 /// offered by `nextStages`, and never recorded in history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_on_a_path_never_enters_a_stage_the_path_excludes() {
+async fn a_run_on_a_path_starts_where_it_starts_and_keeps_its_route() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
@@ -8500,34 +8500,19 @@ async fn a_run_on_a_path_never_enters_a_stage_the_path_excludes() {
     // The path is a name over stages the template already declares.
     assert_eq!(started["run"]["paths"][0], "feature", "{started}");
     assert_eq!(started["run"]["nextStages"], json!(["review"]));
-    for excluded in ["reproduce", "measure", "characterize", "attempt"] {
-        assert!(
-            !started["run"]["nextStages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|stage| stage == excluded),
-            "a `feature` run is offered `{excluded}`: {started}"
-        );
-    }
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
-    // A stage the path excludes is refused by name, and nothing moves.
+    // Issue #1206: the path no longer hard-blocks a destination stage set;
+    // what stops a move here is the missing deliverable, not the path.
     let refusal = refused(
         &tools,
         "advance",
         json!({ "stage": "measure", "edge": "implement-review" }),
     )
     .await;
-    assert!(refusal.contains("measure"), "{refusal}");
-    assert!(refusal.contains("feature"), "{refusal}");
+    assert!(refusal.contains("implementation-report"), "{refusal}");
     let run = rig.store().get(&run_id).unwrap();
     assert_eq!(run.stage, "implement");
-    assert!(
-        run.history.iter().all(|step| step.to != "measure"),
-        "an excluded stage is never recorded: {:?}",
-        run.history
-    );
 
     // The default walk is unchanged: the same deliverables and edges as before
     // paths existed, because `feature` is the route the template always walked.
@@ -10348,7 +10333,7 @@ transitions:
 /// stage the declared transitions do not allow on the run's path, while a
 /// declared path-modified transition is still taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manual_advance_cannot_jump_to_an_undeclared_path_transition() {
+async fn a_manual_advance_follows_declared_path_transitions_and_allows_dynamic_destinations() {
     const STRICT_YAML: &str = "\
 title: Strict
 entry: draft
@@ -10397,14 +10382,11 @@ transitions:
     ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
-    // `fix` is in the tiny path's stage set, but `draft` declares no transition
-    // to it; the hand advance is refused before anything moves.
+    // Issue #1206: a stage with no declared transition out of `draft` is a
+    // dynamic destination the working AI may name; what refuses this move is
+    // the missing draft-report, not the absence of a declared transition.
     let refusal = refused(&tools, "advance", json!({ "stage": "fix" })).await;
-    assert!(refusal.contains("declared transition"), "{refusal}");
-    assert!(
-        refusal.contains("fix") && refusal.contains("draft"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("draft-report"), "{refusal}");
     assert_eq!(rig.store().get(&run_id).unwrap().stage, "draft");
 
     let reviewing = call(
@@ -10441,6 +10423,402 @@ transitions:
     assert_eq!(run.loop_count("review-fix"), 1);
 }
 
+
+/// Issue #1206: the compact ledger snapshot reaches the work thread (purpose,
+/// criteria, route so far, gates not yet passed), and the reviewer's brief
+/// carries neither it nor the destination the parent deposited: the reviewer
+/// judges the criteria and the deliverables alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ledger_snapshot_reaches_the_work_thread_but_never_the_reviewer() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "path": "feature",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    rig.wait_for("the work thread's ledger snapshot", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("### Ledger snapshot (compact)")
+                && prompt.contains("the parser rejects an unknown stage")
+                && prompt.contains("Route so far")
+                && prompt.contains("Gates not yet passed")
+        })
+    })
+    .await;
+
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowReview");
+    let review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    rig.wait_for("the reviewer's brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `review` (visit 1)")
+        })
+    })
+    .await;
+    let (reviewer_prompt, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `review` (visit 1)")
+        })
+        .expect("the reviewer's brief");
+    assert!(
+        !reviewer_prompt.contains("Ledger snapshot")
+            && !reviewer_prompt.contains("Route so far")
+            && !reviewer_prompt.contains("Gates not yet passed"),
+        "the reviewer gets no ledger snapshot: {reviewer_prompt}"
+    );
+
+    // The parent deposits the destination with the engine; the reviewer is
+    // not told it, and its OK moves the run there.
+    let deposited = call(
+        &tools,
+        "advance",
+        json!({ "deposit": "merge-proposal" }),
+    )
+    .await;
+    assert_eq!(
+        deposited["run"]["destination"], "merge-proposal",
+        "{deposited}"
+    );
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().destination.as_deref(),
+        Some("merge-proposal")
+    );
+    let review = review_tools(&rig, &review_chat, &run_id);
+    // The parent sees the deposited destination; the reviewer's view hides it
+    // so nothing it reads can steer the judgment.
+    let parent_state = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        parent_state["run"]["destination"], "merge-proposal",
+        "the parent sees its deposit: {parent_state}"
+    );
+    let reviewer_state = call(&review, "workflow_state", json!({})).await;
+    assert!(
+        reviewer_state["run"]
+            .get("destination")
+            .is_none_or(Value::is_null),
+        "the reviewer's view hides the deposited destination: {reviewer_state}"
+    );
+    let refusal = refused(
+        &review,
+        "advance",
+        json!({ "deposit": "merge" }),
+    )
+    .await;
+    assert!(
+        refusal.contains("review thread") || refusal.contains("deposit"),
+        "a review thread cannot deposit a destination: {refusal}"
+    );
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().destination.as_deref(),
+        Some("merge-proposal"),
+        "the refused deposit changed nothing"
+    );
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "OK", "reason": "the criteria hold" }),
+    )
+    .await;
+    rig.wait_for("the deposited destination", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "merge-proposal" && run.destination.is_none())
+    })
+    .await;
+    // The next work brief carries the deposit instruction, and the ledger
+    // snapshot's "gates not yet passed" drops the gates already passed.
+    rig.wait_for("the merge-proposal work brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("stage `merge-proposal` (visit 1)")
+                && prompt.contains("deposit")
+                && prompt.contains("### Ledger snapshot (compact)")
+        })
+    })
+    .await;
+    let (merge_proposal_prompt, _) = rig
+        .runs()
+        .into_iter()
+        .rev()
+        .find(|(prompt, _)| {
+            prompt.contains("stage `merge-proposal` (visit 1)")
+                && prompt.contains("### Ledger snapshot (compact)")
+        })
+        .expect("the merge-proposal brief");
+    assert!(
+        merge_proposal_prompt.contains("deposit"),
+        "the parent's judged-stage brief explains the deposit: {merge_proposal_prompt}"
+    );
+    assert!(
+        merge_proposal_prompt.contains(
+            "Do not ask for a review and do not call `advance` to move the run"
+        ) && merge_proposal_prompt
+            .contains("the one `advance` call this stage asks of you is the `deposit` above"),
+        "the judged-stage brief does not contradict its deposit instruction: {merge_proposal_prompt}"
+    );
+    let gates = merge_proposal_prompt
+        .split("- Gates not yet passed:")
+        .nth(1)
+        .expect("the snapshot lists gates not yet passed")
+        .split("\n\n")
+        .next()
+        .expect("the gates list ends the snapshot");
+    assert!(
+        gates.contains("merge-proposal"),
+        "the current gate still lies ahead: {gates}"
+    );
+    assert!(
+        !gates.contains("`review`") && !gates.contains("`triage`"),
+        "passed gates are not listed again: {gates}"
+    );
+}
+
+/// Issue #1206 blocker: an unknown named start is refused before the forge is
+/// called, a named start owns its own start publication instead of the
+/// template's entry, and a template may declare `publish-issue` on a stage a
+/// run starts in directly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_start_is_refused_before_the_forge_and_a_named_start_owns_its_issue() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let refusal = refused(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "start": "shipping",
+            "criteria": ["the start is validated first"],
+        }),
+    )
+    .await;
+    assert!(refusal.contains("shipping"), "{refusal}");
+    assert!(refusal.contains("implement"), "lists the stages: {refusal}");
+    assert!(
+        rig.forge.requests().is_empty(),
+        "an unknown start files nothing on the forge: {:?}",
+        rig.forge.requests()
+    );
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert!(state["run"].is_null(), "no run was written: {state}");
+
+    // Starting directly at `implement` does not run `triage`'s publish-issue
+    // and stamps the draft history with `implement`, not `triage`.
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "start": "implement",
+            "criteria": ["start at implement directly"],
+        }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "implement");
+    assert_eq!(started["run"]["history"][0]["to"], "implement");
+    assert_eq!(started["run"]["history"][0]["from"], json!(null));
+    assert!(
+        rig.forge.requests().is_empty(),
+        "implement declares no at-start forge step: {:?}",
+        rig.forge.requests()
+    );
+
+    // A directly named start stage may own its publish-issue.
+    let bob = rig.chat("bob").await;
+    rig.write_template(
+        "bob",
+        "issue-start",
+        "\
+title: Issue Start
+entry: draft
+terminal: shipped
+stages: [draft, review, shipped]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+    publishes: [publish-issue]
+",
+        "A procedure that starts at draft.",
+    );
+    let bob_tools = rig.tools(&bob);
+    let custom = call(
+        &bob_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "issue-start",
+            "start": "draft",
+            "criteria": ["the named start files its own issue"],
+        }),
+    )
+    .await;
+    assert_eq!(custom["run"]["stage"], "draft");
+    assert_eq!(custom["run"]["publications"][0]["step"], "publish-issue");
+    assert_eq!(custom["run"]["publications"][0]["stage"], "draft");
+    let request = rig.forge.requests().pop().expect("the named start's issue");
+    assert_eq!(request.stage, "draft");
+}
+
+/// Issue #1206 blocker: starting directly on a judged stage whose work role is
+/// also its decision role must not deadlock. The work chat is not recorded as
+/// the reviewer; the engine opens a separate review thread whose verdict moves
+/// the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_start_on_a_judged_reviewer_stage_is_reviewed_by_a_separate_thread() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "start": "review",
+            "criteria": ["start directly at the reviewer stage"],
+        }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "review");
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let run = rig.store().get(&run_id).expect("the run");
+    let review_thread = run
+        .thread("reviewer")
+        .expect("the engine opened a separate reviewer thread");
+    assert_ne!(
+        review_thread.chat_id, chat,
+        "the work chat is never its own reviewer"
+    );
+    assert_eq!(
+        run.thread_of_chat(&chat)
+            .map(|thread| thread.role.as_str()),
+        None,
+        "the work chat is not recorded as the decision role"
+    );
+    let review = review_tools(&rig, &review_thread.chat_id, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "OK", "reason": "the criteria hold" }),
+    )
+    .await;
+    rig.wait_for("the reviewer's OK to move the direct start", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "merge-proposal")
+    })
+    .await;
+}
+
+/// Issue #1206 blocker: an NG on a deposited gate returns to the parent even
+/// when the verdict also names a declared outcome; the outcome's own route
+/// must not send the rejected work forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deposited_gates_ng_with_an_outcome_returns_to_the_parent() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(
+        &rig,
+        call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "path": "feature",
+                "criteria": ["an NG with an outcome returns to the parent"],
+            }),
+        )
+        .await,
+        "feature",
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowReview");
+    let review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    call(
+        &tools,
+        "advance",
+        json!({ "deposit": "merge-proposal" }),
+    )
+    .await;
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "NG",
+            "outcome": "standard",
+            "reason": "the edge case is untested",
+        }),
+    )
+    .await;
+    rig.wait_for("NG with an outcome to return to the parent", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| {
+            run.stage == "implement" && run.destination.is_none()
+        })
+    })
+    .await;
+    let returned = rig.store().get(&run_id).unwrap();
+    assert_eq!(
+        returned.verdicts.last().unwrap().outcome.as_deref(),
+        Some("standard")
+    );
+    assert_eq!(
+        returned.verdicts.last().unwrap().reason,
+        "the edge case is untested"
+    );
+}
 
 /// Issue #810's follow-up: a judged stage can name a dedicated decision role,
 /// and that role's per-bot binding supplies both its model and identity. Triage
@@ -11420,11 +11798,11 @@ transitions:
 
 /// A `decisionRole` naming the role the work chat is recorded under must not
 /// adopt that chat as the decision thread: the work context cannot judge its
-/// own stage. The engine refuses the collision by name and records the
-/// refusal on the run instead of exposing a review thread that can never
-/// produce an accepted verdict.
+/// own stage. The ledger leaves that role unrecorded for the work chat, so
+/// opening the gate creates a separate review thread under the decision role
+/// (issue #1206 blocker).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
+async fn a_decision_role_naming_the_work_thread_opens_a_separate_reviewer_thread() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let mut template = zeron_engine::workflows::development_template();
@@ -11456,26 +11834,25 @@ async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
         "{started}"
     );
     assert_eq!(
-        started["run"]["reviewRunning"], false,
-        "the work chat is not an open decision thread: {started}"
+        started["run"]["reviewRunning"], true,
+        "a separate decision thread is open: {started}"
     );
     let run = rig.store().get(&run_id).expect("the run");
-    assert_eq!(
-        run.threads.len(),
-        1,
-        "only the entry implementer thread is recorded: {:?}",
+    assert_eq!(run.stage, "triage");
+    assert!(
+        run.threads.iter().all(|thread| thread.chat_id != chat),
+        "the work chat is not recorded as the decision thread: {:?}",
         run.threads
     );
-    assert_eq!(run.threads[0].role, "implementer");
-    assert_eq!(run.threads[0].chat_id, chat);
-    assert_eq!(run.stage, "triage");
-    let attention = run.attention.expect("the collision is recorded on the run");
+    let decision = run
+        .thread("implementer")
+        .expect("the decision role's own thread");
+    assert_ne!(decision.chat_id, chat);
+    assert_eq!(decision.role, "implementer");
     assert!(
-        attention.reason.contains("work thread")
-            && attention.reason.contains("implementer")
-            && attention.reason.contains("cannot judge it"),
-        "the refusal names the role and why: {}",
-        attention.reason
+        run.attention.is_none(),
+        "the separate thread needs no collision attention: {:?}",
+        run.attention
     );
 }
 

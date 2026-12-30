@@ -99,6 +99,9 @@ pub struct NewTask {
     /// The named route the run walks (issue #419), when the task named one:
     /// refused by name at `prepare` when the template does not declare it.
     pub path: Option<String>,
+    /// The start node the starter names (issue #1206), when it names one:
+    /// refused by name at `prepare` when the template does not declare it.
+    pub start: Option<String>,
     /// The acceptance criteria, required with a workflow and frozen with it.
     pub criteria: Vec<String>,
     /// The GitHub issue the task is linked to at birth (issue #861), when one
@@ -662,6 +665,9 @@ pub struct Prepared {
     /// The named route's canonical spelling (issue #419), when the task named
     /// one the template declares.
     pub path: Option<String>,
+    /// The named start node's canonical spelling (issue #1206), when the
+    /// task named one the template declares.
+    pub start: Option<String>,
     /// The template itself, frozen into the run when the task starts one: the
     /// copy is taken once, here, so the thread and the run agree (issue #145).
     pub template: Option<WorkflowTemplate>,
@@ -737,6 +743,37 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
         }
         None => None,
     };
+    // The named start node (issue #1206): the starter names where the run
+    // begins rather than routing through a triage gate. Refused by name before
+    // any work exists when the template does not declare the stage.
+    let start = match new
+        .start
+        .as_deref()
+        .map(str::trim)
+        .filter(|stage| !stage.is_empty())
+    {
+        Some(named) => {
+            let Some(template) = template.as_ref() else {
+                return Err(format!(
+                    "`{named}` is a stage of a workflow and this task names none: name the \
+                     workflow it belongs to, or start it without a start stage"
+                ));
+            };
+            Some(
+                template
+                    .stage_name(named)
+                    .ok_or_else(|| {
+                        format!(
+                            "`{named}` is not a stage of the {} workflow: use {}",
+                            template.id,
+                            template.stages.join(", ")
+                        )
+                    })?
+                    .to_string(),
+            )
+        }
+        None => None,
+    };
     let criteria = clean_criteria(&new.criteria);
     if workflow.is_some() && criteria.is_empty() {
         return Err(
@@ -749,6 +786,7 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
         title,
         workflow,
         path,
+        start,
         template,
         criteria,
     })
@@ -851,6 +889,7 @@ mod tests {
             title: title.into(),
             workflow: None,
             path: None,
+            start: None,
             criteria: vec![],
             issue: None,
             threads: vec![thread("child-1")],
@@ -1228,6 +1267,7 @@ stages:
                     cwd: None,
                     workflow: "short".into(),
                     path: None,
+                    start: None,
                     template: templates.get("short").map(|entry| entry.template.clone()),
                     criteria: vec!["tests pass".into()],
                     note: None,
