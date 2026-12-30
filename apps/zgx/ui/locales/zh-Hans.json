@@ -1222,13 +1222,15 @@
         "all": "暂无可提及的内容",
         "files": "没有文件",
         "chats": "没有其他对话",
-        "attachments": "这条消息没有附件"
+        "attachments": "这条消息没有附件",
+        "tabs": "没有打开的浏览器标签页"
       },
       "none": {
         "all": "没有与“{q}”匹配的内容",
         "files": "没有与“{q}”匹配的文件",
         "chats": "没有与“{q}”匹配的对话",
-        "attachments": "没有与“{q}”匹配的附件"
+        "attachments": "没有与“{q}”匹配的附件",
+        "tabs": "没有匹配“{q}”的浏览器标签页"
       },
       "placeholder": "搜索文件、对话和附件"
     },
@@ -3927,7 +3929,8 @@
         "bots": "Bot",
         "files": "文件",
         "chats": "对话",
-        "attachments": "附件"
+        "attachments": "附件",
+        "tabs": "标签页"
       },
       "attachment_kind": {
         "comment": "评论",

@@ -42,6 +42,7 @@ pub mod sidebar_pins;
 pub mod skill;
 pub mod spawn;
 pub mod subbot;
+pub mod tab_mentions;
 pub mod task;
 pub mod tool_output;
 pub mod usage;

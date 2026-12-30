@@ -3654,6 +3654,11 @@ browser_stub.host_call = function(_name: string, _arg: any) end
 panel_stub.open_file = function(session: any, path: string)
 	note(`open_file:{if type(session) == "table" then session.id else session}:{path}`)
 end
+local focus_browser_tab = panel_stub.focus_browser_tab
+panel_stub.focus_browser_tab = function(session: any, tab: any): boolean
+	note(`focus_browser:{if type(session) == "table" then session.id else session}:{tab.id}`)
+	return focus_browser_tab(session, tab)
+end
 -- The app taking web links (ds/links, as the shell sets it for "Open links
 -- in Crosspond"): each link opened is noted, nothing else happens.
 ui.command {

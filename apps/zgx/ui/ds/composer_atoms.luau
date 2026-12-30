@@ -271,6 +271,15 @@ function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 				trigger = "@",
 				value = item.value,
 			}
+		elseif item.section == "tabs" then
+			data = {
+				kind = "tab",
+				label = item.label,
+				link = item.link,
+				icon = item.icon or "global",
+				trigger = "@",
+				value = item.value,
+			}
 		else
 			-- File or folder in the project: display its shortest unique name.
 			local label = if string.sub(token, 1, 1) == "@" then string.sub(token, 2) else item.label

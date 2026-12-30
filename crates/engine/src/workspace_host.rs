@@ -1901,7 +1901,9 @@ impl WorkspaceHost {
         at: DateTime<Utc>,
     ) -> Result<bool, EngineError> {
         let preview = text.map(|text| {
-            let text = zeron_proto::annotation::annotation_display(text);
+            let text = zeron_proto::tab_mentions::tab_mention_display(
+                &zeron_proto::annotation::annotation_display(text),
+            );
             text.chars().take(120).collect::<String>()
         });
         self.stamp_chat_message(chat_id, preview, at)

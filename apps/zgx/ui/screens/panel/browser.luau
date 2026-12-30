@@ -37,6 +37,7 @@ local FadeText = require("@ds/fade_text")
 local Cargo = require("@ds/composer_cargo")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/browser_api")
+local BrowserTitles = require("@app/screens/panel/browser_titles")
 local Previews = require("@app/screens/panel/previews")
 local data = require("@app/screens/panel/browser_data")
 local Suggest = require("@app/screens/panel/browser_suggest")
@@ -68,8 +69,6 @@ type Tab = state.Tab
 
 local M = {}
 
--- Each tab's page title as it reports it, by tab id (for the strip).
-local titles = ui.state("panel_browser_titles", {} :: { [string]: string })
 -- Whether a tab is in annotation mode, by tab id.
 local annotating = ui.state("panel_browser_annotating", {} :: { [string]: boolean })
 -- Each tab's downloads, in the order they came: the file's name, how far
@@ -269,11 +268,7 @@ local function has_page(web: any): boolean
 end
 
 function M.title(tab: Tab): string?
-	local t = titles:get()[tab.id]
-	if t and t ~= "" then
-		return t
-	end
-	return api.host_of(tab.url)
+	return BrowserTitles.of(tab.id) or api.host_of(tab.url)
 end
 
 function M.close(tab: Tab)
@@ -295,7 +290,7 @@ function M.close(tab: Tab)
 			Bot.forget(web_id)
 		end
 	end
-	titles:set_key(tab.id, nil)
+	BrowserTitles.set(tab.id, nil)
 	icons:set_key(tab.id, nil)
 	finding:set_key(tab.id, nil)
 	annotating:set_key(tab.id, nil)
@@ -872,10 +867,10 @@ Page = ui.component(function(props: Props): Node
 	end)
 	ui.effect(function()
 		local t = web.title
-		local now = titles:peek()[id]
+		local now = BrowserTitles.peek(id)
 		local next_title = if type(t) == "string" and t ~= "" then t else nil
 		if now ~= next_title then
-			titles:set_key(id, next_title)
+			BrowserTitles.set(id, next_title)
 		end
 	end)
 

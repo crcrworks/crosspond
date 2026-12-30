@@ -28,6 +28,7 @@ local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
+local TabLinks = require("@app/screens/chat/tab_links")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Shared = require("@app/screens/chat/shared")
 local boundary = require("@app/screens/shell/boundary")
@@ -1224,6 +1225,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end
 	end
 	local function open_link(target: string)
+		local tab = TabLinks.parse(target)
+		if tab then
+			local panel: any = boundary.load("@app/screens/panel")
+			local home = home_session()
+			if panel and panel.focus_browser_tab and home then
+				(panel.focus_browser_tab :: any)(home, tab)
+			end
+			return
+		end
 		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if other then
 			route.open_session(other)

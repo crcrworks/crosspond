@@ -1222,13 +1222,15 @@
         "all": "Nothing to mention yet",
         "files": "No files",
         "chats": "No other chats",
-        "attachments": "Nothing attached to this message"
+        "attachments": "Nothing attached to this message",
+        "tabs": "No browser tabs open"
       },
       "none": {
         "all": "Nothing matches “{q}”",
         "files": "No files match “{q}”",
         "chats": "No chats match “{q}”",
-        "attachments": "No attachments match “{q}”"
+        "attachments": "No attachments match “{q}”",
+        "tabs": "No browser tabs match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
     },
@@ -3897,7 +3899,8 @@
         "bots": "Bots",
         "files": "Files",
         "chats": "Chats",
-        "attachments": "Attachments"
+        "attachments": "Attachments",
+        "tabs": "Tabs"
       },
       "attachment_kind": {
         "comment": "Comment",

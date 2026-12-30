@@ -22,6 +22,7 @@ local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local ReplyAudio = require("@app/screens/chat/audio")
 local FileLinks = require("@app/screens/chat/file_links")
+local TabLinks = require("@app/screens/chat/tab_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
@@ -206,6 +207,15 @@ local function Session(id: Id?): Node
 	-- panel (a link outside its folder stays as it is); a chat mentioned,
 	-- that chat.
 	local function open_link(target: string)
+		local tab = TabLinks.parse(target)
+		if tab then
+			local panel: any = boundary.load("@app/screens/panel")
+			local id = which()
+			if panel and panel.focus_browser_tab and id then
+				(panel.focus_browser_tab :: any)(id, tab)
+			end
+			return
+		end
 		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if chat then
 			route.open_session(chat)
