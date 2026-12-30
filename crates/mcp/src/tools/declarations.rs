@@ -376,15 +376,16 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              model configuration, so name the subbot rather than a model."
         }
         super::START_TASK => {
-            "Start one unit of work: a task — the container the person sees, which holds the thread \
-             that does the work. Use it when the work is one thing they asked for and will want to \
-             see settled. Name it in `title`, put the whole task in `brief` (link state instead of \
-             copying it), and name a `project` when it belongs to a repository. With \
+            "Start one unit of work: a task — the container the person sees, holding the thread \
+             that does it. Use it for one thing they asked for and will want to see settled. \
+             Name it in `title`, put the whole task in `brief` (link state instead of \
+             copying it), name `start` for the stage to begin in, and name a `project` for a \
+             repository. With \
              `workflow: \"development\"` the engine freezes your `criteria` and walks implement → \
              review → fix loop (three rounds at most) → merge-proposal → merge → done; omit it for a plain \
              one-off. Confirm ambiguous criteria in the conversation first when they cannot be \
-             restated without guessing; do not start a workflow then. The thread runs in the \
-             background and its result comes back as a `[result for …]` turn: end your turn \
+             restated without guessing; do not start a workflow then. The thread runs and its \
+             result comes back as a `[result for …]` turn: end your turn \
              rather than polling, and close the task with `update_task`."
         }
         "create_chat" => {
