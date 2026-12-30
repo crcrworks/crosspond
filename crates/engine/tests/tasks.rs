@@ -310,7 +310,7 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
             .to_string();
         assert_eq!(task["status"], "inProgress");
         assert_eq!(task["workflow"], "development");
-        assert_eq!(task["stage"], "triage");
+        assert_eq!(task["stage"], "implement");
         assert_eq!(
             task["criteria"],
             json!(["the importer accepts the sample file", "cargo test passes"]),
@@ -326,7 +326,7 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         );
         assert_eq!(run["chatId"], workflow_chat);
         assert_eq!(task["workflowRunId"], run["id"]);
-        assert_eq!(run["stage"], "triage");
+        assert_eq!(run["stage"], "implement");
         assert_eq!(run["criteria"], task["criteria"]);
 
         // Two tasks, and the ledger is one file beside the thread ledger.
@@ -392,23 +392,7 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         assert!(thread.has("workflow_state"));
         let state = call(&thread, "workflow_state", json!({})).await;
         assert_eq!(state["run"]["taskId"], workflow_id.as_str(), "{state}");
-        assert_eq!(state["run"]["stage"], "triage");
-        // The entry triage gate routes the change into the feature subgraph.
-        let run_id = state["run"]["id"].as_str().expect("a run id").to_string();
-        let routed = rig
-            .rpc(
-                methods::RECORD_WORKFLOW_VERDICT,
-                json!({
-                    "run": run_id,
-                    "verdict": "advance",
-                    "outcome": "feature",
-                    "reason": "the task is a change",
-                    "judge": "person",
-                }),
-            )
-            .await
-            .expect("route the triage gate");
-        assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+        assert_eq!(state["run"]["stage"], "implement");
         // `implement` declares `implementation-report`, so the thread hands it
         // over before it moves: a stage does not cross its boundary without the
         // deliverable the next stage and the judgment read (issue #87).

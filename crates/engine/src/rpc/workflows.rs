@@ -86,10 +86,10 @@ impl EngineRpc {
             chat_id: Option<String>,
             #[serde(default)]
             workflow: Option<String>,
-            /// The named route the run walks (issue #419): `feature`, `tiny`,
+            /// The named route the run starts on (issue #419): `feature`,
             /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
-            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is
-            /// the template's own default route; a name it does not declare is
+            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is the
+            /// template's own default route; a name it does not declare is
             /// refused by name.
             #[serde(default)]
             path: Option<String>,
@@ -235,9 +235,9 @@ impl EngineRpc {
         {
             tracing::warn!(run = %run.id, %error, "the task's issue could not be recorded");
         }
-        // An entry stage that is judged (development's `triage` gate, issue
-        // #810) opens its review as soon as the run exists: the gate is the
-        // first thing a run needs, not something the work chat has to ask for.
+        // An entry stage that is judged opens its review as soon as the run
+        // exists: the gate is the first thing a run needs, not something the
+        // work chat has to ask for.
         let run = self.open_entry_review(&store, &run).await;
         tracing::info!(run = %run.id, task = %run.task_id, workflow = %run.workflow,
             stage = %run.stage, "a workflow run was started");
@@ -1500,8 +1500,8 @@ impl EngineRpc {
     }
 
     /// Tend a run's entry stage as soon as it exists (issue #810): a judged
-    /// entry (`triage`) has no deliverable to wait for, so its reviewer is
-    /// opened and briefed before the work chat does anything else. A task
+    /// entry has no deliverable to wait for, so its reviewer is opened and
+    /// briefed before the work chat does anything else. A task
     /// started through `start_task` is written before its first drain cuts the
     /// worktree, so the reviewer waits for that checkout before it is built
     /// (issue #959).
@@ -1528,7 +1528,7 @@ impl EngineRpc {
     /// review is opened. A failed materialization rejects the thread's Run, and
     /// a repository that cannot cut one (no commits, not git) is not waited on
     /// at all: both open the review in the run's current checkout rather than
-    /// stranding `triage` (issue #959). A slow but successful `git worktree add`
+    /// stranding the entry review (issue #959). A slow but successful `git worktree add`
     /// is not mistaken for failure.
     async fn entry_checkout_ready(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
         const POLL: std::time::Duration = std::time::Duration::from_millis(25);
@@ -6645,9 +6645,6 @@ fn ledger_snapshot(
     let mut any_gate = false;
     for stage in &template.stages {
         if !template.is_judged(stage) {
-            continue;
-        }
-        if !template.path_includes(run.path.as_deref(), stage) {
             continue;
         }
         if stage.eq_ignore_ascii_case(&run.stage) && run.unspent_verdict(&run.stage).is_some() {

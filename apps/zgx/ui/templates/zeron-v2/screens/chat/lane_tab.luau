@@ -747,7 +747,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local left = table.clone(lanes.take_keys:peek())
 			left[chat] = nil
 			lanes.take_keys:set(left)
-			focus:add(1)
+			-- (A tick later: the composer's masked-field `ui.show` mounts its
+			-- editor after this component's mount, so the focus effect runs
+			-- once the editor's ref is there.)
+			ui.after(0, function()
+				focus:add(1)
+			end)
 		end)
 	end
 	-- What `@`, `/` and `$` offer, as the chat page's.
@@ -1064,6 +1069,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_close_question = asks.on_close_question,
 		on_back = asks.on_back,
 		approval = asks.approval,
+		vault = asks.vault,
+		on_vault_answer = asks.on_vault_answer,
+		on_vault_close = asks.on_vault_close,
 		ask_counts = asks.ask_counts,
 		on_prev_ask = asks.on_prev_ask,
 		on_next_ask = asks.on_next_ask,

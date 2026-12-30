@@ -3,7 +3,7 @@
 -- stages it marks visited.
 --
 -- The trail is what the run has actually walked: `run.history` records every
--- stage it entered and the `from → to` move that took it there ({ to = "triage" }
+-- stage it entered and the `from → to` move that took it there ({ to = "implement" }
 -- for the entry). `run.nextStages` is a different thing — the moves the
 -- template *offers* from where the run stands, none of them taken yet — so it
 -- never lights an edge (issue #1076).

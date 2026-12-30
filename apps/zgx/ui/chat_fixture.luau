@@ -1432,7 +1432,7 @@ do
 		id = "notice_ran_long",
 		title = "s2 has a notice with a long thread title",
 		run = function()
-			local long = "Development workflowを持たないbotにもWorkflow roles (implementer/reviewer/triage) が表示される問題を直す"
+			local long = "Development workflowを持たないbotにもWorkflow roles (implementer/reviewer/decision) が表示される問題を直す"
 			store.messages:push {
 				id = "notice-long",
 				role = "notice",

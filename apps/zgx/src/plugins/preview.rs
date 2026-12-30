@@ -140,6 +140,7 @@ pub const BLOCKED: &[&str] = &[
     "vault.plugin_allow",
     "vault.plugin_revoke",
     "vault.action_confirm",
+    "chat.cancel_vault",
     // Managed MCP servers and their OAuth/credential flows.
     "mcp.upsert",
     "mcp.set_enabled",

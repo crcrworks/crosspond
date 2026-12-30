@@ -248,7 +248,7 @@ function M.holds_thread(chat: string?): boolean
 end
 
 -- The task's work thread chats whose pull requests belong on its links
--- (issue #950): a workflow run's decision threads (triage/reviewer) are
+-- (issue #950): a workflow run's decision threads (reviewer/decision) are
 -- excluded, while work threads — including ones the run does not list, like
 -- a fan-out or a plain task's — stay.
 function M.link_threads(t: Task): { string }

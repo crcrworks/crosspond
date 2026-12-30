@@ -960,7 +960,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local left = table.clone(lanes.take_keys:peek())
 			left[chat] = nil
 			lanes.take_keys:set(left)
-			focus:add(1)
+			-- (A tick later: the composer's masked-field `ui.show` mounts its
+			-- editor after this component's mount, so the focus effect runs
+			-- once the editor's ref is there.)
+			ui.after(0, function()
+				focus:add(1)
+			end)
 		end)
 	end
 	-- (A chat sent already has its host in the session: `device` is only

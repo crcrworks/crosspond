@@ -3084,17 +3084,13 @@ mod tests {
         let prompt = store.prompt(&bot, true).unwrap();
         assert!(prompt.contains("## Your workflows"), "{prompt}");
         assert!(prompt.contains("- `development` — Development"), "{prompt}");
-        assert!(prompt.contains("entry: triage"), "{prompt}");
+        assert!(prompt.contains("entry: implement"), "{prompt}");
         assert!(prompt.contains("terminal: done"), "{prompt}");
         assert!(prompt.contains("mergeMode: auto"), "{prompt}");
         assert!(prompt.contains("Paths: feature, bug-fix"), "{prompt}");
         assert!(prompt.contains("visual-parity (confirm)"), "{prompt}");
         assert!(
-            prompt.contains("Judged: triage [feature, bug-fix"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("review [trivial, standard, escalate]"),
+            prompt.contains("Judged: review [trivial, standard, escalate]"),
             "{prompt}"
         );
         assert!(
@@ -3102,7 +3098,8 @@ mod tests {
                 "Use by default for repository work (features, bug fixes, perf, \"why\", \
                  refactoring, swarm-race, prototypes, specs, evals, visual parity): run via \
                  start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks; \
-                 clarify unclear criteria with the person before starting. Triage picks the path."
+                 clarify unclear criteria with the person before starting. Name the start node \
+                 or path directly."
             ),
             "the development description is in the prompt whole: {prompt}"
         );
@@ -3111,7 +3108,7 @@ mod tests {
             .find(|line| line.starts_with("- `development` — Development"))
             .unwrap_or_else(|| panic!("development is listed: {prompt}"));
         assert!(
-            development.contains("Triage picks the path. Paths:"),
+            development.contains("Name the start node or path directly. Paths:"),
             "the description is not truncated: {development}"
         );
         assert!(prompt.contains("workflow_skill"), "{prompt}");

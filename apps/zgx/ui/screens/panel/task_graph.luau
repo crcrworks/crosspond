@@ -171,17 +171,20 @@ function M.key(task: any): string?
 	return table.concat(parts, "|")
 end
 
--- A layered left-to-right layout: rank every stage by the longest forward
--- path, reserve waypoints in intermediate columns for edges that span more
--- than one layer, order each column by predecessor/successor barycenters,
--- and centre columns of different heights. Cycles are broken by keeping the
--- edge that follows the template's stage order and treating the return as a
--- back edge (drawn as a loop). Returns the placed nodes, the route chains and
--- the canvas's natural size.
+-- A layered left-to-right layout: the template's start nodes (its entry and
+-- every path's entry) sit vertically at the left edge, every other stage is
+-- ranked by the longest forward path, waypoints are reserved in intermediate
+-- columns for edges that span more than one layer, each column is ordered by
+-- predecessor/successor barycenters, and columns of different heights are
+-- centred. Edges returning into a start node, or against the template's
+-- stage order in a cycle, are treated as back edges (drawn as loops). The
+-- graph is a progress view only: edges carry no transition-reason labels.
+-- Returns the placed nodes, the route chains and the canvas's natural size.
 local function build_layout(
 	stages: { string },
 	edges: any,
-	index_of: { [string]: number }
+	index_of: { [string]: number },
+	starts: { [string]: boolean }?
 ): {
 	rank: { [string]: number },
 	placed: { [string]: { x: number, y: number } },
@@ -225,12 +228,15 @@ local function build_layout(
 		indeg[s] = 0
 		out_fwd[s] = {}
 	end
+	local pinned = starts or {}
 	for _, e in ipairs(edges) do
 		local u, v = e.from, e.to
 		local cyclic = (reach[v] or {})[u] == true
-		-- In a cycle, keep the edge that runs with template order and drop the
-		-- edge that returns against it.
-		e.back = cyclic and (index_of[u] or 0) >= (index_of[v] or 0)
+		-- An edge into a start node is a return to the left edge (for example
+		-- `spec-review → implement`); in a cycle, keep the edge that runs with
+		-- template order and treat the return against it as a back edge.
+		e.back = (pinned[v] == true and pinned[u] ~= true)
+			or (cyclic and (index_of[u] or 0) >= (index_of[v] or 0))
 		if not e.back then
 			table.insert(forward, e)
 			table.insert(out_fwd[u], e)
@@ -381,7 +387,10 @@ local function build_layout(
 			sort_layer(layers[l], false)
 		end
 		for l = #layers - 1, 1, -1 do
-			sort_layer(layers[l], true)
+			-- The leftmost column keeps the template order of start nodes.
+			if not (l == 1 and next(pinned) ~= nil) then
+				sort_layer(layers[l], true)
+			end
 		end
 	end
 
@@ -498,8 +507,21 @@ local function graph(now: any): Node
 	for i, stage in ipairs(stages) do
 		index_of[stage] = i
 	end
+	local starts: { [string]: boolean } = {}
+	if type(template) == "table" then
+		if type(template.entry) == "string" and index_of[template.entry] ~= nil then
+			starts[template.entry] = true
+		end
+		if type(template.paths) == "table" then
+			for _, path in template.paths do
+				if type(path) == "table" and type(path.entry) == "string" and index_of[path.entry] ~= nil then
+					starts[path.entry] = true
+				end
+			end
+		end
+	end
 	local edges = edges_of(now, stages)
-	local layout = build_layout(stages, edges, index_of)
+	local layout = build_layout(stages, edges, index_of, starts)
 	local graph_key = tostring(if run and run.id then run.id else now.id or "") .. ":" .. tostring(now.workflow or "")
 
 	local dragging = ui.use_state(nil :: string?)
