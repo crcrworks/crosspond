@@ -872,32 +872,38 @@ impl EngineCore {
             let repos = repos.clone();
             let threads = bot_threads.clone();
             let workflows = doc_host.workflows();
-            let hook_workspace = workspace.clone();
-            let hook_doc_host = doc_host.clone();
+            // The hook lives in the workspace, which the doc host holds, so a
+            // strong hold here would keep both graphs alive after shutdown.
+            let hook_workspace = workspace.downgrade();
+            let hook_doc_host = doc_host.downgrade();
             workspace.set_chat_archive_hook(Arc::new(move |chat_id| {
                 // Archiving a chat closes every open task tied to it — its
                 // parent conversation, one of its held threads, or a chat its
                 // workflow run works in — before the hook returns, so the task
                 // ledger and the archive flag cannot disagree. A task already
                 // done or cancelled is left untouched.
-                if let Some(tasks) = hook_doc_host.tasks() {
-                    match tasks.cancel_for_archived_chat(
-                        chat_id,
-                        hook_doc_host.workflows().as_ref(),
-                        chrono::Utc::now(),
-                    ) {
-                        Ok(moved) => {
-                            for task in &moved {
-                                hook_doc_host.settle_closed_task(task);
-                                tracing::info!(task = %task.task_id, chat = %chat_id,
-                                    "a task closed with its archived chat");
+                if let Some(host) = hook_doc_host.upgrade() {
+                    if let Some(tasks) = host.tasks() {
+                        match tasks.cancel_for_archived_chat(
+                            chat_id,
+                            host.workflows().as_ref(),
+                            chrono::Utc::now(),
+                        ) {
+                            Ok(moved) => {
+                                for task in &moved {
+                                    host.settle_closed_task(task);
+                                    tracing::info!(task = %task.task_id, chat = %chat_id,
+                                        "a task closed with its archived chat");
+                                }
                             }
+                            Err(error) => tracing::warn!(chat = %chat_id, %error,
+                                "the archived chat's tasks could not be closed"),
                         }
-                        Err(error) => tracing::warn!(chat = %chat_id, %error,
-                            "the archived chat's tasks could not be closed"),
                     }
                 }
-                let workspace = hook_workspace.clone();
+                let Some(workspace) = hook_workspace.upgrade() else {
+                    return;
+                };
                 let repos = repos.clone();
                 let threads = threads.clone();
                 let workflows = workflows.clone();
