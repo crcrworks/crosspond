@@ -16,12 +16,14 @@ payload `.exe`, and `zeron-<version>-windows-<arch>-setup.exe` (Inno Setup 6
 required: `winget install JRSoftware.InnoSetup`). The Windows package does not
 include the Linux GUI-machine helper (`zeron-atspi-helper`): Windows has no
 smolvm runtime for it, and the `desktop` tool refuses with the unsupported-host
-message. Pass `-ZgxVersion <version>`
-and `-ZgxEngine <path-to-engine-zeron.exe>` (as `.github/workflows/zgx-build.yml`
-does) to package the shipping **zgx** app (`apps/zgx` with `--features beta`,
-plus `beta\<version>\{ui,plugins-builtin,engine\zeron.exe}`); omitting them
-packages the standalone `apps/zeron` CLI/engine binary (exercised by Windows
-CI). `scripts/test-windows-installer.ps1` installs, inspects, and uninstalls
+message. Pass `-ZgxVersion <version>`,
+`-ZgxEngine <path-to-engine-zeron.exe>`, and optionally
+`-ZgxApp <path-to-zeron-zgx.exe>` (as `.github/workflows/zgx-build.yml` does;
+without `-ZgxApp` the script builds `apps/zgx` itself) to package the shipping
+**zgx** app (`apps/zgx` with `--features beta`, plus
+`beta\<version>\{ui,plugins-builtin,engine\zeron.exe}`); omitting
+`-ZgxVersion` packages the standalone `apps/zeron` CLI/engine binary
+(exercised by Windows CI). `scripts/test-windows-installer.ps1` installs, inspects, and uninstalls
 the setup silently; it touches the current user's registration, so it only runs
 in CI or with `-Force`.
 
@@ -54,7 +56,8 @@ cargo run --locked -p zeron -- headless
 ```
 
 For release engine builds (required by `scripts/package-windows.ps1`), set
-`$env:LUAU_CXXFLAGS = '-DNDEBUG'` and run `cargo build --release --locked -p zeron`.
+`$env:LUAU_CXXFLAGS = '-DNDEBUG'` and run
+`cargo build --release --locked -p zeron --bin zeron`.
 
 ## Configuration and agent support
 
