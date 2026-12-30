@@ -5,24 +5,27 @@
 //! absent on engines from before build ids: unknown, so stale) and the
 //! engine binary on disk which build it is (`zeron-engine --build-id`).
 //! They differ: the engine is stale. It's this app's own when it reports the
-//! build this app last started in that data dir (manager.rs keeps it); only
-//! then may this app start it again. An engine anyone else started
-//! (scripts/staging-app.sh, the shipping app) is never touched.
+//! build this app last started in that data dir (manager.rs keeps it): the
+//! scripts may restart an idle one on their own, and offer a busy one a
+//! quiet "Restart to update". An engine anyone else started
+//! (scripts/staging-app.sh, the shipping app) is never restarted on its own;
+//! its chip can be pressed, asks for confirmation, and then restarts it
+//! explicitly.
 //!
-//! Shared state `engine.update`: `{ stale, ours }`. The scripts restart an
-//! idle one at once and offer a stale one that's busy a quiet "Restart to
-//! update" (screens/engine/update). Host action:
-//!   engine.restart     stop the engine this app started; the supervisor
-//!                      starts the one on disk in its place
+//! Shared state `engine.update`: `{ stale, ours }`. Host action:
+//!   engine.restart     on an explicit request (or an idle engine of this
+//!                      app's): stop the running engine, start the binary on
+//!                      disk in its place, and confirm its handshake (or
+//!                      reject with why it didn't)
 //!
 //! Crosspond.app's beta manages Crosspond.app's own engine, which restarts into its
 //! bundle's by itself (src/engine/manager.rs): no staleness of this app's to
-//! judge there, and `engine.restart` stops it at once. Instead each
-//! connection asks whether the engine serves this interface (its
-//! `zgx-interface-v1` capability, crates/proto): shared `engine.interface`,
-//! `{ supported }`. An older engine (the stable app's from before the beta,
-//! still running) can't: the scripts say so and offer to restart it, or to go
-//! back to Stable (about.channel).
+//! judge there, and `engine.restart` stops it at once and starts its bundle's
+//! engine. Instead each connection asks whether the engine serves this
+//! interface (its `zgx-interface-v1` capability, crates/proto): shared
+//! `engine.interface`, `{ supported }`. An older engine (the stable app's from
+//! before the beta, still running) can't: the scripts say so and offer to
+//! restart it, or to go back to Stable (about.channel).
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -191,7 +194,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                             "zeron-zgx: engine: older than the one on disk ({} vs {}){}",
                             running.as_deref().unwrap_or("unknown"),
                             on_disk.as_deref().unwrap_or("?"),
-                            if ours { "" } else { "; not this app's to restart" }
+                            if ours { "" } else { "; restarted only when asked" }
                         );
                     }
                     tell(judged);
@@ -204,30 +207,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
 }
 
 fn install_restart(host: &ScriptHost) {
-    host.async_action("engine.restart", |_| { let allowed = crate::plugins::preview::refuse("engine.restart"); async move { allowed?;
-        let engine = engine::get();
-        let Some(config) = engine.config() else {
-            return Err("Crosspond isn't available here".into());
-        };
-        // (Only one this app started, and only while it can start another;
-        // in the beta, Crosspond.app's own, which its bundle's replaces.)
-        let Some(rpc) = engine.current() else {
-            return Err("offline".into());
-        };
-        if config.follows_bundle() {
-            eprintln!("zeron-zgx: engine: restarting Crosspond's engine");
-            engine.stop().await?;
-            return Ok(Value::Nil);
+    host.async_action("engine.restart", |_| {
+        let allowed = crate::plugins::preview::refuse("engine.restart");
+        async move {
+            allowed?;
+            engine::get().restart_explicit().await?;
+            Ok(Value::Nil)
         }
-        let info = rpc.call("EngineInfo", json!({})).await?;
-        let running = info["build"].as_str().map(str::to_owned);
-        if config.startable().is_none() || running.is_none() || running != manager::started_build(config) {
-            return Err("This engine wasn't started by this app.".into());
-        }
-        eprintln!("zeron-zgx: engine: starting the engine on disk in place of an older one");
-        engine.stop().await?;
-        Ok(Value::Nil)
-    } });
+    });
 }
 
 #[cfg(test)]

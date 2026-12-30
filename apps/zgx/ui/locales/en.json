@@ -4400,8 +4400,12 @@
       "restart": "Restart to update",
       "out_of_date": "Crosspond's engine is out of date",
       "restart_tip": "Crosspond updated in the background. Restarting its engine ends what's running in it.",
-      "theirs_tip": "It was started outside this app: restart it there to update it.",
+      "theirs_tip": "It was started outside this app. Restarting stops it and starts the newer engine on disk.",
       "short": "Engine out of date",
+      "confirm_title": "Restart the engine?",
+      "confirm_body": "Anything running in it ends, and the newer engine on disk starts in its place.",
+      "confirm": "Restart engine",
+      "failed": "The engine didn't restart",
       "old": "This Crosspond needs a newer engine",
       "old_tip": "Its engine is older than this version needs. Open About & updates to go back to Stable.",
       "short_old": "Needs a newer engine"
