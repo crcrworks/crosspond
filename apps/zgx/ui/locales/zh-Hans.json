@@ -4667,8 +4667,12 @@
       "restart": "重新启动以更新",
       "out_of_date": "Crosspond 引擎版本过旧",
       "restart_tip": "Crosspond 已在后台更新。重新启动引擎会结束其中正在运行的任务。",
-      "theirs_tip": "引擎是在此 App 外启动的：请在那里重新启动以更新。",
+      "theirs_tip": "引擎是在此 App 外启动的。重新启动会停止它，并启动磁盘上较新的引擎。",
       "short": "引擎已过期",
+      "confirm_title": "重新启动引擎？",
+      "confirm_body": "其中正在运行的任务会结束，随后由磁盘上较新的引擎接替启动。",
+      "confirm": "重新启动引擎",
+      "failed": "引擎未能重新启动",
       "old": "此版本 Crosspond 需要更新的引擎",
       "old_tip": "引擎版本低于此版本的要求。打开“关于与更新”即可回到稳定版。",
       "short_old": "需要更新的引擎"

@@ -20,7 +20,9 @@ pub mod rpc;
 
 use std::{
     cell::{Cell, RefCell},
+    future::Future,
     rc::Rc,
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -33,6 +35,13 @@ use rpc::{DialError, Rpc};
 /// How long a connection lost, or an engine this app can't start, takes to
 /// be said as `offline`.
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
+
+/// How long an explicit restart waits for the old engine to stop and let go
+/// of its data dir, for the new one to connect, and for its `EngineInfo`
+/// handshake to answer.
+const RESTART_STOP_WAIT: Duration = Duration::from_secs(20);
+const RESTART_START_WAIT: Duration = Duration::from_secs(30);
+const RESTART_HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
 
 type Listener = Rc<dyn Fn(&Rpc)>;
 
@@ -94,6 +103,9 @@ pub struct Engine {
     /// ([`start_ahead`]), then whenever the supervisor finds none. One, so
     /// the two never start an engine each.
     spawner: RefCell<Spawner>,
+    /// An explicit restart owns starting the engine for the moment: the
+    /// supervisor waits for it instead of starting one beside it.
+    restarting: Cell<bool>,
 }
 
 thread_local! {
@@ -161,6 +173,7 @@ impl Engine {
             tasks: RefCell::default(),
             supervising: Cell::new(false),
             spawner: RefCell::new(Spawner::new()),
+            restarting: Cell::new(false),
         }
     }
 
@@ -191,6 +204,75 @@ impl Engine {
             Ok(_) => Ok(()),
             Err(error) if error == "closed" => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Explicitly restarts the engine someone asked to restart: stops the
+    /// running one (whether or not this app started it), starts the binary
+    /// on disk, and returns once the new connection has answered its
+    /// handshake, or why any step failed. The supervisor is held off while
+    /// this owns the start, so there's one new engine, not two.
+    pub async fn restart_explicit(&self) -> Result<(), String> {
+        let Some(config) = self.config().cloned() else {
+            return Err("Crosspond isn't available here".into());
+        };
+        // Check the on-disk binary before stopping the engine anyone is
+        // using: a restart that can't start anything leaves it running.
+        let bin = config.restart_target()?;
+        let Some(old) = self.current().filter(|rpc| !rpc.is_closed()) else {
+            return Err("offline".into());
+        };
+        if self.restarting.replace(true) {
+            return Err("a restart is already underway".into());
+        }
+        let _restarting = Restarting(self);
+        eprintln!("zeron-zgx: engine: restarting into {} ({})", bin.display(), config.describe());
+        match old.call("StopEngine", json!({})).await {
+            Ok(_) => {}
+            Err(error) if error == "closed" => {}
+            Err(error) => {
+                eprintln!("zeron-zgx: engine: couldn't stop it for the restart: {error}");
+                return Err(format!("the engine didn't stop: {error}"));
+            }
+        }
+        self.wait_stopped(&old, &config).await?;
+        self.spawner.borrow_mut().note_started();
+        manager::start_now(&config).await?;
+        let new = self.wait_restarted(&old).await?;
+        handshake(&new).await?;
+        eprintln!("zeron-zgx: engine: restarted into {}", bin.display());
+        Ok(())
+    }
+
+    async fn wait_stopped(&self, old: &Rpc, config: &Config) -> Result<(), String> {
+        let until = Instant::now() + RESTART_STOP_WAIT;
+        loop {
+            let closed = old.is_closed();
+            let held = zeron_launch::data_dir_held(&config.data_dir);
+            if closed && !held {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(if !closed {
+                    "the old engine didn't stop in time".to_string()
+                } else {
+                    format!("the old engine is still letting go of {}", config.data_dir.display())
+                });
+            }
+            zgx::timer::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn wait_restarted(&self, old: &Rpc) -> Result<Rpc, String> {
+        let until = Instant::now() + RESTART_START_WAIT;
+        loop {
+            if let Some(rpc) = self.rpc.borrow().clone().filter(|rpc| !rpc.is_closed() && !rpc.same(old)) {
+                return Ok(rpc);
+            }
+            if Instant::now() >= until {
+                return Err("the restarted engine didn't connect in time".to_string());
+            }
+            zgx::timer::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -308,7 +390,8 @@ impl Engine {
             // No engine holds the data dir (a launch after a restart of the
             // computer, or after the engine stopped): none is running, so
             // one is started before dialling, not once a dial is refused.
-            if !zeron_launch::data_dir_held(&config.data_dir) {
+            // (An explicit restart starts the engine itself.)
+            if !self.restarting.get() && !zeron_launch::data_dir_held(&config.data_dir) {
                 self.spawner.borrow_mut().start_if_due(config);
             }
             match rpc::connect(config.port, token.clone()).await {
@@ -331,12 +414,16 @@ impl Engine {
                 }
                 Err(DialError::Refused) => {
                     refused = None;
-                    // (Started one, one this app started is still coming up,
-                    // or an engine is about to let go of the data dir: it's a
-                    // moment away, not worth backing off.)
-                    let mut spawner = self.spawner.borrow_mut();
-                    if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
+                    if self.restarting.get() {
                         delay = Duration::from_millis(100);
+                    } else {
+                        // (Started one, one this app started is still coming up,
+                        // or an engine is about to let go of the data dir: it's a
+                        // moment away, not worth backing off.)
+                        let mut spawner = self.spawner.borrow_mut();
+                        if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
+                            delay = Duration::from_millis(100);
+                        }
                     }
                 }
                 // A new engine is writing its token: try again shortly. The
@@ -381,6 +468,42 @@ impl Engine {
             delay = next_delay(delay, stale && refused_now);
         }
     }
+}
+
+/// Clears `restarting` however the explicit restart ends.
+struct Restarting<'a>(&'a Engine);
+
+impl Drop for Restarting<'_> {
+    fn drop(&mut self) {
+        self.0.restarting.set(false);
+    }
+}
+
+/// Confirms the new engine on `rpc` is past its handshake: the connection is
+/// open and its first `EngineInfo` answers in time. Anything else is why the
+/// restart failed, for the screen.
+async fn handshake(rpc: &Rpc) -> Result<(), String> {
+    match before(RESTART_HANDSHAKE_WAIT, rpc.call("EngineInfo", json!({}))).await {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(error)) => Err(format!("the restarted engine didn't complete its handshake: {error}")),
+        None => Err("the restarted engine didn't complete its handshake in time".to_string()),
+    }
+}
+
+/// `future`'s output if it finishes within `duration`, else `None`.
+async fn before<F: Future>(duration: Duration, future: F) -> Option<F::Output> {
+    let mut future = std::pin::pin!(future);
+    let mut timer = std::pin::pin!(zgx::timer::sleep(duration));
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(output) = future.as_mut().poll(cx) {
+            return Poll::Ready(Some(output));
+        }
+        match timer.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
 }
 
 /// What a refused dial says when the token was the one refused before.
@@ -493,6 +616,14 @@ mod tests {
             |_| Box::pin(std::future::ready(())),
         ));
         assert_eq!(closed, None);
+    }
+
+    /// A wait takes the answer when it comes in time, and gives up at the
+    /// deadline: how the new engine's handshake is bounded.
+    #[test]
+    fn a_wait_takes_its_answer_or_gives_up_at_the_deadline() {
+        assert_eq!(run(before(Duration::from_secs(1), std::future::ready(7))), Some(7));
+        assert_eq!(run(before(Duration::ZERO, std::future::pending::<u8>())), None);
     }
 
     /// A window whose data dir holds a copy of an engine's token (a test
