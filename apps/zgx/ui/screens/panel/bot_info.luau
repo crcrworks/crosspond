@@ -964,6 +964,7 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 			w_full = true,
 			py = "$space.1",
 			ds.ModelSetting {
+				tone = "field",
 				model = function(): string
 					return subbot_model(threads_subbot())
 				end,
@@ -1478,6 +1479,9 @@ local function model_fields(id: string): Node
 		id = "panel-bot-info-model",
 		w_full = true,
 		ds.ModelSetting {
+			-- (A field-shaped control, as the workflow-role rows' Select: a
+			-- setting row one reads as clickable without hovering it.)
+			tone = "field",
 			model = function(): string
 				return wired(binding())
 			end,
