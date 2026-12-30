@@ -273,6 +273,8 @@ local function shared_picker(opts: {
 		end, refused(revert))
 	end
 	return ds.ModelSetting {
+		-- (The field-shaped trigger every model setting shares.)
+		tone = "field",
 		id = opts.id,
 		model = function(): string
 			return wired(opts.binding())
@@ -496,6 +498,8 @@ local RoleEditRow = ui.component(function(props: {
 			id = `settings-preset-role-subbot-{props.preset}-{props.role}`,
 			w_full = true,
 			ds.ModelSetting {
+				-- (The same field-shaped control as every other model setting.)
+				tone = "field",
 				id = `settings-preset-role-model-{props.preset}-{props.role}`,
 				model = props.model,
 				effort = props.effort,
@@ -707,10 +711,13 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		setter: (any?) -> (),
 		none: string
 	): Node
-		return ui.row {
+		-- (Stacked under the row's text, as the role fields and name fields
+		-- are: a field-shaped control fills the row it sits in.)
+		return ui.div {
 			w_full = true,
-			items = "start",
 			ds.ModelSetting {
+				-- (The field-shaped trigger every model setting shares.)
+				tone = "field",
 				id = control_id,
 				model = function(): string
 					return wired(value())

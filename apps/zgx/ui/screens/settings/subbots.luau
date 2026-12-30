@@ -469,6 +469,8 @@ local function subbot_rows(s: subbots.Subbot): Node
 								id = `settings-subbots-model-{s.id}`,
 								w_full = true,
 								ds.ModelSetting {
+									-- (The field-shaped trigger every model setting shares.)
+									tone = "field",
 									model = function(): string
 										return wired(live:get())
 									end,
@@ -597,6 +599,8 @@ local function add_form(): Node
 					id = "settings-subbots-add-model",
 					shrink = 0,
 					ds.ModelSetting {
+						-- (The field-shaped trigger every model setting shares.)
+						tone = "field",
 						model = function(): string
 							return new_model:get()
 						end,

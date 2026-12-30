@@ -220,6 +220,9 @@ local function model_picker(id: string): Node
 		return if bot then bot.device else nil
 	end
 	return ds.ModelSetting {
+		-- (The same field-shaped trigger as the sidebar's model settings: a
+		-- setting row one reads as clickable without hovering it.)
+		tone = "field",
 		id = `settings-bots-model-{id}`,
 		model = function(): string
 			return wired(binding())
@@ -383,6 +386,9 @@ local function trail(): Node
 			color = "$text.secondary",
 		},
 		ds.ModelSetting {
+			-- (Field-shaped as every model setting is; the trail's own width
+			-- keeps it from crowding the title.)
+			tone = "field",
 			-- (No value of its own: what a pick applies goes to the bots
 			-- chosen, and the picker goes back to saying what it does.)
 			id = "settings-bots-bulk",
