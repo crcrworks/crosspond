@@ -42,12 +42,14 @@ import {
 } from "./registry-runner";
 import { CLOUD_DEVICE_PREFIX } from "./cloud/policy";
 import { RUNNER_DROP_PATH, type RunnerDrop } from "./runner-revocation";
-import { AUTH_USER_HEADER, RUNNER_ACCOUNT_HEADER, RUNNER_DEVICE_HEADER, apnsConfig, type Env } from "./env";
+import { AUTH_USER_HEADER, RUNNER_ACCOUNT_HEADER, RUNNER_DEVICE_HEADER, apnsConfig, fcmConfig, type Env } from "./env";
 import { isDeadToken, sendApns, type ApnsEnvironment } from "./apns";
+import { isDeadFcmToken, sendFcm } from "./fcm";
 import { WriteMeter } from "./write-meter";
 import {
   apnsPayload,
   chatForNotification,
+  fcmPayload,
   notificationFor,
   parsePrefs,
   type Category,
@@ -117,11 +119,12 @@ interface PushOutcome {
   lastOkAt: number;
 }
 
-/** A phone that asked for notifications (APNs token + its choices). */
+/** A phone that asked for notifications (APNs or FCM token + its choices). */
 interface PushTarget {
   device: string;
   token: string;
   environment: ApnsEnvironment;
+  platform: "ios" | "android";
   prefs: PushPrefs;
 }
 
@@ -142,6 +145,8 @@ interface PushLogEntry {
 }
 
 const TOKEN_RE = /^[0-9a-fA-F]{32,512}$/;
+/** FCM registration tokens carry colons and base64url-ish characters. */
+const FCM_TOKEN_RE = /^[A-Za-z0-9:._-]{32,4096}$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const PUSH_LOG_MAX = 30;
 
@@ -174,8 +179,12 @@ export class RegistryRoom implements DurableObject {
     // Push targets are private to this room: never rows (those broadcast to
     // every socket, sync to every device and back up to R2).
     this.sql.exec(
-      "CREATE TABLE IF NOT EXISTS push_targets (device TEXT PRIMARY KEY, token TEXT NOT NULL, environment TEXT NOT NULL, prefs TEXT NOT NULL, updated_at INTEGER NOT NULL)"
+      "CREATE TABLE IF NOT EXISTS push_targets (device TEXT PRIMARY KEY, token TEXT NOT NULL, environment TEXT NOT NULL, prefs TEXT NOT NULL, updated_at INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios')"
     );
+    const pushColumns = [...this.sql.exec("PRAGMA table_info(push_targets)")].map((c) => c.name as string);
+    if (!pushColumns.includes("platform")) {
+      this.sql.exec("ALTER TABLE push_targets ADD COLUMN platform TEXT NOT NULL DEFAULT 'ios'");
+    }
     // The rooms each runner was admitted to through its `devices` reach
     // (`chat:{id}`, `device:{id}`): what isolating it closes it out of.
     // Bounded by the chats and devices the registry has.
@@ -495,7 +504,7 @@ export class RegistryRoom implements DurableObject {
     const runner = request.headers.get(RUNNER_DEVICE_HEADER) || undefined;
     const runnerAccount = runner === undefined ? undefined : request.headers.get(RUNNER_ACCOUNT_HEADER) || undefined;
     // Defense in depth (the Worker refuses these too): a runner syncs rows
-    // and nothing else — no stats (push targets, push log), no APNs target
+    // and nothing else — no stats (push targets, push log), no push target
     // registration (notification titles of every chat), no operator wipe.
     if (runner !== undefined && !["/ws", "/rows", "/push"].includes(url.pathname)) {
       return json({ error: "forbidden" }, 403);
@@ -533,8 +542,8 @@ export class RegistryRoom implements DurableObject {
         pushOutcomes: this.mergedOutcomes(),
         lastBackupSeq: Number(this.getMeta("backupSeq") ?? "0"),
         lastGcAt: Number(this.getMeta("lastGcAt") ?? "0"),
-        pushTargets: this.pushTargets().map((t) => ({ device: t.device, environment: t.environment, prefs: t.prefs })),
-        pushConfigured: apnsConfig(this.env) !== undefined,
+        pushTargets: this.pushTargets().map((t) => ({ device: t.device, platform: t.platform, environment: t.environment, prefs: t.prefs })),
+        pushConfigured: apnsConfig(this.env) !== undefined || fcmConfig(this.env) !== undefined,
         pushLog: JSON.parse(this.getMeta("pushLog") ?? "[]") as PushLogEntry[],
         // Billed rows (index entries and alarms included) since this object
         // last started.
@@ -542,8 +551,11 @@ export class RegistryRoom implements DurableObject {
       });
     }
 
-    // A phone registering (or updating) its APNs token and choices; DELETE on
-    // sign-out or when the user turns notifications off.
+    // A phone registering (or updating) its push token and choices; DELETE on
+    // sign-out or when the user turns notifications off. Older clients omit
+    // `platform` and are APNs (iOS); Android sends its FCM token with
+    // `platform: "android"` (crates/client's register_push_target stamps the
+    // client config's platform).
     if (url.pathname === "/push-target") {
       const device = url.searchParams.get("device") ?? "";
       if (device === "") return json({ error: "bad_request", message: "device required" }, 400);
@@ -559,17 +571,26 @@ export class RegistryRoom implements DurableObject {
           return json({ error: "bad_request", message: "malformed body" }, 400);
         }
         const token = typeof body.token === "string" ? body.token : "";
+        const platform =
+          body.platform === undefined || body.platform === "ios"
+            ? "ios"
+            : body.platform === "android"
+              ? "android"
+              : undefined;
         const environment = body.environment === "sandbox" ? "sandbox" : body.environment === "production" ? "production" : undefined;
-        if (!TOKEN_RE.test(token) || environment === undefined) {
-          return json({ error: "bad_request", message: "token and environment required" }, 400);
+        const tokenOk = platform === "android" ? FCM_TOKEN_RE.test(token) : TOKEN_RE.test(token);
+        // APNs tokens need their environment; FCM has only the production service.
+        if (platform === undefined || !tokenOk || (platform === "ios" && environment === undefined)) {
+          return json({ error: "bad_request", message: "valid token and environment required" }, 400);
         }
         this.sql.exec(
-          "INSERT INTO push_targets (device, token, environment, prefs, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(device) DO UPDATE SET token = excluded.token, environment = excluded.environment, prefs = excluded.prefs, updated_at = excluded.updated_at",
+          "INSERT INTO push_targets (device, token, environment, prefs, updated_at, platform) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device) DO UPDATE SET token = excluded.token, environment = excluded.environment, prefs = excluded.prefs, updated_at = excluded.updated_at, platform = excluded.platform",
           device,
           token,
-          environment,
+          environment ?? "production",
           JSON.stringify(parsePrefs(body.prefs)),
-          Date.now()
+          Date.now(),
+          platform
         );
         return json({ ok: true });
       }
@@ -901,10 +922,11 @@ export class RegistryRoom implements DurableObject {
   // ── push notifications ───────────────────────────────────────────────────
 
   private pushTargets(): PushTarget[] {
-    return [...this.sql.exec("SELECT device, token, environment, prefs FROM push_targets")].map((raw) => ({
+    return [...this.sql.exec("SELECT device, token, environment, prefs, platform FROM push_targets")].map((raw) => ({
       device: raw.device as string,
       token: raw.token as string,
       environment: (raw.environment as string) === "sandbox" ? "sandbox" : "production",
+      platform: (raw.platform as string) === "android" ? "android" : "ios",
       prefs: parsePrefs(JSON.parse(raw.prefs as string))
     }));
   }
@@ -927,7 +949,8 @@ export class RegistryRoom implements DurableObject {
     }
     if (notes.length === 0) return;
     const targets = this.pushTargets();
-    const config = apnsConfig(this.env);
+    const apns = apnsConfig(this.env);
+    const fcm = fcmConfig(this.env);
     const log: PushLogEntry[] = [];
     const sends: Array<() => Promise<void>> = [];
     for (const note of notes) {
@@ -935,13 +958,31 @@ export class RegistryRoom implements DurableObject {
         if (!target.prefs[note.category]) continue;
         const entry: PushLogEntry = { at: now, chatId: note.chatId, category: note.category, device: target.device, result: "pending" };
         log.push(entry);
-        if (config === undefined) {
+        if (target.platform === "android") {
+          if (fcm === undefined) {
+            entry.result = "not configured";
+            continue;
+          }
+          sends.push(async () => {
+            try {
+              const r = await sendFcm(fcm, target.token, fcmPayload(note.chatId, note.title, note.category));
+              entry.result = r.reason ? `${r.status} ${r.reason}` : String(r.status);
+              if (isDeadFcmToken(r)) {
+                this.sql.exec("DELETE FROM push_targets WHERE device = ? AND token = ?", target.device, target.token);
+              }
+            } catch (err) {
+              entry.result = `error ${(err as Error).message}`;
+            }
+          });
+          continue;
+        }
+        if (apns === undefined) {
           entry.result = "not configured";
           continue;
         }
         sends.push(async () => {
           try {
-            const r = await sendApns(config, target.environment, target.token, apnsPayload(note.chatId, note.title, note.category), note.chatId);
+            const r = await sendApns(apns, target.environment, target.token, apnsPayload(note.chatId, note.title, note.category), note.chatId);
             entry.result = r.reason ? `${r.status} ${r.reason}` : String(r.status);
             if (isDeadToken(r)) {
               this.sql.exec("DELETE FROM push_targets WHERE device = ? AND token = ?", target.device, target.token);

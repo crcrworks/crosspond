@@ -57,6 +57,10 @@ pub struct InlineImage {
     pub alt: String,
     pub title: String,
     pub link: Option<String>,
+    /// The image's source spelling in the original document, including its
+    /// alt text and destination/reference syntax. Hosts rewriting a destination
+    /// use this to edit only the image and leave code, links and prose alone.
+    pub source_range: Range<usize>,
 }
 
 /// One run of identically-styled inline text.
@@ -1768,6 +1772,7 @@ fn parse_inline_event(cur: &mut Cursor, runs: &mut Vec<InlineRun>, style: &Inlin
                         alt: alt.clone(),
                         title: title.to_string(),
                         link: style.link.clone(),
+                        source_range: range.clone().unwrap_or(0..0),
                     });
                     inner.link = Some(dest_url.into_string());
                     runs.push(InlineRun {

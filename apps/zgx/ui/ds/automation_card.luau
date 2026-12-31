@@ -32,7 +32,14 @@ export type Message = {
 	bot_name: string?,
 }
 
-return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
+return ui.component(function(props: { m: Message, time: (() -> string?)?, hovered: (() -> boolean)? }): Node
+	local function time(): string?
+		if not props.time then
+			return nil
+		end
+		local at = props.time()
+		return if at and at ~= "" then at else nil
+	end
 	local function row(): Automation
 		return props.m.automation or {}
 	end
@@ -162,6 +169,18 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
+			ui.show(function(): boolean
+				return time() ~= nil and (props.hovered == nil or props.hovered())
+			end, ui.text {
+				function(): string
+					return time() or ""
+				end,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.xs",
+				color = "$text.secondary",
+				opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
+			}),
 			ui.text {
 				function(): string
 					local state = state()
@@ -178,6 +197,7 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 				text_size = "$font.size.xs",
 				color = "$text.tertiary",
 			},
+			ui.row { class = "message-actions", hook = "chat.message.actions", gap = "$space.2", items = "center", selectable = false },
 		},
 		-- What fires when, in the trigger's own words, and who it wakes.
 		ui.text {
@@ -211,6 +231,5 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 			text_size = "$font.size.xs",
 			color = "$zeron.status.failed",
 		}),
-		if props.footer then props.footer() else nil,
 	}
 end)

@@ -1,7 +1,7 @@
--- Setup, this device's first step: how Zeron looks. Three choices, each
+-- Setup, this device's first step: how Crosspond looks. Three choices, each
 -- seen as it's made: the colour scheme (System, Light, Dark), each a small
 -- window drawn in that scheme; the window's material (Frosted, the desktop
--- showing through it softly, or Opaque); and the accent, Zeron's presets
+-- showing through it softly, or Opaque); and the accent, Crosspond's presets
 -- (crates/theme AccentPreset) after the theme's own. The window the step
 -- stands in takes every choice at once, as the real setup does
 -- (onboarding.rs render_appearance applies each on the click), so the step

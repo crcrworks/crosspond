@@ -7,5 +7,6 @@ mod model_catalog;
 mod model_refresh;
 mod run_env;
 mod pi_mcp;
+mod pi_bash_timeout;
 mod claude_availability;
 mod acp_hardening;

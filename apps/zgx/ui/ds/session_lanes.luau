@@ -26,6 +26,7 @@ local Mark = require("@self/mark")
 local control = require("@self/control")
 local status = require("@self/status")
 local locale = require("@self/locale")
+local TasksStore = require("@account/tasks")
 
 export type Child = { id: string, title: string, status: string?, agent: string?, updated: number? }
 export type Sub = { ref: string, title: string, status: string?, agent: string?, at: number? }
@@ -108,7 +109,9 @@ local function lane(props: {
 	}
 	if props.session ~= nil then
 		p.provide = { thread = props.session }
-		table.insert(p, ui.slot("zeron.thread.pr", { shrink = 0 }))
+		if not TasksStore.holds_thread(props.session) then
+			table.insert(p, ui.slot("zeron.thread.pr", { shrink = 0 }))
+		end
 	end
 	table.insert(p, ui.text {
 		function(): string

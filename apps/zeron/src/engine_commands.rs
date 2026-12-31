@@ -28,6 +28,11 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(auth_cli::status(engine_config_from_env()))
         }
+        EngineCommand::Vm(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let config = engine_config_from_env();
+            runtime.block_on(ipc_cli::vm_cli(command, config.ipc_port, &config.data_dir))
+        }
         EngineCommand::Sync => {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();

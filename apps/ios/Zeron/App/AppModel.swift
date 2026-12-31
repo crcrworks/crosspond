@@ -114,6 +114,7 @@ final class AppModel {
     private var lastHosts: [HostOption] = []
     private var workspaceRevision: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
+    private var draftsToken: NSObjectProtocol?
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
     /// Told on every workspace rebuild, changed rows or not (a chat a
     /// transcript names may not be in any list).
@@ -214,6 +215,14 @@ final class AppModel {
     var directState: DirectHostState { DirectHostState.read(connectivity) }
 
     init() {
+        // A draft appearing or clearing in an empty bot chat moves the `+`
+        // dot on its bot row (desktop issue #800), so a rebuilt row reaches
+        // the list like any workspace change.
+        draftsToken = NotificationCenter.default.addObserver(
+            forName: Drafts.didChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in self?.refreshWorkspace() }
         // Online/offline + interface changes cut sync backoff short.
         path.pathUpdateHandler = { [weak self] p in
             // What a direct connection's path depends on: the interfaces in
@@ -282,6 +291,10 @@ final class AppModel {
         } else if let stored = Credentials.stored() {
             start(stored)
         }
+    }
+
+    deinit {
+        if let draftsToken { NotificationCenter.default.removeObserver(draftsToken) }
     }
 
     /// The offline demo, from the welcome page (and the UI tests).
@@ -792,7 +805,7 @@ final class AppModel {
         // An archived additional chat of a bot leaves the tree, so the shelf
         // keeps it (issue #227): otherwise archiving it would lose it.
         let archivedVMs = ws.archived.filter(Self.listsAmongArchived).map(Self.vm)
-        let botVMs = Self.botRows(ws.bots, devices: ws.devices, rows: all, ledgers: botThreads)
+        let botVMs = Self.botRows(ws.bots, devices: ws.devices, rows: all, ledgers: botThreads, drafted: Drafts.draftedChatIds())
         // Which of the hosts those rows live on answer at all: presence is a
         // heartbeat, and a host that stopped beating keeps its last rows.
         let listed = page.sessions
@@ -862,8 +875,7 @@ final class AppModel {
                     lastActivity: TimeInterval(row.lastActivityMs) / 1000,
                     unreadCount: Int(row.unreadCount),
                     runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
-                ),
-                timeLabel: row.timeLabel
+                )
             )
         }
     }
@@ -872,7 +884,7 @@ final class AppModel {
     /// its conversation, the chats it started, and the last ledger its host
     /// answered with. Nothing here needs the desktop: a bot's identity and
     /// chats are registry state, its thread rows are the host's own.
-    static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]]) -> [BotRowVM] {
+    static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]], drafted: Set<String> = []) -> [BotRowVM] {
         let byDevice = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // `ws.bots` already carries the desktop sidebar's shared order (issue
         // #798); the row builder below preserves it while mapping inputs.
@@ -939,7 +951,7 @@ final class AppModel {
                 threads: threads
             )
         }
-        return BotRows.rows(inputs, chats: chats)
+        return BotRows.rows(inputs, chats: chats, drafted: drafted)
     }
 
     /// Whether a chat is listed under Chats: a bot's conversation is its
@@ -1005,8 +1017,9 @@ final class AppModel {
     /// archived bot, a leader that went away).
     ///
     /// Desktop's `+` rule (ADR 0044, issue #212): a chat with nothing said in
-    /// it yet is reopened rather than making a second empty chat. Only when no
-    /// empty chat of the bot exists on its device does this call `NewBotChat`.
+    /// it yet is reopened rather than making a second empty chat, and an
+    /// archived one is not reused (issue #863). Only when no live empty chat
+    /// of the bot exists on its device does this call `NewBotChat`.
     func newBotConversation(botId: String, completion: @escaping (String?) -> Void) {
         guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
         if let empty = BotRows.newestEmptyChat(
@@ -1023,6 +1036,9 @@ final class AppModel {
                     botId: bot.id,
                     title: nil
                 )
+                // The client holds the row from the reply, so the first look
+                // finds it. The wait only covers an older host that answers
+                // `chatId` alone and leaves the row to registry sync.
                 self.refreshWorkspace()
                 for _ in 0..<12 {
                     if self.client?.sessionRow(chatId: conversation.chatId) != nil { break }
@@ -1164,7 +1180,6 @@ final class AppModel {
             },
             prNumber: r.pullRequest?.number,
             status: status(r.indicator),
-            timeLabel: r.timeLabel,
             unseen: r.unseen,
             unreadCount: Int(r.unreadCount),
             runningSubagents: Int(r.runningSubagents) + Int(r.workingSideChats),

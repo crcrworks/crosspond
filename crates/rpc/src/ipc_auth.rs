@@ -260,7 +260,8 @@ pub fn write_token(path: &Path, token: &str) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let suffix = generate_token()?;
     let tmp = dir.join(format!(".{TOKEN_FILE_NAME}.{}.tmp", &suffix[..16]));
-    let written = write_exclusive(&tmp, token).and_then(|()| std::fs::rename(&tmp, path));
+    let written = write_exclusive(&tmp, token)
+        .and_then(|()| zeron_fs::rename_replacing(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

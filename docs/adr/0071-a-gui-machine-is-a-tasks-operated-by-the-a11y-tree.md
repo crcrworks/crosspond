@@ -88,6 +88,13 @@ bundle to notarise.
 > decision above (external, pinned, verified, not redistributed) is unchanged,
 > and the script remains for a person who wants their own copy. See
 > [desktop-machines.md](../design/desktop-machines.md).
+>
+> Amended by issue #819: the live viewer may sit on another of the person's
+> devices. The desktop methods are device-addressed (`targetDeviceId`, taken
+> from the chat row's device), so the call reaches the host that owns the
+> supervisor; the ticket is still minted, spent and streamed on that host, and
+> a direct-paired viewer passes the relay's viewer guard. The display is not
+> re-exposed and the viewer still never starts a machine.
 
 **macOS guests are out of scope.** Apple's quota is two per host, which makes
 "one per task" impossible; that is a pool-and-queue design, and a later issue.

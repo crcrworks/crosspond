@@ -1,8 +1,9 @@
 -- Onboarding: a step at a time in setup's window (ds.Onboarding.Frame),
 -- each step its own module with its footer, the numbered ones with their
 -- dots. One way through (state.ORDER): the look, GitHub for Cloud, the
--- agents, and You're all set. Setup is this computer's (ADR 0083): nothing
--- is registered to an account, and every change is also in Settings.
+-- agents, the Default preset every new bot starts from, and You're all set.
+-- Setup is this computer's (ADR 0083): nothing is registered to an account,
+-- and every change is also in Settings.
 
 local ds = require("@ds")
 local Onboarding = ds.Onboarding
@@ -11,6 +12,7 @@ local actions = require("@self/actions")
 local appearance = require("@self/appearance")
 local github = require("@self/github")
 local providers = require("@self/providers")
+local preset = require("@self/preset")
 local done = require("@self/done")
 
 -- The ways back and on. (The dots are the frame's, drawn once over every
@@ -33,6 +35,9 @@ local STEPS: { [state.Step]: () -> Node } = {
 	end,
 	providers = function()
 		return providers(nav("providers") :: any)
+	end,
+	preset = function()
+		return preset(nav("preset") :: any)
 	end,
 	done = function()
 		return done(nav("done") :: any)

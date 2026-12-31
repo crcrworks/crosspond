@@ -80,10 +80,16 @@ snapshot, and `fill` or `click` on one is refused with words that name it: the
 snapshot never reads a field's value, and a model cannot type into it. A tab the
 person takes over is refused for acting (`TakenOver`) until they let it go.
 
-**Six, ownership is the transport's.** A tab belongs to the chat that opened it.
-The engine takes that chat from its own token (`caller`), rewrites `chatId` for
-an agent's call (`agent_gate`), and the host resolves a named tab only within
-that chat's list: another chat's name is `NoSuchTab`, never a peek at it.
+**Six, ownership is attribution, not a barrier.** A tab records the chat that
+opened it (or the person, for a tab they opened in the Browser), and the engine
+takes that chat from its own token (`caller`), rewriting `chatId` for an agent's
+call (`agent_gate`). Amended by issue #1040: any chat may list, inspect and act
+on any tab in Crosspond's window — the person's tabs and other chats' included
+— because the person asked for one agent to pick up work in the tabs already
+open; `open` still attributes a new tab to the calling chat. A tab the person
+has taken over remains refused (`TakenOver`) until they let it go, and the
+sensitive-field and no-JavaScript rules are unchanged. External browsers remain
+out of scope.
 
 ## What a model sees
 
@@ -97,8 +103,15 @@ nodes are what its next call names.
 ## Consequences
 
 - The app must be running for a bot to reach a page. That is deliberate: the
-  pages are the person's, and a closed window is not a silent second browser.
+  pages are the person's, and a closed app is not a silent second browser.
   A bot is told so in words (`browser-host.json` missing, or its pid gone).
+  The pages live in a dedicated invisible host window (`browser-host`, opened
+  unseen by the app host), not in the main window: hiding, minimizing,
+  switching chats or closing the main window leaves the app process and the
+  bot's pages alive. The panel viewer and the host window share one `ui.web`
+  controller through the existing claim stack (one view at a time); platform
+  limits of an occluded hidden window are noted in
+  `docs/design/bot-browser.md`.
 - A bot's tab is one of the app's own `ui.web` pages (its id is
   `bot-<owner>-<n>`, made by the panel's page factory), so its snapshot keeps
   working while the panel is on another tab. **Showing it is mounting that

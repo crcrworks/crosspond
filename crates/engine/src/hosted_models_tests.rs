@@ -3,6 +3,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn row(id: &str, label: &str) -> Model {
     Model {
+        kind: Default::default(),
         default: false,
         id: id.into(),
         label: label.into(),

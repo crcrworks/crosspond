@@ -50,6 +50,10 @@ pub(super) const WORKFLOW_VERDICT: &str = "workflow_verdict";
 pub(super) const WORKFLOW_FANOUT: &str = "workflow_fanout";
 /// A fan-out child's own report to its parent (issue #89).
 pub(super) const WORKFLOW_CHILD_REPORT: &str = "workflow_child_report";
+/// A durable wait on an external fact, watched by the engine (issue #845).
+pub(super) const WORKFLOW_WAIT: &str = "workflow_wait";
+/// The agent's verified merge receipt for the `merge` stage (issue #844).
+pub(super) const WORKFLOW_MERGE: &str = "workflow_merge";
 
 /// How long `workflow_review` waits for the verdict, and how often it looks.
 const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
@@ -103,16 +107,17 @@ const ELSEWHERE_NOTE: &str = "No workflow run is walked here. A run belongs to a
      never report a stage, an artifact or a verdict as if a run existed.";
 
 const ACT_ON_VERDICT_NOTE: &str = "The engine spends this verdict: `advance` moves the run to the \
-     stage the template declares (`merge-proposal`, or `done` from the last judged stage) and \
-     `loopBack` sends it back to `fix` — and its reason is what the next round fixes. `escalate` \
-     moves nothing and wakes this chat: say what needs the person's decision and ask. On a stage \
-     whose `advance` ends the run, the template's `mergeMode` decides who says the last word: \
-     `auto` (the default) takes the reviewer's `advance` as the finish and the engine merges the \
-     pull request the run published; `confirm` takes it as the certification only, and the run \
-     waits for the person's own verdict recorded from the app (`RecordWorkflowVerdict`, `judge: \
-     \"person\"`) — merging the pull request is that word, read off the forge. Never run `gh pr \
-     merge` yourself, and on `auto` never ask the person to approve a merge the engine already \
-     makes.";
+     stage the template declares (`merge-proposal`, then `merge`, or `done` from the last judged \
+     stage) and `loopBack` sends it back to `fix` — and its reason is what the next round fixes. \
+     `escalate` moves nothing and wakes this chat: say what needs the person's decision and ask. \
+     On a stage whose `advance` ends the run or enters the `merge` stage, the template's \
+     `mergeMode` decides who says the last word: `auto` (the default) takes the reviewer's \
+     `advance` as the approval and moves the run into `merge`, where the agent merges with the \
+     checkout remote's forge CLI and records `workflow_merge`; `confirm` takes it as certification \
+     only, and the run waits for the person's own verdict recorded from the app \
+     (`RecordWorkflowVerdict`, `judge: \"person\"`) — merging the pull request is that word, read \
+     off the forge. In `merge` the agent (not the engine) merges and records the receipt; on \
+     `auto` never ask the person to approve a merge the mode already approved.";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +131,12 @@ pub(super) struct WorkflowStateArgs {
     /// `spec`, `eval`, `visual-parity`), when the workflow
     /// declares paths (issue #419).
     path: Option<String>,
+    /// For `start`: the start node the starter names directly (issue #1206):
+    /// the stage the run begins in (`implement`, `reproduce`, `observe`, …).
+    /// Omitted is the path's entry or the template's own entry. A name the
+    /// template does not declare is refused by name.
+    #[serde(alias = "startNode", alias = "entry")]
+    start: Option<String>,
     /// For `start`: the acceptance criteria, which the engine freezes.
     criteria: Option<Vec<String>>,
     /// For `start`: a task name of your own (`chat:<this chat>` when omitted).
@@ -137,8 +148,14 @@ pub(super) struct WorkflowStateArgs {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowAdvanceArgs {
-    /// The stage it moves to (`review`, `fix`, `merge-proposal`, `done`).
-    stage: String,
+    /// The stage it moves to (`review`, `fix`, `merge-proposal`, `merge`, `done`).
+    /// Omitted when `deposit` names the destination of the current judged gate.
+    stage: Option<String>,
+    /// The destination to deposit with the engine for the current judged gate
+    /// (issue #1206). The reviewer never sees it: its `OK` moves the run here,
+    /// its `NG` returns the work to the parent. A deposit alone moves nothing.
+    #[serde(alias = "destination", alias = "intended")]
+    deposit: Option<String>,
     /// The loop edge it crosses, when the move is a loop (`review-fix`,
     /// `fix-review`): this is what the machine counts, so a fix round is never
     /// reset by a restart. A capped edge is refused past its limit — `review-fix`
@@ -178,7 +195,8 @@ pub(super) struct WorkflowTemplatesArgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowArtifactArgs {
     /// The deliverable's name, as the stage's contract declares it
-    /// (`implementation-report`, `fix-report`, `merge-proposal`).
+    /// (`implementation-report`, `fix-report`, `merge-proposal`; the merge
+    /// stage's `merge-receipt` is written by `workflow_merge`).
     name: String,
     /// The deliverable itself: the report, the proposal, the evidence.
     content: String,
@@ -243,6 +261,59 @@ pub(super) struct WorkflowFanoutArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowMergeArgs {
+    /// The merged change request URL (https, in the checkout's repository).
+    /// Required for `integration: github-pr`; omitted for `local-ff`, where
+    /// the engine performs the local rebase and fast-forward push itself.
+    #[serde(default)]
+    url: Option<String>,
+    /// The commit head that was merged, pinned to the checkout HEAD when given.
+    #[serde(alias = "head")]
+    head_oid: Option<String>,
+    /// A short line naming the CLI/method used (`gh pr merge`, `glab mr merge`,
+    /// `merge-commit`), recorded in the ledger detail.
+    method: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowWaitArgs {
+    /// `start` (default? no: `status` is the read), `status` or `cancel`.
+    action: Option<String>,
+    /// For `start`: `changeRequestCi`, `changeRequestState`, `at`, `event` or
+    /// `manual` (short aliases `ci`, `state`, `time` also accepted).
+    kind: Option<String>,
+    /// For `start`/`cancel`: why the run is parking, or why it is disarmed.
+    reason: Option<String>,
+    /// For `start`: the named outcome (`ci-passed`, `ci-terminal`,
+    /// `ci-failed`, `merged`, `closed`, `due`, `event`, `manual`).
+    expect: Option<String>,
+    /// For change-request kinds: the branch to watch.
+    branch: Option<String>,
+    /// For change-request kinds: the request URL, when known.
+    url: Option<String>,
+    /// For CI kinds: the head commit to pin (defaults to the run checkout's
+    /// HEAD at declaration).
+    #[serde(alias = "head")]
+    head_oid: Option<String>,
+    /// For `event`: the intake source (`ci`, `deploy`, …).
+    source: Option<String>,
+    /// For `event`: declarative filters, all of which must match.
+    filters: Option<Vec<zeron_proto::automation::EventFilter>>,
+    /// For `at`: the RFC 3339 instant that is due.
+    at: Option<String>,
+    /// For `at`: alias for `at`.
+    time: Option<String>,
+    /// For `start`: how long before the wait times out (default 7200, max
+    /// 86400).
+    expires_in_secs: Option<u64>,
+    /// For `status`/`cancel`: a specific wait id or prefix (omitted: the open
+    /// wait, or all open waits on cancel).
+    wait: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowChildReportArgs {
     /// `succeeded`, `failed` or `cancelled`.
     outcome: String,
@@ -274,7 +345,7 @@ pub(super) struct WorkflowScoreArgs {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowVerdictArgs {
-    /// `advance`, `loopBack` or `escalate`.
+    /// `advance` (or `OK`), `loopBack` (or `NG`), or `escalate`.
     verdict: String,
     /// The named outcome the stage declares (`no-change`, `budget-met`), for a
     /// judged stage whose contract lists `outcomes`. A name the stage does not
@@ -314,6 +385,7 @@ impl Tools {
                     self.start_workflow(
                         args.workflow,
                         args.path,
+                        args.start,
                         args.criteria,
                         args.task,
                         args.note,
@@ -357,6 +429,7 @@ impl Tools {
         &self,
         workflow: Option<String>,
         path: Option<String>,
+        start: Option<String>,
         criteria: Option<Vec<String>>,
         task: Option<String>,
         note: Option<String>,
@@ -381,35 +454,46 @@ impl Tools {
                 json!({
                     "workflow": workflow,
                     "path": path,
+                    "start": start,
                     "criteria": criteria,
                     "task": task,
                     "note": note,
                 }),
             )
             .await?;
-        Ok(json!({
+        let warning = reply
+            .get("warning")
+            .filter(|warning| !warning.is_null())
+            .cloned();
+        let mut result = json!({
             "run": reply.get("run").cloned().unwrap_or(reply),
             "note": "Started, and its acceptance criteria are frozen with it. Work now: the engine keeps the stage, so a restart reads it back. `advance` when a stage is really done, and read the procedure with `workflow_skill` if you have not.",
-        }))
+        });
+        if let Some(warning) = warning {
+            result["warning"] = warning;
+        }
+        Ok(result)
     }
 
     pub(super) async fn advance_workflow(
         &self,
         args: WorkflowAdvanceArgs,
     ) -> anyhow::Result<Value> {
-        let stage = args.stage.trim();
+        let stage = args.stage.as_deref().map(str::trim).unwrap_or_default();
+        let deposit = args.deposit.as_deref().map(str::trim).unwrap_or_default();
         anyhow::ensure!(
-            !stage.is_empty(),
-            "advance needs the `stage` it moves to (the ones the workflow declares are in `workflow_state`)"
+            !stage.is_empty() || !deposit.is_empty(),
+            "advance needs the `stage` it moves to (the ones the workflow declares are in `workflow_state`), or a `deposit` destination for the current judged gate"
         );
         let reply = self
             .zeron
             .call(
                 methods::ADVANCE_WORKFLOW,
                 json!({
-                    "stage": stage,
+                    "stage": if stage.is_empty() { None } else { Some(stage) },
                     "edge": args.edge,
                     "note": args.note,
+                    "deposit": if deposit.is_empty() { None } else { Some(deposit) },
                 }),
             )
             .await?;
@@ -521,7 +605,7 @@ impl Tools {
             Ok(json!({
                 "templates": reply["templates"],
                 "rejected": reply["rejected"],
-                "note": "The workflows this bot can attach to a task: `development` (seeded into your home; `bundled` says when the engine's copy answered instead) plus every other `workflows/<id>.yaml` in its home. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
+                "note": "The workflows this bot can attach to a task: every `workflows/<id>.yaml` in its home, plus `development` (seeded into your home; `bundled` says when the engine's copy answered instead) when this bot's settings offer it. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
             }))
         })
     }
@@ -854,6 +938,103 @@ impl Tools {
         }
     }
 
+    /// The agent's verified merge receipt (issue #844): after merging with the
+    /// checkout remote's forge CLI in the `merge` stage, record the merged
+    /// change request URL (and pinned head) so the engine can verify it and
+    /// hand over `merge-receipt`.
+    pub(super) async fn workflow_merge(&self, args: WorkflowMergeArgs) -> anyhow::Result<Value> {
+        let reply = self
+            .zeron
+            .call(
+                methods::WORKFLOW_MERGE,
+                json!({
+                    "url": args.url,
+                    "headOid": args.head_oid,
+                    "method": args.method,
+                }),
+            )
+            .await?;
+        Ok(json!({
+            "run": reply.get("run").cloned().unwrap_or(Value::Null),
+            "publication": reply.get("publication").cloned().unwrap_or(Value::Null),
+            "artifact": reply.get("artifact").cloned().unwrap_or(Value::Null),
+            "transition": reply.get("transition").cloned().unwrap_or(Value::Null),
+            "note": reply.get("note").cloned().unwrap_or(Value::Null),
+        }))
+    }
+
+    /// A durable wait on an external fact (issue #845): declare it, read its
+    /// status from the watcher's cache, or cancel it on the record.
+    pub(super) async fn workflow_wait(&self, args: WorkflowWaitArgs) -> anyhow::Result<Value> {
+        let action = args
+            .action
+            .as_deref()
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+            .unwrap_or("status")
+            .to_ascii_lowercase();
+        match action.as_str() {
+            "start" | "declare" | "add" => {
+                anyhow::ensure!(
+                    args.kind
+                        .as_deref()
+                        .is_some_and(|kind| !kind.trim().is_empty()),
+                    "workflow_wait start needs a `kind`: `changeRequestCi` (`ci`), `changeRequestState`, `at`, `event` or `manual`"
+                );
+                anyhow::ensure!(
+                    args.reason
+                        .as_deref()
+                        .is_some_and(|reason| !reason.trim().is_empty()),
+                    "workflow_wait start needs a `reason`: what the run is parking on, in your words — it is shown in `workflow_state` and the chat's waiting label"
+                );
+            }
+            "cancel" | "clear" => {
+                anyhow::ensure!(
+                    args.reason
+                        .as_deref()
+                        .is_some_and(|reason| !reason.trim().is_empty()),
+                    "workflow_wait cancel needs a `reason`: what disarms the wait"
+                );
+            }
+            "status" | "get" | "read" => {}
+            other => anyhow::bail!(
+                "`{other}` is not a workflow_wait action: use start, status or cancel"
+            ),
+        }
+        let reply = self
+            .zeron
+            .call(
+                methods::WORKFLOW_WAIT,
+                json!({
+                    "action": action,
+                    "kind": args.kind,
+                    "reason": args.reason,
+                    "expect": args.expect,
+                    "branch": args.branch,
+                    "url": args.url,
+                    "headOid": args.head_oid,
+                    "source": args.source,
+                    "filters": args.filters,
+                    "at": args.at,
+                    "time": args.time,
+                    "expiresInSecs": args.expires_in_secs,
+                    "wait": args.wait,
+                }),
+            )
+            .await?;
+        let mut value = reply;
+        if action == "status" || action == "get" || action == "read" {
+            if let Some(object) = value.as_object_mut() {
+                object.entry("note").or_insert_with(|| {
+                    json!(
+                        "The open wait and the watcher's last observation, read from the engine's                          cache (no fresh forge call). End your turn after `start`; the engine wakes                          this chat once when the wait resolves, fails, is superseded, is cancelled                          or times out."
+                    )
+                });
+            }
+        }
+        Ok(value)
+    }
+
     /// A fan-out child's report to the parent whose join it feeds (issue #89).
     pub(super) async fn workflow_child_report(
         &self,
@@ -973,10 +1154,8 @@ impl Tools {
             Some(stage) if !stage.is_null() && finished => format!(
                 "Recorded, with this review thread and the subbot it runs as as the identity that \
                  produced it. The engine took the step the verdict allowed and the run is `done` \
-                 in `{}`. On an `auto` template the engine also took the declared merge step, so \
-                 report the result and do not ask the person to approve or merge it; on `confirm` \
-                 the person's own verdict is what allowed the move. The verdict is spent by the \
-                 move it allowed — a later round is a new review.",
+                 in `{}`. On `confirm` the person's own verdict is what allowed the move. The \
+                 verdict is spent by the move it allowed — a later round is a new review.",
                 stage.as_str().unwrap_or_default()
             ),
             Some(stage) if !stage.is_null() => format!(

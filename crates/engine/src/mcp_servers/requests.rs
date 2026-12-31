@@ -8,8 +8,9 @@
 //! device's app (Settings → MCP, and a notice in the window's corner), which
 //! alone answers it (`ResolveMcpRequest`: local only, not an agent's). A
 //! request carries no secret: a server that signs in does so in the
-//! person's browser once they allow it, and one that takes a key is theirs
-//! to add in Settings → MCP. Allowed, it's done the way the page does it.
+//! person's browser once they allow it, and one that takes a key names an
+//! existing Vault secret (`vault_secret_ref`) the host resolves itself after
+//! the person allows it. Allowed, it's done the way the page does it.
 
 use std::time::Duration;
 
@@ -202,6 +203,7 @@ impl McpServers {
                 command,
                 args,
                 account_label,
+                vault_secret_ref,
             } => {
                 if let Some(name) = name.as_deref().filter(|n| !n.trim().is_empty()) {
                     server_name(Some(name))?;
@@ -211,6 +213,25 @@ impl McpServers {
                     ..Default::default()
                 })?
                 .flatten();
+                if let Some(raw_ref) = vault_secret_ref.as_deref() {
+                    if preset.is_some() || command.is_some() {
+                        return Err(
+                            "a Vault secret reference signs in a custom remote MCP server: give \
+                             its https url, not a preset or command"
+                                .into(),
+                        );
+                    }
+                    if matches!(
+                        auth_kind,
+                        Some(McpAuthKind::OAuth) | Some(McpAuthKind::None)
+                    ) {
+                        return Err(
+                            "a server added with vault_secret_ref signs in as bearer or headers"
+                                .into(),
+                        );
+                    }
+                    self.validate_vault_secret_ref(raw_ref)?;
+                }
                 let base = match (preset.as_deref(), url.as_deref(), command.as_deref()) {
                     (Some(preset), None, None) => self
                         .presets
@@ -227,14 +248,17 @@ impl McpServers {
                         if parsed.scheme() != "https" {
                             return Err("a remote MCP server's URL must use https://".into());
                         }
-                        match auth_kind.unwrap_or(McpAuthKind::OAuth) {
-                            McpAuthKind::OAuth | McpAuthKind::None => {}
-                            McpAuthKind::Bearer | McpAuthKind::Headers => {
-                                return Err(
-                                    "a server that takes a key or headers is the person's to add, \
-                                     in Settings → MCP: ask them to"
-                                        .into(),
-                                );
+                        if vault_secret_ref.is_none() {
+                            match auth_kind.unwrap_or(McpAuthKind::OAuth) {
+                                McpAuthKind::OAuth | McpAuthKind::None => {}
+                                McpAuthKind::Bearer | McpAuthKind::Headers => {
+                                    return Err(
+                                        "a server that takes a key or headers needs a \
+                                         vault_secret_ref naming an existing Vault secret (never \
+                                         the key itself)"
+                                            .into(),
+                                    );
+                                }
                             }
                         }
                         server_name(name.as_deref())?
@@ -289,6 +313,7 @@ impl McpServers {
             command,
             args,
             account_label,
+            vault_secret_ref,
         } = change
         else {
             return Err("not an addition".into());
@@ -298,7 +323,23 @@ impl McpServers {
             enabled: Some(true),
             ..Default::default()
         };
-        if let Some(preset) = preset {
+        if let Some(raw_ref) = vault_secret_ref {
+            req.name = server_name(name.as_deref())?;
+            req.transport = McpTransport::Http;
+            req.url = Some(
+                url.as_deref()
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .ok_or_else(|| "give the server's https url".to_owned())?
+                    .to_owned(),
+            );
+            req.auth_kind = if matches!(auth_kind, Some(McpAuthKind::Headers)) {
+                McpAuthKind::Headers
+            } else {
+                McpAuthKind::Bearer
+            };
+            req.vault_secret_ref = Some(self.validate_vault_secret_ref(raw_ref)?);
+        } else if let Some(preset) = preset {
             let p = self
                 .presets
                 .iter()
@@ -396,6 +437,7 @@ mod tests {
             command: None,
             args: Vec::new(),
             account_label: account.map(Into::into),
+            vault_secret_ref: None,
         }
     }
 
@@ -520,6 +562,7 @@ mod tests {
             command: None,
             args: Vec::new(),
             account_label: None,
+            vault_secret_ref: None,
         };
         for change in [
             custom("https://mcp.acme.test/mcp", Some(zeron_proto::McpAuthKind::Bearer)),
@@ -534,6 +577,7 @@ mod tests {
                 command: None,
                 args: Vec::new(),
                 account_label: None,
+                vault_secret_ref: None,
             },
             McpChange::Remove { server: "nothing".into() },
         ] {
@@ -556,10 +600,158 @@ mod tests {
                 command: Some("npx".into()),
                 args: vec!["-y".into(), "@modelcontextprotocol/server-filesystem".into()],
                 account_label: Some("Docs".into()),
+                vault_secret_ref: None,
             }))
             .await
             .unwrap();
         assert_eq!(local.title, "Files · Docs");
+    }
+
+    /// A referenced Vault secret is resolved host-side only after the person
+    /// allows the request; the value never appears in a request, snapshot,
+    /// tool output, or the persisted local store.
+    #[tokio::test]
+    async fn a_vault_secret_reference_is_resolved_after_approval_and_never_leaks() {
+        use zeron_proto::vault::{
+            Connection, ConnectionKind, ConnectionStatus, SecretKind, SecretMaterial,
+            SecretStatus,
+        };
+        use zeron_proto::{McpAuthKind, McpServerStatus, McpTransport, UpsertMcpServerRequest};
+
+        let (_dir, mgr) = manager();
+        let _window = window(&mgr);
+        let vault = mgr.local_store.vault().unwrap().clone();
+        const REF: &str = "api-key:acme:0123456789abcdef";
+        const VALUE: &str = "sk-live-never-print-this-value";
+        vault
+            .put_secret_with_id(
+                REF,
+                SecretKind::ApiKey,
+                "acme",
+                "Acme key",
+                Default::default(),
+                &SecretMaterial::from_secret(VALUE),
+                SecretStatus::Active,
+            )
+            .unwrap();
+        vault
+            .put_connection(Connection {
+                id: "provider:acme:0123456789abcdef".into(),
+                kind: ConnectionKind::Provider,
+                service: "Acme".into(),
+                allowed_endpoints: Vec::new(),
+                auth_ref: Some(REF.into()),
+                scopes: Vec::new(),
+                account_label: None,
+                allowed_devices: Vec::new(),
+                allowed_consumers: Vec::new(),
+                status: ConnectionStatus::Connected,
+                generation: 0,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+        let change = McpChange::Add {
+            preset: None,
+            name: Some("Acme".into()),
+            url: Some("https://mcp.acme.test/mcp".into()),
+            auth_kind: Some(McpAuthKind::Bearer),
+            command: None,
+            args: Vec::new(),
+            account_label: None,
+            vault_secret_ref: Some(REF.into()),
+        };
+        let asked = mgr.request_change(ask(change.clone())).await.unwrap();
+        assert_eq!(asked.status, McpRequestStatus::Pending);
+        let asked_text = serde_json::to_string(&asked).unwrap();
+        assert!(asked_text.contains(REF));
+        assert!(!asked_text.contains(VALUE));
+        assert!(mgr.snapshot().servers.is_empty(), "nothing connects while it waits");
+
+        // A raw key where a reference belongs is refused without echoing it.
+        let raw = McpChange::Add {
+            preset: None,
+            name: Some("Acme".into()),
+            url: Some("https://mcp.acme.test/mcp".into()),
+            auth_kind: Some(McpAuthKind::Bearer),
+            command: None,
+            args: Vec::new(),
+            account_label: None,
+            vault_secret_ref: Some("sk-raw-should-not-echo".into()),
+        };
+        let err = mgr.request_change(ask(raw)).await.unwrap_err();
+        assert!(!err.contains("sk-raw"), "{err}");
+        assert!(!err.contains(VALUE), "{err}");
+
+        let done = mgr.resolve_request(&asked.id, true).await.unwrap();
+        assert_eq!(done.status, McpRequestStatus::Approved);
+        let id = done.server_id.unwrap();
+        let snap = mgr.snapshot();
+        let snap_text = serde_json::to_string(&snap).unwrap();
+        assert!(!snap_text.contains(VALUE));
+        let server = snap.servers.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(server.status, McpServerStatus::Connected);
+        assert_eq!(server.auth_kind, McpAuthKind::Bearer);
+
+        let file = std::fs::read_to_string(mgr.local_store.path()).unwrap();
+        assert!(!file.contains(VALUE), "plaintext secret reached the store file");
+        assert!(file.contains(REF), "the reference is kept, not the value");
+
+        let resolved = mgr.resolve_upstream(&id, false).await.unwrap();
+        assert_eq!(
+            resolved.headers.get("Authorization").map(String::as_str),
+            Some(format!("Bearer {VALUE}").as_str())
+        );
+        let redacted = crate::secret_redaction::KnownSecretRegistry::global()
+            .redact(&format!("a {VALUE} b"));
+        assert!(!redacted.contains(VALUE));
+        assert!(redacted.contains("[redacted]"));
+
+        let err = mgr
+            .upsert_server(UpsertMcpServerRequest {
+                name: "Bad".into(),
+                transport: McpTransport::Http,
+                url: Some("https://mcp.bad.test/mcp".into()),
+                auth_kind: McpAuthKind::Bearer,
+                bearer_token: Some("sk-direct-should-not-echo".into()),
+                vault_secret_ref: Some(REF.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("raw secrets"), "{err}");
+        assert!(!err.contains("sk-direct"), "{err}");
+
+        // Deleting the server removes only its connection, never the
+        // referenced Vault secret.
+        mgr.delete_server(&id).await.unwrap();
+        assert!(vault.record(REF).unwrap().is_some());
+    }
+
+    #[test]
+    fn raw_secret_params_are_refused_at_the_edge_without_echo() {
+        for params in [
+            serde_json::json!({"change": {"action": "add", "url": "https://mcp.acme.test/mcp"}, "bearerToken": "sk-raw-edge"}),
+            serde_json::json!({"change": {"action": "add", "url": "https://mcp.acme.test/mcp"}, "headers": {"Authorization": "Bearer sk-raw-edge"}}),
+            serde_json::json!({"change": {"action": "add", "url": "https://mcp.acme.test/mcp"}, "env": {"API_KEY": "sk-raw-edge"}}),
+            serde_json::json!({"token": "sk-raw-edge"}),
+        ] {
+            let err = super::super::reject_raw_secret_params(&params, false).unwrap_err();
+            let text = format!("{err:?}");
+            assert!(text.contains("raw secrets"), "{text}");
+            assert!(!text.contains("sk-raw-edge"), "{text}");
+        }
+        let upsert = serde_json::json!({"name": "Acme", "url": "https://mcp.acme.test/mcp", "token": "sk-raw-edge"});
+        let err = super::super::reject_raw_secret_params(&upsert, true).unwrap_err();
+        let text = format!("{err:?}");
+        assert!(text.contains("raw secrets"), "{text}");
+        assert!(!text.contains("sk-raw-edge"), "{text}");
+        // A vault reference plus non-secret config is accepted.
+        let ok = serde_json::json!({
+            "change": {"action": "add", "url": "https://mcp.acme.test/mcp", "vaultSecretRef": "api-key:acme:0123456789abcdef"},
+            "reason": "use the saved Acme key"
+        });
+        assert!(super::super::reject_raw_secret_params(&ok, false).is_ok());
     }
 
     /// At most `MAX_PENDING` wait at once.

@@ -114,40 +114,45 @@ pub const MAX_PENDING_ASKS_PER_SOURCE: usize = 4;
 /// The socket an engine peer reaches over `wss /device/ws`.
 pub type PeerSocket =
     tokio_tungstenite::WebSocketStream<http::PrefixedStream<TlsStream<tokio::net::TcpStream>>>;
-/// Which guard a `/device/ws` caller gets, decided by the bearer's paired
-/// device row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which guard a `/device/ws` caller gets, decided by the pairing intent
+/// recorded on the bearer's device row (issue #817).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DeviceWsRole {
-    /// A paired phone/viewer (the host's own pairing-string bearer, the
-    /// legacy pre-#436 bearer, or a device that paired on a mobile platform):
-    /// the same `RelayGuard` surface the edge relay gives a paired device.
+    /// A paired viewer (a phone, the host's own pairing-string bearer, the
+    /// legacy pre-#436 bearer, or a desktop used as a UI client): the same
+    /// `RelayGuard` surface the edge relay gives a paired device.
+    #[default]
     Viewer,
-    /// An engine peer paired by approval on a computer (ADR 0084 §1): the
-    /// narrower `peer_allowed` mesh seam list.
+    /// An engine peer paired for the mesh (ADR 0084 §1): the narrower
+    /// `peer_allowed` mesh seam list.
     Peer,
 }
 
 impl DeviceWsRole {
+    /// Parse the pairing ask's intent (`viewer` / `peer`, with
+    /// `engine-peer` accepted as an alias).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "viewer" => Some(Self::Viewer),
+            "peer" | "engine-peer" | "engine_peer" => Some(Self::Peer),
+            _ => None,
+        }
+    }
+
     /// Which guard this paired device gets on `/device/ws`.
     ///
-    /// A phone is never an engine peer (ADR 0084 §1): the host's own bearer,
-    /// the legacy shared bearer, and mobile platforms are viewers. A device
-    /// paired by approval on a computer platform is an engine peer.
+    /// The host's own and legacy shared bearers are always viewers. Every
+    /// other device gets the role chosen when it paired; `platform` never
+    /// decides it, so an approved desktop used as a viewer is served as one.
+    /// Rows from before the role was recorded default to `Viewer`.
     pub fn of(device: &PairedDevice) -> Self {
         if device.id == super::pairing::DEFAULT_DEVICE_ID
             || device.id == super::pairing::LEGACY_DEVICE_ID
         {
             return Self::Viewer;
         }
-        match device.platform.as_deref().map(|p| p.trim().to_ascii_lowercase()) {
-            Some(platform)
-                if !platform.is_empty()
-                    && !matches!(platform.as_str(), "ios" | "android" | "ipados") =>
-            {
-                Self::Peer
-            }
-            _ => Self::Viewer,
-        }
+        device.role
     }
 }
 
@@ -254,6 +259,9 @@ struct PendingRequest {
     /// The address the ask came from. The per-source cap is what stops one
     /// anonymous caller from holding every slot (ADR 0077).
     source: std::net::IpAddr,
+    /// What the asking device is intended for (issue #817): a viewer or an
+    /// engine peer. Carried from the ask to the minted device row.
+    role: DeviceWsRole,
 }
 
 impl PendingRequest {
@@ -393,18 +401,22 @@ impl PairingDesk {
             entry.refused = false;
             (entry.request.name.clone(), entry.request.platform.clone())
         };
-        let device_id = {
+        let (device_id, role) = {
             let pending = self.pending_lock();
             pending
                 .iter()
                 .find(|entry| entry.request.id == id)
-                .and_then(|entry| entry.device_id.clone())
+                .map(|entry| (entry.device_id.clone(), entry.role))
+                .unwrap_or((None, DeviceWsRole::Viewer))
         };
         // Minted, not adopted: the bearer reaches the host's device list only
         // when the asking connection takes it ([`Self::wait_for`]).
-        let device = self
-            .lock()
-            .mint_with_id(&name, platform.as_deref(), device_id.as_deref());
+        let device = self.lock().mint_with_id(
+            &name,
+            platform.as_deref(),
+            device_id.as_deref(),
+            role,
+        );
         {
             let mut pending = self.pending_lock();
             match pending.iter_mut().find(|entry| entry.request.id == id) {
@@ -526,18 +538,28 @@ impl PairingDesk {
         resume: Option<(&str, &str)>,
         source: std::net::IpAddr,
     ) -> (PairOutcome, bool) {
-        self.ask_with_device(name, platform, None, resume, source)
-            .await
+        self.ask_with_device(
+            name,
+            platform,
+            None,
+            DeviceWsRole::Viewer,
+            resume,
+            source,
+        )
+        .await
     }
 
     /// [`Self::ask`], carrying the asking engine's own device id (ADR 0084
-    /// §1). A phone omits it; an engine peer supplies it so the host
-    /// attributes its bearer to the device it actually is.
+    /// §1) and its pairing intent (issue #817). A phone omits the id; an
+    /// engine supplies it so a peer call is attributed to the device it
+    /// actually is, and names explicitly whether it is a viewer or a mesh
+    /// peer. `role` is fixed by the initial ask; a later poll reuses it.
     async fn ask_with_device(
         &self,
         name: &str,
         platform: Option<&str>,
         device_id: Option<&str>,
+        role: DeviceWsRole,
         resume: Option<(&str, &str)>,
         source: std::net::IpAddr,
     ) -> (PairOutcome, bool) {
@@ -584,6 +606,7 @@ impl PairingDesk {
                     refused: false,
                     last_seen: std::time::Instant::now(),
                     source,
+                    role,
                 });
                 drop(pending);
                 (id, secret)
@@ -945,8 +968,8 @@ impl DirectServer {
     }
 
     /// The test rig's one-call pairing (S0, ADR 0084 §1): ask as an engine
-    /// with its own device id, have the person approve it, and poll once so
-    /// the minted bearer is adopted. The real app separates these steps; a
+    /// peer with its own device id, have the person approve it, and poll once
+    /// so the minted bearer is adopted. The real app separates these steps; a
     /// loopback test cannot wait on a person's click.
     pub async fn file_pairing_ask(&self, name: &str, device_id: &str) -> Option<PairedDevice> {
         let source = "127.0.0.1".parse().ok()?;
@@ -956,6 +979,7 @@ impl DirectServer {
                 name,
                 Some(std::env::consts::OS),
                 Some(device_id),
+                DeviceWsRole::Peer,
                 None,
                 source,
             )
@@ -1188,12 +1212,17 @@ async fn route_pairing(
                 .unwrap_or("Unnamed device");
             let platform = parsed.get("platform").and_then(|value| value.as_str());
             let asking_device = parsed.get("deviceId").and_then(|value| value.as_str());
+            let role = parsed
+                .get("role")
+                .and_then(|value| value.as_str())
+                .and_then(DeviceWsRole::parse)
+                .unwrap_or(DeviceWsRole::Viewer);
             let resume = parsed
                 .get("requestId")
                 .and_then(|value| value.as_str())
                 .zip(parsed.get("requestSecret").and_then(|value| value.as_str()));
             let (outcome, _answered) = pairing
-                .ask_with_device(name, platform, asking_device, resume, source)
+                .ask_with_device(name, platform, asking_device, role, resume, source)
                 .await;
             match outcome {
                 PairOutcome::Approved { device } => HttpReply::json(
@@ -1539,7 +1568,10 @@ fn decode_base64(value: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat_client::{ChatClient, ChatDocSink, CheckpointFetcher, RowImportOutcome};
     use crate::chat_frames::{self, decode, frame_type};
+    use crate::types::{SyncError, UrlProvider};
+    use futures::future::BoxFuture;
     use futures::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -1554,22 +1586,35 @@ mod tests {
     }
 
     #[test]
-    fn device_ws_role_separates_phones_and_viewers_from_engine_peers() {
-        let device = |id: &str, platform: Option<&str>| PairedDevice {
+    fn device_ws_role_follows_pairing_intent_not_platform() {
+        let device = |id: &str, platform: Option<&str>, role: DeviceWsRole| PairedDevice {
             id: id.to_owned(),
             name: id.to_owned(),
             token: "t".into(),
             platform: platform.map(str::to_owned),
+            role,
             paired_at: 0,
             legacy: false,
         };
         for viewer in [
-            device(super::super::pairing::DEFAULT_DEVICE_ID, None),
-            device(super::super::pairing::LEGACY_DEVICE_ID, None),
-            device("phone", Some("ios")),
-            device("phone", Some("android")),
-            device("phone", Some("ipados")),
-            device("unknown", None),
+            device(super::super::pairing::DEFAULT_DEVICE_ID, None, DeviceWsRole::Viewer),
+            device(super::super::pairing::LEGACY_DEVICE_ID, None, DeviceWsRole::Viewer),
+            device("phone", Some("ios"), DeviceWsRole::Viewer),
+            device("phone", Some("android"), DeviceWsRole::Viewer),
+            device("phone", Some("ipados"), DeviceWsRole::Viewer),
+            // An approved desktop used as a UI viewer is still a viewer.
+            device("viewer-desktop", Some("macos"), DeviceWsRole::Viewer),
+            device("viewer-desktop", Some("linux"), DeviceWsRole::Viewer),
+            // A row from before roles were recorded defaults to viewer.
+            PairedDevice {
+                id: "legacy-desktop".into(),
+                name: "legacy".into(),
+                token: "t".into(),
+                platform: Some("macos".into()),
+                role: DeviceWsRole::Viewer,
+                paired_at: 0,
+                legacy: false,
+            },
         ] {
             assert_eq!(
                 DeviceWsRole::of(&viewer),
@@ -1578,12 +1623,22 @@ mod tests {
             );
         }
         for peer in [
-            device("engine-a", Some("macos")),
-            device("engine-b", Some("linux")),
-            device("engine-c", Some("windows")),
+            device("engine-a", Some("macos"), DeviceWsRole::Peer),
+            device("engine-b", Some("linux"), DeviceWsRole::Peer),
+            device("engine-c", Some("windows"), DeviceWsRole::Peer),
         ] {
             assert_eq!(DeviceWsRole::of(&peer), DeviceWsRole::Peer, "{peer:?}");
         }
+        // Even an explicit peer role never turns the host or legacy row into a
+        // mesh peer: those bearers are this machine's own viewer credentials.
+        assert_eq!(
+            DeviceWsRole::of(&device(
+                super::super::pairing::DEFAULT_DEVICE_ID,
+                Some("macos"),
+                DeviceWsRole::Peer
+            )),
+            DeviceWsRole::Viewer
+        );
     }
 
     type Socket = tokio_tungstenite::WebSocketStream<
@@ -1914,7 +1969,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_first_checkpoint_closes_a_reader_that_joined_the_empty_room() {
+    async fn a_first_checkpoint_keeps_the_joined_viewer_socket_connected() {
+        let (server, _dir) = start().await;
+        let base = server.local_url();
+        let token = server.token();
+        let token = token.as_str();
+        let mut ws = dial(&server, "/chat2/c/ws", token).await;
+        ws.send(WsMessage::Binary(
+            chat_frames::encode(
+                frame_type::HELLO,
+                &json!({"device":"phone","cursor":0}),
+                &[],
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let state = next_binary(&mut ws).await;
+        assert_eq!(state.kind, frame_type::STATE);
+        assert_eq!(state.header["checkpointSize"], 0);
+
+        // The host posts its first checkpoint while the viewer is joined to
+        // the empty room. The viewer must stay connected and receive the
+        // checkpoint in-band instead of having its TCP socket torn down.
+        let http = pinned_http(server.fingerprint());
+        let res = http
+            .post(format!("{base}/chat2/c/checkpoint?seqCovered=1"))
+            .bearer_auth(token)
+            .header("x-chat2-frontier", "ZnJvbnRpZXI=")
+            .body(b"snapshot-bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success(), "{}", res.status());
+
+        // The socket is still usable after the checkpoint commit.
+        ws.send(WsMessage::Binary(
+            chat_frames::encode(frame_type::PROBE, &json!({}), &[]).into(),
+        ))
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match tokio::time::timeout_at(deadline, ws.next()).await {
+                Ok(Some(Ok(WsMessage::Binary(bytes)))) => {
+                    let frame = decode(&bytes).expect("frame");
+                    if frame.kind == frame_type::PROBE_OK {
+                        break;
+                    }
+                }
+                Ok(Some(Ok(WsMessage::Text(text)))) if text == "pong" => continue,
+                Ok(Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_)))) => continue,
+                other => panic!(
+                    "viewer socket closed after the first checkpoint: {other:?}"
+                ),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_checkpoint_sends_the_updated_state_to_a_joined_reader() {
         let (server, _dir) = start().await;
         let base = server.local_url();
         let token = server.token();
@@ -1935,8 +2049,7 @@ mod tests {
         assert_eq!(state.header["checkpointSize"], 0);
 
         // The host posts its checkpoint after the reader joined the empty
-        // room: it cannot be in the state frame, so the socket is closed to
-        // make it rejoin and import it (the edge does the same for a reset).
+        // room: the room announces it in-band instead of dropping the socket.
         let http = pinned_http(server.fingerprint());
         let res = http
             .post(format!("{base}/chat2/c/checkpoint?seqCovered=1"))
@@ -1948,14 +2061,173 @@ mod tests {
             .unwrap();
         assert!(res.status().is_success(), "{}", res.status());
 
-        let closed = loop {
-            match tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await {
-                Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break true,
-                Ok(Some(Ok(_))) => continue,
-                Err(_) => break false,
-            }
-        };
-        assert!(closed, "the reader is told to rejoin for the new checkpoint");
+        let updated = next_binary(&mut ws).await;
+        assert_eq!(updated.kind, frame_type::STATE);
+        assert_eq!(updated.header["checkpointSeq"], 1);
+        assert_eq!(updated.header["checkpointSize"], 14);
+        assert_eq!(updated.payload, b"frontier");
+    }
+
+    #[derive(Default)]
+    struct ImportingSink {
+        checkpoints: std::sync::Mutex<Vec<(Vec<u8>, u64)>>,
+        rows: std::sync::Mutex<Vec<(Vec<u8>, u64)>>,
+        imported: std::sync::atomic::AtomicBool,
+    }
+
+    impl ChatDocSink for ImportingSink {
+        fn apply_row(&self, bytes: &[u8], cursor: u64) -> RowImportOutcome {
+            self.rows.lock().unwrap().push((bytes.to_vec(), cursor));
+            RowImportOutcome::Applied
+        }
+
+        fn apply_checkpoint(&self, bytes: &[u8], cursor: u64) -> Result<(), String> {
+            self.checkpoints
+                .lock()
+                .unwrap()
+                .push((bytes.to_vec(), cursor));
+            self.imported
+                .store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        }
+
+        fn contains_frontier(&self, _frontier: &[u8]) -> bool {
+            self.imported.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn advance_cursor(&self, _cursor: u64) {}
+    }
+
+    struct PinnedChatUrl {
+        url: String,
+        tls: Arc<rustls::ClientConfig>,
+    }
+
+    impl UrlProvider for PinnedChatUrl {
+        fn url(&self) -> BoxFuture<'static, Result<String, SyncError>> {
+            let url = self.url.clone();
+            Box::pin(async move { Ok(url) })
+        }
+
+        fn tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+            Some(self.tls.clone())
+        }
+    }
+
+    struct HttpCheckpointFetcher {
+        url: String,
+        token: String,
+        http: reqwest::Client,
+    }
+
+    impl CheckpointFetcher for HttpCheckpointFetcher {
+        fn fetch(&self) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+            let url = self.url.clone();
+            let token = self.token.clone();
+            let http = self.http.clone();
+            Box::pin(async move {
+                let response = http
+                    .get(&url)
+                    .bearer_auth(token)
+                    .send()
+                    .await
+                    .map_err(|err| SyncError::WebSocket(err.to_string()))?;
+                if !response.status().is_success() {
+                    return Err(SyncError::Protocol(format!(
+                        "checkpoint HTTP {}",
+                        response.status()
+                    )));
+                }
+                response
+                    .bytes()
+                    .await
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(|err| SyncError::WebSocket(err.to_string()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_checkpoint_is_imported_in_band_without_reconnecting() {
+        let (server, _dir) = start().await;
+        let base = server.local_url();
+        let token = server.token();
+        let room = server.rooms().chat("c");
+        room.rows_push("host", "b1", b"update-1".to_vec());
+
+        let sink = Arc::new(ImportingSink::default());
+        let tls = crate::direct::pinned_client_config(server.fingerprint()).unwrap();
+        let client = ChatClient::connect_via(
+            Arc::new(PinnedChatUrl {
+                url: format!(
+                    "wss://127.0.0.1:{}/chat2/c/ws?token={token}",
+                    server.port()
+                ),
+                tls,
+            }),
+            sink.clone(),
+            Arc::new(HttpCheckpointFetcher {
+                url: format!("{base}/chat2/c/checkpoint"),
+                token: token.clone(),
+                http: pinned_http(server.fingerprint()),
+            }),
+            "phone",
+            0,
+        )
+        .await
+        .expect("viewer joins the empty room");
+        assert_eq!(
+            *sink.rows.lock().unwrap(),
+            vec![(b"update-1".to_vec(), 1)],
+            "initial row backfill landed"
+        );
+
+        // The host posts its first checkpoint while the viewer is joined.
+        let http = pinned_http(server.fingerprint());
+        let res = http
+            .post(format!("{base}/chat2/c/checkpoint?seqCovered=1"))
+            .bearer_auth(&token)
+            .header("x-chat2-frontier", "ZnJvbnRpZXI=")
+            .body(b"snapshot-bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success(), "{}", res.status());
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sink.checkpoints.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "viewer did not import the checkpoint in-band"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *sink.checkpoints.lock().unwrap(),
+            vec![(b"snapshot-bytes".to_vec(), 1)]
+        );
+        let stats = client.stats();
+        assert!(stats.connected, "same socket is still connected: {stats:?}");
+        assert_eq!(stats.disconnects, 0, "no reconnect for the checkpoint: {stats:?}");
+        assert_eq!(stats.rejoins, 0, "no rejoin for the checkpoint: {stats:?}");
+
+        // And the same socket still carries live rows afterwards.
+        room.rows_push("host", "b2", b"update-2".to_vec());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !sink
+            .rows
+            .lock()
+            .unwrap()
+            .contains(&(b"update-2".to_vec(), 2))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "live row after the checkpoint did not arrive"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(client.stats().disconnects, 0);
+        client.shutdown().await;
     }
 
     #[tokio::test]

@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use zeron_doc::{REGISTRY_DOC_ID, RegistryDoc};
+use serde_json::json;
+use zeron_doc::{REGISTRY_DOC_ID, RegistryDoc, RegistryRow};
 use zeron_proto::{Chat, Device, Session, SessionStatus};
 use zeron_sync::registry::mock_server::MockRegistryServer;
 use zeron_sync::{DocsStore, RegistryClient, RegistryEvent};
@@ -36,6 +37,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         id: id.into(),
         device_id: device_id.into(),
         title: Some("chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/tmp".into()),
         branch: None,
@@ -285,6 +287,113 @@ async fn server_wipe_reseeds_from_client_rows() {
     );
     // And the local view never flickered.
     assert_eq!(doc.lock().unwrap().read_chats().unwrap().len(), 1);
+    client.shutdown().await;
+}
+
+/// Issue #879 follow-up: a local workspace that drops foreign rows forgets its
+/// cursor (server_seq = 0). Reconnecting to an empty ephemeral direct room must
+/// still reseed the room from the local rows — cursor=0 vs room seq=0 is a
+/// full-state/reseed conversation, not an empty delta.
+#[tokio::test]
+async fn a_local_workspace_with_a_zeroed_cursor_reseeds_an_empty_room() {
+    let server = MockRegistryServer::start().await;
+    let doc = new_doc("dev-a");
+    {
+        let mut d = doc.lock().unwrap();
+        d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    }
+    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
+        .await
+        .expect("connects");
+    client.nudge();
+    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
+    assert!(server.row("chats", "chat-1").is_some());
+    client.shutdown().await;
+
+    // A foreign row arrives, then switching to local mode drops it and forgets
+    // the host cursor (issue #832).
+    {
+        let mut d = doc.lock().unwrap();
+        let seq = d.cursor() + 1;
+        let foreign = RegistryRow {
+            kind: "chats".into(),
+            id: "host-chat".into(),
+            seq,
+            deleted: false,
+            del_hlc: None,
+            fields: [
+                ("id".to_string(), json!("host-chat")),
+                ("deviceId".to_string(), json!("dev-b")),
+                ("createdAt".to_string(), json!(1)),
+            ]
+            .into(),
+            clocks: Default::default(),
+        };
+        assert!(d.apply_rows(seq, vec![foreign]));
+        assert_eq!(d.drop_foreign_rows(), 1);
+        assert_eq!(d.cursor(), 0, "the host cursor is forgotten");
+        assert!(d.chat("chat-1").unwrap().is_some(), "own row stays");
+    }
+    // The ephemeral direct room restarts empty at seq 0.
+    server.reset();
+    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
+        .await
+        .expect("reconnects");
+    wait_until(|| server.row("chats", "chat-1").is_some()).await;
+    client.shutdown().await;
+}
+
+/// Issue #879 follow-up: an update queued while the room lost its row (an
+/// ephemeral direct room after restart / reset) must not be retired on
+/// `applied=0`. Both a lastMessageAt stamp and Archive (set_chat_archived) use
+/// Update ops; the room must end up with both fields.
+#[tokio::test]
+async fn pending_updates_for_a_row_the_room_lost_are_not_retired_on_applied_zero() {
+    let server = MockRegistryServer::start().await;
+    let doc = new_doc("dev-a");
+    {
+        let mut d = doc.lock().unwrap();
+        d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    }
+    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
+        .await
+        .expect("connects");
+    client.nudge();
+    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
+    client.shutdown().await;
+
+    // The room starts empty while the local snapshot still holds the row.
+    server.reset();
+    {
+        let mut d = doc.lock().unwrap();
+        assert!(
+            d.set_chat_last_message("chat-1", "latest", ts(5_000))
+                .unwrap()
+        );
+        assert!(d.set_chat_archived("chat-1", true).unwrap());
+        let local = d.chat("chat-1").unwrap().unwrap();
+        assert!(local.archived);
+        assert_eq!(
+            local.last_message_at.map(|at| at.timestamp_millis()),
+            Some(5_000)
+        );
+    }
+    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
+        .await
+        .expect("reconnects");
+    wait_until(|| {
+        server.row("chats", "chat-1").is_some_and(|row| {
+            row.fields.get("archived") == Some(&json!(true))
+                && row.fields.get("lastMessageAt") == Some(&json!(5_000))
+        })
+    })
+    .await;
+    let local = doc.lock().unwrap().chat("chat-1").unwrap().unwrap();
+    assert!(local.archived);
+    assert_eq!(
+        local.last_message_at.map(|at| at.timestamp_millis()),
+        Some(5_000)
+    );
     client.shutdown().await;
 }
 

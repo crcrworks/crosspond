@@ -81,6 +81,15 @@ fn main() {
         std::fs::write("system-prompt-appends.json", serde_json::to_vec(&appended).unwrap())
             .unwrap();
     }
+    let extensions: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| *a == "--extension")
+        .filter_map(|(i, _)| args.get(i + 1).map(String::as_str))
+        .collect();
+    if !extensions.is_empty() {
+        std::fs::write("extensions.json", serde_json::to_vec(&extensions).unwrap()).unwrap();
+    }
     let queue = Arc::new(Mutex::new(std::collections::VecDeque::<String>::new()));
     let active = Arc::new(AtomicBool::new(false));
     let abort = Arc::new(AtomicBool::new(false));

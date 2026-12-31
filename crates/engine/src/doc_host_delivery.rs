@@ -586,8 +586,17 @@ mod tests {
         })
         .await
         .expect("the unroutable stale wake did not settle");
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        let settled = host.inner.remote_wake_scans.load(Ordering::Relaxed);
+        // Let any pass already in flight finish, then observe a quiet window:
+        // a settled wake must stop producing periodic 100ms scans entirely.
+        let mut settled = host.inner.remote_wake_scans.load(Ordering::Relaxed);
+        for _ in 0..8 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let now = host.inner.remote_wake_scans.load(Ordering::Relaxed);
+            if now == settled {
+                break;
+            }
+            settled = now;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
         assert_eq!(
             host.inner.remote_wake_scans.load(Ordering::Relaxed),

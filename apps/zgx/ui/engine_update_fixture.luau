@@ -10,10 +10,21 @@ local Update = require("@app/screens/engine/update")
 local sessions = require("@account/sessions") :: any
 
 local restarts = ui.state("test_engine_restarts", 0)
+local restart_error = ui.state("test_engine_restart_error", "" :: string)
 Update.call_restart = function(): any
 	restarts:set(restarts:peek() + 1)
-	-- (A promise that never settles: the engine goes, and comes back new.)
-	return { after = function() end }
+	local reason = restart_error:peek()
+	if reason == "" then
+		-- (A promise that never settles: the engine goes, and comes back new.)
+		return { after = function() end }
+	end
+	return {
+		after = function(_self: any, _done: any, failed: any)
+			ui.after(0, function()
+				failed(reason)
+			end)
+		end,
+	}
 end
 
 -- The chats, as the engine's sessions would have them.

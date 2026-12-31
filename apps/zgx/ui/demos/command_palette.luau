@@ -1,5 +1,5 @@
 -- The gallery's Command palette page: ⌘K (while this page shows) or the
--- button opens it over hundreds of sessions, Zeron's actions, places and
+-- button opens it over hundreds of sessions, Crosspond's actions, places and
 -- settings. What it did shows under the button. A page is
 -- { id, title, about, demo }: `demo` builds what the page shows.
 
@@ -306,7 +306,7 @@ end
 for _, item in SESSIONS do
 	table.insert(ITEMS, item)
 end
-local ROOT: CommandPalette.Page = { id = "root", title = "Zeron", items = ITEMS }
+local ROOT: CommandPalette.Page = { id = "root", title = "Crosspond", items = ITEMS }
 
 -- The app's command, for a host that lists commands in its menus. Its key
 -- is the page's own (below), so ⌘K stays free on every other page.

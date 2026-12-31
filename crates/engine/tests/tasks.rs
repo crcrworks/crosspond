@@ -56,6 +56,7 @@ impl Harness for Recorder {
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![Model {
+            kind: Default::default(),
             default: true,
             id: "mock-1".into(),
             label: "Mock 1".into(),
@@ -309,7 +310,7 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
             .to_string();
         assert_eq!(task["status"], "inProgress");
         assert_eq!(task["workflow"], "development");
-        assert_eq!(task["stage"], "triage");
+        assert_eq!(task["stage"], "implement");
         assert_eq!(
             task["criteria"],
             json!(["the importer accepts the sample file", "cargo test passes"]),
@@ -325,7 +326,7 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         );
         assert_eq!(run["chatId"], workflow_chat);
         assert_eq!(task["workflowRunId"], run["id"]);
-        assert_eq!(run["stage"], "triage");
+        assert_eq!(run["stage"], "implement");
         assert_eq!(run["criteria"], task["criteria"]);
 
         // Two tasks, and the ledger is one file beside the thread ledger.
@@ -391,23 +392,7 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         assert!(thread.has("workflow_state"));
         let state = call(&thread, "workflow_state", json!({})).await;
         assert_eq!(state["run"]["taskId"], workflow_id.as_str(), "{state}");
-        assert_eq!(state["run"]["stage"], "triage");
-        // The entry triage gate routes the change into the feature subgraph.
-        let run_id = state["run"]["id"].as_str().expect("a run id").to_string();
-        let routed = rig
-            .rpc(
-                methods::RECORD_WORKFLOW_VERDICT,
-                json!({
-                    "run": run_id,
-                    "verdict": "advance",
-                    "outcome": "feature",
-                    "reason": "the task is a change",
-                    "judge": "person",
-                }),
-            )
-            .await
-            .expect("route the triage gate");
-        assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+        assert_eq!(state["run"]["stage"], "implement");
         // `implement` declares `implementation-report`, so the thread hands it
         // over before it moves: a stage does not cross its boundary without the
         // deliverable the next stage and the judgment read (issue #87).
@@ -544,6 +529,94 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
     reopened.core.shutdown().await;
 }
 
+/// Issue #861: a task links its GitHub issue at start or later, the issue is
+/// read back in the task view and survives a restart, and an invalid reference
+/// is refused before any work exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_links_and_clears_a_github_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (plain_id, attached_id) = {
+        let rig = Rig::at(&path);
+        let chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+        // Linked at start: the shorthand normalizes to the canonical URL.
+        let started = call(
+            &tools,
+            "start_task",
+            json!({
+                "title": "link the issue",
+                "brief": "Read the issue and link it to this task.",
+                "issue": "acme/crosspond#861",
+            }),
+        )
+        .await;
+        let task = &started["task"];
+        assert_eq!(task["issue"]["number"], 861, "{task}");
+        assert_eq!(
+            task["issue"]["url"],
+            "https://github.com/acme/crosspond/issues/861"
+        );
+        let plain_id = task["taskId"].as_str().expect("an id").to_string();
+        // Another task links one later, and clears it again.
+        let started = call(
+            &tools,
+            "start_task",
+            json!({ "title": "later link", "brief": "A read-only check." }),
+        )
+        .await;
+        let attached_id = started["task"]["taskId"].as_str().unwrap().to_string();
+        assert!(started["task"]["issue"].is_null(), "{started}");
+        let linked = call(
+            &tools,
+            "update_task",
+            json!({
+                "task": attached_id.clone(),
+                "issue": "https://github.com/acme/crosspond/issues/900",
+            }),
+        )
+        .await;
+        assert_eq!(linked["task"]["issue"]["number"], 900, "{linked}");
+        // A malformed reference is refused by name and changes nothing.
+        let refusal = refused(
+            &tools,
+            "update_task",
+            json!({ "task": attached_id.clone(), "issue": "#861" }),
+        )
+        .await;
+        assert!(refusal.contains("GitHub issue reference"), "{refusal}");
+        let listed = call(&tools, "tasks", json!({ "task": attached_id.clone() })).await;
+        assert_eq!(listed["tasks"][0]["issue"]["number"], 900, "{listed}");
+        let cleared = call(
+            &tools,
+            "update_task",
+            json!({ "task": attached_id.clone(), "issue": "" }),
+        )
+        .await;
+        assert!(cleared["task"]["issue"].is_null(), "{cleared}");
+        rig.core.shutdown().await;
+        (plain_id, attached_id)
+    };
+    // The link survives a restart; the cleared one stays absent.
+    let rig = Rig::at(&path);
+    let listed = rig
+        .rpc(methods::LIST_TASKS, json!({ "botId": "ada" }))
+        .await
+        .expect("listTasks");
+    let tasks = listed["tasks"].as_array().expect("tasks");
+    let linked = tasks
+        .iter()
+        .find(|task| task["taskId"] == plain_id.as_str())
+        .expect("the linked task");
+    assert_eq!(linked["issue"]["number"], 861, "{linked}");
+    let cleared = tasks
+        .iter()
+        .find(|task| task["taskId"] == attached_id.as_str())
+        .expect("the cleared task");
+    assert!(cleared["issue"].is_null(), "{cleared}");
+    rig.core.shutdown().await;
+}
+
 /// A bot reaches only its own tasks: another bot's conversation reads none of
 /// them, and cannot move one by naming its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -589,4 +662,180 @@ async fn another_bots_conversation_cannot_read_or_move_a_task() {
     // Ada's task did not move.
     let after = call(&tools, "tasks", json!({ "task": task_id.clone() })).await;
     assert_eq!(after["tasks"][0]["status"], "inProgress", "{after}");
+}
+
+/// Archiving a task's parent conversation closes every open task that belongs
+/// to it as `cancelled`; tasks already done or cancelled keep their state and
+/// closing time, and another bot's task is untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_parent_chat_cancels_its_open_tasks_but_leaves_closed_ones() {
+    let rig = Rig::new();
+    let ada = rig.chat("ada").await;
+    let grace = rig.chat("grace").await;
+    let tools = rig.tools(&ada);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "still open", "brief": "A read-only check." }),
+    )
+    .await;
+    let open_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "finished", "brief": "A read-only check." }),
+    )
+    .await;
+    let done_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "update_task",
+        json!({ "task": done_id.clone(), "status": "done" }),
+    )
+    .await;
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "abandoned", "brief": "A read-only check." }),
+    )
+    .await;
+    let cancelled_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    call(
+        &tools,
+        "update_task",
+        json!({ "task": cancelled_id.clone(), "status": "cancelled" }),
+    )
+    .await;
+    let done_before = rig.store().get(&done_id).unwrap();
+    let cancelled_before = rig.store().get(&cancelled_id).unwrap();
+
+    // Another bot's task is not tied to ada's conversation.
+    let other_tools = rig.tools_as(&grace, Some("grace"));
+    let started = call(
+        &other_tools,
+        "start_task",
+        json!({ "title": "grace's work", "brief": "A read-only check." }),
+    )
+    .await;
+    let other_id = started["task"]["taskId"].as_str().unwrap().to_string();
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": ada, "archived": true }),
+    )
+    .await
+    .expect("archive the parent chat");
+
+    let closed = rig.store().get(&open_id).expect("the open task");
+    assert_eq!(closed.status, zeron_proto::TaskStatus::Cancelled, "{closed:?}");
+    assert!(closed.closed_at.is_some(), "{closed:?}");
+    assert_eq!(
+        rig.store().get(&done_id).unwrap(),
+        done_before,
+        "a done task is not touched"
+    );
+    assert_eq!(
+        rig.store().get(&cancelled_id).unwrap(),
+        cancelled_before,
+        "an already cancelled task is not touched"
+    );
+    assert_eq!(
+        rig.store().get(&other_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress,
+        "another bot's task is not tied to this chat"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Archiving a task's child thread — including the chat a workflow run works
+/// in — cancels that task, while a sibling task under the same conversation
+/// stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_task_thread_chat_cancels_its_task() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "plain thread", "brief": "A read-only check." }),
+    )
+    .await;
+    let plain_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    let plain_chat = started["thread"]["childChatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "workflow thread",
+            "brief": "Make the change, with a test.",
+            "workflow": "development",
+            "criteria": ["the change is tested"],
+        }),
+    )
+    .await;
+    let workflow_id = started["task"]["taskId"].as_str().unwrap().to_string();
+    let workflow_chat = started["thread"]["childChatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({ "title": "sibling", "brief": "A read-only check." }),
+    )
+    .await;
+    let sibling_id = started["task"]["taskId"].as_str().unwrap().to_string();
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": plain_chat, "archived": true }),
+    )
+    .await
+    .expect("archive the plain task's thread");
+    assert_eq!(
+        rig.store().get(&plain_id).unwrap().status,
+        zeron_proto::TaskStatus::Cancelled
+    );
+    assert_eq!(
+        rig.store().get(&workflow_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress
+    );
+    assert_eq!(
+        rig.store().get(&sibling_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress
+    );
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": workflow_chat, "archived": true }),
+    )
+    .await
+    .expect("archive the workflow task's chat");
+    assert_eq!(
+        rig.store().get(&workflow_id).unwrap().status,
+        zeron_proto::TaskStatus::Cancelled
+    );
+    assert_eq!(
+        rig.store().get(&sibling_id).unwrap().status,
+        zeron_proto::TaskStatus::InProgress,
+        "archiving one task's thread leaves its sibling open"
+    );
+    assert!(
+        !rig.core
+            .workspace
+            .chat(&chat)
+            .unwrap()
+            .expect("the conversation")
+            .archived,
+        "the parent conversation itself was not archived"
+    );
+    rig.core.shutdown().await;
 }

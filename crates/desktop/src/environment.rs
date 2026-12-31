@@ -58,7 +58,11 @@ pub const DEFAULT_RECIPE: &str = "base";
 /// The built-in dev image recipe: the OS floor plus a pinned Rust/Node
 /// toolchain (scripts/desktop/build-image.sh, FLAVOR=dev).
 pub const RUST_DEV_IMAGE: &str = "ghcr.io/crcrworks/crosspond-desktop-dev:1-rust1.100.0-node22";
-pub const BUILTIN_RECIPES: &[&str] = &["base", "rust-dev"];
+/// The headless bot recipe: an Alpine floor with userspace WireGuard tools.
+/// Public packages only; no compositor or a11y floor.
+pub const BOT_IMAGE: &str = "alpine:3.25";
+pub const BOT_RECIPE: &str = "bot-headless";
+pub const BUILTIN_RECIPES: &[&str] = &["base", "rust-dev", "bot-headless"];
 /// The rustc wrapper every guest command is given (issue #572). It is a shim
 /// the start script writes into the guest, not `sccache` by name: only the dev
 /// image carries sccache, so naming it directly would break cargo on the base
@@ -109,6 +113,15 @@ pub const GUEST_ENV: &[(&str, &str)] = &[
     ("MOZ_ENABLE_WAYLAND", "1"),
 ];
 
+/// What a headless command inside the guest is given: no display session or
+/// a11y bridge variables, only the machine-local build/scratch basics.
+pub const HEADLESS_ENV: &[(&str, &str)] = &[
+    ("CARGO_TARGET_DIR", CARGO_TARGET_DIR),
+    ("CARGO_INCREMENTAL", "0"),
+    ("RUSTC_WRAPPER", RUSTC_WRAPPER),
+    ("CROSSPOND_SCRATCH_DIR", SCRATCH_ROOT),
+];
+
 /// The environment variable the guest's start script reads: the machine's
 /// display size, as `WIDTHxHEIGHT`.
 pub const DISPLAY_ENV: &str = "SMOLVM_DISPLAY";
@@ -117,6 +130,44 @@ pub const VNC_ENV: &str = "SMOLVM_VNC";
 
 /// A machine the person has to build once (see [`ImagePlan`]).
 pub const DEFAULT_IMAGE: &str = "ghcr.io/crcrworks/crosspond-desktop:1";
+
+/// How a machine is booted: with the desktop floor and display (`desktop`), or
+/// without any display/VNC/compositor/a11y (`headless`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    #[default]
+    Desktop,
+    Headless,
+}
+
+impl Profile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Headless => "headless",
+        }
+    }
+}
+
+/// Whether a machine belongs to one bot persistently (`bot`) or is the
+/// existing task/chat-scoped disposable machine (`isolated`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Isolation {
+    #[default]
+    Isolated,
+    Bot,
+}
+
+impl Isolation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Isolated => "isolated",
+            Self::Bot => "bot",
+        }
+    }
+}
 
 /// How a named mount is exposed in the guest: read-only or read-write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -242,6 +293,18 @@ pub fn builtin_recipes() -> BTreeMap<String, EnvironmentRecipe> {
             ],
         },
     );
+    recipes.insert(
+        BOT_RECIPE.to_owned(),
+        EnvironmentRecipe {
+            image: Some(BOT_IMAGE.to_owned()),
+            install: vec![
+                "apk add --no-cache iproute2 wireguard-tools wireguard-go ca-certificates"
+                    .to_owned(),
+            ],
+            cache: Vec::new(),
+            verify: vec!["wg --version".to_owned()],
+        },
+    );
     recipes
 }
 
@@ -280,12 +343,22 @@ pub fn resolve_recipe(
     settings: &DesktopSettings,
     requested: Option<&str>,
 ) -> Result<ResolvedRecipe, String> {
+    resolve_recipe_with_default(settings, requested, DEFAULT_RECIPE)
+}
+
+/// [`resolve_recipe`] with a caller-selected fallback: a persistent bot VM
+/// defaults to `bot-headless` when neither the request nor settings name one.
+pub fn resolve_recipe_with_default(
+    settings: &DesktopSettings,
+    requested: Option<&str>,
+    default_recipe: &str,
+) -> Result<ResolvedRecipe, String> {
     settings.validate_recipes()?;
     let explicit = requested.map(str::trim).filter(|name| !name.is_empty());
     let configured = settings.recipe.trim();
     let name = explicit
         .or_else(|| (!configured.is_empty()).then_some(configured))
-        .unwrap_or(DEFAULT_RECIPE);
+        .unwrap_or(default_recipe);
     let builtins = builtin_recipes();
     let recipe = builtins
         .get(name)
@@ -584,6 +657,11 @@ pub struct LaunchSpec {
     pub vnc_port: u16,
     /// Named mounts this launch carries (host-backed and scratch).
     pub mounts: Vec<NamedMount>,
+    /// Headless profile: no display/VNC/GPU; the supervisor skips display
+    /// probing and readiness is an exec health check.
+    pub headless: bool,
+    /// Persistent bot VM: a failed start stops but never deletes its disk.
+    pub persistent: bool,
 }
 
 /// The guest's start script: bridge the container's `/dev` and udev gaps, start
@@ -699,6 +777,33 @@ echo "crosspond desktop ready"
 wait
 "#;
 
+/// The guest's headless start script: no compositor, no display, no a11y.
+/// Ensures `/dev/net/tun` (the verified userspace WireGuard path needs it),
+/// runs persisted start hooks (e.g. bringing a WireGuard config up), and stays
+/// alive until the machine stops. With no hooks it boots straight to ready.
+pub const HEADLESS_SCRIPT: &str = r#"#!/bin/sh
+# Crosspond's headless bot VM start (issue #1098).
+set -e
+mkdir -p /run/crosspond /tmp/crosspond-scratch
+if [ ! -e /dev/net/tun ]; then
+  mkdir -p /dev/net
+  mknod /dev/net/tun c 10 200 2>/dev/null || true
+  chmod 600 /dev/net/tun 2>/dev/null || true
+fi
+if [ -d /etc/crosspond/start.d ]; then
+  for hook in /etc/crosspond/start.d/*.sh; do
+    [ -x "$hook" ] || continue
+    "$hook" || true
+  done
+fi
+echo "crosspond headless ready"
+trap 'exit 0' TERM INT
+while :; do
+  sleep 3600 &
+  wait $! || true
+done
+"#;
+
 impl LaunchSpec {
     /// The machine `owner` (a task or thread id) boots under `settings`.
     ///
@@ -783,6 +888,8 @@ impl LaunchSpec {
             // the free one it actually gets.
             vnc_port: settings.vnc_base_port,
             mounts: Vec::new(),
+            headless: false,
+            persistent: false,
         }
     }
 
@@ -827,6 +934,8 @@ impl LaunchSpec {
             args,
             vnc_port: 0,
             mounts: Vec::new(),
+            headless: false,
+            persistent: false,
         }
     }
 
@@ -850,6 +959,78 @@ impl LaunchSpec {
     /// drives the virtio-gpu scanout the display is captured from.
     pub fn without_gpu(&mut self) {
         self.args.retain(|arg| arg != "--gpu");
+    }
+
+    /// Select the boot profile on a create shape: headless drops `--gpu` and
+    /// runs the headless start script instead of the desktop floor.
+    pub fn set_profile(&mut self, profile: Profile) {
+        self.headless = profile == Profile::Headless;
+        if self.headless {
+            self.args.retain(|arg| arg != "--gpu");
+        }
+        let from = if self.headless {
+            format!("{HELPER_MOUNT}/start.sh")
+        } else {
+            format!("{HELPER_MOUNT}/headless.sh")
+        };
+        let to = if self.headless {
+            format!("{HELPER_MOUNT}/headless.sh")
+        } else {
+            format!("{HELPER_MOUNT}/start.sh")
+        };
+        for arg in &mut self.args {
+            if *arg == from {
+                *arg = to.clone();
+            }
+        }
+    }
+
+    /// Mark a create shape as a persistent bot VM: named labels for
+    /// rediscovery/reaping and virtio-net for real netdev/egress controls.
+    pub fn mark_bot(&mut self, bot_id: &str, recipe: &str) {
+        self.persistent = true;
+        let at = self
+            .args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(self.args.len());
+        let labels = vec![
+            "--label".to_owned(),
+            "crosspond.vm=bot".to_owned(),
+            "--label".to_owned(),
+            format!("crosspond.bot={bot_id}"),
+            "--label".to_owned(),
+            "crosspond.persistent=1".to_owned(),
+            "--label".to_owned(),
+            format!("crosspond.recipe={recipe}"),
+        ];
+        self.args.splice(at..at, labels);
+        if !self.args.iter().any(|arg| arg == "--net-backend") {
+            if let Some(net) = self.args.iter().position(|arg| arg == "--net") {
+                self.args.splice(
+                    net + 1..net + 1,
+                    ["--net-backend".to_owned(), "virtio-net".to_owned()],
+                );
+            }
+        }
+        let mut i = 0;
+        while i + 1 < self.args.len() {
+            if self.args[i] == "--label" && self.args[i + 1] == "crosspond.desktop=1" {
+                self.args.drain(i..i + 2);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// The workload command after `--`, when the shape has one.
+    pub fn workload_args(&self) -> Vec<String> {
+        self.args
+            .iter()
+            .skip_while(|arg| arg.as_str() != "--")
+            .skip(1)
+            .map(|arg| arg.clone())
+            .collect()
     }
 
     /// Start a machine `create` already registered: what reads the display
@@ -1396,6 +1577,42 @@ mod tests {
         assert_eq!(parsed.mounts[0].mode, MountMode::Ro);
         assert!(parsed.mounts[1].is_scratch());
         assert_eq!(parsed.mounts[1].mode, MountMode::Rw);
+    }
+
+    #[test]
+    fn the_headless_script_ensures_tun_runs_hooks_and_has_no_display() {
+        for expected in [
+            "/dev/net/tun",
+            "mknod /dev/net/tun c 10 200",
+            "/etc/crosspond/start.d",
+            "sleep 3600",
+        ] {
+            assert!(HEADLESS_SCRIPT.contains(expected), "missing `{expected}`");
+        }
+        for forbidden in ["weston", "SMOLVM_VNC", "WAYLAND_DISPLAY", "at-spi"] {
+            assert!(
+                !HEADLESS_SCRIPT.contains(forbidden),
+                "headless script must not start the desktop floor: `{forbidden}`"
+            );
+        }
+    }
+
+    #[test]
+    fn the_builtin_bot_headless_recipe_installs_userspace_wireguard_only() {
+        let recipe =
+            resolve_recipe_with_default(&DesktopSettings::default(), None, BOT_RECIPE).unwrap();
+        assert_eq!(recipe.name, BOT_RECIPE);
+        assert_eq!(recipe.image, BOT_IMAGE);
+        let install = recipe.install.join(" ");
+        for tool in ["wireguard-go", "wireguard-tools", "iproute2"] {
+            assert!(install.contains(tool), "missing {tool}: {install}");
+        }
+        assert!(
+            !install.contains("/etc/wireguard")
+                && !install.contains("private")
+                && !install.contains("/cache"),
+            "the recipe installs only public packages, never secrets or cache paths: {install}"
+        );
     }
 
     #[test]

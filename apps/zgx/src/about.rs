@@ -15,8 +15,8 @@
 //! engine's updater (the engine on this computer, which knows its version and the
 //! newest release and updates an install it manages), as before.
 //!
-//!   shared `about`   { app_version, app_build, engine_version?, engine_build?,
-//!                      latest?, available, checked_at?, error?,
+//!   shared `about`   { app_version, app_build, development, engine_version?,
+//!                      engine_build?, latest?, available, checked_at?, error?,
 //!                      self_updating, channel?, channels, channel_note?,
 //!                      held?, switch, flow, flow_version?, flow_error?,
 //!                      blocker? }
@@ -563,6 +563,7 @@ impl About {
         let mut fields = vec![
             ("app_version", Value::from(APP_VERSION)),
             ("app_build", Value::from(app_build().as_str())),
+            ("development", Value::Bool(!cfg!(feature = "beta"))),
             ("available", Value::Bool(self.available())),
             ("self_updating", Value::Bool(false)),
             ("channels", Value::Bool(false)),
@@ -673,6 +674,7 @@ mod tests {
     fn a_development_build_reports_without_updating_itself() {
         let about = About::default();
         let value = about.value();
+        assert_eq!(value.field("development").is_some_and(Value::truthy), !cfg!(feature = "beta"));
         assert!(!value.field("self_updating").is_some_and(Value::truthy));
         assert!(!value.field("channels").is_some_and(Value::truthy));
         assert_eq!(value.field("app_version").map(|v| v.to_json()).as_deref(), Some(format!("\"{APP_VERSION}\"").as_str()));

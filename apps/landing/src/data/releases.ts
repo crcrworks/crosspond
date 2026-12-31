@@ -1,4 +1,4 @@
-// Where Zeron is downloaded from. One list feeds the downloads table, the
+// Where Crosspond is downloaded from. One list feeds the downloads table, the
 // download buttons and the script that points them at the latest release.
 
 export const RELEASES_URL = "https://zeron.sh/releases/";

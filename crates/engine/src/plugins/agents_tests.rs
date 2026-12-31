@@ -42,6 +42,7 @@ pub(crate) fn account(id: &str, active: bool, used: f32) -> AgentAccount {
 
 pub(crate) fn model(id: &str) -> Model {
     Model {
+        kind: Default::default(),
         default: false,
         id: id.into(),
         label: id.to_uppercase(),
@@ -264,6 +265,7 @@ impl Fixture {
         *lock(&host.snapshot) = AgentAccountsSnapshot {
             accounts: vec![account("a1", true, 0.5), account("a2", false, 0.1)],
             warnings: vec![],
+            api_key_providers: vec![],
         };
         *lock(&host.chats) = vec![chat("c1", "opus")];
         let sink = Arc::new(FakeSink::default());

@@ -22,6 +22,17 @@ Every run appends two notes to Pi's system prompt (`--append-system-prompt`):
   sleeping between polls (ADR 0071). The bot prompt says the same for every
   harness.
 
+Every normal run also loads a small extension (`--extension`) that gives Pi's
+`bash` tool a context-aware default timeout when the caller omits `timeout`:
+30 s in the bot's main conversation and 600 s in a thread (600 s outside a
+known chat context). Pi 1.5.2 has no default timeout, so a hung command
+otherwise blocks the tool call indefinitely; an explicit `timeout` (including a
+longer one for a legitimate long build) is preserved exactly. In the main
+conversation, a command that times out at 30 s also gets a result notice saying
+it may already have changed files or services and directing the bot to a
+thread or an existing `automation` (`kind: once`/`recurring`, `thread: child`)
+instead of retrying the long command there.
+
 `PI_ACP_EXECUTABLE` and `PI_ACP_PI_COMMAND` are no longer used. Zeron neither
 installs nor launches `pi-acp`, and existing adapter files need not be deleted.
 
@@ -44,6 +55,13 @@ Thinking option can disable reasoning. Unsupported saved effort levels are
 clamped to a supported lower level. Discovery uses a temporary no-session
 process; model switches do not persist global defaults. Commands and skills
 are discovered in the workspace. Pi controls project-extension trust.
+
+Before a Pi run, Zeron merges cost-effective auto-compaction reserves into
+Pi's `settings.json` (`compaction.modelOverrides`). Pi 1.5.2 defaults to
+`contextWindow - 16,384`, so 1M-window models would not compact until past a
+million tokens; models with a 300k-or-larger window get an absolute trigger
+near 120k tokens instead. Smaller-window models, existing settings, and
+explicit per-model `reserveTokens` are left unchanged.
 
 Steering queues at a model step boundary and starts immediately when idle.
 When no steering mode is configured, Zeron selects Pi's `all` mode, so messages

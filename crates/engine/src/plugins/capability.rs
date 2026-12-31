@@ -33,7 +33,7 @@ use super::signing;
 
 /// The record's version, inside it: a new kind of power changes what's
 /// recorded, and so the digest.
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 
 /// Permissions that run code outside the plugin's own sandbox: never
 /// granted on install, even to your own plugins; always asked. (A
@@ -54,6 +54,10 @@ pub const OUTSIDE_SANDBOX: &[&str] = &[
     "models.set",
     // Sending messages as you, to your agents: what they then do is theirs.
     "messages.send",
+    // A plugin may only use typed host adapters, never a Vault value; and
+    // installing it never shares an account (each connection is a separate
+    // decision by the person).
+    "vault.use",
 ];
 
 /// The hosts of a plugin with "network" that names none: any public one.
@@ -107,6 +111,10 @@ pub fn record(manifest: &Manifest) -> Value {
         "service": manifest.service,
         "entry": manifest.entry,
         "network": hosts,
+        "vault": manifest.vault.as_ref().map_or(Value::Null, |v| json!({
+            "services": sorted_unique(&v.services),
+            "actions": sorted_unique(&v.actions),
+        })),
         "settings": settings,
     })
 }
@@ -116,7 +124,7 @@ pub fn empty() -> Value {
     json!({
         "v": VERSION, "permissions": [], "commands": [], "mcp": null,
         "ui": { "change": [], "replace": [] }, "tools": [], "service": null,
-        "entry": "", "network": [], "settings": [],
+        "entry": "", "network": [], "vault": null, "settings": [],
     })
 }
 
@@ -206,6 +214,7 @@ pub struct Diff {
     pub service_changed: Option<Before<Value>>,
     pub entry_changed: Option<Before<Value>>,
     pub network_added: Vec<String>,
+    pub vault_changed: Option<Before<Value>>,
     pub settings_changed: bool,
 }
 
@@ -224,6 +233,7 @@ impl Diff {
             || !self.tools_changed.is_empty()
             || self.service_changed.as_ref().is_some_and(|c| c.before.is_null() && !c.after.is_null())
             || !self.network_added.is_empty()
+            || self.vault_changed.as_ref().is_some_and(|c| !c.after.is_null())
             || self.settings_changed
     }
 
@@ -290,6 +300,7 @@ pub fn diff(before: &Value, after: &Value) -> Diff {
                 .filter(|h| !any || h == ANY_HOST || zeron_plugin_guard::net::names_exactly(h) || zeron_plugin_guard::net::risky(h))
                 .collect()
         },
+        vault_changed: changed("vault"),
         settings_changed,
     }
 }
@@ -416,5 +427,20 @@ mod tests {
         assert_eq!(inside["commands"], json!([]));
         let d = diff(&inside, &record(&m));
         assert_eq!((d.permissions_added, d.added_commands), (vec!["commands".to_string()], vec!["git".to_string()]));
+    }
+
+    #[test]
+    fn plugins_capability_vault_declaration_is_bound_and_grows() {
+        let before = record(&manifest(json!({})));
+        let after = manifest(json!({
+            "permissions": ["vault.use"],
+            "vault": { "services": ["mail"], "actions": ["mail.list", "mail.read"] }
+        }));
+        let d = diff(&before, &record(&after));
+        assert!(d.grew() && d.permissions_added == ["vault.use"] && d.vault_changed.is_some());
+        let mut wider = after.raw.clone();
+        wider["vault"]["actions"] = json!(["mail.list", "mail.read", "mail.send"]);
+        let d = diff(&record(&after), &record(&Manifest::from_value(wider).unwrap()));
+        assert!(d.grew() && d.vault_changed.is_some());
     }
 }

@@ -3344,3 +3344,98 @@ async fn relay_frames_go_out_before_the_backfill_finishes() {
     assert!(announced, "the announce waited for the backfill");
     client.unwrap().shutdown().await;
 }
+
+/// A live checkpoint notice that lands while a wake refresh is in flight must
+/// settle that refresh too: the buffered ROWS_DONE completes it on the same
+/// socket, and the loop must not later hit its refresh deadline and redial.
+#[tokio::test(start_paused = true)]
+async fn a_checkpoint_notice_settles_an_in_flight_refresh_without_redialing() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
+    let fetch = Arc::new(GatedFetcher {
+        gate: Mutex::new(Some(gate_rx)),
+        bytes: b"live-checkpoint".to_vec(),
+    });
+    let server = tokio::spawn(async move {
+        serve_join(
+            &mut end,
+            empty_state_json(),
+            &[],
+            vec![],
+            false,
+        )
+        .await;
+        end
+    });
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .unwrap();
+    let mut end = server.await.unwrap();
+
+    let ticket = client.request_catch_up();
+    let refresh = expect_refresh(&mut end).await;
+    assert_eq!(refresh.header["after"], 0);
+
+    // The room posts its first checkpoint while the wake refresh is in flight.
+    send(
+        &end,
+        frame_type::STATE,
+        serde_json::json!({"headSeq": 1, "seqFloor": 1, "checkpointSeq": 1,
+            "checkpointSize": 15, "rowCount": 0, "rowBytes": 0}),
+        b"frontier",
+    )
+    .await;
+    let notice_req = expect_kind(&mut end, frame_type::ROWS_REQ).await;
+    assert_eq!(notice_req.header["after"], 1, "rows resume past the checkpoint");
+
+    // The older refresh's terminator arrives while the checkpoint fetch is
+    // still gated, so it is buffered and replayed after the import.
+    send(
+        &end,
+        frame_type::ROWS_DONE,
+        serde_json::json!({"headSeq": 1}),
+        &[],
+    )
+    .await;
+    gate_tx.send(()).unwrap();
+
+    for _ in 0..100 {
+        if !lock(&sink.checkpoints).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *lock(&sink.checkpoints),
+        vec![(b"live-checkpoint".to_vec(), 1)]
+    );
+
+    // Past the old refresh deadline: settling it must not trip a redial.
+    tokio::time::advance(BACKFILL_DEADLINE + Duration::from_secs(1)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq_disconnects_zero(&client);
+    assert!(
+        client.catch_up_completed(ticket),
+        "the in-flight refresh completed on the same socket"
+    );
+    client.shutdown().await;
+}
+
+fn assert_eq_disconnects_zero(client: &ChatClient) {
+    assert_eq!(
+        client.stats().disconnects,
+        0,
+        "no redial after the checkpoint notice"
+    );
+    assert_eq!(client.stats().rejoins, 0);
+}

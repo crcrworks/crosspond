@@ -492,7 +492,7 @@ fn check_modern_headers(
 }
 
 fn server_info() -> Value {
-    json!({ "name": "zeron", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "crosspond", "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// A modern result: `resultType`, and the server named in `_meta`.

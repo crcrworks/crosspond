@@ -7,8 +7,9 @@ name: release
 #   - Windows per-user installer, portable zip, and the standalone exe that
 #     the old app's updater installs (it completes itself from the zip)
 # then publish them as a GitHub Release: a draft, its files (including
-# `manifest.json` and `latest.txt`), then the published stable release. GitHub
-# Releases is the only release feed:
+# `manifest.json` and `latest.txt`), then the published stable release, and
+# upload the iOS app to internal TestFlight. GitHub Releases is the only
+# release feed:
 #   https://github.com/crcrworks/crosspond/releases/latest/download
 # Windows packages name that URL in `zeron-update.json`; macOS and Windows
 # updaters read `manifest.json` (falling back to `latest.txt`) from it.
@@ -50,8 +51,14 @@ jobs:
           fi
           echo "version=$workspace" >>"$GITHUB_OUTPUT"
 
+  # Release-time verification gate: cursor-compatibility.yml's Rust half runs
+  # the Linux core suite (rust-tests defaults true; passed explicitly so the
+  # contract is visible). publish and the tag's TestFlight upload wait on it;
+  # TestFlight runs in parallel with the builds and publish.
   cursor-compatibility:
     uses: ./.github/workflows/cursor-compatibility.yml
+    with:
+      rust-tests: true
 
   zgx:
     needs: version
@@ -71,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           path: dist
           merge-multiple: true
@@ -131,3 +138,13 @@ jobs:
           test "$(gh api "$endpoint" --jq '.draft')" = false
           test "$(gh api "$endpoint" --jq '.prerelease')" = false
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
+
+  testflight:
+    # Only on a v* tag, in parallel with the builds and publish (it consumes
+    # no release artifacts); internal testers only.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, cursor-compatibility]
+    uses: ./.github/workflows/testflight.yml
+    secrets: inherit
+    with:
+      audience: internal

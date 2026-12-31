@@ -61,6 +61,7 @@ impl Rig {
             allowed: allowed.iter().map(|s| s.to_string()).collect(),
             commands: vec!["echo".into()],
             hosts: Vec::new(),
+            vault: None,
         }
     }
 

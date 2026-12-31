@@ -69,7 +69,8 @@ a SHA-256 hash of the resolved curated definition.
 Appearance settings keep light and dark choices in ordinary settings rows.
 Each row opens a palette-preview menu, which allows the catalog to grow without
 turning the page into a grid of bespoke buttons. Accent remains a compact
-right-aligned swatch control; its three-tone first swatch means “Theme default.”
+right-aligned swatch control; Crosspond's swatch comes first and is the
+default, with “Theme default” after it.
 Glass is an adjacent conventional settings row with a compact
 `Theme default` / `Frosted` / `Opaque` selector.
 

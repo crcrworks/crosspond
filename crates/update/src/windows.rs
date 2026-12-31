@@ -164,9 +164,9 @@ async fn verify_staged_version(staged: &Path, version: &str) -> anyhow::Result<(
     )
     .await
     .context("staged executable version check timed out")??;
+    let reported = String::from_utf8_lossy(&output.stdout);
     ensure!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).trim() == format!("zeron {version}"),
+        output.status.success() && super::version_report_matches(reported.trim(), version),
         "staged executable has the wrong version or cannot run"
     );
     Ok(())

@@ -279,11 +279,6 @@ export type Props = {
 	-- Written: the sessions its list shows, in its order (those folded away
 	-- left out), what ⌘1–9 go by.
 	order: State<{ string }>?,
-	-- Whether the bots' section is open, kept by the caller as `folded` is:
-	-- folded, the rows under it show nowhere. The shell writes it when its
-	-- title is pressed, so it knows whether they are part of the chats a
-	-- step goes through (issue #479).
-	bots_open: State<boolean>?,
 	-- Which sidebar tab is chosen ("bots" or "chats"), kept by the caller
 	-- across reloads; nil, the default (Bots while there are bots, else
 	-- Chats). The tabs are only there while a bot exists, and never on the
@@ -430,17 +425,6 @@ local function pressing(sessions: { Session }): status.Kind?
 	end
 	return best
 end
--- The more pressing of two states (nil: neither), by the sidebar's own
--- URGENCY order: approval > input > failed > … (a tab's badge, issue #748).
-local function pressing_of(best: status.Kind?, kind: status.Kind?): status.Kind?
-	if kind == nil then
-		return best
-	end
-	if best == nil or (URGENCY[kind] or 99) < (URGENCY[best] or 99) then
-		return kind
-	end
-	return best
-end
 -- A Live list of bots, as a plain table (the prop may be a computed, a
 -- state or a list).
 local function listed_bots(bots: any): { any }
@@ -475,7 +459,6 @@ local function BotsSection(
 	expanded: State<{ [string]: boolean }>,
 	wiring: { [string]: any }
 ): Node
-	local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
 	-- (A bot row being dragged among the bots, issue #697: the chat trees
 	-- hide while it is held, and its viewport keeps its height so a drop
 	-- in the empty room below the compacted rows still lands.)
@@ -698,20 +681,6 @@ local function BotsSection(
 		gap = "$zeron.list.gap",
 		ui.show(function(): boolean
 			return #bot_list:get() > 0
-		end, SessionRow.Section {
-			title = locale.t("ds.bot_row.bots"),
-			open = function(): boolean
-				return bots_open:get()
-			end,
-			count = function(): number
-				return #bot_list:get()
-			end,
-			on_toggle = function()
-				bots_open:set(not bots_open:peek())
-			end,
-		}),
-		ui.show(function(): boolean
-			return #bot_list:get() > 0 and bots_open:get()
 		end, ui.scroll {
 			id = "sidebar-bots-scroll",
 			ref = bots_scroll_ref,
@@ -796,9 +765,12 @@ end
 
 -- The sidebar's Bots / Chats tabs (issue #748): which side shows, the
 -- automatic move to a chat's side when a chat is opened from elsewhere, and
--- each side's unread / state badge while it is not the one showing. Kept out
--- of the sidebar's own function so its locals stay within Luau's limit; the
--- sidebar keeps only what it builds and the three predicates it asks.
+-- each side's unread badge (neither tab shows a state indicator: the Bots
+-- tab keeps only its unread count, shown even while Bots is active, issues
+-- #890 and #947; the Chats tab follows it, keeping its unread pill to the
+-- inactive side). Kept out of the sidebar's own function so its locals stay
+-- within Luau's limit; the sidebar keeps only what it builds and the three
+-- predicates it asks.
 local function SidebarTabs(
 	props: Props,
 	index: any,
@@ -878,90 +850,60 @@ local function SidebarTabs(
 			tab_state:set("chats")
 		end
 	end)
-	-- What each side says while it is not the one showing: its unread total
-	-- (every row's count added up) and its most pressing state, in the
-	-- sidebar's URGENCY order (approval > input > failed > …). A row running
-	-- threads is working, even when its own state is at rest.
-	type TabBadge = { unread: number, status: status.Kind? }
-	local function add_badge(seen: { [string]: boolean }, unread: number, best: status.Kind?, s: any): (number, status.Kind?)
+	-- What each side says: its unread total (every row's count added up).
+	-- Neither tab carries a state indicator (the Bots side dropped its own in
+	-- issue #890; Chats follows): a row's state or running threads never puts
+	-- a dot on a tab. The Bots side shows its unread count even while active
+	-- (issue #947); Chats shows its own only while inactive.
+	type TabBadge = { unread: number }
+	local function add_unread(seen: { [string]: boolean }, unread: number, s: any): number
 		if s.id ~= nil then
 			if seen[s.id] then
-				return unread, best
+				return unread
 			end
 			seen[s.id] = true
 		end
-		best = pressing_of(best, s.status)
-		if (tonumber(s.subagents) or 0) > 0 then
-			best = pressing_of(best, "working")
-		end
-		return unread + (tonumber(s.unread) or 0), best
+		return unread + (tonumber(s.unread) or 0)
 	end
 	local bot_badge = ui.computed(function(): TabBadge
-		local unread, best = 0, nil :: status.Kind?
+		local unread = 0
 		local seen: { [string]: boolean } = {}
 		for _, b in bot_list:get() do
-			best = pressing_of(best, b.status)
-			-- (A bot's chats carry its states, unread counts and running threads;
-			-- the bot row itself has no counts of its own — issue #575.)
+			-- (A bot's chats carry its unread counts; the bot row itself has
+			-- none of its own — issue #575.)
 			for _, c in b.chats or {} do
-				unread, best = add_badge(seen, unread, best, c)
+				unread = add_unread(seen, unread, c)
 			end
 		end
-		return { unread = unread, status = best }
+		return { unread = unread }
 	end)
 	local chat_badge = ui.computed(function(): TabBadge
-		local unread, best = 0, nil :: status.Kind?
+		local unread = 0
 		local seen: { [string]: boolean } = {}
 		local ix = index:get()
 		for _, s in ix.everything do
-			unread, best = add_badge(seen, unread, best, s)
+			unread = add_unread(seen, unread, s)
 		end
 		for _, id in ix.pinned_ids do
 			local s = ix.by_id[id]
 			if s then
-				unread, best = add_badge(seen, unread, best, s)
+				unread = add_unread(seen, unread, s)
 			end
 		end
-		return { unread = unread, status = best }
+		return { unread = unread }
 	end)
-	-- A tab's trailing marks: its state's dot (the sidebar row's hue and
-	-- pulse, its long name a tooltip) and its unread count in the accent
-	-- pill, only while each has something to say.
-	local function tab_trail(badge_state: any, which: string): Node
-		local function away(): boolean
-			return tab_choice() ~= which
-		end
-		local function has_any(): boolean
+	-- A tab's trailing mark: its unread count in the accent pill, only while
+	-- it has something to say. The Bots tab shows it even while active (issue
+	-- #947); Chats keeps its own to the inactive side. Neither tab shows a
+	-- state dot.
+	local function tab_trail(badge_state: any, which: string, unread_active: boolean): Node
+		local function shown(): boolean
 			local b = badge_state:get()
-			return away() and (b.unread > 0 or b.status ~= nil)
+			return b.unread > 0 and (unread_active or tab_choice() ~= which)
 		end
-		return ui.show(has_any, ui.row {
-			shrink = 0,
-			items = "center",
-			gap = "$zeron.space.tight",
-			ui.presence(function(): string?
-				local kind = if away() then badge_state:get().status else nil
-				return kind or nil
-			end, function(kind: string): Node
-				local k = status.KINDS[kind :: status.Kind]
-				return ui.div {
-					class = `sidebar-tab-{which}-state`,
-					shrink = 0,
-					w = 16,
-					h = 16,
-					items = "center",
-					justify = "center",
-					label = k.long,
-					tooltip = k.long,
-					status.StatusDot { kind = kind :: status.Kind, size = 6 },
-				}
-			end),
-			ui.show(function(): boolean
-				return away() and badge_state:get().unread > 0
-			end, SessionRow.unread(function(): number
-				return badge_state:get().unread
-			end)),
-		})
+		return ui.show(shown, SessionRow.unread(function(): number
+			return badge_state:get().unread
+		end))
 	end
 	local bar: Node = Segmented {
 		id = "sidebar-tabs",
@@ -969,8 +911,8 @@ local function SidebarTabs(
 		fill = true,
 		label = locale.t("ds.sidebar.tabs"),
 		options = {
-			{ value = "bots", label = locale.t("ds.sidebar.tab_bots"), trail = tab_trail(bot_badge, "bots") },
-			{ value = "chats", label = locale.t("ds.sidebar.tab_chats"), trail = tab_trail(chat_badge, "chats") },
+			{ value = "bots", label = locale.t("ds.sidebar.tab_bots"), trail = tab_trail(bot_badge, "bots", true) },
+			{ value = "chats", label = locale.t("ds.sidebar.tab_chats"), trail = tab_trail(chat_badge, "chats", false) },
 		},
 	}
 	local function bar_shown(): boolean
@@ -2831,42 +2773,42 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		}, tall
 	end
 
-	-- The top: a new chat and search, each a row (collapsed, its icon).
-	local top = ui.column {
-		-- Where plugins add beside New chat and Search.
-		hook = if is_island then "rail.actions" else "sidebar.actions",
-		id = if is_island then nil else "sidebar-actions",
-		w_full = true,
-		gap = "$zeron.list.gap",
-		shrink = 0,
-		row {
-			name = function(): string
-				return locale.s("ds.sidebar.new_chat")
-			end,
-			lead = Icon { name = "plus", size = 16 },
-			words = line(label(function(): string
-				return locale.s("ds.sidebar.new_chat")
-			end, nil, "$font.weight.medium"), hint(ui.shortcut_text("cmd+n"))),
-			on_click = function()
-				if props.on_new then
-					props.on_new(nil)
-				end
-			end,
-		},
-		row {
-			name = function(): string
-				return locale.s("ds.sidebar.search")
-			end,
-			lead = Icon { name = "search", size = 16 },
-			words = line(label(function(): string
-				return locale.s("ds.sidebar.search")
-			end), hint(ui.shortcut_text("cmd+k"))),
-			on_click = props.on_search,
-		},
-		if props.pages
-			-- (Each page's row follows it: a plugin renaming its page or
-			-- changing its icon shows here in place.)
-			then ui.each(props.pages, function(_: any, _i: number, now: State<any>): Node
+	-- The tabs (Bots / Chats, issue #748), their badges, and the rule that a
+	-- chat opened elsewhere brings its side forward.
+	local tabs = SidebarTabs(props, index, selected, is_island)
+	-- The top: the tabs with search at their right; New chat under them on the
+	-- Chats side (issue #890). On the rail, new chat and search stand as rows.
+	local new_chat_row = row {
+		name = function(): string
+			return locale.s("ds.sidebar.new_chat")
+		end,
+		lead = Icon { name = "plus", size = 16 },
+		words = line(label(function(): string
+			return locale.s("ds.sidebar.new_chat")
+		end, nil, "$font.weight.medium"), hint(ui.shortcut_text("cmd+n"))),
+		on_click = function()
+			if props.on_new then
+				props.on_new(nil)
+			end
+		end,
+	}
+	local search_button = IconButton {
+		icon = "search",
+		size = "md",
+		tone = "quiet",
+		label = locale.s("ds.sidebar.search"),
+		tooltip = locale.s("ds.sidebar.search"),
+		on_click = props.on_search,
+	}
+	local pages = if props.pages
+		-- (Each page's row follows it: a plugin renaming its page or
+		-- changing its icon shows here in place. None at all takes no room:
+		-- an empty list was still a gap under New chat.)
+		then ui.show(function(): boolean
+			local list = control.value(props.pages)
+			return type(list) == "table" and #list > 0
+		end, function(): Node
+			return ui.each(props.pages :: any, function(_: any, _i: number, now: State<any>): Node
 				local function title(): string
 					return now:get().title or ""
 				end
@@ -2892,8 +2834,51 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				w_full = true,
 				gap = "$zeron.list.gap",
 			})
-			else nil,
-	}
+		end)
+		else nil
+	local top: Node
+	if is_island then
+		top = ui.column {
+			hook = "rail.actions",
+			w_full = true,
+			gap = "$zeron.list.gap",
+			shrink = 0,
+			new_chat_row,
+			row {
+				name = function(): string
+					return locale.s("ds.sidebar.search")
+				end,
+				lead = Icon { name = "search", size = 16 },
+				words = line(label(function(): string
+					return locale.s("ds.sidebar.search")
+				end), hint(ui.shortcut_text("cmd+k"))),
+				on_click = props.on_search,
+			},
+			pages,
+		}
+	else
+		local header = ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$zeron.space.tight",
+			justify = "end",
+			ui.show(tabs.bar_shown, function(): Node
+				return ui.row { grow = 1, min_w = 0, shrink = 1, tabs.bar }
+			end),
+			search_button,
+		}
+		top = ui.column {
+			-- Where plugins add beside New chat and Search.
+			hook = "sidebar.actions",
+			id = "sidebar-actions",
+			w_full = true,
+			gap = "$zeron.list.gap",
+			shrink = 0,
+			header,
+			ui.show(tabs.chats_shown, new_chat_row),
+			pages,
+		}
+	end
 
 	-- The middle: pinned, your sections, then the groups, as one virtualized
 	-- list (only the rows in view are built; a fold or a drag re-lays it
@@ -2901,10 +2886,8 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- the old fading over the new, as the view's grouping or sort changes.
 	local pins_open = opened["::pinned"]
 	local archived_open = opened["::archived"]
-	-- The Activity view's list (open until folded) and its shelves (folded
-	-- until opened: kept with the folds, `folded`, as open, as the empty
-	-- projects' fold is).
-	local activity_open = opened["::activity"]
+	-- The Activity view's shelves (folded until opened: kept with the folds,
+	-- `folded`, as open, as the empty projects' fold is).
 	local function shelf_open(key: string): State<boolean>
 		local k = `::shelf:{key}`
 		return {
@@ -2924,7 +2907,6 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- How many of the Archived shelf show (Crosspond's: 10, then 25 more a time).
 	local SHELF_FIRST, SHELF_MORE = 10, 25
 	local shelf_shown = ui.use_state(SHELF_FIRST)
-	local groups_open = opened["::groups"]
 	-- The empty projects' fold: closed until it's opened (kept with the
 	-- folds, `folded`, as open: the one fold that starts closed).
 	local EMPTIES = "::empty_projects"
@@ -3109,26 +3091,12 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			archived_open:set(on)
 		end)
 	end
-	local function groups_fold(): Fold
-		return fold_of("groups", function(): boolean
-			return groups_open:peek()
-		end, function(on: boolean)
-			groups_open:set(on)
-		end, true)
-	end
 	local function empties_fold(): Fold
 		return fold_of("empties", function(): boolean
 			return empties_open:peek()
 		end, function(on: boolean)
 			empties_open:set(on)
 		end, true, FLY)
-	end
-	local function activity_fold(): Fold
-		return fold_of("activity", function(): boolean
-			return activity_open:peek()
-		end, function(on: boolean)
-			activity_open:set(on)
-		end)
 	end
 	local function shelf_fold(key: string): Fold
 		local st = shelf_open(key)
@@ -3575,11 +3543,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end)
 				return all
 			end
-			local lf = activity_fold()
-			add({ kind = "title", key = "title:activity", place = "regular", chain = {}, title = "ds.sidebar.activity", n = #list, fold = activity_fold, open = activity_open, base = title_h })
-			if lf.present then
-				sessions_rows("activity", ranked(list), "none", { lf }, "regular")
-			end
+			sessions_rows("activity", ranked(list), "none", {}, "regular")
 			local shelves = {
 				{ key = "working", title = "ds.sidebar.working", sessions = ranked(shelved.working) },
 				{ key = "asleep", title = "ds.sidebar.asleep", sessions = ranked(shelved.asleep) },
@@ -3644,7 +3608,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end
 		end
 		-- The groups.
-		local all_groups, title = groups_of(by, placed)
+		local all_groups = groups_of(by, placed)
 		-- (Projects with none but archived sessions: after the rest, in a
 		-- fold of their own; or, not shown, nowhere.)
 		local gs: { Group } = {}
@@ -3660,17 +3624,14 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				table.insert(empties, g)
 			end
 		end
-		local gf = groups_fold()
-		local count = if by == "none" then #listed(gs[1].sessions) else #gs + #empties
-		add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = groups_fold, open = groups_open, base = title_h })
-		if gf.present then
-			-- A group's header, then what's under it: its sessions (its first
-			-- few, then "Show N more"), or with two levels on, its inner
-			-- groups', each indented a step, on its trunk. `chain`: the
-			-- header's folds; `only_peeks`: its group folded away above it,
-			-- only those in a state (and their groups) still listed;
-			-- `outer`: the trunk it hangs off (an inner group's).
-			local base = { gf }
+		-- A group's header, then what's under it: its sessions (its first
+		-- few, then "Show N more"), or with two levels on, its inner
+		-- groups', each indented a step, on its trunk. `chain`: the header's
+		-- folds; `only_peeks`: its group folded away above it, only those in
+		-- a state (and their groups) still listed; `outer`: the trunk it
+		-- hangs off (an inner group's).
+		do
+			local base: { Fold } = {}
 			local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?)
 				local f = group_fold(g.key)
 				add({ kind = "group", key = `group:{g.key}`, place = "regular", chain = chain, g = g, trunk = outer, base = function(): number
@@ -3818,7 +3779,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					return TITLE + gap_after
 				end })
 				if ef.present then
-					local inner = { gf, ef }
+					local inner = { ef }
 					for _, g in empties do
 						emit_group(g, inner, false, nil)
 					end
@@ -4495,10 +4456,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local shown: { string } = {}
 			local picks: { string } = {}
 			-- (The bots' chats come before the list, as the bots stand above
-			-- it; hidden while their section is folded, none is picked, and a
-			-- bot's folded chats past its first few are not picked either
-			-- (issue #797).)
-			if props.bots and (props.bots_open == nil or props.bots_open:get()) then
+			-- it; a bot's folded chats past its first few are not picked
+			-- either (issue #797).)
+			if props.bots then
 				local all_bots = control.value(props.bots)
 				if type(all_bots) == "table" then
 					local open = expanded:get()
@@ -5869,9 +5829,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- (ds/motion `content`), as the panel's does.)
 	local body_el: any = nil
 	local body_ref = ui.ref()
-	-- The tabs (Bots / Chats, issue #748), their badges, and the rule that a
-	-- chat opened elsewhere brings its side forward.
-	local tabs = SidebarTabs(props, index, selected, is_island)
 	if not is_island then
 		local folded_was = collapsed:peek()
 		ui.effect(function()
@@ -5900,14 +5857,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 		h_full = true,
 		shrink = 0,
 		px = ui.raw(PAD, "its inset, counted in its rows' widths"),
-		pt = ui.raw(if props.card then PAD else (props.top or 0) + 4, "the title bar's strip over it, then its own inset"),
+		pt = ui.raw(if props.card then PAD + 4 else (props.top or 0) + 4, "the title bar's strip over it, then its own inset"),
 		gap = "$space.2",
 		top,
 	}
-	-- The tabs, only while there are bots and never on the rail.
-	if props.bots and not is_island then
-		table.insert(body, ui.show(tabs.bar_shown, tabs.bar))
-	end
 	-- The bots' tab: one row a bot, its own section, a click opening the
 	-- bot's conversation (a bot is where its work is talked about, not a
 	-- second surface). The rail shows none of it: a bot's row is its name,
