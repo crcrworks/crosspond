@@ -26,6 +26,10 @@ final class BotCell: UICollectionViewListCell {
     /// The Dashboard's Conversations `+` keeps the same action; this is the
     /// fast path from the row, as the desktop sidebar has it (issue #180).
     let newConversationButton = UIButton(type: .system)
+    /// A draft waits in the chat `+` would open (issue #800): a small round
+    /// dot over the `+`'s top-right corner, out of the flow so the button
+    /// never moves for it.
+    let newConversationDraftDot = UIView()
     var onNewConversation: (() -> Void)?
     private var vm: BotRowVM?
 
@@ -38,6 +42,10 @@ final class BotCell: UICollectionViewListCell {
         )
         newConversationButton.tintColor = Palette.secondary
         newConversationButton.addTarget(self, action: #selector(newConversationPressed), for: .touchUpInside)
+        newConversationDraftDot.backgroundColor = Palette.accent
+        newConversationDraftDot.isUserInteractionEnabled = false
+        newConversationDraftDot.isHidden = true
+        newConversationButton.addSubview(newConversationDraftDot)
         for v in [avatar, identity, newConversationButton] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
@@ -77,6 +85,8 @@ final class BotCell: UICollectionViewListCell {
         newConversationButton.isEnabled = vm.deviceOnline
         newConversationButton.accessibilityLabel = "New conversation with \(vm.name)"
         newConversationButton.accessibilityIdentifier = "bot-new-conversation-\(vm.id)"
+        newConversationDraftDot.isHidden = !vm.newChatDraft
+        newConversationDraftDot.accessibilityIdentifier = "bot-new-chat-draft-\(vm.id)"
 
         // An offline host's row keeps its last words but steps back.
         // (An archived bot has no row to dim: `BotRows.rows` leaves it out,
@@ -102,6 +112,21 @@ final class BotCell: UICollectionViewListCell {
 
         let plusSide = (44 * k).rounded()
         newConversationButton.frame = CGRect(x: b.width - right - plusSide, y: ((b.height - plusSide) / 2).rounded(), width: plusSide, height: plusSide)
+        // The dot's top-right corner sits on the `+` glyph's, inside the
+        // button (which is also what carries the offline dimming).
+        let glyphSide = (14 * k).rounded()
+        let dotSide = (6 * k).rounded()
+        let glyphTopRight = CGPoint(
+            x: newConversationButton.bounds.midX + glyphSide / 2,
+            y: newConversationButton.bounds.midY - glyphSide / 2
+        )
+        newConversationDraftDot.frame = CGRect(
+            x: glyphTopRight.x - dotSide / 2,
+            y: glyphTopRight.y - dotSide / 2,
+            width: dotSide,
+            height: dotSide
+        )
+        newConversationDraftDot.layer.cornerRadius = dotSide / 2
 
         let textX = avatar.frame.maxX + 10
         let nameH = (22 * k).rounded()

@@ -51,11 +51,13 @@ final class BotActivityPreviewController: UIViewController {
         strip.onTasks = { [weak self] in self?.showTray(.tasks) }
         strip.onThreads = { [weak self] in self?.showTray(.threads) }
         var state = CompanionStrip.State()
-        state.tasks = Self.tasks.count
-        state.waitingTasks = Self.tasks.filter { $0.status == "waitingUser" }.count
-        state.threads = Self.threads.count
-        state.runningThreads = Self.threads.filter { $0.status == "running" }.count
-        state.askingThreads = Self.threads.filter { $0.status == "awaitingInput" }.count
+        let activity = model
+        state.tasks = activity.tasks.count
+        state.waitingTasks = activity.tasks.filter { $0.status == "waitingUser" }.count
+        state.inProgress = activity.tasks.filter { $0.status == "inProgress" }.count
+        state.threads = activity.openThreads.count
+        state.runningThreads = activity.openThreads.filter { $0.status == "running" }.count
+        state.askingThreads = activity.openThreads.filter { $0.status == "awaitingInput" }.count
         strip.apply(state)
 
         composer.placeholder = "Message"
@@ -148,7 +150,7 @@ final class BotActivityPreviewController: UIViewController {
     private static let lines = [
         "Tasks and running threads ride the composer's chips and tray (issue #674), as Desktop's composer dock does — no two-row bar under the navigation bar.",
         "Tasks 4 opens the Tasks tab: each task with its threads indented beneath it; a row opens its task sheet, a thread opens its chat.",
-        "Threads 3 opens the Threads tab: only the open child threads of this conversation.",
+        "Threads 1 opens the Threads tab: only the loose child threads of this conversation.",
         "The new Side chats menu no longer offers New Side Chat; existing side chats and Fork stay where they were.",
         "…",
         "Filler, so the bottom stack can be seen over transcript rows.",

@@ -1,0 +1,9 @@
+[package]
+name = "zeron-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bounded Windows retry for atomic rename writes"
+
+[dependencies]

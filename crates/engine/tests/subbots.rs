@@ -53,6 +53,7 @@ impl Harness for Recorder {
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(vec![
             Model {
+                kind: Default::default(),
                 default: true,
                 id: "mock-1".into(),
                 label: "Mock 1".into(),
@@ -62,6 +63,7 @@ impl Harness for Recorder {
                 options: vec![],
             },
             Model {
+                kind: Default::default(),
                 default: false,
                 id: "mock-narrow".into(),
                 label: "Mock narrow".into(),
@@ -228,6 +230,7 @@ impl Rig {
                 !request
                     .prompt
                     .contains("This is your own conversation with your person")
+                    && !request.prompt.contains("A thread you started completed")
             })
             .next_back()
             .unwrap_or_else(|| panic!("no run carried {needle}: {:?}", self.ran()))
@@ -272,8 +275,8 @@ async fn a_bot_has_no_synthetic_worker_and_lists_only_named_subbots() {
     assert!(rows.is_empty(), "{rows:?}");
     let bot = rig.core.workspace.bot("ada").unwrap().expect("Ada");
     assert!(
-        bot.threads.model.is_none() && !bot.threads.read_only,
-        "default threads setting follows the bot and writes"
+        bot.threads.model.is_none(),
+        "default threads setting follows the bot"
     );
     rig.core.shutdown().await;
 }
@@ -295,7 +298,6 @@ async fn a_bots_threads_setting_is_not_a_subbot_row() {
         json!({
             "botId": "ada",
             "model": { "harness": "mock", "model": "mock-narrow" },
-            "readOnly": true,
         }),
     )
     .await
@@ -315,7 +317,6 @@ async fn a_bots_threads_setting_is_not_a_subbot_row() {
     assert_eq!(ids, vec!["s1"], "the bot's listing names no worker: {pane:?}");
     let ada = rig.core.workspace.bot("ada").unwrap().expect("Ada");
     assert_eq!(ada.threads.model.as_ref().unwrap().model.as_deref(), Some("mock-narrow"));
-    assert!(ada.threads.read_only);
     assert!(
         rig.core.workspace.subbot("ada:worker").unwrap().is_none(),
         "no worker row is written"
@@ -357,10 +358,12 @@ async fn an_archived_bot_keeps_its_threads_setting_without_a_worker_row() {
 
 /// The settings page of a bot that wrote no template of its own (issue #307's
 /// acceptance run, on the engine the app talks to): its listing has no worker
-/// (issue #639), and the seeded `development` template — the one its threads
-/// fall back to (issue #420) — declares the roles its rows bind.
+/// (issue #639), and the seeded `development` file in its own home — the one
+/// its threads fall back to (issue #420) — declares the roles its rows bind
+/// (issue #987: the roles are shown because that file is the bot's own, not
+/// because the engine has a bundled fallback).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_with_no_yaml_of_its_own_shows_the_bundled_roles() {
+async fn a_bot_with_seeded_development_shows_its_roles() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat = rig.bot("ada", "Ada").await;
@@ -424,6 +427,130 @@ async fn a_bot_with_no_yaml_of_its_own_shows_the_bundled_roles() {
         words.contains(&"reviewer — from development".to_string()),
         "{words:?}"
     );
+    // The engine's own bot-scoped listing agrees: the seeded file is the bot's
+    // workflow, so its roles (implementer, reviewer) show.
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let names: Vec<&str> = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .filter_map(|row| row["role"].as_str())
+        .collect();
+    for role in ["implementer", "reviewer"] {
+        assert!(names.contains(&role), "{role} missing from {listed}");
+    }
+    rig.core.shutdown().await;
+}
+
+/// Issue #987: a bot's role listing is scoped to the workflows its own home
+/// owns. A bot with no workflow files shows no roles even though the engine's
+/// bundled `development` still answers runs and even when account/bot role
+/// bindings exist; a bot with only a custom workflow shows only that
+/// workflow's roles, and resolution for a shown role is unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bots_role_listing_shows_only_roles_from_its_own_workflows() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    let _bob_chat = rig.bot("bob", "Bob").await;
+    rig.create_subbot(json!({
+        "subbotId": "shared-impl",
+        "name": "shared-impl",
+        "scope": "shared",
+        "memory": "off",
+    }))
+    .await
+    .expect("createSubbot");
+    // Bindings that would otherwise put `implementer` into a view: one
+    // account-level seed and one of Bob's own overrides.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "subbot": "shared-impl" }),
+    )
+    .await
+    .expect("account seed");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "bot": "bob", "subbot": "shared-impl" }),
+    )
+    .await
+    .expect("Bob's override");
+
+    // Bob owns no workflow: drop the seeded pair with its folder.
+    let bob_workflows = rig.home_of("bob").join("workflows");
+    std::fs::remove_dir_all(&bob_workflows).unwrap();
+    // Ada owns a custom workflow only: remove the seeded development pair and
+    // write `studio`, which declares a role of its own.
+    let ada_workflows = rig.home_of("ada").join("workflows");
+    for name in ["development.yaml", "development.md"] {
+        let path = ada_workflows.join(name);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::write(
+        ada_workflows.join("studio.yaml"),
+        "title: Studio\nentry: critique\nterminal: shipped\nstages:\n  - critique\n  - shipped\nloops:\n  - edge: critique-shipped\ncontracts:\n  - stage: critique\n    role: critic\n  - stage: shipped\n",
+    )
+    .unwrap();
+
+    let bob = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "bob" }))
+        .await
+        .expect("Bob's roles");
+    assert_eq!(
+        bob["roles"],
+        json!([]),
+        "a bot with no workflow shows no roles, even with bindings: {bob}"
+    );
+
+    let ada = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("Ada's roles");
+    let rows = ada["roles"].as_array().expect("roles");
+    assert_eq!(rows.len(), 1, "only studio's role is shown: {ada}");
+    assert_eq!(rows[0]["role"], json!("critic"), "{ada}");
+    assert_eq!(rows[0]["templates"], json!(["studio"]), "{ada}");
+    for hidden in ["implementer", "reviewer"] {
+        assert!(
+            !rows.iter().any(|row| row["role"] == hidden),
+            "bundled development's {hidden} leaked into Ada's view: {ada}"
+        );
+    }
+
+    // A shown role still resolves through the bot's binding and its subbot.
+    rig.create_subbot(json!({
+        "subbotId": "ada-critic",
+        "name": "critic",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "memory": "off",
+    }))
+    .await
+    .expect("createSubbot");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "critic", "bot": "ada", "subbot": "ada-critic" }),
+    )
+    .await
+    .expect("bind critic");
+    let ada = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("Ada's roles again");
+    let critic = ada["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "critic")
+        .cloned()
+        .expect("critic listed");
+    assert_eq!(critic["overrideSubbotId"], json!("ada-critic"), "{ada}");
+    assert_eq!(critic["resolved"]["subbotId"], json!("ada-critic"), "{ada}");
     rig.core.shutdown().await;
 }
 
@@ -459,7 +586,13 @@ async fn a_thread_that_names_no_subbot_is_the_worker_unchanged() {
         .expect("spawn as the worker");
     assert!(named.get("subbotId").is_none(), "{named}");
 
-    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    rig.wait_for("both threads ran", |rig| {
+        let ran = rig.ran();
+        ["tidy the pond notes", "tidy the shed notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
     for (brief, worker) in [
         ("tidy the pond notes", rig.run_containing("tidy the pond notes")),
         ("tidy the shed notes", rig.run_containing("tidy the shed notes")),
@@ -704,7 +837,13 @@ async fn memory_writes_follow_the_actor() {
     let worker_chat = worker_thread["childChatId"].as_str().unwrap().to_string();
     let subbot_chat = subbot_thread["childChatId"].as_str().unwrap().to_string();
 
-    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    rig.wait_for("both threads ran", |rig| {
+        let ran = rig.ran();
+        ["tidy the pond notes", "review the pond notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
     assert_eq!(
         rig.run_containing("tidy the pond notes").cwd,
         rig.home_of("ada").to_string_lossy(),
@@ -775,14 +914,29 @@ async fn memory_policy_decides_what_a_subbot_remembers() {
     .unwrap();
     std::fs::write(bot_home.join("memory/pond.md"), "# Pond\nThe bot's own pond.\n").unwrap();
 
-    // Inheriting is the default: a subbot nobody configured remembers with the
-    // bot, reading the same index any thread of the bot reads.
+    // A subbot nobody configured keeps no memory: the default is `off`, the
+    // narrowest reading.
+    let plain = rig
+        .create_subbot(json!({
+            "subbotId": "ada-plain",
+            "name": "plain",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(plain["memory"], json!("off"), "{plain}");
+    assert!(!rig.home_of("ada-plain").join("MEMORY.md").exists());
+
+    // Inheriting is an explicit choice: the subbot remembers with the bot,
+    // reading the same index any thread of the bot reads.
     let drafter = rig
         .create_subbot(json!({
             "subbotId": "ada-drafter",
             "name": "drafter",
             "scope": "own",
             "ownerBotId": "ada",
+            "memory": "inherit",
         }))
         .await
         .expect("createSubbot");
@@ -837,7 +991,13 @@ async fn memory_policy_decides_what_a_subbot_remembers() {
             .await
             .expect("spawn");
     }
-    rig.wait_for("all three threads ran", |rig| rig.ran().len() >= 3).await;
+    rig.wait_for("all three threads ran", |rig| {
+        let ran = rig.ran();
+        ["draft the pond notes", "implement the pond notes", "review the pond notes"]
+            .iter()
+            .all(|brief| ran.iter().any(|request| request.prompt.contains(brief)))
+    })
+    .await;
 
     // Inheriting: the bot's index reaches the run, and the site-knowledge split
     // is not imposed — the memory is simply the bot's.
@@ -958,9 +1118,10 @@ async fn a_done_subbot_is_kept_as_reference_and_refused_by_name() {
     rig.core.shutdown().await;
 }
 
-/// A bot's threads run as the bot itself, with the model and read-only flag on
-/// its `threads` setting; the legacy `worker` alias on a spawn is the same run
-/// (issue #639).
+/// A bot's threads run as the bot itself, with the model on its `threads`
+/// setting; the legacy `worker` alias on a spawn is the same run (issue #639).
+/// A legacy `readOnly` parameter is ignored: the bot's own threads stay
+/// write-capable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bot_threads_settings_shape_the_run_and_keep_the_bots_home() {
     let dir = tempfile::tempdir().unwrap();
@@ -979,7 +1140,19 @@ async fn bot_threads_settings_shape_the_run_and_keep_the_bots_home() {
         .await
         .expect("configure the bot's threads");
     assert_eq!(configured["threads"]["model"]["model"], json!("mock-narrow"));
-    assert_eq!(configured["threads"]["readOnly"], json!(true));
+    assert!(
+        configured["threads"].get("readOnly").is_none(),
+        "bot-level read-only is gone from the row: {configured}"
+    );
+
+    // A legacy payload naming only readOnly is accepted as a no-op and does not
+    // narrow the bot's own threads.
+    let legacy = rig
+        .rpc(methods::SET_BOT_THREADS, json!({ "botId": "ada", "readOnly": true }))
+        .await
+        .expect("old readOnly payload is ignored");
+    assert_eq!(legacy["threads"]["model"]["model"], json!("mock-narrow"));
+    assert!(legacy["threads"].get("readOnly").is_none(), "{legacy}");
 
     let spawned = rig
         .spawn(json!({ "botId": "ada", "brief": "tidy the shed notes", "subbot": "worker" }))
@@ -1000,8 +1173,8 @@ async fn bot_threads_settings_shape_the_run_and_keep_the_bots_home() {
     );
     assert_eq!(
         run.sandbox,
-        zeron_proto::SandboxLevel::ReadOnly,
-        "a read-only threads setting narrows the run"
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "a bot's own thread is not narrowed by the removed read-only setting"
     );
 
     // Configuring the legacy alias as a subbot is refused: the setting is on
@@ -1343,7 +1516,7 @@ async fn a_bots_conversation_lists_the_subbots_it_may_run() {
         "{prompt}"
     );
     assert!(
-        prompt.contains("- `reviewer` — Reviews a diff, never the author. (read-only)"),
+        prompt.contains("- `reviewer` — Reviews a diff, never the author. (read-only)\n"),
         "{prompt}"
     );
     assert!(!prompt.contains("old reviewer"), "a retired subbot starts no run: {prompt}");
@@ -1382,10 +1555,10 @@ async fn a_bots_conversation_lists_the_subbots_it_may_run() {
     rig.core.shutdown().await;
 }
 
-/// `readOnly` is a capability, not a label: a run that resolves to a read-only
-/// subbot executes read-only, whether the thread was spawned as it or runs as a
-/// `worker` that was narrowed — and the chat row it runs under says so too, so a
-/// steer rebuilt from the row is narrowed with it.
+/// `readOnly` is a capability of a named subbot, not a label: a run that
+/// resolves to a read-only subbot executes read-only, and the chat row it runs
+/// under says so too, so a steer rebuilt from the row is narrowed with it. The
+/// bot's own threads stay writable even when a legacy `readOnly` is sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_only_subbot_runs_read_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -1438,25 +1611,25 @@ async fn a_read_only_subbot_runs_read_only() {
         "an ordinary thread keeps the bot's sandbox"
     );
 
-    // A bot's own threads setting read-only narrows what a thread that names
-    // no subbot runs (issue #639).
+    // A legacy bot-level readOnly payload is ignored: a thread that names no
+    // subbot still runs with the bot's writable sandbox.
     rig.rpc(
         methods::SET_BOT_THREADS,
         json!({ "botId": "ada", "readOnly": true }),
     )
     .await
-    .expect("narrow the bot's threads");
+    .expect("the old readOnly payload does not break");
     rig.spawn(json!({ "botId": "ada", "brief": "sweep the shed notes" }))
         .await
-        .expect("spawn as the configured worker");
-    rig.wait_for("the configured worker ran", |rig| {
+        .expect("spawn as the bot itself");
+    rig.wait_for("the bot itself ran", |rig| {
         rig.ran().iter().any(|request| request.prompt.contains("sweep the shed notes"))
     })
     .await;
     assert_eq!(
         rig.run_containing("sweep the shed notes").sandbox,
-        zeron_proto::SandboxLevel::ReadOnly,
-        "a read-only worker narrows its threads too"
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "a bot's own thread is not narrowed by the removed setting"
     );
 
     // Nothing that reaches the chat widens it again: the dispatch clamp is the

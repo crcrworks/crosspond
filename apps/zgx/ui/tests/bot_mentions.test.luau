@@ -17,7 +17,8 @@ local BOTS = { ADA, POND, AWAY }
 local IMPLEMENTER = { id = "implementer", name = "Implementer", worker = false, done = false }
 local WORKER = { id = "ada:worker", name = "worker", worker = true, done = false }
 local RETIRED = { id = "old", name = "Old", worker = false, done = true }
-local SUBBOTS = { ada = { IMPLEMENTER, WORKER, RETIRED }, pond = {} }
+local PLANNER = { id = "planner", name = "Planner", worker = false, done = false }
+local SUBBOTS = { ada = { IMPLEMENTER, WORKER, RETIRED }, pond = { PLANNER } }
 
 local function handles(draft: string): { string }
 	local out = {}
@@ -69,22 +70,51 @@ test("a subbot is named through its parent, and only while it can run", function
 	expect(handles("@ada-lovelace look")).to_equal({ "ada-lovelace" })
 end)
 
-test("the composer offers each subbot as its parent bot's handle", function()
+local function subbot_rows(current_bot: string?): { { any } }
 	local rows = BotMention.section(BOTS, function(device: string?): string
 		return device or ""
-	end, SUBBOTS)
+	end, SUBBOTS, current_bot)
 	local found = {}
 	for _, row in rows do
 		if row.subbot then
 			table.insert(found, { row.value, row.label, row.detail, row.bot, row.subbot })
 		end
 	end
+	return found
+end
+
+test("the composer offers only this bot's subbots, by the subbot's own name", function()
+	local found = subbot_rows("ada")
 	expect(#found).to_be(1)
+	-- (The value stays the full handle the engine resolves; the label is the
+	-- subbot's own name, not its parent's handle in front.)
 	expect(found[1][1]).to_be("ada-lovelace:implementer")
-	expect(found[1][2]).to_be("@ada-lovelace:implementer")
+	expect(found[1][2]).to_be("@Implementer")
 	expect(found[1][3]).to_be("Ada Lovelace")
 	expect(found[1][4]).to_be("ada")
 	expect(found[1][5]).to_be("implementer")
+end)
+
+test("another bot's subbots are never offered, and an ordinary chat offers none", function()
+	expect(subbot_rows("pond")).to_equal({ { "pond:planner", "@Planner", "Pond", "pond", "planner" } })
+	expect(subbot_rows(nil)).to_equal({})
+	expect(subbot_rows("nobody")).to_equal({})
+	-- (The bots themselves are still listed for every chat.)
+	local rows = BotMention.section(BOTS, function(device: string?): string
+		return device or ""
+	end, SUBBOTS, "pond")
+	local bots = {}
+	for _, row in rows do
+		if not row.subbot then
+			table.insert(bots, row.value)
+		end
+	end
+	expect(bots).to_equal({ "ada-lovelace", "pond", "away" })
+end)
+
+test("an offered subbot's value is inserted and named as a mention", function()
+	local found = subbot_rows("ada")
+	expect(handles("@" .. found[1][1] .. " have a look")).to_equal({ "ada-lovelace:implementer" })
 end)
 
 test("a name at a word's start, after punctuation, is a mention", function()

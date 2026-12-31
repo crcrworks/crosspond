@@ -40,6 +40,7 @@ local control = require("@self/control")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Tile = require("@self/tile")
+local Avatar = require("@self/avatar")
 local Text = require("@self/text")
 local FadeText = require("@self/fade_text")
 local Switch = require("@self/switch")
@@ -52,12 +53,17 @@ local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 
 -- A session, as its row in the sidebar's regular density shows it: its
--- agent, its state (or when it last moved), its pull request, its project,
--- branch and device.
+-- agent (or the bot whose chat it is), its state (or when it last moved),
+-- its pull request, its project and branch.
 export type Session = {
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
+	-- The bot whose conversation or thread it is, by name: a bot's row wears
+	-- the bot's own avatar and names the bot on its second line (issue #1089).
+	bot: string?,
+	-- That bot's id, seeding its avatar as the sidebar's does.
+	bot_id: string?,
 	project: string?,
 	-- Its project's id (its tile then `.project-icon`).
 	project_id: string?,
@@ -80,7 +86,8 @@ export type Item = {
 	-- "settings", anything else's "commands".
 	scope: string?,
 	-- Its glyph: an icon, a harness mark, or a project's tile (its hue or
-	-- artwork). A session shows its agent. With none, the slot stays empty.
+	-- artwork). A session shows its bot's avatar or its agent. With none,
+	-- the slot stays empty.
 	icon: Icon.Name?,
 	mark: Mark.Name?,
 	hue: string?,
@@ -398,6 +405,9 @@ local function prepare(item: Item): Prepared
 	local f = { { key = "label", text = label, weight = 100 } }
 	local s = item.session
 	if s then
+		if s.bot then
+			table.insert(f, { key = "bot", text = string.lower(s.bot), weight = 45 })
+		end
 		if s.project then
 			table.insert(f, { key = "project", text = string.lower(s.project), weight = 40 })
 		end
@@ -1620,15 +1630,18 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		ui.column { w_full = true, shrink = 0, ui.row(scope_items), rule() }
 	)
 
-	-- A row's glyph, in its slot: a session's agent, a project's tile, a
-	-- mark, an icon; or the slot empty (the label still on the line).
+	-- A row's glyph, in its slot: a bot chat's own avatar, another session's
+	-- agent, a project's tile, a mark, an icon; or the slot empty (the label
+	-- still on the line).
 	local function glyph(item: Item): Node
 		local s = item.session
 		local inner: Node? = nil
 		if s then
-			inner = if s.agent
-				then Mark { name = s.agent, size = 14, bare = true }
-				else ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" }
+			inner = if s.bot
+				then Avatar { seed = s.bot_id or s.bot, size = SLOT, label = s.bot, class = "palette-bot-avatar" }
+				elseif s.agent
+					then Mark { name = s.agent, size = 14, bare = true }
+					else ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" }
 		elseif item.hue or item.src or item.emoji then
 			inner = Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = SLOT, project = item.project }
 		elseif item.mark then
@@ -1808,10 +1821,11 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				if corner then
 					table.insert(line, corner)
 				end
-				-- The second line: its project, branch and device, as the
-				-- sidebar's regular rows read, each marked where it matched.
+				-- The second line: the bot whose chat this is, then its
+				-- project and branch, each marked where it matched. (The
+				-- device it runs on is not shown here; issue #1089.)
 				local detail: { Node } = {}
-				local function part(icon: Node, key: string, text: string, last: boolean)
+				local function part(icon: Node, key: string, text: string, last: boolean, style: TextStyle?): Node
 					table.insert(
 						detail,
 						ui.row {
@@ -1820,18 +1834,24 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 							shrink = if last then 1 else 0,
 							min_w = 0,
 							icon,
-							live(item.id, key, text, { text_size = "$font.size.xs", color = "$text.tertiary", shrink = if last then 1 else 0 }),
+							live(item.id, key, text, style or { text_size = "$font.size.xs", color = "$text.tertiary", shrink = if last then 1 else 0 }),
 						}
 					)
 				end
+				if s.bot then
+					part(
+						Avatar { seed = s.bot_id or s.bot, size = 12, label = s.bot, class = "palette-bot-avatar" },
+						"bot",
+						s.bot,
+						s.project == nil and s.branch == nil,
+						{ text_size = "$font.size.xs", color = "$accent", shrink = if s.project == nil and s.branch == nil then 1 else 0 }
+					)
+				end
 				if s.project then
-					part(Tile { label = s.project, hue = s.hue, src = s.src, emoji = s.emoji, size = 12, project = s.project_id }, "project", s.project, s.branch == nil and s.device == nil)
+					part(Tile { label = s.project, hue = s.hue, src = s.src, emoji = s.emoji, size = 12, project = s.project_id }, "project", s.project, s.branch == nil)
 				end
 				if s.branch then
-					part(ui.div { color = "$text.tertiary", Icon { name = "git-branch", size = 11 } }, "branch", s.branch, s.device == nil)
-				end
-				if s.device then
-					part(ui.div { color = "$text.tertiary", Icon { name = if s.device == "Cloud" then "cloud" else "monitor", size = 11 } }, "device", s.device, true)
+					part(ui.div { color = "$text.tertiary", Icon { name = "git-branch", size = 11 } }, "branch", s.branch, true)
 				end
 				table.insert(content, glyph(item))
 				local detail_row: { [any]: any } = { w_full = true, h = 16, gap = "$space.3", items = "center", overflow = "hidden" }

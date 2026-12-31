@@ -399,6 +399,27 @@ local function service(id: string): any
 		return agents("answer", s)
 	end
 
+	-- The Vault connections you allowed this plugin ("vault.use"): only
+	-- connection id, service, account label and status — never a token,
+	-- header or secret. No account is shared by installing the plugin; each
+	-- connection is allowed separately in Settings.
+	function M.vault_connections(): any
+		return op("vault", { action = "connections" })
+	end
+
+	-- A typed Vault host operation ("vault.use"): e.g. `mail.list`,
+	-- `mail.read`, `mail.search`, `mail.draft`, `mail.send`, `mail.delete`
+	-- (and `google.*`, `apple.*`). The host adapter fixes the endpoint and
+	-- holds the credential; the plugin never names a URL or sees a token.
+	-- External effects such as send and delete return
+	-- `{ ok = false, confirmationRequired = true, confirmationId = ... }`
+	-- until the person confirms that exact content once.
+	function M.vault(action: string, args: { [string]: any }?): any
+		local a = table.clone(args or {})
+		a.action = action
+		return op("vault", a)
+	end
+
 	-- A promise done after `seconds`.
 	function M.sleep(seconds: number): any
 		return op("sleep", { seconds = seconds })

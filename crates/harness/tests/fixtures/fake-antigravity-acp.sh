@@ -118,6 +118,12 @@ while read -r line; do
       emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
       continue
     fi
+    if has "$line" 'quota-warning'; then
+      emit '{"method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"⚠ Individual "}}}}'
+      emit '{"method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"quota reached. Please try again later."}}}}'
+      emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      exit 0
+    fi
     if has "$line" 'permissions'; then
       read_pick=$(ask read ',"title":"Read lib.rs","locations":[{"path":"/w/src/lib.rs"}]')
       edit_pick=$(ask edit ',"title":"Edit lib.rs","locations":[{"path":"/w/src/lib.rs"}]')

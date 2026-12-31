@@ -31,8 +31,8 @@ local recent = ui.persist("shell_palette_recent", {} :: { string })
 
 type Item = any
 
--- A chat as the palette lists it: its glyph, state, project, branch and
--- where it runs, as the sidebar's regular row says it.
+-- A chat as the palette lists it: its glyph, state, project and branch,
+-- and the bot whose conversation or thread it is (issue #1089).
 local function session_items(): { Item }
 	local now = sessions.now:get()
 	local projects: { [string]: sessions.Project } = {}
@@ -43,6 +43,26 @@ local function session_items(): { Item }
 	for _, d in now.devices do
 		devices[d.id] = d.name
 	end
+	-- Bots by id, active and archived (their chats are still listed here),
+	-- and each bot's legacy conversation chat by its id.
+	local bots: { [string]: string } = {}
+	local bot_chat: { [string]: string } = {}
+	for _, b in now.bots or {} do
+		if b.id and b.name then
+			bots[b.id] = b.name
+		end
+		if b.id and b.conversation and b.conversation ~= "" then
+			bot_chat[b.conversation] = b.id
+		end
+	end
+	for _, b in now.archived_bots or {} do
+		if b.id and b.name and bots[b.id] == nil then
+			bots[b.id] = b.name
+		end
+		if b.id and b.conversation and b.conversation ~= "" and bot_chat[b.conversation] == nil then
+			bot_chat[b.conversation] = b.id
+		end
+	end
 	local pinned: { [string]: boolean } = {}
 	for _, id in now.places.pinned do
 		pinned[id] = true
@@ -50,6 +70,8 @@ local function session_items(): { Item }
 	local out: { Item } = {}
 	local function add(c: sessions.Chat, archived: boolean)
 		local p = if c.project then projects[c.project] else nil
+		local bot_id = if c.bot and c.bot ~= "" then c.bot else bot_chat[c.id]
+		local bot = if bot_id then (bots[bot_id] or bot_id) else nil
 		table.insert(out, {
 			id = `session:{c.id}`,
 			label = c.title,
@@ -58,6 +80,8 @@ local function session_items(): { Item }
 				status = c.status,
 				time = c.updated,
 				agent = c.agent,
+				bot = bot,
+				bot_id = bot_id,
 				project = if p then p.name else nil,
 				project_id = if p then p.id else nil,
 				hue = if p then (route.look(p.id) or { hue = route.hue(p.id) }).hue else nil,
@@ -462,21 +486,23 @@ local function root(): { Item }
 	if open.name == "session" and open.session then
 		local id = open.session :: string
 		for _, c in sessions.now:get().chats do
-			if c.id == id and c.status ~= "working" then
-				table.insert(out, {
-					id = "a-archive",
-					label = locale.s("shell.palette.archive_session"),
-					section = locale.s("shell.palette.actions"),
-					icon = "archive-minimalistic",
-					shortcut = "cmd+shift+a",
-					keywords = "thread",
-					run = function()
-						local sidebar: any = boundary.load("@app/screens/shell/sidebar")
-						if sidebar then
-							sidebar.archive(id)
-						end
-					end,
-				})
+			if c.id == id then
+				local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+				if sidebar and not sidebar.busy_chat(c) then
+					table.insert(out, {
+						id = "a-archive",
+						label = locale.s("shell.palette.archive_session"),
+						section = locale.s("shell.palette.actions"),
+						icon = "archive-minimalistic",
+						shortcut = "cmd+shift+a",
+						keywords = "thread",
+						run = function()
+							if sidebar then
+								sidebar.archive(id)
+							end
+						end,
+					})
+				end
 			end
 		end
 	end

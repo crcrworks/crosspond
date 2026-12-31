@@ -118,3 +118,42 @@ fn composer_dictation_transitions_keep_the_editors_draft_and_selection() {
         }
     }
 }
+
+#[test]
+fn composer_newline_from_compact_keeps_the_first_line_in_view() {
+    // Issue #946: adding a newline to the compact composer grows it to
+    // expanded; the editor must not end up scrolled with the first line
+    // clipped at the top (which reads as upside-down/garbled glyphs).
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/composer_fixture.luau");
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
+    let gpu = zgx_gpu::GpuRenderer::new(800, 600).expect("a GPU");
+    for font in crate::fonts() {
+        font.expect("the app's fonts")
+            .install(&mut gpu.text_system().borrow_mut());
+    }
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
+    app.ui.scene.borrow_mut().resize(700., 600.);
+    app.frames(30);
+    app.fill(
+        "role:textbox",
+        "じゃあ、10時にロビーでちゃんと進めていいんだよ。",
+    );
+    app.frames(30);
+    let field = app.find("role:textbox").unwrap();
+    let editor = app.ui.editor_within(field).unwrap();
+    let text = editor.editor.borrow().text().to_string();
+    editor.set_selection(text.len(), text.len());
+    app.keys("shift+Enter");
+    app.frames(40);
+    assert_eq!(app.error(), None);
+    let field_box = app.bounds("role:textbox");
+    let first_line = editor.text_area(0..0).expect("the first line's area");
+    assert!(
+        first_line.y >= field_box.y - 0.5,
+        "the first line is scrolled above the field and clipped: line top {:.1}, field top {:.1}",
+        first_line.y,
+        field_box.y
+    );
+}

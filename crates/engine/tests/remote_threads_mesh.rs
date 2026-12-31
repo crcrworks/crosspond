@@ -165,6 +165,12 @@ async fn a_peer_call_crosses_pinned_direct_links() {
         .find(|host| host["deviceId"] == json!("device-b"))
         .expect("the peer's row");
     assert_eq!(row["runsEngine"], json!(true), "B runs an engine: {row}");
+    assert_eq!(row["peer"], json!(true), "the row is an engine peer: {row}");
+    assert_eq!(
+        row["hostDeviceId"],
+        json!("device-b"),
+        "the host's own engine id is listed for the UI: {row}"
+    );
     assert_eq!(
         row["pairedBack"],
         json!(false),
@@ -370,6 +376,39 @@ async fn a_local_only_method_is_refused_to_a_peer() {
     b.shutdown().await;
 }
 
+/// Issue #818 follow-up: `ApplyUpdate` for another device resolves through
+/// PeerLinks (not a raw LinkCache pre-check), so a peer-only target reaches
+/// the host's DirectPeerGuard and updater instead of looking unreachable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_update_forward_resolves_over_peer_links_without_a_link_cache() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    assert!(a.core().links().is_none(), "A has no edge LinkCache");
+    let error = zeron_rpc::memory_client(a.core().rpc_service())
+        .call(
+            zeron_rpc::methods::APPLY_UPDATE,
+            json!({ "targetDeviceId": b.core().device_id }),
+        )
+        .await
+        .expect_err("B has no updater in this test");
+    let text = error.to_string();
+    assert!(
+        text.contains("wasn't installed") || text.contains("updates unavailable"),
+        "ApplyUpdate reached B's updater over peer links: {text}"
+    );
+    assert!(
+        !text.contains("can't be reached")
+            && !text.contains("remote routing unavailable")
+            && !text.contains("direct peer method list"),
+        "it was not rejected before reaching B: {text}"
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[test]
 fn the_peer_method_list_and_capability_names_are_gated() {
     assert_eq!(zeron_proto::capabilities::ENGINE_HOST, "engine-host");
@@ -406,6 +445,18 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         zeron_rpc::methods::UPLOAD_COMMIT,
         &json!({})
     ));
+    for method in [
+        zeron_rpc::methods::PLUGIN_DELIVER,
+        zeron_rpc::methods::SERVE_PLUGIN_CALL,
+        zeron_rpc::methods::SERVE_PLUGIN_AGENTS,
+        zeron_rpc::methods::CHECK_PLUGIN_KEY,
+        zeron_rpc::methods::APPLY_UPDATE,
+    ] {
+        assert!(
+            zeron_rpc::peer_allowed(method, &json!({})),
+            "{method} crosses a direct peer link"
+        );
+    }
     assert!(!zeron_rpc::peer_allowed(
         zeron_rpc::methods::GET_DIRECT_SYNC,
         &json!({})
@@ -422,6 +473,27 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         zeron_rpc::methods::ENGINE_READY,
         &json!({})
     ));
+    // Issue #817: the UI surface a paired desktop viewer needs stays off the
+    // engine-mesh peer allow-list (it travels over RelayGuard as a viewer).
+    for method in [
+        zeron_rpc::methods::RESPOND_INPUT,
+        zeron_rpc::methods::LIST_MODELS,
+        zeron_rpc::methods::OPEN_TERMINAL,
+        zeron_rpc::methods::SUBSCRIBE_TERMINAL,
+        zeron_rpc::methods::WRITE_TERMINAL,
+        zeron_rpc::methods::LIST_REPOS,
+        zeron_rpc::methods::FETCH_ALL,
+        zeron_rpc::methods::WATCH_WORKSPACE_GIT_STATUS,
+        zeron_rpc::methods::OWN_VOICE_V2,
+        zeron_rpc::methods::READ_ATTACHMENT_CHUNK,
+        zeron_rpc::methods::READ_CHAT_IMAGE_CHUNK,
+        zeron_rpc::methods::READ_CHAT_AUDIO_CHUNK,
+    ] {
+        assert!(
+            !zeron_rpc::peer_allowed(method, &json!({})),
+            "{method} is a viewer operation, not a mesh seam"
+        );
+    }
 }
 
 // ── S2: read-only peer registries, one writer per row ───────────────────────
@@ -1762,9 +1834,166 @@ async fn a_refused_spawn_starts_no_run_and_names_the_reason() {
     .expect_err("an unpaired target is refused before the network is touched");
     assert_eq!(
         unpaired,
-        format!("{name} is not paired with this engine — add it in Settings → Devices"),
-        "the refusal names the machine and where the link is added"
+        format!("{name} is not paired as a peer with this engine — running a thread there needs a peer pairing: open Settings → Devices and enroll it as a peer"),
+        "the refusal names the machine, the peer pairing a remote thread needs, and where to enroll it"
     );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Issue #1200: a viewer-only row (a pasted host string: `deviceId: "host"`,
+/// the host's real engine id in `hostDeviceId`) is not a peer, and a remote
+/// spawn there is refused with the peer-pairing enrollment wording — never
+/// through a viewer link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_viewer_only_pairing_refuses_a_spawn_by_naming_peer_enrollment() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    let b_id = b.core().device_id.clone();
+    let server = b.direct_server().expect("host listener");
+    let address = format!("127.0.0.1:{}", server.port());
+    // Replace the approved peer row with what pasting the host's own pairing
+    // string produces: a viewer-only row naming the host engine in
+    // `hostDeviceId`, and `host` as the device id.
+    let mut book = HostBook::open(book_path(a_dir.path()));
+    let existing = book
+        .hosts()
+        .into_iter()
+        .find(|host| {
+            host.device_id.as_deref() == Some(&b_id)
+                || host.host_device_id.as_deref() == Some(&b_id)
+        })
+        .expect("the learned row");
+    book.remove(&existing.id).expect("remove peer row");
+    book.upsert(PairedHostRecord {
+        id: address.clone(),
+        name: server.device_name().to_owned(),
+        address,
+        pairing: server.pairing("127.0.0.1").to_string(),
+        platform: None,
+        device_id: Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID.to_owned()),
+        host_device_id: Some(b_id.clone()),
+        added_at: 0,
+        seen_at: None,
+    })
+    .expect("write viewer row");
+    a.core().peer_links().unwrap().invalidate(&b_id);
+
+    let refused = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("a viewer-only target is not a peer placement");
+    assert_eq!(
+        refused,
+        format!(
+            "{} is paired with this computer only as a viewer — running a thread there needs a peer pairing: open Settings → Devices and enroll it as a peer",
+            server.device_name()
+        )
+    );
+    assert!(
+        thread_rows(&a).is_empty(),
+        "no thread row for a viewer-only refusal"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Issue #1200: `EnrollDirectPeer` turns a viewer-only host row into a peer
+/// with the host person's approval — asking as `role: "peer"` for this
+/// engine's own device id — and then a remote spawn reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrolling_a_viewer_host_as_a_peer_makes_the_remote_spawn_work() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    let server = b.direct_server().expect("host listener");
+    let address = format!("127.0.0.1:{}", server.port());
+
+    // A pastes the host's own pairing string: a viewer-only row.
+    rpc(
+        &a,
+        zeron_rpc::methods::ADD_DIRECT_HOST,
+        json!({ "pairing": server.pairing("127.0.0.1").to_string() }),
+    )
+    .await
+    .expect("addDirectHost from the pasted string");
+    let row = || {
+        HostBook::open(book_path(a_dir.path()))
+            .hosts()
+            .into_iter()
+            .find(|host| host.id == address)
+            .expect("the host row")
+    };
+    assert_eq!(
+        row().device_id.as_deref(),
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        "pasting the host's string gives a viewer pairing"
+    );
+    assert!(
+        HostBook::open(book_path(a_dir.path()))
+            .peer_pairing(&b.core().device_id)
+            .is_none(),
+        "a viewer row is not a peer pairing"
+    );
+
+    // The person at B approves the engine's peer ask as it appears.
+    let approve = async {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if let Some(ask) = server.pending_pair_requests().into_iter().next() {
+                return server.approve_pairing(&ask.id).expect("the ask was live");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the engine never asked to enroll as a peer");
+    };
+    let (approved, enrolled) = tokio::join!(
+        approve,
+        rpc_direct(
+            &a,
+            zeron_rpc::methods::ENROLL_DIRECT_PEER,
+            json!({ "id": address }),
+        )
+    );
+    assert_eq!(approved.id, "device-a", "the host minted this engine's peer bearer");
+    assert_eq!(
+        approved.role,
+        zeron_sync::direct::server::DeviceWsRole::Peer,
+        "the enrolled bearer is a peer"
+    );
+    let enrolled = enrolled.expect("EnrollDirectPeer answers");
+    assert_eq!(enrolled["ok"], json!(true), "{enrolled}");
+    assert_eq!(enrolled["outcome"], json!("approved"), "{enrolled}");
+
+    let book = HostBook::open(book_path(a_dir.path()));
+    let row = row();
+    assert!(
+        book.peer_pairing(&b.core().device_id).is_some(),
+        "after enrollment the row is a peer: {row:?}"
+    );
+    assert_eq!(row.device_id.as_deref(), Some("device-b"));
+
+    // And a call now crosses the enrolled peer link.
+    let answered = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::LOCAL_DEVICE,
+        json!({}),
+    )
+    .await
+    .expect("the enrolled peer link answers");
+    assert_eq!(answered["deviceId"], json!("device-b"));
 
     a.shutdown().await;
     b.shutdown().await;
@@ -2230,6 +2459,7 @@ impl zeron_harness::Harness for Recorder {
     }
     async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
         Ok(vec![zeron_proto::Model {
+            kind: Default::default(),
             default: true,
             id: "mock-1".into(),
             label: "Mock 1".into(),

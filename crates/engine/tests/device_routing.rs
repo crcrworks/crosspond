@@ -212,9 +212,71 @@ fn registry_for(harness: HarnessId) -> Arc<HarnessRegistry> {
 }
 
 fn assemble(dir: &std::path::Path, device_id: &str) -> EngineCore {
+    assemble_with_registry(dir, device_id, registry())
+}
+
+fn assemble_with_registry(
+    dir: &std::path::Path,
+    device_id: &str,
+    registry: Arc<HarnessRegistry>,
+) -> EngineCore {
     std::fs::create_dir_all(dir).expect("create data dir");
     std::fs::write(dir.join("device-id"), device_id).expect("write device id");
-    EngineCore::assemble(dir, registry(), HarnessId::Mock, None).expect("engine assembles")
+    EngineCore::assemble(dir, registry, HarnessId::Mock, None).expect("engine assembles")
+}
+
+/// Pi as it looks on a device that has the remote agent installed (models
+/// advertised) or one that does not (the exact local binary error).
+struct PresetPiHarness {
+    installed: bool,
+}
+
+#[async_trait]
+impl Harness for PresetPiHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Pi
+    }
+    fn display_name(&self) -> &str {
+        "Pi"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    fn installed(&self) -> bool {
+        self.installed
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        if !self.installed {
+            return Err(HarnessError::NotInstalled(
+                "Pi CLI: install Pi or set PI_EXECUTABLE (the pi-acp adapter is not used)".into(),
+            ));
+        }
+        Ok(vec![Model {
+            id: "remote-pi-model".into(),
+            label: "Remote Pi model".into(),
+            description: None,
+            provider: None,
+            kind: Default::default(),
+            reasoning_levels: vec![],
+            options: vec![],
+            default: true,
+        }])
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        Err(HarnessError::NotInstalled(
+            "Pi CLI: install Pi or set PI_EXECUTABLE (the pi-acp adapter is not used)".into(),
+        ))
+    }
 }
 
 async fn git(cwd: &std::path::Path, args: &[&str]) {
@@ -319,6 +381,7 @@ fn change_request_lookup(root: &std::path::Path) -> Arc<StaticChangeRequestLooku
             state: ChangeRequestState::Open,
             base_ref: "main".into(),
             head_ref: "feature/status".into(),
+            head_ref_oid: String::new(),
             signals: None,
         },
         resolves: AtomicUsize::new(0),
@@ -961,7 +1024,8 @@ async fn target_device_id_routes_over_the_relay() {
     );
     assert_eq!(
         std::path::PathBuf::from(saved["effectiveDirectory"].as_str().unwrap()),
-        custom_worktrees.canonicalize().unwrap()
+        zeron_harness::process::plain_current_dir(&custom_worktrees.canonicalize().unwrap())
+            .unwrap()
     );
 
     // Streaming proxy: WatchDocMessages against B's doc from A's IPC surface.
@@ -1211,7 +1275,12 @@ async fn target_device_id_routes_over_the_relay() {
             .as_str()
             .expect("remote setup worktree"),
     );
-    assert!(setup_worktree.starts_with(custom_worktrees.canonicalize().unwrap()));
+    assert!(
+        setup_worktree.starts_with(
+            zeron_harness::process::plain_current_dir(&custom_worktrees.canonicalize().unwrap())
+                .unwrap()
+        )
+    );
     tokio::time::sleep(Duration::from_millis(250)).await;
     let mut setup_stream = client
         .subscribe(
@@ -1240,8 +1309,14 @@ async fn target_device_id_routes_over_the_relay() {
             }
         }
     }
-    let canonical_project = std::fs::canonicalize(&project_root).expect("canonical B project");
-    let canonical_worktree = std::fs::canonicalize(&setup_worktree).expect("canonical B worktree");
+    let canonical_project = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&project_root).expect("canonical B project"),
+    )
+    .expect("plain B project");
+    let canonical_worktree = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&setup_worktree).expect("canonical B worktree"),
+    )
+    .expect("plain B worktree");
     let setup_marker =
         std::fs::read_to_string(setup_worktree.join("setup-marker")).expect("setup marker on B");
     assert!(setup_marker.contains(&format!("ROOT={}", canonical_project.display())));
@@ -3094,7 +3169,9 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
                 title: "Task on B".into(),
                 workflow: None,
                 path: None,
+                start: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-b-1".into(),
                     chat_id: "thread-chat-b".into(),
@@ -3168,6 +3245,7 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
                 cwd: None,
                 workflow: "development".into(),
                 path: None,
+                start: None,
                 template: Some(template),
                 criteria: vec!["the task is judged where it runs".into()],
                 note: None,
@@ -3175,6 +3253,8 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
             now,
         )
         .expect("run on B");
+    // The bundled `development` template starts directly at `implement`
+    // (issue #1206), so hand its deliverable over and move into `review`.
     workflows
         .record_artifact(
             &run.id,
@@ -3188,6 +3268,22 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
     workflows
         .advance(&run.id, "review", Some("implement-review"), None, now)
         .expect("review on B");
+    // One verdict is recorded on B's judged `review` gate so the count below
+    // proves a refused agent call recorded nothing on B.
+    workflows
+        .record_verdict(
+            &run.id,
+            zeron_proto::Verdict::Advance,
+            Some("standard"),
+            "a normal change",
+            &[],
+            &[],
+            "person",
+            None,
+            None,
+            now,
+        )
+        .expect("review verdict on B");
 
     // Each call with targetDeviceId reaches B; the same call locally on A sees
     // nothing, because the ledgers exist only on B.
@@ -3286,9 +3382,10 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
             "{method}: {refused}"
         );
     }
+    // One verdict is already on B's run: the `review` verdict that seeded it.
+    let seeded_verdicts = workflows.get(&run.id).expect("run B").verdicts.len();
     assert_eq!(
-        workflows.get(&run.id).expect("run B").verdicts.len(),
-        0,
+        seeded_verdicts, 1,
         "the refused agent call recorded nothing on B"
     );
 
@@ -3307,7 +3404,7 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
     assert_eq!(judged["run"]["id"], run.id);
     assert_eq!(
         workflows.get(&run.id).expect("run B").verdicts.len(),
-        1,
+        seeded_verdicts + 1,
         "the verdict landed on B"
     );
     assert!(
@@ -3331,6 +3428,202 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
         .await
         .expect_err("A cannot record B's run locally");
     assert!(refused.to_string().contains("no such"), "{refused}");
+
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}
+
+/// Issue #1180: a preset or bot binding naming a harness the target device has
+/// (Pi), saved from a device that does not have it. The settings call is
+/// forwarded to that device, whose own catalog accepts the model, while the
+/// same binding saved on a device without Pi is still refused with the local
+/// binary-not-found error.
+/// Issue #1200: `CreateBot` is device-addressable — a bot created for a
+/// paired engine is validated and stored there, not on the caller's engine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_bot_for_another_device_is_created_on_that_devices_engine() {
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let _host = core_b.start_host_relay(&relay_url);
+    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let mut link_config =
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let client = zeron_rpc::memory_client(core_a.rpc_service());
+
+    let created = client
+        .call(
+            methods::CREATE_BOT,
+            serde_json::json!({
+                "botId": "remote-created",
+                "name": "Remote",
+                "backend": { "harness": "mock" },
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("CreateBot for device-b forwards to device-b");
+    assert_eq!(created["id"], "remote-created", "{created}");
+    assert!(
+        core_b
+            .workspace
+            .bot("remote-created")
+            .expect("read bots")
+            .is_some(),
+        "the bot is stored on device-b"
+    );
+    assert!(
+        core_a
+            .workspace
+            .bot("remote-created")
+            .expect("read bots")
+            .is_none(),
+        "and not on the caller's engine"
+    );
+
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preset_naming_a_remote_pi_model_is_saved_by_the_devices_engine() {
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+
+    let remote_registry = {
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(InstantHarness(HarnessId::Mock)));
+        registry.register(Arc::new(PresetPiHarness { installed: true }));
+        Arc::new(registry)
+    };
+    let core_b = assemble_with_registry(&dirs.path().join("b"), "device-b", remote_registry);
+    let _host = core_b.start_host_relay(&relay_url);
+
+    let local_registry = {
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(InstantHarness(HarnessId::Mock)));
+        registry.register(Arc::new(PresetPiHarness { installed: false }));
+        Arc::new(registry)
+    };
+    let core_a = assemble_with_registry(&dirs.path().join("a"), "device-a", local_registry);
+    let mut link_config =
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let client = zeron_rpc::memory_client(core_a.rpc_service());
+
+    let saved = client
+        .call(
+            methods::UPDATE_PRESET,
+            serde_json::json!({
+                "presetId": "default",
+                "backend": { "harness": "pi", "model": "remote-pi-model" },
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("UpdatePreset for a remote device saves on that device");
+    assert_eq!(saved["backend"]["harness"], "pi", "{saved}");
+    assert_eq!(saved["backend"]["model"], "remote-pi-model", "{saved}");
+
+    let listed = client
+        .call(
+            methods::LIST_PRESETS,
+            serde_json::json!({ "targetDeviceId": "device-b" }),
+        )
+        .await
+        .expect("ListPresets on device-b");
+    let default = listed["presets"]
+        .as_array()
+        .expect("presets")
+        .iter()
+        .find(|preset| preset["id"] == "default")
+        .expect("default preset");
+    assert_eq!(default["backend"]["model"], "remote-pi-model", "{listed}");
+
+    // A local bot binding to the missing harness is still refused: only the
+    // account-level preset tolerates a harness this device does not have, and
+    // a bot binding aimed at device-b is validated by device-b.
+    client
+        .call(
+            methods::CREATE_BOT,
+            serde_json::json!({
+                "botId": "local-bot",
+                "name": "Local",
+                "backend": { "harness": "mock" },
+            }),
+        )
+        .await
+        .expect("local bot");
+    let refused = client
+        .call(
+            methods::SET_BOT_BINDING,
+            serde_json::json!({
+                "botId": "local-bot",
+                "backend": { "harness": "pi", "model": "remote-pi-model" },
+            }),
+        )
+        .await
+        .expect_err("local binding to a missing harness is refused");
+    assert!(
+        refused.to_string().contains("harness binary not found"),
+        "{refused}"
+    );
+
+    let client_b = zeron_rpc::memory_client(core_b.rpc_service());
+    client_b
+        .call(
+            methods::CREATE_BOT,
+            serde_json::json!({
+                "botId": "remote-bot",
+                "name": "Remote",
+                "backend": { "harness": "mock" },
+            }),
+        )
+        .await
+        .expect("remote bot on B");
+    let saved_bot = client
+        .call(
+            methods::SET_BOT_BINDING,
+            serde_json::json!({
+                "botId": "remote-bot",
+                "backend": { "harness": "pi", "model": "remote-pi-model" },
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("SetBotBinding for device-b is validated by device-b");
+    assert_eq!(saved_bot["backend"]["harness"], "pi", "{saved_bot}");
+    assert_eq!(saved_bot["backend"]["model"], "remote-pi-model", "{saved_bot}");
+
+    // The catalog/harness detection for that same bot routes to device-b's
+    // engine: its Pi lists the model only B has, while A never reports it.
+    let remote_models = client
+        .call(
+            methods::LIST_MODELS,
+            serde_json::json!({ "harness": "pi", "targetDeviceId": "device-b" }),
+        )
+        .await
+        .expect("ListModels for device-b is answered by device-b's catalog");
+    assert!(
+        remote_models
+            .as_array()
+            .expect("models")
+            .iter()
+            .any(|model| model["id"] == "remote-pi-model"),
+        "{remote_models}"
+    );
+    if let Ok(local_models) = client
+        .call(methods::LIST_MODELS, serde_json::json!({ "harness": "pi" }))
+        .await
+    {
+        assert!(
+            !local_models.to_string().contains("remote-pi-model"),
+            "device-a does not have device-b's model catalog: {local_models}"
+        );
+    }
 
     core_a.shutdown().await;
     core_b.shutdown().await;

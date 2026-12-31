@@ -66,7 +66,9 @@ enum ActivityList {
             vm.status = .woke
         }
         if let until = vm.sleepUntil {
-            vm.timeLabel = wakesIn(until, now: now)
+            vm.wakeLabel = wakesIn(until, now: now)
+        } else {
+            vm.wakeLabel = nil
         }
         return vm
     }

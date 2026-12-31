@@ -362,6 +362,15 @@ return function(props: Props): Node
 				return c
 			end
 		end
+		-- (A child chat — a fork, a side chat, a thread — is under its
+		-- parent in `children`, and is the open chat all the same.)
+		for _, list in sessions.now:get().children or {} do
+			for _, c in list do
+				if c.id == s.id then
+					return c
+				end
+			end
+		end
 		return nil
 	end)
 	local has_chat = ui.computed(function(): boolean
@@ -2077,9 +2086,10 @@ return function(props: Props): Node
 				return if button > 0 then right + button + 8 else right
 			end,
 		},
-		-- What there is to update, beside the panel toggle (and Expand, with the
-		-- panel open): nothing with nothing to say.
-		ui.show(updates.shown, ui.div {
+		-- The development chip and what there is to update, beside the panel
+		-- toggle (and Expand, with the panel open): nothing with nothing to say
+		-- and the packaged app's build.
+		ui.show(updates.any_shown, ui.div {
 			absolute = true,
 			right = function(): number
 				local toggle = 24 + 8 + ds.TitleBar.actions_right()
@@ -2089,7 +2099,7 @@ return function(props: Props): Node
 				return ds.TitleBar.middle() - 14
 			end,
 			pointer_events = "auto",
-			updates.Button {},
+			updates.Bar {},
 		}),
 		-- Expand: the panel over the session's chat, and back, on the top bar beside
 		-- the panel toggle, as far off it as Back is off the sidebar's toggle.

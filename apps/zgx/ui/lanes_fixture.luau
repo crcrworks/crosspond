@@ -14,6 +14,9 @@ local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
 local Panel = require("@app/screens/panel")
+-- (No Rust host here: the browser host's one-way actions are no-ops.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
 local Activity = require("@ds/activity")
 
 -- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a thread's
@@ -242,7 +245,9 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 		-- reviewer subbot of this profile.)
 		if id == "sub-rev" then
 			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "s11", bot_thread = true, device = "d", project = "p1", branch = "main", access = "supervised", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", cwd = "/proj", context_tokens = 52000, context_window = 200000, running = false })
-			lanes.view(slot).messages:set({ { id = "rv1", role = "assistant", text = "The criteria hold." } } :: any)
+			-- (The host stamps the thread's assistant row with its own bot id;
+			-- the reviewer subbot must still win over that stamp.)
+			lanes.view(slot).messages:set({ { id = "rv1", role = "assistant", text = "The criteria hold.", speaker = { kind = "bot", id = "bot-ada" } } } :: any)
 		end
 		-- (A thread that names no subbot runs as the bot itself (issue #639):
 		-- its lane names the bot, never a synthetic `worker`.)

@@ -59,7 +59,46 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
     // Sending messages in your chats, starting chats and answering their
     // questions, as you would from the composer (plugins/agents).
     "messages.send",
+    // Typed host operations against a Vault connection the person allows
+    // (docs/design/vault.md §5.1). Never a token or a generic fetch.
+    "vault.use",
 ];
+
+/// Services a plugin's `vault` declaration may name.
+pub const VAULT_SERVICES: &[&str] = &["mail", "google", "apple"];
+
+/// Typed host operations a plugin's `vault` declaration may name. A
+/// plugin-supplied URL is never part of these: each operation hits a fixed
+/// host adapter with a fixed protocol.
+pub const VAULT_ACTIONS: &[&str] = &[
+    "mail.list",
+    "mail.read",
+    "mail.search",
+    "mail.draft",
+    "mail.send",
+    "mail.delete",
+    "google.list",
+    "google.read",
+    "google.search",
+    "google.draft",
+    "google.send",
+    "google.delete",
+    "apple.list",
+    "apple.read",
+    "apple.search",
+    "apple.draft",
+    "apple.send",
+    "apple.delete",
+];
+
+/// A manifest's `vault` declaration: the services and typed actions it may
+/// ask the engine's host adapters for. Installation grants no account:
+/// each connection is allowed separately by the person.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct VaultSpec {
+    pub services: Vec<String>,
+    pub actions: Vec<String>,
+}
 
 /// Ids the app keeps for itself.
 pub const RESERVED_IDS: &[&str] = &["templates", "zeron", "app"];
@@ -220,6 +259,10 @@ pub struct Manifest {
     /// with the permission): none named, any public host; named, those
     /// alone, a private one (`localhost:8080`) only so (plugin-guard's `net`).
     pub network_hosts: Vec<String>,
+    /// Its typed Vault host operations (`"vault": { "services": […],
+    /// "actions": […] }`), with the `vault.use` permission. Never a Vault
+    /// value or a generic fetch API.
+    pub vault: Option<VaultSpec>,
     /// `None` when absent; `Some(Err)` when present but malformed.
     pub signature: Option<Result<SignatureSpec, ()>>,
     /// The first thing wrong with it, in plain words.
@@ -413,6 +456,37 @@ impl Manifest {
                 Vec::new()
             }
         };
+        let vault = match object.get("vault") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Object(spec)) => {
+                let mut services = string_list(spec.get("services"), "vault.services")
+                    .unwrap_or_else(|e| {
+                        problems.push(e);
+                        Vec::new()
+                    });
+                let actions = string_list(spec.get("actions"), "vault.actions")
+                    .unwrap_or_else(|e| {
+                        problems.push(e);
+                        Vec::new()
+                    });
+                services.sort();
+                services.dedup();
+                let mut actions = actions;
+                actions.sort();
+                actions.dedup();
+                Some(VaultSpec {
+                    services,
+                    actions,
+                })
+            }
+            Some(_) => {
+                problems.push(
+                    "Its \"vault\" must be an object (\"services\": […], \"actions\": […])"
+                        .into(),
+                );
+                None
+            }
+        };
         let signature = object.get("signature").map(parse_signature);
         let mut manifest = Manifest {
             raw: raw.clone(),
@@ -429,6 +503,7 @@ impl Manifest {
             commands,
             service,
             network_hosts,
+            vault,
             signature,
             problem: None,
         };
@@ -448,6 +523,53 @@ impl Manifest {
             ));
         }
         let asks = |p: &str| self.permissions.iter().any(|have| have == p);
+        let vault_declared = self.vault.is_some();
+        if vault_declared && !asks("vault.use") {
+            return Some(
+                "It declares Vault operations but doesn't ask for \"vault.use\"".into(),
+            );
+        }
+        if asks("vault.use") && !vault_declared {
+            return Some(
+                "It asks for \"vault.use\" but declares no Vault services or actions (\"vault\")"
+                    .into(),
+            );
+        }
+        if let Some(vault) = &self.vault {
+            if vault.services.is_empty() || vault.actions.is_empty() {
+                return Some(
+                    "Its \"vault\" must name at least one service and one action".into(),
+                );
+            }
+            if let Some(bad) = vault
+                .services
+                .iter()
+                .find(|service| !VAULT_SERVICES.contains(&service.as_str()))
+            {
+                return Some(format!(
+                    "Its Vault service \"{bad}\" isn't one Crosspond knows (one of: {})",
+                    VAULT_SERVICES.join(", ")
+                ));
+            }
+            if let Some(bad) = vault
+                .actions
+                .iter()
+                .find(|action| !VAULT_ACTIONS.contains(&action.as_str()))
+            {
+                return Some(format!(
+                    "Its Vault action \"{bad}\" isn't one Crosspond knows"
+                ));
+            }
+            if let Some(bad) = vault.actions.iter().find(|action| {
+                action
+                    .split_once('.')
+                    .is_none_or(|(service, _)| !vault.services.iter().any(|s| s == service))
+            }) {
+                return Some(format!(
+                    "Its Vault action \"{bad}\" names a service it didn't declare"
+                ));
+            }
+        }
         if !self.network_hosts.is_empty() && !asks("network") {
             return Some("It names hosts to reach but doesn't ask for \"network\"".into());
         }
@@ -659,6 +781,36 @@ mod tests {
         assert!(problem(tools.clone()).is_some(), "bad tool name");
         tools["tools"] = serde_json::json!([{ "name": "count_words" }]);
         assert_eq!(problem(tools), None);
+    }
+
+    #[test]
+    fn plugins_manifest_vault_requires_permission_and_declaration() {
+        let mut m = base();
+        m["vault"] = serde_json::json!({ "services": ["mail"], "actions": ["mail.search"] });
+        assert!(problem(m).unwrap().contains("doesn't ask for \"vault.use\""));
+
+        let m = with("permissions", serde_json::json!(["vault.use"]));
+        assert!(problem(m).unwrap().contains("declares no Vault"));
+
+        let mut m = with("permissions", serde_json::json!(["vault.use"]));
+        m["vault"] = serde_json::json!({ "services": ["mail"], "actions": ["mail.search", "mail.read"] });
+        assert_eq!(problem(m), None);
+
+        for (services, actions, needle) in [
+            (serde_json::json!([]), serde_json::json!(["mail.search"]), "at least one service"),
+            (serde_json::json!(["mail"]), serde_json::json!([]), "at least one service"),
+            (serde_json::json!(["meta"]), serde_json::json!(["mail.search"]), "isn't one Crosspond knows"),
+            (serde_json::json!(["mail"]), serde_json::json!(["mail.nuke"]), "isn't one Crosspond knows"),
+            (serde_json::json!(["mail"]), serde_json::json!(["google.search"]), "names a service it didn't declare"),
+        ] {
+            let mut m = with("permissions", serde_json::json!(["vault.use"]));
+            m["vault"] = serde_json::json!({ "services": services, "actions": actions });
+            let err = problem(m).expect("invalid vault declaration must be refused");
+            assert!(err.contains(needle), "{err} did not mention {needle}");
+        }
+        let mut bad = with("permissions", serde_json::json!(["vault.use"]));
+        bad["vault"] = serde_json::json!(["mail"]);
+        assert!(problem(bad).is_some());
     }
 
     #[test]

@@ -939,6 +939,7 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
                 ..
             } = part
                 && !questions.is_empty()
+                && !zeron_proto::is_vault_secret(questions)
             {
                 return Some(InputRequest {
                     entry_id: entry.id.clone(),
@@ -1003,12 +1004,17 @@ fn derive_pending(
             } => (message_id, prompt, PendingKind::Steer),
             _ => continue,
         };
-        if st.tracker.contains_id(message_id) {
+        if st.tracker.contains_id(message_id) || st.queue.iter().any(|q| q.id == *message_id) {
             continue;
         }
         let expired = now >= command.effective_expiry();
         let (live, dead) = match command.status {
             SessionCommandStatus::Pending => (!expired, expired),
+            SessionCommandStatus::Applied
+                if command.resolution.as_deref() == Some("cancelled by the Stop sent after it") =>
+            {
+                continue;
+            }
             SessionCommandStatus::Applied => (true, false),
             SessionCommandStatus::Rejected
             | SessionCommandStatus::Expired
@@ -1062,7 +1068,10 @@ fn derive_pending(
     // the store, for as long as that takes. Only a real failure reads as one.
     for send in &st.held {
         let message_id = send.payload.message_id().unwrap_or(&send.id);
-        if st.tracker.contains_id(message_id) || next.iter().any(|p| p.message_id == message_id) {
+        if st.tracker.contains_id(message_id)
+            || st.queue.iter().any(|q| q.id == *message_id)
+            || next.iter().any(|p| p.message_id == message_id)
+        {
             continue;
         }
         let parsed = attachments::parse_user_message(send.payload.prompt());
@@ -2383,6 +2392,49 @@ mod setup_placeholder_tests {
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Failed);
     }
+
+    #[test]
+    fn a_send_cancelled_by_stop_and_moved_to_queue_is_not_pending() {
+        let mut st = state_with_pending_send();
+        st.pending.clear();
+        st.echoes.clear();
+        st.commands = vec![zeron_doc::SessionCommandEntry {
+            id: "cmd1".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "read the readme".into(),
+                message_id: Some("m1".into()),
+            },
+            issued_by: "phone".into(),
+            issued_at: 1_000,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: Some("cancelled by the Stop sent after it".into()),
+        }];
+        st.queue = vec![zeron_doc::QueuedMessage {
+            id: "m1".into(),
+            text: "read the readme".into(),
+            attachments: Vec::new(),
+            hold_for_turn_end: false,
+            issued_by: "phone".into(),
+            issued_at: 1_000,
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+        }];
+        derive_pending(&mut st, "phone", false, false, 2_000);
+        assert!(
+            st.pending.is_empty(),
+            "message moved to paused queue after Stop must not stay pending/sending"
+        );
+        // Removing the row from the queue later must not resurrect a ghost pending send.
+        st.queue.clear();
+        derive_pending(&mut st, "phone", false, false, 3_000);
+        assert!(
+            st.pending.is_empty(),
+            "removing a Stop-cancelled queue row must not bring back Sending"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2397,5 +2449,72 @@ mod reply_target_tests {
         let excerpt = reply_excerpt(&long);
         assert_eq!(excerpt.chars().count(), 180);
         assert!(excerpt.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod open_input_tests {
+    use super::*;
+
+    fn input_entry(id: &str, request_id: &str, kind: zeron_proto::UserInputKind) -> Arc<Entry> {
+        Arc::new(Entry {
+            id: id.into(),
+            rev: 1,
+            message: Arc::new(SessionMessageEntry {
+                answers: None,
+                speaker_bot_id: None,
+                reply_to: None,
+                id: id.into(),
+                role: MessageRole::Assistant,
+                parts: vec![MessagePart::Input {
+                    id: format!("{id}-part"),
+                    request_id: request_id.into(),
+                    questions: vec![zeron_proto::UserInputQuestion {
+                        id: "q".into(),
+                        header: if kind == zeron_proto::UserInputKind::VaultSecret {
+                            "Vault secret".into()
+                        } else {
+                            "Question".into()
+                        },
+                        question: "Enter a value".into(),
+                        kind,
+                        ..Default::default()
+                    }],
+                    resolved: false,
+                    answers: None,
+                }],
+                created_at: 1_000,
+                device_id: "host".into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            }),
+            echo: None,
+            append: None,
+        })
+    }
+
+    #[test]
+    fn a_vault_secret_request_never_opens_the_generic_input_card() {
+        let entries = vec![input_entry(
+            "e-vault",
+            "r-vault",
+            zeron_proto::UserInputKind::VaultSecret,
+        )];
+        assert!(
+            open_input(&entries).is_none(),
+            "VaultSecret must not surface through the plain open_input/RespondInput path"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_question_still_opens_the_generic_input_card() {
+        let entries = vec![input_entry(
+            "e-question",
+            "r-question",
+            zeron_proto::UserInputKind::Question,
+        )];
+        let open = open_input(&entries).expect("ordinary question card");
+        assert_eq!(open.request_id, "r-question");
     }
 }

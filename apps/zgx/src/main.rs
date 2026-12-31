@@ -21,7 +21,7 @@
 //!
 //! Run: cargo run --release -- [intro | onboarding | main | gallery] [--inspect]
 //! `ZERON_ZGX_STEP=<step>` starts onboarding at a step (appearance, github,
-//! providers, done).
+//! providers, preset, done).
 //! `ZERON_ZGX_REPLAY=1` shows every page, as if none were finished.
 //! `--inspect` (or `ZGX_INSPECT_SOCKET=1`) serves devtools to `zgx inspect`.
 
@@ -58,6 +58,7 @@ mod heap;
 mod images;
 mod intro_handoff;
 mod links;
+mod main_windows;
 mod pasted;
 mod sketch;
 mod math;
@@ -66,6 +67,7 @@ mod menu_bar;
 mod mermaid;
 mod models;
 mod subbots;
+mod vault;
 mod plugins;
 mod previews;
 mod presets;
@@ -123,6 +125,8 @@ mod palette_focus_tests;
 #[cfg(test)]
 mod sidebar_selection_tests;
 #[cfg(test)]
+mod bot_tree_tests;
+#[cfg(test)]
 mod popups_tests;
 #[cfg(test)]
 mod placement_tests;
@@ -139,6 +143,8 @@ mod drop_tests;
 #[cfg(test)]
 #[cfg(test)]
 mod picker_settle_tests;
+#[cfg(test)]
+mod mark_assets_tests;
 #[cfg(test)]
 mod fit_tests;
 #[cfg(test)]
@@ -228,6 +234,7 @@ fn log_panics() {
     let log = std::sync::Mutex::new(zeron_cli::open_log_file("ui").map(|(file, _)| file));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        plugins::errors::record_panic(info.payload());
         if let Ok(mut log) = log.lock()
             && let Some(file) = log.as_mut()
         {
@@ -400,12 +407,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(feature = "beta") {
         application = application
             .application_id("sh.crosspond.app")?
-            .on_application_event(|event, _| {
-                if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
+            .on_application_event(|event, _| match event {
+                zgx_desktop::ApplicationEvent::OpenUrls(urls) => {
                     for url in urls {
                         links::open(&url);
                     }
                 }
+                zgx_desktop::ApplicationEvent::Reopen => main_windows::reopen(),
             });
     }
     // A clicked banner: Crosspond forward on its chat (src/links.rs).
@@ -416,7 +424,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Screen::Main => main_window(),
         Screen::Gallery | Screen::Fixture(_) => gallery_window(),
     };
+    let launch = main_windows::AppLaunch::default();
+    let entered_ui = launch.clone();
     application.window(options).run(move |cx| {
+        entered_ui.entered_ui();
         match &screen {
             Screen::Intro => intro(cx, inspect),
             Screen::Onboarding => open(cx, "app.luau", inspect),
@@ -429,21 +440,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             links::open(url);
         }
     })?;
-    // Quitting with "Keep Crosspond running after you quit" off: the engine
-    // stops once its work is done, asking first about any still running
-    // (src/quit_prompt.rs). (Not for a relaunch: the app is coming back.)
-    if !relaunch::asked() {
-        quit_prompt::after_quit();
-    }
-    // Quitting: no speech model left loaded (Metal's device, a C++ static,
-    // aborts the app at exit if one is; zeron_voice also does this at exit,
-    // for a quit that never comes back here, as macOS's ⌘Q).
-    zeron_voice::release_models();
-    // Quitting: an update downloaded and never restarted for installs now,
-    // so the next launch is on it (src/about.rs).
-    about::install_on_quit();
-    // Reload Crosspond: the windows closed, a fresh launch in this one's place.
-    relaunch::after_quit();
+    // A forwarded launch on Windows (the single-instance pipe handed it to
+    // another instance) returns above without building any UI; the quit hooks
+    // below belong to the instance that ran the app, not to this process.
+    launch.after_run(|| {
+        // Quitting with "Keep Crosspond running after you quit" off: the engine
+        // stops once its work is done, asking first about any still running
+        // (src/quit_prompt.rs). (Not for a relaunch: the app is coming back.)
+        if !relaunch::asked() {
+            quit_prompt::after_quit();
+        }
+        // Quitting: no speech model left loaded (Metal's device, a C++ static,
+        // aborts the app at exit if one is; zeron_voice also does this at exit,
+        // for a quit that never comes back here, as macOS's ⌘Q).
+        zeron_voice::release_models();
+        // Quitting: an update downloaded and never restarted for installs now,
+        // so the next launch is on it (src/about.rs).
+        about::install_on_quit();
+        // Reload Crosspond: the windows closed, a fresh launch in this one's place.
+        relaunch::after_quit();
+    });
     Ok(())
 }
 
@@ -599,6 +615,10 @@ fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
 /// The browser's calls, taken on the window's thread as the door receives
 /// them (issue #472): zgx's pages are reached only from the thread that made
 /// them, so the door's socket thread waits and this task runs the call.
+///
+/// The pump runs on the dedicated hidden browser-host window's executor, not
+/// the main window's: it has to keep taking calls while the main window is
+/// hidden or minimized, as long as the main window (and the host) lives.
 fn browser_pump(
     browser: std::sync::Arc<browser_host::Host>,
     tasks: zgx_desktop::TaskSpawner,
@@ -625,9 +645,43 @@ fn browser_pump(
     }
 }
 
+/// Open the dedicated invisible browser-host window (`browser-host`, declared
+/// by `screens/panel/browser_bot.luau`'s `declare_host`) and run the door's
+/// pump on its executor. It mounts the pages no panel claims and keeps the
+/// main window's script host (and its `ui.web` controllers) alive while the
+/// main window is hidden, minimized or switching chats; it closes with the
+/// main window. Returns its handle, or `None` if no window was opened; without
+/// it the caller falls back to the main window's executor.
+fn open_browser_host_window(
+    cx: &mut WindowContext,
+    host: &ScriptHost,
+    browser: std::sync::Arc<browser_host::Host>,
+) -> Option<zgx_desktop::WindowHandle> {
+    let declared = host
+        .windows()
+        .with_untracked(|windows| windows.iter().any(|window| window.id == browser_host::HOST_WINDOW));
+    if !declared {
+        eprintln!(
+            "zeron-zgx: browser: no `{}` window was declared; keeping the browser pump on the main window",
+            browser_host::HOST_WINDOW
+        );
+        return None;
+    }
+    let view_host = host.clone();
+    let tasks_browser = browser.clone();
+    Some(cx.windows.open(browser_host::host_window_options(), move |wcx| {
+        // (The pump lives with the host window, which lives with the main
+        // window: same lifetime, same single-instance pipe.)
+        let tasks = wcx.tasks.clone();
+        wcx.tasks.spawn(browser_pump(tasks_browser, tasks));
+        wcx.render(view_host.window_view(browser_host::HOST_WINDOW));
+    }))
+}
+
 /// The main window: app.luau as the shell (`window` = "main"), where setup
 /// is app.luau as onboarding.
 fn open_main(cx: &mut WindowContext, inspect: bool) {
+    let generation = main_windows::main_opened(cx.window.clone());
     // The active template laid over Crosspond's own, in `<data>/templates/.live/`
     // (src/plugins/live.rs): the host's file is fixed as it's made, so it's
     // that folder's, whichever template is in use.
@@ -644,19 +698,62 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     }
     let live = plugins::prepare_live();
     zgx::profile::mark("templates laid");
-    let host = script_host_at(cx, live, "app.luau");
+    // The main window's errors go to its header indicator (`plugins/errors`):
+    // `script_host_at` turns zgx-script's full-width error banner off before
+    // any of its installs can keep a clone of the host.
+    let host = script_host_at(cx, live, "app.luau", false);
     host.shared("window", "main");
     // Plugins and your templates (src/plugins): the main window's alone.
     plugins::install(cx, &host);
     // The host's own toasts over it (a template in preview, a switch you
-    // didn't make, signing keys, safe mode at launch).
-    let chrome = plugins::host_bar::view(cx, host.shared("zeron.locale", "en").signal());
+    // didn't make, signing keys, safe mode at launch), and the header's error
+    // indicator (outside the scripts' view, clear of the window controls).
+    let locale = host.shared("zeron.locale", "en").signal();
+    let toasts = plugins::host_bar::view(cx, locale);
+    let errors = plugins::errors::install(cx, &host);
+    let chrome = zgx::compose::column().child(toasts).child(errors);
     // Where the app's toasts stand, over the host's (host_bar.rs `follow`).
     let floor = host.shared("toast_floor", 16.);
+    // (Cloned for the browser host below, which lives while this window does.)
+    let browser_host_script = host.clone();
     let view = serve_with(cx, host, "app.luau", inspect, Some(chrome), menu_bar::Role::Bar);
     plugins::host_bar::follow(floor);
     // What zgx reports of the window's elements, for plugins' places.
     plugins::set_view(view);
+    // The door the engine reaches a bot's browser through (src/browser_host.rs,
+    // issue #472): one loopback port, its bearer in the engine's data dir, and
+    // calls taken on the app's thread. The pump runs on the hidden host window
+    // (below), so it keeps going while this window is hidden or minimized.
+    let browser = match browser_host::Host::open(engine::data_dir(), about::APP_VERSION) {
+        Ok(browser) => Some(browser),
+        Err(error) => {
+            eprintln!("zeron-zgx: browser: the door didn't open: {error}");
+            None
+        }
+    };
+    let browser_host = browser
+        .as_ref()
+        .and_then(|browser| open_browser_host_window(cx, &browser_host_script, browser.clone()));
+    if let Some(browser) = &browser
+        && browser_host.is_none()
+    {
+        // (A template without the host presentation: calls still run while
+        // this window is here.)
+        let tasks = cx.tasks.clone();
+        cx.tasks.spawn(browser_pump(browser.clone(), tasks));
+    }
+    if let Some(host) = browser_host {
+        main_windows::browser_host_opened(generation, host);
+    }
+    // The main window's panel may hold a page's view while it is open; once it
+    // closes, the hidden host window closes with it (so the app's last-window
+    // rule follows the person's window) and the pages' visible metadata says so.
+    let panel_open = browser_host_script.shared(browser::PANEL_OPEN, Value::Bool(true));
+    cx.on_closed(move || {
+        panel_open.set(Value::Bool(false));
+        browser::panel_closed();
+        main_windows::main_closed(generation);
+    });
     // Launch's allocator peak handed back once it has settled (src/heap.rs).
     heap::install(cx);
 }
@@ -734,18 +831,32 @@ fn finished_in_zeron_app() -> bool {
 /// A host for the script `entry` under `ui/`, with what every window gives
 /// its scripts.
 fn script_host(cx: &mut WindowContext, entry: &str) -> ScriptHost {
-    script_host_at(cx, ui_dir().join(entry), entry)
+    script_host_at(cx, ui_dir().join(entry), entry, true)
 }
 
 /// `script_host`, its script at `path` (the main window's, in its template's
-/// folder).
-fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptHost {
+/// folder). `script_error_banner` is false for a window that shows errors in
+/// its own header (`open_main`).
+fn script_host_at(
+    cx: &mut WindowContext,
+    path: PathBuf,
+    entry: &str,
+    script_error_banner: bool,
+) -> ScriptHost {
     // Crosspond's design system, lent to the window's plugins (`@ds`).
     let lent = path.clone();
     // A long chat's heap, past 32 MB, collected aiming for 150% of what's in
     // use rather than Luau's double: its rows' nodes, which the collector
     // can't see the size of, go sooner (zgx #1837, the carry it replaces).
     let host = plugins::lend_design_system(ScriptHost::new(&cx.ui.runtime, path).app_id(APP_ID).large_heap_goal(150), &lent);
+    // Turn off zgx-script's full-width banner while the host is still unique:
+    // `error_banner` consumes a uniquely held host, and the installs below
+    // (`chat::install`, `desktop_viewer::install`) keep clones of it.
+    let host = if script_error_banner {
+        host
+    } else {
+        plugins::errors::replace_script_banner(host)
+    };
     // The network, for `ui.fetch` and remote images: the app's scripts, and
     // plugins granted "network" (zgx's own transport; a plugin without the
     // grant reaches none).
@@ -904,6 +1015,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     if entry != "intro.luau" {
         agents::install(&host);
         mcp::install(&host);
+        vault::install(&host);
         acp_registry::install(cx, &host);
         github::install(cx, &host);
         // Cloud and Billing (src/cloud.rs): Settings' pages, the new chat's
@@ -911,14 +1023,14 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         cloud::install(cx, &host);
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
-        // The device's shared bot default (src/models.rs): Settings → Bots'
-        // Defaults card.
+        // The app-wide models (src/models.rs): Settings → Models' shared card.
         models::install(&host);
         // Subbots, and which one fills which workflow role (src/subbots.rs,
         // ADR 0046): Settings → Subbots and the bot's own pane.
         subbots::install(&host);
-        // Preset recipes (src/presets.rs) for Settings → Preset, and workflow
-        // templates (src/workflows.rs) for Settings → Workflow (issue #642).
+        // Preset recipes (src/presets.rs) for Settings → Models → Presets, and
+        // workflow templates (src/workflows.rs) for Settings → Workflow
+        // (issues #642 and #1081).
         presets::install(&host);
         workflows::install(&host);
         // What there is to update, on every device (src/updates.rs).
@@ -938,18 +1050,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         // The panel's desktop tab: a task's GUI machine, live (src/desktop_viewer.rs).
         desktop_viewer::install(cx, &host);
         // A bot's browser tabs (src/browser.rs): the pages and their refs.
+        // (The door and its pump belong to the main window's hidden host
+        // window, `open_main`.)
         browser::install(cx, &host);
-        // The door the engine reaches them through (src/browser_host.rs,
-        // issue #472): one loopback port, its bearer in the engine's data dir,
-        // and calls run on this window's thread.
-        let data_dir = engine::data_dir();
-        match browser_host::Host::open(data_dir, about::APP_VERSION) {
-            Ok(browser) => {
-                let tasks = cx.tasks.clone();
-                cx.tasks.spawn(browser_pump(browser, tasks));
-            }
-            Err(error) => eprintln!("zeron-zgx: browser: the door didn't open: {error}"),
-        }
         // The panel's home: run actions, the branch's totals (src/session_home.rs).
         session_home::install(&host);
         engine_update::install(cx, &host);

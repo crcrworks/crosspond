@@ -54,6 +54,7 @@ pub mod looks;
 pub mod template_consent;
 pub mod preview;
 pub mod host_bar;
+pub mod errors;
 pub mod locales;
 pub mod network;
 pub mod plugin_menus;

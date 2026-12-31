@@ -376,6 +376,7 @@ impl Harness for CursorHarness {
     /// model, so this is always a model Cursor runs.
     fn fallback_models(&self) -> Vec<Model> {
         vec![Model {
+            kind: Default::default(),
             default: true,
             id: "auto".into(),
             label: "Auto".into(),
@@ -629,6 +630,7 @@ fn map_model_items(items: &Value) -> Vec<Model> {
                 })
                 .collect();
             Some(Model {
+                kind: Default::default(),
                 default: false,
                 id,
                 label,

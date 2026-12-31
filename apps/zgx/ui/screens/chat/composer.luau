@@ -1050,6 +1050,9 @@ local function Composer(): Node
 		chat = function(): string?
 			return session_id:get()
 		end,
+		bot = function(): string?
+			return bot_of(open())
+		end,
 	}
 
 	-- A queued message being edited in the composer: which, and the draft
@@ -1890,6 +1893,9 @@ local function Composer(): Node
 			on_close_question = asks.on_close_question,
 			on_back = asks.on_back,
 			approval = asks.approval,
+			vault = asks.vault,
+			on_vault_answer = asks.on_vault_answer,
+			on_vault_close = asks.on_vault_close,
 			ask_counts = asks.ask_counts,
 			on_prev_ask = asks.on_prev_ask,
 			on_next_ask = asks.on_next_ask,

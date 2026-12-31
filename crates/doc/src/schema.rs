@@ -126,6 +126,16 @@ struct DocPartJson {
     source_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_title: Option<String>,
+    /// The source entry a forked conversation was cut at (`kind: "fork"`,
+    /// additive). Absent on seams written before the fork point was kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "forkPointId",
+        alias = "boundaryEntryId",
+        alias = "entryId"
+    )]
+    fork_point_entry_id: Option<String>,
     /// Provider switch seam (`kind: "switch"`, additive): display names of
     /// the provider before and after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -333,11 +343,14 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             id,
             source_chat_id,
             source_title,
+            fork_point_entry_id,
         } => DocPartJson {
             id: id.clone(),
             kind: "fork".into(),
             source_chat_id: Some(source_chat_id.clone()),
             source_title: Some(source_title.clone()),
+            fork_point_entry_id: (!fork_point_entry_id.is_empty())
+                .then(|| fork_point_entry_id.clone()),
             ..Default::default()
         },
         MessagePart::Switch {
@@ -488,6 +501,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             source_chat_id: p.source_chat_id.unwrap_or_default(),
             source_title: p.source_title.unwrap_or_default(),
+            fork_point_entry_id: p.fork_point_entry_id.unwrap_or_default(),
         },
         "switch" => MessagePart::Switch {
             id: p.id,
@@ -1978,6 +1992,7 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     for (key, value) in [
         ("sourceChatId", &doc_part.source_chat_id),
         ("sourceTitle", &doc_part.source_title),
+        ("forkPointEntryId", &doc_part.fork_point_entry_id),
         ("fromProvider", &doc_part.from_provider),
         ("toProvider", &doc_part.to_provider),
         ("fromHarness", &doc_part.from_harness),
@@ -3325,7 +3340,28 @@ mod tests {
             id: "fork:side".into(),
             source_chat_id: "main".into(),
             source_title: "Main conversation".into(),
+            fork_point_entry_id: "a1".into(),
         };
+        assert_eq!(
+            serde_json::to_value(&seam).unwrap()["forkPointEntryId"],
+            "a1"
+        );
+        let old_seam: MessagePart = serde_json::from_value(serde_json::json!({
+            "kind": "fork",
+            "id": "fork:old",
+            "sourceChatId": "main",
+            "sourceTitle": "Main conversation"
+        }))
+        .unwrap();
+        assert_eq!(
+            old_seam,
+            MessagePart::Fork {
+                id: "fork:old".into(),
+                source_chat_id: "main".into(),
+                source_title: "Main conversation".into(),
+                fork_point_entry_id: String::new(),
+            }
+        );
         doc.push_message(&SessionMessageEntry {
             answers: None,
             speaker_bot_id: None,

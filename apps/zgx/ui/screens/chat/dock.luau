@@ -41,8 +41,10 @@ M.LIFT = 48
 function M.hero_offset(): number
 	return M.TITLE_H / 2 - M.LIFT
 end
--- Its sides' room from the page's edges.
-M.SIDES = ui.raw(32, "the composer's room from the page's edges")
+-- Its sides' room from the page's edges (numeric so geometry can measure the
+-- same column; M.SIDES is the style value the composer uses).
+M.SIDES_PX = 32
+M.SIDES = ui.raw(M.SIDES_PX, "the composer's room from the page's edges")
 
 -- A chat's head: the height of a code pane's (`zeron.files.head`), so the two stand
 -- level side by side.

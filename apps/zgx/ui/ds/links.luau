@@ -72,6 +72,10 @@ end
 -- Check the preference before the opener: a plugin can claim a link
 -- before the shell reaches its browser fallback.
 function M.take(url: string): boolean
+	-- A menu open takes an outside click as dismissal only, not as a link.
+	if MenuAt.dismiss() then
+		return true
+	end
 	local opener = M.opener
 	if opener and app_first() and opener(url) then
 		M.last:set(`app:{url}`)

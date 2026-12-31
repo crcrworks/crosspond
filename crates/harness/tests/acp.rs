@@ -15,7 +15,7 @@ use zeron_harness::{
 };
 use zeron_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode, TodoItem, TodoStatus, ToolCall, UserInputAnswer,
+    SteeringMode, TodoItem, TodoStatus, ToolCall, UserInputAnswer, UserInputQuestion,
 };
 
 fn fixture_path() -> PathBuf {
@@ -1150,6 +1150,49 @@ async fn antigravity_run_without_sign_in_points_to_settings_instead_of_a_browser
 
 #[cfg(unix)]
 #[tokio::test]
+async fn antigravity_title_run_surfaces_quota_warning_as_errored_but_chat_keeps_text() {
+    let mut title_req = request("quota-warning");
+    title_req.model = None;
+    let (title_controls, _steer, _token) = controls();
+    let stream = antigravity_harness()
+        .run_title(title_req, title_controls)
+        .await
+        .expect("title run starts");
+    let events = tokio::time::timeout(
+        Duration::from_secs(10),
+        stream.map(|r| r.expect("stream event")).collect::<Vec<_>>(),
+    )
+    .await
+    .expect("title run finished");
+    let title_done = dones(&events);
+    assert_eq!(title_done.len(), 1, "{events:?}");
+    assert_eq!(title_done[0].0, DoneStatus::Errored, "{events:?}");
+    assert!(
+        title_done[0]
+            .1
+            .as_deref()
+            .unwrap_or_default()
+            .contains("quota reached"),
+        "{events:?}"
+    );
+
+    let mut chat_req = request("quota-warning");
+    chat_req.model = None;
+    let (chat_controls, _steer, _token) = controls();
+    let events = run_to_end(&antigravity_harness(), chat_req, chat_controls).await;
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("⚠ Individual quota reached"), "{text:?}");
+    assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)], "{events:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn antigravity_auth_prompt_after_cancel_emits_one_interrupted_done() {
     let mut req = request("auth-prompt-after-cancel");
     req.model = None;
@@ -1470,6 +1513,96 @@ fn answering_controls(
         ..controls
     };
     (controls, asked)
+}
+
+#[tokio::test]
+async fn form_elicitation_round_trips_through_the_question_card() {
+    let (base_controls, _steer, _token) = controls();
+    let asked: std::sync::Arc<std::sync::Mutex<Vec<UserInputQuestion>>> = Default::default();
+    let record = asked.clone();
+    let controls = RunControls {
+        request_input: Box::new(move |questions| {
+            record.lock().unwrap().extend(questions.iter().cloned());
+            let answers = questions
+                .iter()
+                .map(|q| UserInputAnswer {
+                    question_id: q.id.clone(),
+                    labels: match q.question.as_str() {
+                        "Which research should run?" => vec!["Run research".into()],
+                        "Which drinks?" => {
+                            vec!["Tea".into(), "Coffee".into(), "Oolong".into()]
+                        }
+                        other => panic!("unexpected question: {other}"),
+                    },
+                })
+                .collect();
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(answers);
+            rx
+        }),
+        ..base_controls
+    };
+    let events = run_to_end(&harness(), request("scenario:elicitation-form"), controls).await;
+    assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)]);
+    assert!(events.contains(&AgentEvent::TextDelta {
+        text: "form answered".into()
+    }));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::TextDelta { text } if text.contains("[1]")
+    )));
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].question, "Which research should run?");
+    assert_eq!(
+        asked[0].options,
+        ["(Recommended) Skip research", "Run research"]
+    );
+    assert!(!asked[0].multi_select);
+    assert_eq!(asked[1].question, "Which drinks?");
+    assert_eq!(asked[1].options, ["Tea", "Coffee"]);
+    assert!(asked[1].multi_select);
+}
+
+#[tokio::test]
+async fn a_cancelled_form_elicitation_replies_cancel() {
+    let (controls, asked) = answering_controls(None);
+    let events = run_to_end(&harness(), request("scenario:elicitation-cancel"), controls).await;
+    assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)]);
+    assert!(events.contains(&AgentEvent::TextDelta {
+        text: "form cancelled".into()
+    }));
+    assert_eq!(asked.lock().unwrap().as_slice(), ["Proceed?"]);
+}
+
+#[tokio::test]
+async fn an_unsupported_form_declines_without_asking() {
+    let (base_controls, _steer, _token) = controls();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let record = asked.clone();
+    let controls = RunControls {
+        request_input: Box::new(move |questions| {
+            *record.lock().unwrap() += 1;
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(
+                questions
+                    .iter()
+                    .map(|q| UserInputAnswer {
+                        question_id: q.id.clone(),
+                        labels: vec!["Accept".into()],
+                    })
+                    .collect(),
+            );
+            rx
+        }),
+        ..base_controls
+    };
+    let events = run_to_end(&harness(), request("scenario:elicitation-decline"), controls).await;
+    assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)]);
+    assert!(events.contains(&AgentEvent::TextDelta {
+        text: "form declined".into()
+    }));
+    assert_eq!(*asked.lock().unwrap(), 0);
 }
 
 /// A run of the fake server's "permissions" prompt (read, edit, then run

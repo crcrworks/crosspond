@@ -904,6 +904,11 @@ mod tests {
             text.insert(text.len_unicode(), &format!("{op},")).unwrap();
             doc.doc().commit();
             persistence.applied(op, false);
+            if op == 1 {
+                // Tell the parent the first snapshot is on disk, so a loaded
+                // runner cannot kill this child before it has saved anything.
+                let _ = std::fs::write(std::path::Path::new(&dir).join("first-save"), b"1");
+            }
         }
     }
 
@@ -922,6 +927,18 @@ mod tests {
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
+            let ready = dir.path().join("first-save");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !ready.exists() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    panic!("round {round}: save child exited before saving: {status}");
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "round {round}: child did not save its first snapshot in 10 s"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
             std::thread::sleep(Duration::from_millis(kill_after_ms));
             unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
             child.wait().unwrap();

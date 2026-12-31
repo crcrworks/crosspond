@@ -1,8 +1,8 @@
 //! The sidebar's words keep the scheme's ink as the scheme switches (Light,
 //! Dark, Light, System, Dark, Light), in every state a row takes: a session
 //! at rest and one under the pointer in `text.secondary`; working, asking,
-//! done (unseen) and selected in `text.primary`; the "Projects" heading
-//! in `text.tertiary`; a group's header in `text.primary`. Before zgx
+//! done (unseen) and selected in `text.primary`; a group's header in
+//! `text.primary`. Before zgx
 //! d81d2c33 (#1439) a style re-run that saw nothing of its own change kept a
 //! text's colour from the first switch: a light theme after a dark one left
 //! the rows at rest in the dark scheme's ink (white on the light sidebar),
@@ -97,7 +97,7 @@ fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
         }
         scheme(&mut app, which);
         let root = app.ui.theme().root().clone();
-        let expect: [(&str, &str, ColorToken); 7] = [
+        let expect: [(&str, &str, ColorToken); 6] = [
             ("Write the docs", "at rest", tok::TEXT_SECONDARY),
             (
                 "Answer the review",
@@ -108,7 +108,6 @@ fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
             ("Fix the build", fix_the_build, tok::TEXT_PRIMARY),
             ("Ship the release", "asking", tok::TEXT_PRIMARY),
             ("Borealis", "a group's header", tok::TEXT_PRIMARY),
-            ("Projects", "the heading", tok::TEXT_TERTIARY),
         ];
         for (words, state, token) in expect {
             let want = root.color_untracked(token);

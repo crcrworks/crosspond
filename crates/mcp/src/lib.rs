@@ -43,6 +43,8 @@ pub struct McpConfig {
     pub data_dir: Option<std::path::PathBuf>,
     /// The chat whose agent spawned this server, when injected by the engine.
     pub origin: Origin,
+    /// Where oversized tool results are persisted whole and previews point.
+    pub tool_output_dir: Option<std::path::PathBuf>,
 }
 
 impl McpConfig {
@@ -54,19 +56,28 @@ impl McpConfig {
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(27654);
+        let data_dir = std::env::var_os("ZERON_DATA_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from);
+        let tool_output_dir = std::env::var_os(zeron_proto::McpServer::TOOL_OUTPUT_DIR_ENV)
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| data_dir.as_ref().map(|dir| dir.join("tool-outputs")));
         Self {
             ipc_port,
-            data_dir: std::env::var_os("ZERON_DATA_DIR")
-                .filter(|dir| !dir.is_empty())
-                .map(std::path::PathBuf::from),
+            data_dir,
             origin: Origin::from_env(),
+            tool_output_dir,
         }
     }
 }
 
 /// Run the MCP server on this process's stdin/stdout until stdin closes.
 pub async fn run(config: McpConfig) -> anyhow::Result<()> {
-    let zeron = Crosspond::new(config.ipc_port, config.data_dir, config.origin);
+    let mut zeron = Crosspond::new(config.ipc_port, config.data_dir, config.origin);
+    if let Some(dir) = config.tool_output_dir {
+        zeron = zeron.with_output_dir(dir);
+    }
     let tools = Tools::new(std::sync::Arc::new(zeron));
     serve_stdio(std::sync::Arc::new(tools)).await
 }

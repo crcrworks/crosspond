@@ -60,7 +60,6 @@ end
 function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.activity.title"),
-		description = ui.t("settings.activity.description"),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("view", {

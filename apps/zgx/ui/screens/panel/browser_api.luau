@@ -35,6 +35,10 @@
 --   api.shown(web, on)          the tab shows in the panel, or was switched
 --                               away from (the host's `browser.*` actions,
 --                               src/browser.rs; a bot's tab, issue #472)
+--   api.followed(web)           the panel follows a page it made (a person's
+--                               tab too): the host's registry tracks it, so a
+--                               chat's `browser` can list and act on it (#1040)
+--   api.unfollowed(web)         the person closed that tab: the host forgets it
 
 local M = {}
 
@@ -224,6 +228,18 @@ end
 function M.shown(web: string, on: boolean)
 	if web ~= "" then
 		M.host_call("browser.shown", { web = web, shown = on })
+	end
+end
+
+function M.followed(web: string)
+	if web ~= "" then
+		M.host_call("browser.follow", { web = web })
+	end
+end
+
+function M.unfollowed(web: string)
+	if web ~= "" then
+		M.host_call("browser.unfollow", { web = web })
 	end
 end
 

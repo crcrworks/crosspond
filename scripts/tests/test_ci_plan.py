@@ -154,18 +154,32 @@ class PlanTests(unittest.TestCase):
     def test_reservation(self):
         suites = plan.plan(files("Cargo.lock"), "full", nightly=True)
         counts = plan.reservation(plan.jobs_to_run(suites), "pull_request", "refs/pull/1/merge")
-        # result + core + cursor + voice + ios-core + apk + zgx-linux; voice runtime + windows x2;
+        # result + core + cursor + voice + ios-core + apk + instrumented + zgx-linux; voice runtime + windows x2;
         # native + ios-tests (zgx has no macOS job since issue #460)
-        self.assertEqual(counts, {"linux": 7, "windows": 3, "macos": 2})
+        self.assertEqual(counts, {"linux": 8, "windows": 3, "macos": 2})
         main = plan.reservation(plan.jobs_to_run(suites), "push", "refs/heads/main")
-        self.assertEqual(main["linux"], 8)  # + android publish
-        self.assertEqual(plan.format_reservation(counts), "linux=7 windows=3 macos=2")
+        self.assertEqual(main["linux"], 9)  # + android publish
+        self.assertEqual(plan.format_reservation(counts), "linux=8 windows=3 macos=2")
         daytime = plan.reservation(plan.jobs_to_run(plan.plan(files("Cargo.lock"), "full")), "push",
                                    "refs/heads/main")
-        self.assertEqual(daytime, {"linux": 7, "windows": 2, "macos": 2})  # no voice
+        self.assertEqual(daytime, {"linux": 8, "windows": 2, "macos": 2})  # no voice
         self.assertEqual(plan.reservation(plan.jobs_to_run({s: False for s in plan.SUITE_JOBS}), "push",
                                           "refs/heads/main"),
                          {"linux": 1, "windows": 0, "macos": 0})
+
+
+class SelfHostedMacTrustTests(unittest.TestCase):
+    """Only trusted events/refs may reach the public repository's self-hosted Mac."""
+
+    def test_only_trusted_runs_are_admitted(self):
+        admitted = plan.self_hosted_runners_admitted
+        self.assertTrue(admitted("push", "refs/heads/main"))
+        self.assertFalse(admitted("push", "refs/heads/feature"))
+        self.assertTrue(admitted("schedule", "refs/heads/main"))
+        self.assertTrue(admitted("workflow_dispatch", "refs/heads/feature"))
+        self.assertTrue(admitted("pull_request", "refs/pull/1/merge", fork=False))
+        self.assertFalse(admitted("pull_request", "refs/pull/1/merge", fork=True))
+        self.assertFalse(admitted("merge_group", "refs/heads/gh-readonly-queue/main/1"))
 
 
 class WorkflowConsistencyTests(unittest.TestCase):
@@ -181,7 +195,7 @@ class WorkflowConsistencyTests(unittest.TestCase):
         "windows": ("windows.yml", ["tests", "app"]),
         "macos": ("macos.yml", ["macos-native"]),
         "ios": ("macos.yml", ["ios-core", "ios-tests"]),
-        "android": ("android.yml", ["apk"]),
+        "android": ("android.yml", ["apk", "instrumented"]),
         "zgx": ("zgx-tests.yml", ["zgx-linux"]),  # macOS went with issue #460
     }
 
@@ -204,7 +218,8 @@ class WorkflowConsistencyTests(unittest.TestCase):
                 else:
                     labels = [(job, runs_on)]
                 for marker, label in labels:
-                    runner = "windows" if "windows" in label else "macos" if "macos" in label else "linux"
+                    label_text = " ".join(label).lower() if isinstance(label, list) else str(label).lower()
+                    runner = "windows" if "windows" in label_text else "macos" if "macos" in label_text else "linux"
                     runners.append((marker, runner))
                     recorded = marker if "matrix.os" not in runs_on else f"{job}-${{{{ matrix.os }}}}"
                     self.assertIn(f"key: ${{{{ inputs.pass-key }}}}-{recorded}", text, (suite, marker))

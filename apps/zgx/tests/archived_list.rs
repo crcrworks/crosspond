@@ -40,8 +40,19 @@ fn archived() -> TestApp {
 
 /// Each row of `Chat <n>` built: its words and where it stands.
 fn rows(app: &mut TestApp) -> Vec<(String, f32)> {
+    app.tree();
+    let (lines, hidden) = zgx_script::driver::tree_lines(
+        &app.ui,
+        &app.handle,
+        None,
+        &zgx_script::driver::TreeOptions {
+            budget: 10_000,
+            ..Default::default()
+        },
+    );
+    let tree = zgx_script::driver::tree_lines_text(&lines, hidden);
     let mut out = Vec::new();
-    for line in app.tree().lines() {
+    for line in tree.lines() {
         let line = line.trim_start();
         let Some(at) = line.find("\"Chat ") else {
             continue;
@@ -113,9 +124,13 @@ fn a_rows_wash_runs_edge_to_edge_in_its_card() {
         .set_state("shell_settings_scroll", Value::Num(3000.))
         .unwrap();
     app.frames(10);
-    // (The window builds the rows the page shows, few or many: the last one
-    // stands in the viewport, where the pointer can reach it.)
-    let (words, _) = rows(&mut app).into_iter().last().expect("rows in view");
+    // (The window builds the rows the page shows, few or many: one standing
+    // well inside the viewport, where the pointer can reach it.)
+    let (words, _) = rows(&mut app)
+        .into_iter()
+        .filter(|(_, y)| (100.0..=700.0).contains(y))
+        .last()
+        .expect("rows in view");
     let target = format!("#settings-page >> role:group \"{words}\"");
     let row = app.find(&target).expect("the row");
     let bounds = app.ui.scene.borrow().bounds(row);

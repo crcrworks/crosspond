@@ -140,7 +140,8 @@ pub struct McpServersSnapshot {
 /// A change to the MCP servers an agent asks for (Crosspond MCP's
 /// `request_mcp_change`). It carries no secret: a server that signs in does
 /// so in the person's browser once they allow it, and one that takes a key
-/// is the person's to add in Settings → MCP.
+/// names an existing Vault secret (`vault_secret_ref`) that the host resolves
+/// only after the person allows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum McpChange {
@@ -163,6 +164,10 @@ pub enum McpChange {
         args: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
+        /// The id of an existing Vault secret to sign in with (never its
+        /// value). The host resolves the material only at the MCP boundary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_secret_ref: Option<String>,
     },
     /// Remove a server (its id or agent name), its sign-in with it.
     #[serde(rename_all = "camelCase")]
@@ -263,6 +268,11 @@ pub struct UpsertMcpServerRequest {
     /// The account's name: absent keeps the one it has, empty clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_label: Option<String>,
+    /// An existing Vault secret's id to attach as this server's credential.
+    /// Never a raw key or token: the value stays in Local Vault and is
+    /// resolved host-side at the MCP boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_secret_ref: Option<String>,
 }
 
 /// Hand-written so `{:?}` never logs bearer tokens, custom headers, env values,
@@ -293,6 +303,7 @@ impl std::fmt::Debug for UpsertMcpServerRequest {
                 &self.oauth_client_secret.as_ref().map(|_| "<redacted>"),
             )
             .field("oauth_scopes", &self.oauth_scopes)
+            .field("vault_secret_ref", &self.vault_secret_ref.as_ref().map(|_| "<reference>"))
             .finish()
     }
 }

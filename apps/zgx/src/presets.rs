@@ -14,9 +14,10 @@
 //!   presets.apply { preset, bot }         `{ bot, presetId, changes, hasChanges }`
 //!
 //! The engine owns every rule: which items a preset declares, the previewed
-//! difference, refusal of a bundled preset's edit/delete, model validation and
-//! the "only declared items change" apply rule. This host only translates the
-//! page's spelling of ids and fields to the RPC's.
+//! difference, the refusal to delete the Default preset (it is what every new
+//! bot starts from), model validation and the "only declared items change"
+//! apply rule. This host only translates the page's spelling of ids and fields
+//! to the RPC's.
 
 use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Value};
@@ -24,12 +25,15 @@ use zgx_script::{ScriptHost, Value};
 use crate::{auth::text, engine};
 
 pub fn install(host: &ScriptHost) {
-    host.async_action("presets.list", |_| async move {
-        let found = engine::get().call("ListPresets", json!({})).await?;
+    host.async_action("presets.list", |arg| async move {
+        let mut params = json!({});
+        target_device(&arg, &mut params);
+        let found = engine::get().call("ListPresets", params).await?;
         Ok(value(&found))
     });
     host.async_action("presets.create", |arg| async move {
         let mut params = json!({ "name": arg.field("name").map(text).unwrap_or_default() });
+        target_device(&arg, &mut params);
         if let Some(id) = arg.field("presetId").map(text).filter(|id| !id.trim().is_empty()) {
             params["presetId"] = Json::from(id);
         }
@@ -54,6 +58,7 @@ pub fn install(host: &ScriptHost) {
             return Err("no preset".into());
         }
         let mut params = json!({ "presetId": preset });
+        target_device(&arg, &mut params);
         if let Some(name) = arg
             .field("name")
             .map(text)
@@ -87,6 +92,7 @@ pub fn install(host: &ScriptHost) {
             return Err("no preset".into());
         }
         let mut params = json!({ "presetId": preset });
+        target_device(&arg, &mut params);
         if let Some(name) = arg
             .field("name")
             .map(text)
@@ -102,9 +108,9 @@ pub fn install(host: &ScriptHost) {
         if preset.trim().is_empty() {
             return Err("no preset".into());
         }
-        let deleted = engine::get()
-            .call("DeletePreset", json!({ "presetId": preset }))
-            .await?;
+        let mut params = json!({ "presetId": preset });
+        target_device(&arg, &mut params);
+        let deleted = engine::get().call("DeletePreset", params).await?;
         Ok(value(&deleted))
     });
     host.async_action("presets.preview_apply", |arg| async move {
@@ -113,11 +119,10 @@ pub fn install(host: &ScriptHost) {
         if preset.trim().is_empty() || bot.trim().is_empty() {
             return Err("a preview needs a preset and a bot".into());
         }
+        let mut params = json!({ "presetId": preset, "botId": bot });
+        target_device(&arg, &mut params);
         let preview = engine::get()
-            .call(
-                "PreviewPresetApply",
-                json!({ "presetId": preset, "botId": bot }),
-            )
+            .call("PreviewPresetApply", params)
             .await?;
         Ok(value(&preview))
     });
@@ -127,11 +132,25 @@ pub fn install(host: &ScriptHost) {
         if preset.trim().is_empty() || bot.trim().is_empty() {
             return Err("an apply needs a preset and a bot".into());
         }
-        let applied = engine::get()
-            .call("ApplyPreset", json!({ "presetId": preset, "botId": bot }))
-            .await?;
+        let mut params = json!({ "presetId": preset, "botId": bot });
+        target_device(&arg, &mut params);
+        let applied = engine::get().call("ApplyPreset", params).await?;
         Ok(value(&applied))
     });
+}
+
+/// The device whose engine should run this call when the caller selected one
+/// (issue #1180): a bot's device for preview/apply, or the device whose model
+/// catalog the editor is showing for a preset save. Omitted when nil, so the
+/// engine keeps its own default (this device, or the bot's by its row).
+fn target_device(arg: &Value, params: &mut Json) {
+    if let Some(device) = arg
+        .field("targetDeviceId")
+        .map(text)
+        .filter(|device| !device.trim().is_empty())
+    {
+        params["targetDeviceId"] = Json::from(device);
+    }
 }
 
 /// One structured field as the engine's JSON, absent when nil or missing.

@@ -353,7 +353,7 @@ test("a plugin's wallpaper is used from its own page, said on Appearance, and ta
 	app:frames(10)
 	expect(app:state("shell_wallpaper_plugin")).to_be("parallax-scenes")
 	expect(app:has(`{PAGE} >> role:button "Effect"`)).to_be(true)
-	expect(line(app, "A new chat opens on what Parallax scenes draws")).never.to_be("")
+	expect(line(app, "New chats use Parallax scenes wallpaper")).never.to_be("")
 	-- (Its switch inline at the row's end, beside the words.)
 	local name, switch = box_of(app, PAGE, 'text "Use as wallpaper"'), box_of(app, PAGE, 'switch "Use as wallpaper"')
 	expect((switch :: any).x > (name :: any).x + 300).to_be(true)
@@ -394,12 +394,12 @@ test("a plugin's wallpaper going off falls back to Appearance's choice, and anot
 	app:frames(10)
 	-- Another plugin's, from its page: it takes over, the first let go.
 	plugin_page(app, "Backdrops")
-	expect(line(app, "Parallax scenes is the wallpaper now")).never.to_be("")
+	expect(line(app, "Using Parallax scenes now.")).never.to_be("")
 	app:click(`{PAGE} >> role:switch "Use as wallpaper"`)
 	app:frames(10)
 	expect(app:state("shell_wallpaper_plugin")).to_be("backdrops")
 	plugin_page(app, "Parallax scenes")
-	expect(line(app, "Backdrops is the wallpaper now")).never.to_be("")
+	expect(line(app, "Using Backdrops now.")).never.to_be("")
 	-- Parallax scenes again, then turned off: Appearance's picture, kept.
 	app:click(`{PAGE} >> role:switch "Use as wallpaper"`)
 	app:frames(10)

@@ -493,14 +493,6 @@ impl SessionsEngine {
         lock(&self.inner.warm).keys().cloned().collect()
     }
 
-    fn scratch_root(&self) -> std::path::PathBuf {
-        self.inner
-            .scratch_root
-            .get()
-            .cloned()
-            .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"))
-    }
-
     /// Stops the warm start once its lease runs out unrenewed.
     fn watch_lease(&self, chat_id: String, generation: u64) {
         let inner = Arc::downgrade(&self.inner);

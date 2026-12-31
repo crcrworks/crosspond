@@ -9,6 +9,7 @@ final class CompanionStrip: UIView {
         /// A bot conversation's open tasks (the desktop's Tasks tray).
         var tasks = 0
         var waitingTasks = 0
+        var inProgress = 0
         /// A bot conversation's open child threads (the desktop's Threads tray).
         var threads = 0
         var runningThreads = 0
@@ -59,11 +60,14 @@ final class CompanionStrip: UIView {
         guard s != state else { return }
         state = s
         tasks.isHidden = s.tasks == 0
+        let taskGlyph: StatusGlyph.Kind? = s.waitingTasks > 0
+            ? .dot(Palette.warning)
+            : (s.inProgress > 0 ? .spinner : nil)
         tasks.configure(
-            glyph: s.waitingTasks > 0 ? .dot(Palette.warning) : nil,
+            glyph: taskGlyph,
             symbol: "tool-checklist",
             text: "Tasks \(s.tasks)",
-            label: "\(s.tasks) task\(s.tasks == 1 ? "" : "s")" + (s.waitingTasks > 0 ? ", \(s.waitingTasks) waiting on you" : ""),
+            label: "\(s.tasks) task\(s.tasks == 1 ? "" : "s")" + (s.waitingTasks > 0 ? ", \(s.waitingTasks) waiting on you" : (s.inProgress > 0 ? ", \(s.inProgress) in progress" : "")),
             tint: s.waitingTasks > 0 ? Palette.warning : nil
         )
         threads.isHidden = s.threads == 0

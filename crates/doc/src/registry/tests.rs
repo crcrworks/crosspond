@@ -257,6 +257,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         id: id.into(),
         device_id: device_id.into(),
         title: Some("First chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/tmp/repo".into()),
         branch: Some("main".into()),
@@ -413,8 +414,11 @@ fn settings_bot_of(device: &str, home: &str, conversation: &str) -> zeron_proto:
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
         threads: Default::default(),
+        decision_model: None,
+        title_model: None,
         send_mode: None,
         tool_profile: Default::default(),
+        development_workflow: true,
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -739,7 +743,7 @@ fn server_round(
     docs: &mut [&mut RegistryDoc],
 ) {
     // Collect each doc's pushable batches first (server applies in order).
-    let mut acks: Vec<(usize, String)> = Vec::new();
+    let mut acks: Vec<(usize, String, u64)> = Vec::new();
     let mut touched_all: Vec<RegistryRow> = Vec::new();
     let mut batches: Vec<(usize, PendingBatch)> = Vec::new();
     for (i, doc) in docs.iter_mut().enumerate() {
@@ -750,26 +754,28 @@ fn server_round(
     for (i, batch) in batches {
         *seq += 1;
         let mut touched: Vec<RegistryRow> = Vec::new();
+        let mut applied = 0u64;
         for op in &batch.ops {
             let key = (op.kind.clone(), op.id.clone());
             let (next, changed) = apply_op(server.get(&key), op);
             if let Some(mut next) = next
                 && changed
             {
+                applied += 1;
                 next.seq = *seq;
                 server.insert(key, next.clone());
                 touched.retain(|r| !(r.kind == next.kind && r.id == next.id));
                 touched.push(next);
             }
         }
-        acks.push((i, batch.batch));
+        acks.push((i, batch.batch, applied));
         touched_all.extend(touched);
     }
     for doc in docs.iter_mut() {
         let _ = doc.apply_rows(*seq, touched_all.clone());
     }
-    for (i, batch) in acks {
-        docs[i].ack_batch(&batch, *seq);
+    for (i, batch, applied) in acks {
+        docs[i].ack_batch(&batch, *seq, applied);
     }
 }
 
@@ -816,7 +822,7 @@ fn own_push_ack_never_advances_the_cursor() {
     let batch = ws.take_pushable().pop().expect("pending batch");
     // The server assigns our batch seq 15 — batches 11..=14 belong to peers
     // and have not reached us yet.
-    assert!(ws.ack_batch(&batch.batch, 15));
+    assert!(ws.ack_batch(&batch.batch, 15, batch.ops.len() as u64));
     assert_eq!(
         ws.cursor(),
         10,
@@ -947,14 +953,17 @@ fn field_mutators_round_trip() {
         ws.set_chat_last_message("chat-1", "preview text", ts(5_000))
             .unwrap()
     );
+    assert!(ws.set_chat_summary("chat-1", Some("Short summary")).unwrap());
     assert!(ws.rename_device("dev-a", "workstation").unwrap());
     assert!(ws.set_device_last_seen("dev-a", ts(6_000)).unwrap());
     assert!(!ws.rename_chat("nope", "x").unwrap());
     assert!(!ws.set_chat_archived("nope", true).unwrap());
+    assert!(!ws.set_chat_summary("nope", Some("x")).unwrap());
     assert!(!ws.rename_device("nope", "x").unwrap());
 
     let chat = ws.chat("chat-1").unwrap().unwrap();
     assert_eq!(chat.title.as_deref(), Some("Renamed"));
+    assert_eq!(chat.summary.as_deref(), Some("Short summary"));
     assert_eq!(
         chat.title_auto,
         Some(false),
@@ -978,6 +987,11 @@ fn field_mutators_round_trip() {
     assert!(chat.archived);
     assert_eq!(chat.last_message_preview.as_deref(), Some("preview text"));
     assert_eq!(chat.last_message_at, Some(ts(5_000)));
+    // Its own field: a person's rename or a cleared title leaves the summary.
+    assert!(ws.rename_chat("chat-1", "Renamed again").unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().summary.as_deref(), Some("Short summary"));
+    assert!(ws.set_chat_summary("chat-1", None).unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().summary, None);
     // Cleared back to no name at all: no title and no engine mark, so the row
     // reads as an untitled chat and the auto-titler may name it again (issue
     // #267).
@@ -1227,6 +1241,7 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(read.device_id, device);
     assert!(read.model.inherit_parent);
     assert!(read.read_only);
+    assert_eq!(read.memory, zeron_proto::SubbotMemory::Inherit);
     assert!(read.done_at.is_none());
     assert_eq!(ws.read_subbots().unwrap().len(), 1);
 
@@ -1308,9 +1323,11 @@ fn subbots_round_trip_through_every_mutator() {
     assert!(ws.subbot("nope").unwrap().is_none());
 }
 
-/// Issue #639: a stored legacy `worker` row's model and read-only flag move
-/// onto its bot's `threads` setting, and the row is tombstoned. A bot row that
-/// already carries a newer `threads` field keeps it.
+/// Issue #639: a stored legacy `worker` row's model moves onto its bot's
+/// `threads` setting, and the row is tombstoned. Its old read-only flag is
+/// dropped because bot-level read-only was removed. A bot row that already
+/// carries a newer `threads` field keeps it; a stale `readOnly` in an older
+/// peer's row is ignored rather than refusing the row.
 #[test]
 fn legacy_worker_rows_move_to_bot_threads_once() {
     let mut doc = RegistryDoc::new("dev-a");
@@ -1340,7 +1357,7 @@ fn legacy_worker_rows_move_to_bot_threads_once() {
             ("backend", json!({ "harness": "mock", "model": "mock-1" })),
             (
                 "threads",
-                json!({ "model": { "harness": "mock", "model": "mock-narrow" }, "readOnly": false }),
+                json!({ "model": { "harness": "mock", "model": "mock-narrow" }, "readOnly": true }),
             ),
             ("createdAt", json!(1_000)),
         ])),
@@ -1352,22 +1369,33 @@ fn legacy_worker_rows_move_to_bot_threads_once() {
         vec![applied(None, &legacy_bot), applied(None, &newer_bot)],
     );
 
-    let mut worker = subbot("ada:worker", "worker", zeron_proto::SubbotScope::Own);
-    worker.owner_bot_id = Some("ada".into());
-    worker.model = zeron_proto::SubbotModel {
-        inherit_parent: false,
-        binding: Some(zeron_proto::BotBinding {
-            harness: zeron_proto::HarnessId::Mock,
-            model: Some("mock-thread".into()),
-            reasoning: None,
-        }),
-    };
-    worker.read_only = true;
-    doc.upsert_subbot(&worker).unwrap();
-    let mut bo_worker = subbot("bo:worker", "worker", zeron_proto::SubbotScope::Own);
-    bo_worker.owner_bot_id = Some("bo".into());
-    bo_worker.read_only = true;
-    doc.upsert_subbot(&bo_worker).unwrap();
+    // Legacy rows still carry `readOnly` in their raw fields: the migration
+    // drops it (bot-level read-only was removed) and moves only the model.
+    for (id, owner, model) in [
+        ("ada:worker", "ada", Some("mock-thread")),
+        ("bo:worker", "bo", None),
+    ] {
+        let mut set = fields([
+            ("id", json!(id)),
+            ("name", json!("worker")),
+            ("scope", json!("own")),
+            ("ownerBotId", json!(owner)),
+            ("deviceId", json!("dev-a")),
+            ("model", json!({ "inheritParent": model.is_none(), "binding": model.map(|m| json!({ "harness": "mock", "model": m })) })),
+            ("memory", json!("off")),
+            ("skills", json!([])),
+            ("mcpServers", json!([])),
+            ("readOnly", json!(true)),
+            ("createdAt", json!(1_000)),
+        ]);
+        // (An absent binding on the inheriting one: `null` would decode as
+        // no binding either, but omit it so the row matches what an old peer
+        // wrote.)
+        if model.is_none() {
+            set.insert("model".into(), json!({ "inheritParent": true }));
+        }
+        doc.write(KIND_SUBBOTS, id, OpKind::Upsert, set);
+    }
 
     assert_eq!(doc.migrate_worker_subbots(), 2);
     assert_eq!(doc.migrate_worker_subbots(), 0, "idempotent");
@@ -1380,16 +1408,26 @@ fn legacy_worker_rows_move_to_bot_threads_once() {
         ada.threads.model.as_ref().and_then(|b| b.model.as_deref()),
         Some("mock-thread")
     );
-    assert!(ada.threads.read_only);
+    assert_eq!(
+        ada.threads,
+        zeron_proto::BotThreads {
+            model: Some(zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: Some("mock-thread".into()),
+                reasoning: None,
+            }),
+        },
+        "the worker's read-only flag is not migrated"
+    );
 
     // Bo already had a newer threads setting: the row is removed but the
-    // setting it carries is not overwritten.
+    // setting it carries is not overwritten, and the stale `readOnly` in the
+    // stored row is ignored on load.
     let bo = doc.bot("bo").unwrap().expect("Bo");
     assert_eq!(
         bo.threads.model.as_ref().and_then(|b| b.model.as_deref()),
         Some("mock-narrow")
     );
-    assert!(!bo.threads.read_only);
 }
 
 #[test]
@@ -1423,8 +1461,8 @@ fn a_shared_subbot_row_names_no_owner_and_an_old_scope_reads_as_shared() {
     assert!(lenient.model.inherit_parent, "and it still inherits");
     assert_eq!(
         lenient.memory,
-        zeron_proto::SubbotMemory::Inherit,
-        "a row written before memory was part of the definition inherits, which is what a plain thread did"
+        zeron_proto::SubbotMemory::Off,
+        "a row written before memory was part of the definition keeps none: the narrowest reading"
     );
 
     // A memory policy this device cannot read is the narrowest one, not the
@@ -3118,14 +3156,14 @@ fn in_flight_batches_are_never_coalesced_and_still_ack() {
     assert_eq!(doc.pending[1].ops.len(), 1);
     // The room broadcasts merged rows before the ack.
     assert!(doc.apply_rows(1, vec![applied(None, &sent[0].ops[0])]));
-    assert!(doc.ack_batch(&sent[0].batch, 1));
+    assert!(doc.ack_batch(&sent[0].batch, 1, sent[0].ops.len() as u64));
     assert_eq!(doc.pending_len(), 1);
     assert_eq!(
         doc.chat("chat-1").unwrap().unwrap().title.as_deref(),
         Some("title 9")
     );
     let renames = doc.take_pushable();
-    assert!(doc.ack_batch(&renames[0].batch, 2));
+    assert!(doc.ack_batch(&renames[0].batch, 2, renames[0].ops.len() as u64));
     assert_eq!(doc.pending_len(), 0);
 }
 
@@ -3141,7 +3179,7 @@ fn a_late_ack_for_a_coalesced_away_batch_cannot_drop_newer_writes() {
     assert_eq!(doc.pending_len(), 1);
     assert_ne!(doc.pending[0].batch, raced.batch);
     // …so the stale ack retires nothing and the rename still pushes.
-    assert!(!doc.ack_batch(&raced.batch, 1));
+    assert!(!doc.ack_batch(&raced.batch, 1, raced.ops.len() as u64));
     assert_eq!(doc.pending_ops_len(), 1);
     assert_eq!(
         doc.chat("chat-1").unwrap().unwrap().title.as_deref(),
@@ -3963,7 +4001,7 @@ fn cached_reads_match_full_reads_under_every_mutation() {
                 let pushed = doc.take_pushable();
                 if let Some(batch) = pushed.first() {
                     server_seq += 1;
-                    doc.ack_batch(&batch.batch, server_seq);
+                    doc.ack_batch(&batch.batch, server_seq, batch.ops.len() as u64);
                 }
             }
             5 | 6 => {
@@ -4113,7 +4151,7 @@ fn a_registry_saved_as_deltas_loads_back_the_same() {
             }
             _ => {
                 if let Some(batch) = doc.take_pushable().first() {
-                    doc.ack_batch(&batch.batch.clone(), step);
+                    doc.ack_batch(&batch.batch.clone(), step, batch.ops.len() as u64);
                 }
             }
         }
@@ -4283,8 +4321,11 @@ fn bot_row(id: &str, device: &str) -> Bot {
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
         threads: Default::default(),
+        decision_model: None,
+        title_model: None,
         send_mode: None,
         tool_profile: Default::default(),
+        development_workflow: true,
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -4499,6 +4540,59 @@ fn a_legacy_bot_row_without_tool_profile_reads_as_default_and_profile_round_trip
         .unwrap());
     assert!(doc.bot("ada").unwrap().unwrap().tool_profile.is_default());
     assert!(!doc.set_bot_tool_profile("nobody", &themes).unwrap());
+}
+
+/// Issue #999: a bot row written before `developmentWorkflow` existed reads as
+/// enabled, so every existing seeded home keeps offering `development`; the
+/// setting travels with the row, and turning it back on restores the default.
+#[test]
+fn a_legacy_bot_row_without_development_workflow_reads_as_enabled_and_round_trips() {
+    let mut doc = RegistryDoc::new("dev-a");
+    let legacy_bot = RowOp {
+        kind: KIND_BOTS.into(),
+        id: "ada".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("ada")),
+            ("name", json!("Ada")),
+            ("deviceId", json!("dev-a")),
+            ("backend", json!({ "harness": "mock", "model": "mock-1" })),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let _ = doc.apply_rows(1, vec![applied(None, &legacy_bot)]);
+    let read = doc.bot("ada").unwrap().expect("legacy bot row loads");
+    assert!(
+        read.development_workflow,
+        "a row written before the setting existed still offers development"
+    );
+
+    let mut viewer = RegistryDoc::new("viewer");
+    let mut host = RegistryDoc::new("host");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(viewer.bot("ada").unwrap().unwrap().development_workflow);
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(host.set_bot_development_workflow("ada", false).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(
+        !viewer.bot("ada").unwrap().unwrap().development_workflow,
+        "turning it off travels with the bot row"
+    );
+    assert!(
+        !host.set_bot_development_workflow("nobody", false).unwrap(),
+        "no such row"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(viewer.set_bot_development_workflow("ada", true).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(host.bot("ada").unwrap().unwrap().development_workflow);
 }
 
 /// A word this build has no mode for (a newer peer's, a hand edit) is not a
@@ -4993,6 +5087,7 @@ fn a_peer_replica_never_seeds_a_full_state_and_keeps_its_queue_empty() {
             id: "chat-on-b".into(),
             device_id: "device-b".into(),
             title: Some("local attempt".into()),
+            summary: None,
             archived: false,
             cwd: None,
             branch: None,
@@ -5088,6 +5183,7 @@ fn an_own_row_is_still_written_when_peers_are_known() {
             id: "chat-on-a".into(),
             device_id: "device-a".into(),
             title: None,
+            summary: None,
             archived: false,
             cwd: None,
             branch: None,
@@ -5142,17 +5238,89 @@ fn a_non_peer_foreign_row_is_still_written_as_before() {
 }
 
 #[test]
+fn legacy_preset_threads_rows_read_as_undeclared_and_ignore_readonly() {
+    let mut doc = RegistryDoc::new("dev-a");
+    let legacy = RowOp {
+        kind: KIND_PRESETS.into(),
+        id: "legacy".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("legacy")),
+            ("name", json!("Legacy")),
+            ("threads", json!({ "readOnly": true })),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let with_model = RowOp {
+        kind: KIND_PRESETS.into(),
+        id: "with-model".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("with-model")),
+            ("name", json!("With model")),
+            (
+                "threads",
+                json!({ "model": { "harness": "mock", "model": "mock-thread" }, "readOnly": true }),
+            ),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let _ = doc.apply_rows(
+        1,
+        vec![applied(None, &legacy), applied(None, &with_model)],
+    );
+
+    let legacy = doc.preset("legacy").unwrap().expect("Legacy preset");
+    assert_eq!(
+        legacy.threads, None,
+        "a preset declaring only the removed readOnly field declares no threads setting"
+    );
+    let with_model = doc.preset("with-model").unwrap().expect("With model preset");
+    assert_eq!(
+        with_model.threads,
+        Some(zeron_proto::BotThreads {
+            model: Some(zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: Some("mock-thread".into()),
+                reasoning: None,
+            }),
+        })
+    );
+}
+
+#[test]
 fn presets_are_synced_rows_seeded_once_and_deletable() {
     let mut doc = RegistryDoc::new("device-a");
     assert_eq!(doc.seed_bundled_presets().unwrap(), 1);
     assert_eq!(doc.seed_bundled_presets().unwrap(), 0, "seeding is idempotent");
-    let development = doc
-        .preset(zeron_proto::DEVELOPMENT_PRESET_ID)
+    let default = doc
+        .preset(zeron_proto::DEFAULT_PRESET_ID)
         .unwrap()
-        .expect("bundled Development preset");
-    assert!(development.bundled);
-    assert_eq!(development.roles.len(), 2);
-    assert!(doc.read_presets().unwrap().iter().any(|p| p.id == "development"));
+        .expect("the Default preset");
+    assert_eq!(default.name, "Default");
+    assert!(default.bundled, "it is the engine's own recipe");
+    // The shipped recipe declares nothing: a new bot starts as it did before
+    // there was a preset, and the person declares what every new bot inherits
+    // (issue #1081).
+    assert!(default.roles.is_empty(), "{default:?}");
+    assert!(!default.declares_anything(), "{default:?}");
+    assert!(
+        doc.read_presets()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == "default")
+    );
+    assert!(
+        !doc.read_presets()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID),
+        "the retired Development row is not seeded beside Default"
+    );
 
     let custom = zeron_proto::Preset {
         id: "custom".into(),
@@ -5164,8 +5332,11 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
             reasoning: None,
         }),
         threads: Some(zeron_proto::BotThreads {
-            model: None,
-            read_only: true,
+            model: Some(zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: Some("mock-thread".into()),
+                reasoning: None,
+            }),
         }),
         tool_profile: Some(zeron_proto::BotToolProfile::full()),
         roles: vec![zeron_proto::PresetRoleBinding {
@@ -5187,4 +5358,83 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
         1,
         "only the bundled preset remains"
     );
+}
+
+/// Issue #1081: a workspace seeded before the rename carries the bundled
+/// `Development` row. One open moves it onto `default`, keeping everything it
+/// declared — its workflow role bindings among them — and leaves a person's own
+/// `development` row alone.
+#[test]
+fn the_bundled_development_preset_moves_onto_default_once() {
+    let mut doc = RegistryDoc::new("device-a");
+    // The row as an older engine seeded it, with a person's edits on it (a
+    // role bound elsewhere, a model pinned): the migration carries all of it.
+    let retired = zeron_proto::Preset {
+        id: zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID.into(),
+        name: "Development".into(),
+        description: Some("The Development recipe".into()),
+        backend: Some(zeron_proto::BotBinding {
+            harness: zeron_proto::HarnessId::Mock,
+            model: Some("mock-1".into()),
+            reasoning: None,
+        }),
+        threads: None,
+        tool_profile: None,
+        roles: vec![zeron_proto::PresetRoleBinding {
+            role: "reviewer".into(),
+            subbot_id: Some("critic".into()),
+            model: None,
+        }],
+        bundled: true,
+        created_at: DateTime::<Utc>::from_timestamp_millis(1_700_000_000_000).unwrap(),
+        updated_at: None,
+    };
+    doc.upsert_preset(&retired).unwrap();
+
+    assert!(doc.migrate_development_preset_to_default().unwrap(), "moved");
+    let moved = doc
+        .preset(zeron_proto::DEFAULT_PRESET_ID)
+        .unwrap()
+        .expect("the Default preset");
+    assert_eq!(moved.name, "Default");
+    assert!(moved.bundled);
+    assert_eq!(moved.backend, retired.backend, "a declared model comes across");
+    assert_eq!(moved.roles, retired.roles, "and the role bindings");
+    assert_eq!(
+        doc.preset(zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID).unwrap(),
+        None,
+        "the retired row is gone, so one recipe stands, not two"
+    );
+
+    // Idempotent: a second open moves nothing and re-adds nothing.
+    assert!(!doc.migrate_development_preset_to_default().unwrap());
+    assert_eq!(doc.seed_bundled_presets().unwrap(), 0);
+    assert_eq!(doc.read_presets().unwrap().len(), 1, "one Default");
+
+    // A `development` row that is a person's own (not the engine's) is left
+    // exactly as it is.
+    let mut own = RegistryDoc::new("device-b");
+    let personal = zeron_proto::Preset {
+        id: zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID.into(),
+        name: "My development".into(),
+        description: None,
+        backend: None,
+        threads: None,
+        tool_profile: None,
+        roles: vec![zeron_proto::PresetRoleBinding {
+            role: "implementer".into(),
+            subbot_id: Some("mine".into()),
+            model: None,
+        }],
+        bundled: false,
+        created_at: DateTime::<Utc>::from_timestamp_millis(1_700_000_000_000).unwrap(),
+        updated_at: None,
+    };
+    own.upsert_preset(&personal).unwrap();
+    assert!(!own.migrate_development_preset_to_default().unwrap());
+    assert_eq!(
+        own.preset(zeron_proto::RETIRED_DEVELOPMENT_PRESET_ID).unwrap(),
+        Some(personal)
+    );
+    assert_eq!(own.preset(zeron_proto::DEFAULT_PRESET_ID).unwrap(), None);
 }

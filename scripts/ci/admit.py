@@ -45,6 +45,10 @@ MAX_WAIT_MINUTES timeout.
 
 Priority and locks (labels; adding a label needs the triage role or above):
 
+  - a post-merge `push` to `main` goes ahead of ordinary pull request runs
+    (after locked ones and before `ci:priority`): a broken main is the
+    fastest thing to find out about and revert, since main is now integrated
+    directly (ff-only) without a pre-merge pull request CI wait.
   - `ci:priority` on a pull request puts its runs at the front of the queue
     (after locked ones): the runners that free up go to it first, since nobody
     behind it may take what it waits for.
@@ -67,13 +71,13 @@ a macOS runner, but never takes anything that run is waiting for (conservative
 backfilling: nobody is overtaken on a resource they wait for).
 
 Resources: `total` (every hosted job, the org-wide concurrency limit), and
-`macos` and `windows`. Budgets default to the organization's runner limits
-(20 jobs, 5 on macOS; Windows capped at 10 so Linux keeps half), overridable
-with the repository variables CI_BUDGET_TOTAL / CI_BUDGET_MACOS /
-CI_BUDGET_WINDOWS. Runners this script cannot see (other repositories of the
-organization, release and deploy workflows) can still take a free runner
-first, which is why admission is "all runners were free when the run
-started", not a hard guarantee.
+`macos` and `windows`. Budgets default to the available runners (20 hosted
+jobs; one self-hosted macOS runner, which runs one job at a time; Windows
+capped at 10 so Linux keeps half), overridable with the repository variables
+CI_BUDGET_TOTAL / CI_BUDGET_MACOS / CI_BUDGET_WINDOWS. Runners this script
+cannot see (other repositories of the organization, release and deploy
+workflows) can still take a free runner first, which is why admission is
+"all runners were free when the run started", not a hard guarantee.
 
 The GITHUB_TOKEN may make 1000 API requests an hour per repository, shared by
 every job. The script uses conditional requests (a 304 is free), refetches a
@@ -102,15 +106,18 @@ ADMIT_PREFIX = "admit"
 UNRESERVED_JOBS = ("plan",)  # jobs that run before admission and are not in reservations
 RESERVATION = re.compile(r"\b(linux|windows|macos)=(\d+)\b")
 # The largest reservation plan.py makes: every suite, on main (checked by test_ci_admit.py).
-# Two macOS jobs: macOS native and the iOS simulator. The zgx suite's macOS job
-# went with issue #460.
-MAX_RESERVATION = {"linux": 10, "windows": 3, "macos": 2}
+# Two macOS jobs, run serially on the dedicated self-hosted Mac: macOS native
+# and the iOS simulator. The zgx suite's macOS job went with issue #460.
+MAX_RESERVATION = {"linux": 11, "windows": 3, "macos": 2}
 # How long an admitted run's not-yet-created jobs stay reserved. Its suites' jobs
 # are created as soon as admit finishes; LATE_JOBS (the `CI result` job, and
 # Android publishing on main) only once the jobs they need are done.
 CREATE_GRACE = 10 * 60
 UNSEEN_GRACE = 90 * 60
 LATE_JOBS = {"linux": 2, "windows": 0, "macos": 0}
+# Default runner budgets: the organization's hosted concurrency limit, and the
+# one dedicated self-hosted Mac running the macOS jobs (one job at a time).
+DEFAULT_BUDGET = {"total": 20, "macos": 1, "windows": 10}
 # A waiting run that could have been admitted this long, but still waits, is ignored.
 UNRESPONSIVE_GRACE = 3 * 60
 # An admitted run's job queued this long (Linux or Windows: the runners waiting
@@ -195,6 +202,7 @@ class Waiter:
     running: bool  # its admit job holds a runner
     pr: int | None = None  # its pull request, when verified
     ignored: bool = False  # does not take its turn (mark_unresponsive): nobody waits for it
+    main_push: bool = False  # a post-merge push to main: prioritized over ordinary PR runs
 
 
 @dataclass
@@ -230,18 +238,21 @@ def bigger(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
 
 
 def rank(w: Waiter, snapshot: Snapshot) -> tuple:
-    """Queue order: locked runs (oldest lock first), then ci:priority, then everyone, each first come first served."""
+    """Queue order: locked runs (oldest lock first), post-merge main pushes,
+    ci:priority, then everyone, each first come first served."""
     if w.pr in snapshot.locked:
         return (0, snapshot.lock_times.get(w.pr, ""), w.key)
-    return (1 if w.pr in snapshot.priority else 2, "", w.key)
+    if w.main_push:
+        return (1, "", w.key)
+    return (2 if w.pr in snapshot.priority else 3, "", w.key)
 
 
 def decide(me: int, mine: dict[str, int], snapshot: Snapshot, budget: dict[str, int]) -> Decision:
     """Whether run `me` may start.
 
     Every wait points forward in one order (locked runs by lock age, then
-    ci:priority, then first come first served), so no cycle, and so no deadlock,
-    can form:
+    post-merge main pushes, then ci:priority, then first come first served), so
+    no cycle, and so no deadlock, can form:
       - a waiting run's admit job holds a runner until it is admitted, so a run
         counts the admit runners of the runs *ahead* of it, never of those
         behind it (they wait for it; counting them was a circular wait);
@@ -444,8 +455,10 @@ class Scheduler:
                 continue
             pr = self.verified_pr(admit["name"], run, special)
             if admit["status"] != "completed":
+                main_push = run.get("event") == "push" and run.get("head_branch") == "main"
                 snap.waiters.append(Waiter(run["id"], (admit["created_at"], admit["id"]),
-                                           need_of(declared), admit["status"] == "in_progress", pr))
+                                           need_of(declared), admit["status"] == "in_progress", pr,
+                                           main_push=main_push))
             elif admit["conclusion"] == "success":
                 since = seconds_since(admit.get("completed_at"))
                 snap.holding.append(Holding(need_of(held(declared, jobs, since)), pr, stalled_for(jobs)))
@@ -518,12 +531,8 @@ def main() -> int:
         summary("Nothing to test but the result job; starting at once.")
         return 0
 
-    budget = {
-        # The organization's hosted-runner concurrency limit (20 jobs, 5 on macOS).
-        "total": env_int("CI_BUDGET_TOTAL", 20),
-        "macos": env_int("CI_BUDGET_MACOS", 5),
-        "windows": env_int("CI_BUDGET_WINDOWS", 10),
-    }
+    budget = {f"{resource}": env_int(f"CI_BUDGET_{resource.upper()}", default)
+              for resource, default in DEFAULT_BUDGET.items()}
     max_wait = env_int("MAX_WAIT_MINUTES", 120) * 60
     debounce = env_int("CI_DEBOUNCE_SECONDS", 60) if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else 0
 

@@ -23,7 +23,7 @@ impl WorktreePreferences {
         environment_override: Option<PathBuf>,
     ) -> Self {
         let path = data_dir.join("worktree-settings.json");
-        let settings = std::fs::read(&path)
+        let mut settings = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<WorktreeSettings>(&bytes).ok())
             .filter(|settings| {
@@ -34,16 +34,21 @@ impl WorktreePreferences {
                         .is_some_and(|path| !path.is_empty() && Path::new(path).is_absolute())
             })
             .unwrap_or_default();
+        if let Some(custom) = settings.custom_directory.as_mut() {
+            *custom = plain_path(PathBuf::from(custom.as_str()))
+                .to_string_lossy()
+                .into_owned();
+        }
         Self {
             path,
-            default_root,
-            environment_override,
+            default_root: plain_path(default_root),
+            environment_override: environment_override.map(plain_path),
             settings: Mutex::new(settings),
         }
     }
 
     fn root_for(&self, settings: &WorktreeSettings) -> PathBuf {
-        self.environment_override.clone().unwrap_or_else(|| {
+        plain_path(self.environment_override.clone().unwrap_or_else(|| {
             if settings.use_custom_directory {
                 settings
                     .custom_directory
@@ -53,7 +58,7 @@ impl WorktreePreferences {
             } else {
                 self.default_root.clone()
             }
-        })
+        }))
     }
 
     pub fn root(&self) -> PathBuf {
@@ -128,6 +133,10 @@ impl WorktreePreferences {
     }
 }
 
+fn plain_path(path: PathBuf) -> PathBuf {
+    zeron_harness::process::plain_current_dir(&path).unwrap_or(path)
+}
+
 fn validate_directory(value: &str) -> Result<PathBuf, EngineError> {
     let value = value.trim();
     let home = crate::repos::home_dir();
@@ -151,7 +160,10 @@ fn validate_directory(value: &str) -> Result<PathBuf, EngineError> {
     #[cfg(windows)]
     crate::repos::validate_windows_worktree_path(&path.to_string_lossy())?;
     std::fs::create_dir_all(&path)?;
-    let path = std::fs::canonicalize(path)?;
+    // Windows canonicalize produces a `\\?\`-verbatim path; worktree paths
+    // reach Git, harnesses and chat rows, which all use plain drive/UNC form
+    // (issue #1188).
+    let path = zeron_harness::process::plain_current_dir(&std::fs::canonicalize(path)?)?;
     #[cfg(windows)]
     crate::repos::validate_windows_worktree_path(&path.to_string_lossy())?;
     if path.components().any(|part| {
@@ -191,7 +203,7 @@ mod tests {
         let saved = prefs.set(custom(&chosen)).await.unwrap();
         assert_eq!(
             PathBuf::from(saved.effective_directory),
-            chosen.canonicalize().unwrap()
+            plain_path(chosen.canonicalize().unwrap())
         );
         assert_eq!(
             std::fs::read_dir(&chosen).unwrap().count(),

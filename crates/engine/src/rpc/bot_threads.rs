@@ -167,7 +167,7 @@ impl EngineRpc {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, RpcError> {
         let Some(links) = self.peer_links() else {
-            return Err(not_paired(device));
+            return Err(self.not_paired(device, device));
         };
         let client = links.client(device).await?;
         client.call(method, params).await
@@ -287,10 +287,10 @@ impl EngineRpc {
             )));
         }
         let Some(links) = self.peer_links() else {
-            return Err(not_paired(&device.name));
+            return Err(self.not_paired(&device.id, &device.name));
         };
         let Some(pairing) = links.pairing(&device.id) else {
-            return Err(not_paired(&device.name));
+            return Err(self.not_paired(&device.id, &device.name));
         };
         let Ok(paired) = zeron_sync::direct::Pairing::parse(&pairing) else {
             return Err(RpcError::Failed(format!(
@@ -714,13 +714,13 @@ impl EngineRpc {
         // placement: that row is what makes another device's engine execute it
         // (the command plane gates execution on the row's device), while the
         // result still comes back here, to the conversation it reports to.
-        // A read-only subbot's run is narrowed here as well as at dispatch
+        // A read-only subbot's thread is narrowed here as well as at dispatch
         // (ADR 0046): the chat row is born with the least capability, so a
         // steer that rebuilds its request from the row — or a device that reads
         // the row and runs it there — starts from `ReadOnly` rather than from
-        // the bot's.
+        // the chat's default.
         let mut config = crate::bots::conversation_config(&binding);
-        if crate::subbots::actor_read_only(subbot.as_ref(), &bot) {
+        if crate::subbots::actor_read_only(subbot.as_ref()) {
             config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         }
         self.workspace
@@ -860,7 +860,10 @@ impl EngineRpc {
             .workspace_checkout(std::path::Path::new(&space.path), requested)
             .await;
         match verified {
-            Some(found) => Ok(found.to_string_lossy().into_owned()),
+            Some(found) => Ok(crate::repos::plain_chat_cwd(found)
+                .map_err(RpcError::Failed)?
+                .to_string_lossy()
+                .into_owned()),
             None => Err(RpcError::Failed(format!(
                 "{path} is not a worktree of {} (`{}`): name one of that repository's checkouts \
                  (`git worktree list` there), or leave `worktree` out to cut a fresh one",
@@ -1089,12 +1092,37 @@ fn failed(error: crate::EngineError) -> RpcError {
 
 /// The one refusal a person and a bot both read when a spawn names a machine
 /// this engine holds no peer link to (ADR 0084 §1, S7): the device by name,
-/// and where the second arrow is added. A one-way link is a supported
-/// configuration; this is about there being no arrow at all.
-fn not_paired(device: &str) -> RpcError {
-    RpcError::Failed(format!(
-        "{device} is not paired with this engine — add it in Settings → Devices"
-    ))
+/// that a *peer* pairing is what a remote thread needs (a viewer pairing's
+/// bearer cannot run one), and where the peer pairing is enrolled. A one-way
+/// link is a supported configuration; this is about there being no peer
+/// pairing at all.
+impl EngineRpc {
+    fn not_paired(&self, device_id: &str, fallback_name: &str) -> RpcError {
+        let book = self.host_book();
+        let named = book
+            .hosts()
+            .into_iter()
+            .find(|host| {
+                host.device_id.as_deref() == Some(device_id)
+                    || host.host_device_id.as_deref() == Some(device_id)
+                    || host.id == device_id
+            });
+        let name = named
+            .as_ref()
+            .map(|host| host.name.clone())
+            .unwrap_or_else(|| fallback_name.to_owned());
+        let viewer_only = named.as_ref().is_some_and(|host| {
+            host.device_id.as_deref() == Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID)
+        });
+        if viewer_only {
+            return RpcError::Failed(format!(
+                "{name} is paired with this computer only as a viewer — running a thread there needs a peer pairing: open Settings → Devices and enroll it as a peer"
+            ));
+        }
+        RpcError::Failed(format!(
+            "{name} is not paired as a peer with this engine — running a thread there needs a peer pairing: open Settings → Devices and enroll it as a peer"
+        ))
+    }
 }
 
 /// ADR 0046's placement rule, as a value (ADR 0084 §5 narrowed it): a subbot

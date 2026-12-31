@@ -1,32 +1,66 @@
 --!strict
--- Settings → Preset: combination recipes for how a bot is configured (issues
--- #640 and #642). A preset declares only the items it wants to set — the bot's
--- main model, its Threads setting and workflow role bindings — and applying it
--- copies those declared items onto one bot. It is never a live link.
+-- Settings → Models (issue #1081): the models every bot on this device shares,
+-- and the preset recipes a new bot is born from. Two sections, top to bottom:
+--
+-- 1. **App-wide models** — the shared bot default a new bot copies at birth,
+--    and the Decision Model and Title Model every bot's judged stages and
+--    automatic titles use. One value for the whole app, so it stands above
+--    every bot rather than inside one.
+-- 2. **Presets** — saved recipes for how a bot is configured (issues #640 and
+--    #642): a bot's main model, its Threads setting and workflow role
+--    bindings. Applying one copies what it declares onto a bot; it is never a
+--    live link. The **Default** preset is the recipe every new bot is born
+--    from and is edited right here; any other preset is a paste-and-own
+--    recipe copied from it.
+--
+-- The page was Settings → Preset, below Bot, until #1081: the app-wide models
+-- lived at the top of Settings → Bot, which made a bot's page own settings
+-- that belong to no bot.
 --
 -- Every apply goes through the engine's preview first: choosing a bot reads the
 -- structured difference (`PreviewPresetApply`) and the Apply button stays
--- unavailable until that preview is here and says something changes. The
--- bundled Development preset is read-only; Duplicate makes an editable copy.
+-- unavailable until that preview is here and says something changes.
 
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
+local devices_page = require("@app/screens/settings/devices")
 local sessions = require("@account/sessions")
+local models = require("@account/models")
 local presets = require("@account/presets")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
+local ModelPicker = require("@ds/model_picker")
 local toast = require("@ds/toast")
 
 local M = {}
 
-M.ID = "presets"
-M.TITLE = "Preset"
+M.ID = "models"
+M.TITLE = "Models"
 
-search.index(M.ID, ui.t("settings.presets.title"), ui.t("settings.presets.terms"), {
-	{ key = "list", title = ui.t("settings.presets.list.title"), terms = ui.t("settings.presets.list.terms") },
+search.index(M.ID, ui.t("settings.models.title"), ui.t("settings.models.terms"), {
+	{ key = "shared", title = ui.t("settings.models.shared.title"), terms = ui.t("settings.models.shared.terms") },
+	{ key = "list", title = ui.t("settings.models.presets.title"), terms = ui.t("settings.models.presets.terms") },
 })
 
-local function said(err: any): string
+-- Which computer's model catalog the page's pickers show: a choice at the
+-- title's end once there's more than this one, this one ("" -> nil) first.
+local models_device = ui.state("settings_models_device", "")
+
+local function current_device(): string?
+	local d = models_device:get()
+	return if d == "" then nil else d
+end
+
+local function shown_device(): string?
+	return current_device()
+end
+
+local function choose_device(id: string)
+	models_device:set(id)
+	chat_store.catalog_device(id)
+end
+
+local said = function(err: any): string
 	if type(err) == "table" or type(err) == "userdata" then
 		return tostring(err.message or err)
 	end
@@ -62,12 +96,7 @@ local function threads_words(raw: any): string
 	if type(raw) ~= "table" then
 		return ui.t("settings.presets.summary_none"):get()
 	end
-	local model = binding_words(raw.model)
-	local read_only = raw.read_only == true or raw.readOnly == true
-	if read_only then
-		return ui.t("settings.presets.summary_threads_value", { model = model }):get()
-	end
-	return model
+	return binding_words(raw.model)
 end
 
 local function role_binding_words(raw: any): string
@@ -102,16 +131,44 @@ local function trim(text: string): string
 	return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
 end
 
-local function harnesses(): { ds.Harness }
-	return chat_store.catalog:get().harnesses or {}
+local function pick_device(device: string?): string?
+	return device or current_device()
 end
 
-local function catalog_models(): { ds.Model }
-	return chat_store.catalog:get().models or {}
+local function harnesses(device: string?): { ds.Harness }
+	return chat_store.catalog_for(pick_device(device)).harnesses or {}
 end
 
-local function catalog_loading(): boolean
-	return chat_store.catalog:get().state ~= "ready"
+local function catalog_models(device: string?): { ds.Model }
+	return chat_store.catalog_for(pick_device(device)).models or {}
+end
+
+local function decision_models(device: string?): { ds.Model }
+	local out: { ds.Model } = {}
+	for _, m in catalog_models(device) do
+		if m.kind == "decision" then
+			table.insert(out, m)
+		end
+	end
+	return out
+end
+
+local function decision_harnesses(device: string?): { ds.Harness }
+	local wanted: { [string]: boolean } = {}
+	for _, m in decision_models(device) do
+		wanted[m.harness] = true
+	end
+	local out: { ds.Harness } = {}
+	for _, h in harnesses(device) do
+		if wanted[h.id] then
+			table.insert(out, h)
+		end
+	end
+	return out
+end
+
+local function catalog_loading(device: string?): boolean
+	return chat_store.catalog_for(pick_device(device)).state ~= "ready"
 end
 
 local function declared(harness: string?, value: string?): string?
@@ -124,8 +181,8 @@ local function declared(harness: string?, value: string?): string?
 	return value
 end
 
-local function catalog_model(value: string): any
-	for _, m in chat_store.catalog:get().models or {} do
+local function catalog_model(value: string, device: string?): any
+	for _, m in catalog_models(device) do
 		if m.value == value then
 			return m
 		end
@@ -153,11 +210,11 @@ local function wired(raw: any): string
 	return if binding.harness == "" then model else `{binding.harness}/{model}`
 end
 
-local function binding_of_pick(value: string, effort: string?, fallback: string?): any?
+local function binding_of_pick(value: string, effort: string?, fallback: string?, device: string?): any?
 	if value == "" then
 		return nil
 	end
-	local m = catalog_model(value)
+	local m = catalog_model(value, device)
 	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
 	if harness == nil or harness == "" then
 		return nil
@@ -170,6 +227,191 @@ local function binding_of_pick(value: string, effort: string?, fallback: string?
 	end
 	return { harness = harness, model = declared(harness, value), reasoning = reasoning }
 end
+
+-- One bot's model and reasoning, in the composer's own picker
+-- (ds.ModelSetting), as Settings → Bot's rows are: its binding, and a pick
+-- written through `write`. `load` reads the setting again after a write, so the
+-- picker only ever shows a value the engine kept.
+local function shared_picker(opts: {
+	id: string,
+	label: any,
+	none: any,
+	failed: any,
+	binding: () -> models.Binding?,
+	load: () -> (),
+	write: (models.Binding?) -> any,
+	device: () -> string?,
+	allowDecision: boolean?,
+	decisionOnly: boolean?,
+}): Node
+	local function refused(revert: (() -> ())?)
+		return function(err: any)
+			toast.show {
+				title = opts.failed:get(),
+				body = said(err),
+				tone = "danger",
+			}
+			if revert then
+				revert()
+			end
+			opts.load()
+		end
+	end
+	local function pick(value: string, effort: string?, revert: (() -> ())?)
+		if value == "" then
+			opts.write(nil):after(function()
+				opts.load()
+			end, refused(revert))
+			return
+		end
+		local m = catalog_model(value, opts.device())
+		if m == nil then
+			return
+		end
+		opts.write({ harness = m.harness or "", model = declared(m.harness, value), reasoning = effort }):after(function()
+			opts.load()
+		end, refused(revert))
+	end
+	return ds.ModelSetting {
+		-- (The field-shaped trigger every model setting shares.)
+		tone = "field",
+		id = opts.id,
+		model = function(): string
+			return wired(opts.binding())
+		end,
+		effort = function(): string?
+			local b = opts.binding()
+			return if b then b.reasoning else nil
+		end,
+		none = opts.none,
+		label = opts.label,
+		harnesses = function(): { ds.Harness }
+			return if opts.decisionOnly then decision_harnesses(opts.device()) else harnesses(opts.device())
+		end,
+		models = function(): { ds.Model }
+			return if opts.decisionOnly then decision_models(opts.device()) else catalog_models(opts.device())
+		end,
+		loading = function(): boolean
+			return catalog_loading(opts.device())
+		end,
+		-- (Both kinds in the Decision Model's picker: standard conversational
+		-- models keep working there alongside typed Decision models. The
+		-- browser fast loop offers Decision models only.)
+		allowStandard = not opts.decisionOnly,
+		allowDecision = opts.allowDecision,
+		on_write = pick,
+		on_clear = function(revert: (() -> ())?)
+			pick("", nil, revert)
+		end,
+	}
+end
+
+-- Every app-wide model setting, at the top of the page (issue #1081): what a
+-- new bot starts with, and what every bot's judged stages and automatic titles
+-- run. Read once while the page is up and again after each write.
+local SharedModels = ui.component(function(): Node
+	ui.effect(function()
+		local device = current_device()
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking"
+			and (device == nil or chat_store.catalog_key(device) == "")
+		then
+			pcall(chat_store.load_catalog)
+		end
+		pcall(models.load_default, device)
+		pcall(models.load_decision_model, device)
+		pcall(models.load_browser_decision_model, device)
+		pcall(models.load_title_model, device)
+	end)
+	return ds.Settings.Group {
+		ds.Settings.Row {
+			label = ui.t("settings.models.shared.bot_default"),
+			description = ui.t("settings.models.shared.bot_default_description"),
+			control = shared_picker {
+				id = "settings-models-bot-default",
+				label = ui.t("settings.models.shared.bot_default"),
+				none = ui.t("settings.models.shared.bot_default_none"),
+				failed = ui.t("settings.models.shared.bot_default_failed"),
+				binding = function(): models.Binding?
+					return models.bot_default:get()
+				end,
+				load = function()
+					models.load_default(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_bot_default(b, current_device())
+				end,
+				device = current_device,
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.models.shared.decision_model"),
+			description = ui.t("settings.models.shared.decision_model_description"),
+			control = shared_picker {
+				id = "settings-models-decision-model",
+				label = ui.t("settings.models.shared.decision_model"),
+				none = ui.t("settings.models.shared.decision_model_none"),
+				failed = ui.t("settings.models.shared.decision_model_failed"),
+				binding = function(): models.Binding?
+					return models.decision_model:get()
+				end,
+				load = function()
+					models.load_decision_model(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_decision_model(b, current_device())
+				end,
+				device = current_device,
+				allowDecision = true,
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.models.shared.browser_decision_model"),
+			description = ui.t("settings.models.shared.browser_decision_model_description"),
+			control = shared_picker {
+				id = "settings-models-browser-decision-model",
+				label = ui.t("settings.models.shared.browser_decision_model"),
+				none = ui.t("settings.models.shared.browser_decision_model_none"),
+				failed = ui.t("settings.models.shared.browser_decision_model_failed"),
+				binding = function(): models.Binding?
+					return models.browser_decision_model:get()
+				end,
+				load = function()
+					models.load_browser_decision_model(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_browser_decision_model(b, current_device())
+				end,
+				device = current_device,
+				allowDecision = true,
+				decisionOnly = true,
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.models.shared.title_model"),
+			description = ui.t("settings.models.shared.title_model_description"),
+			control = shared_picker {
+				id = "settings-models-title-model",
+				label = ui.t("settings.models.shared.title_model"),
+				none = ui.t("settings.models.shared.title_model_none"),
+				failed = ui.t("settings.models.shared.title_model_failed"),
+				binding = function(): models.Binding?
+					return models.title_model:get()
+				end,
+				load = function()
+					models.load_title_model(current_device())
+				end,
+				write = function(b: models.Binding?)
+					return models.set_title_model(b, current_device())
+				end,
+				device = current_device,
+			},
+		},
+	}
+end)
 
 local function clone_roles(raw: { presets.RoleBinding }): { any }
 	local out: { any } = {}
@@ -204,21 +446,43 @@ local function normalized_role(entry: any): any?
 	return entry
 end
 
--- One workflow role's draft row in a preset's editor: who fills it (or not
--- declared at all) and, optionally, the model it pins.
+-- The subbots a preset role may bind, with their effective model beside what
+-- they are for.
+local function preset_subbot_options(current: string?): { ModelPicker.Subbot }
+	local out: { ModelPicker.Subbot } = {}
+	local known = false
+	for _, s in subbots.pickable() do
+		if s.id == current then
+			known = true
+		end
+		table.insert(out, {
+			id = s.id,
+			name = s.name,
+			description = subbots.hint(s),
+			model = subbots.describe(s),
+			harness = if s.model.inherit then nil else s.model.harness,
+		})
+	end
+	if current and not known then
+		table.insert(out, { id = current, name = current })
+	end
+	return out
+end
+
+-- One workflow role's draft row in a preset's editor: not declared at all, a
+-- named subbot, or a direct model — one picker for all three, as the bot's
+-- role rows are.
 local RoleEditRow = ui.component(function(props: {
 	preset: string,
 	role: string,
-	subbot: () -> string,
+	subbot: () -> string?,
 	model: () -> string,
 	effort: () -> string?,
-	on_subbot: (string) -> (),
+	decision: boolean?,
+	on_subbot: (string?) -> (),
 	on_model: (string, string?) -> (),
-	on_clear_model: () -> (),
+	on_clear: () -> (),
 }): Node
-	local chosen = ui.computed(function(): string
-		return props.subbot()
-	end)
 	return ui.column {
 		id = `settings-preset-role-{props.preset}-{props.role}`,
 		w_full = true,
@@ -230,69 +494,38 @@ local RoleEditRow = ui.component(function(props: {
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
-		ui.row {
+		ui.div {
+			id = `settings-preset-role-subbot-{props.preset}-{props.role}`,
 			w_full = true,
-			gap = "$space.2",
-			items = "center",
-			flex_wrap = true,
-			ui.div {
-				id = `settings-preset-role-subbot-{props.preset}-{props.role}`,
-				grow = 1,
-				min_w = 160,
-				ds.Select {
-					value = chosen,
-					name = props.role,
-					w_full = true,
-					size = "sm",
-					options = function(): { any }
-						local out: { any } = {
-							{ value = "__none", label = ui.t("settings.presets.edit.role_undeclared") },
-							{ value = "", label = ui.t("settings.presets.edit.role_bot_itself") },
-						}
-						local current = props.subbot()
-						local known = false
-						for _, s in subbots.pickable() do
-							if s.id == current then
-								known = true
-							end
-							local hint = subbots.hint(s)
-							local model = subbots.describe(s)
-							table.insert(out, {
-								value = s.id,
-								label = s.name,
-								description = if hint then `{hint} · {model}` else model,
-							})
-						end
-						if current ~= "__none" and current ~= "" and not known then
-							table.insert(out, { value = current, label = current })
-						end
-						return out
-					end,
-					on_change = function(value: string)
-						props.on_subbot(value)
-					end,
-				},
-			},
-			ui.div {
-				shrink = 0,
-				ds.ModelSetting {
-					id = `settings-preset-role-model-{props.preset}-{props.role}`,
-					model = props.model,
-					effort = props.effort,
-					none = ui.t("settings.presets.edit.role_model_none"),
-					clear_label = ui.t("settings.presets.edit.role_model_none"),
-					label = ui.t("settings.presets.edit.role_model"),
-					harnesses = harnesses,
-					models = catalog_models,
-					loading = catalog_loading,
-					panel_width = 280,
-					on_write = function(value: string, effort: string?, _revert: () -> ())
-						props.on_model(value, effort)
-					end,
-					on_clear = function(_revert: (() -> ())?)
-						props.on_clear_model()
-					end,
-				},
+			ds.ModelSetting {
+				-- (The same field-shaped control as every other model setting.)
+				tone = "field",
+				id = `settings-preset-role-model-{props.preset}-{props.role}`,
+				model = props.model,
+				effort = props.effort,
+				subbot = props.subbot,
+				subbots = function(): { ModelPicker.Subbot }
+					return preset_subbot_options(props.subbot())
+				end,
+				allowSubbot = true,
+				none = ui.t("settings.presets.not_declared"),
+				clear_label = ui.t("settings.presets.not_declared"),
+				label = ui.t("settings.presets.edit.role_model"),
+				harnesses = harnesses,
+				models = catalog_models,
+				loading = catalog_loading,
+				allowStandard = true,
+				allowDecision = props.decision == true,
+				panel_width = 280,
+				on_write = function(value: string, effort: string?, _revert: (() -> ())?)
+					props.on_model(value, effort)
+				end,
+				on_subbot_write = function(id: string?, _revert: (() -> ())?)
+					props.on_subbot(id)
+				end,
+				on_clear = function(_revert: (() -> ())?)
+					props.on_clear()
+				end,
 			},
 		},
 	}
@@ -308,12 +541,15 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 	local description = ui.use_state(preset.description or "")
 	local backend = ui.use_state(raw_binding(preset.backend) :: any?)
 	local threads_model = ui.use_state(raw_binding(if preset.threads then preset.threads.model else nil) :: any?)
-	local threads_read_only = ui.use_state(preset.threads ~= nil and preset.threads.readOnly == true)
 	local roles_state = ui.use_state(clone_roles(preset.roles) :: { any })
 	local saving = ui.use_state(false)
 
 	ui.effect(function()
-		if chat_store.catalog:get().state == "looking" then
+		local device = current_device()
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking"
+			and (device == nil or chat_store.catalog_key(device) == "")
+		then
 			pcall(chat_store.load_catalog)
 		end
 		if subbots.now:get().state == "looking" then
@@ -327,20 +563,20 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 	local role_rows = ui.computed(function(): { any }
 		local out: { any } = {}
 		local seen: { [string]: boolean } = {}
-		local function put(role: string)
+		local function put(role: string, decision: boolean?)
 			local key = string.lower(role)
 			if not seen[key] then
 				seen[key] = true
-				table.insert(out, { role = role })
+				table.insert(out, { role = role, decision = decision == true })
 			end
 		end
 		for _, row in subbots.role_list:get() do
 			if #row.templates > 0 then
-				put(row.role)
+				put(row.role, row.decision == true)
 			end
 		end
 		for _, entry in roles_state:get() do
-			put(entry.role)
+			put(entry.role, false)
 		end
 		return out
 	end)
@@ -368,12 +604,9 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		roles_state:set(list)
 	end
 
-	local function subbot_value(role: string): string
+	local function subbot_value(role: string): string?
 		local entry = find_role(roles_state:get(), role)
-		if entry == nil or (entry.subbotId == nil and entry.model == nil) then
-			return "__none"
-		end
-		return if entry.subbotId then entry.subbotId else ""
+		return if entry then entry.subbotId else nil
 	end
 
 	local function role_model_value(role: string): string
@@ -386,15 +619,14 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		return if entry and entry.model then entry.model.reasoning else nil
 	end
 
-	local function set_role_subbot(role: string, value: string)
-		if value == "__none" then
-			edit_role(role, function()
-				return nil
-			end)
-			return
-		end
+	local function set_role_subbot(role: string, value: string?)
 		edit_role(role, function(entry)
-			entry.subbotId = if value == "" then nil else value
+			entry.subbotId = value
+			-- A named subbot carries its own model; a direct model is the bot
+			-- itself running it. The two are mutually exclusive.
+			if value ~= nil then
+				entry.model = nil
+			end
 			return normalized_role(entry)
 		end)
 	end
@@ -402,15 +634,17 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 	local function set_role_model(role: string, value: string, effort: string?)
 		edit_role(role, function(entry)
 			local fallback = if entry.model then entry.model.harness else nil
-			entry.model = binding_of_pick(value, effort, fallback)
+			entry.model = binding_of_pick(value, effort, fallback, current_device())
+			if entry.model ~= nil then
+				entry.subbotId = nil
+			end
 			return normalized_role(entry)
 		end)
 	end
 
-	local function clear_role_model(role: string)
-		edit_role(role, function(entry)
-			entry.model = nil
-			return normalized_role(entry)
+	local function clear_role(role: string)
+		edit_role(role, function()
+			return nil
 		end)
 	end
 
@@ -425,9 +659,8 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		saving:set(true)
 		local backend_value = raw_binding(backend:peek())
 		local thread_model_value = raw_binding(threads_model:peek())
-		local read_only = threads_read_only:peek() == true
-		local threads_value = if thread_model_value ~= nil or read_only
-			then { model = thread_model_value, readOnly = read_only }
+		local threads_value = if thread_model_value ~= nil
+			then { model = thread_model_value }
 			else nil
 		local roles_value: { any } = {}
 		for _, entry in roles_state:peek() do
@@ -454,7 +687,7 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		if threads_value ~= nil then
 			changes.threads = threads_value
 		end
-		presets.update(id, changes):after(function(_saved: any)
+		presets.update(id, changes, current_device()):after(function(_saved: any)
 			saving:set(false)
 			presets.load()
 			props.on_saved()
@@ -478,10 +711,13 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		setter: (any?) -> (),
 		none: string
 	): Node
-		return ui.row {
+		-- (Stacked under the row's text, as the role fields and name fields
+		-- are: a field-shaped control fills the row it sits in.)
+		return ui.div {
 			w_full = true,
-			items = "start",
 			ds.ModelSetting {
+				-- (The field-shaped trigger every model setting shares.)
+				tone = "field",
 				id = control_id,
 				model = function(): string
 					return wired(value())
@@ -499,7 +735,7 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 				panel_width = 280,
 				on_write = function(picked: string, effort: string?, _revert: () -> ())
 					local current = raw_binding(value())
-					setter(binding_of_pick(picked, effort, if current then current.harness else nil))
+					setter(binding_of_pick(picked, effort, if current then current.harness else nil, current_device()))
 				end,
 				on_clear = function(_revert: (() -> ())?)
 					setter(nil)
@@ -514,7 +750,8 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 		table.insert(role_nodes, RoleEditRow {
 			preset = id,
 			role = role,
-			subbot = function(): string
+			decision = row.decision == true,
+			subbot = function(): string?
 				return subbot_value(role)
 			end,
 			model = function(): string
@@ -523,14 +760,14 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 			effort = function(): string?
 				return role_model_effort(role)
 			end,
-			on_subbot = function(value: string)
+			on_subbot = function(value: string?)
 				set_role_subbot(role, value)
 			end,
 			on_model = function(value: string, effort: string?)
 				set_role_model(role, value, effort)
 			end,
-			on_clear_model = function()
-				clear_role_model(role)
+			on_clear = function()
+				clear_role(role)
 			end,
 		})
 	end
@@ -587,42 +824,18 @@ local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_s
 				return backend:get()
 			end, function(value: any?)
 				backend:set(value)
-			end, ui.t("settings.presets.edit.model_none")),
+			end, ui.t("settings.presets.not_declared")),
 		},
 		ds.Settings.Rule(),
 		ds.Settings.Row {
 			label = ui.t("settings.presets.summary_threads"),
 			description = ui.t("settings.presets.edit.threads_description"),
 			stacked = true,
-			control = ui.column {
-				w_full = true,
-				gap = "$space.2",
-				model_control(`settings-preset-threads-model-{id}`, function()
-					return threads_model:get()
-				end, function(value: any?)
-					threads_model:set(value)
-				end, ui.t("settings.presets.edit.threads_none")),
-				ui.row {
-					w_full = true,
-					items = "center",
-					gap = "$space.2",
-					ui.text {
-						ui.t("panel.bot_info.worker.read_only"),
-						grow = 1,
-						min_w = 0,
-						text_size = "$font.size.sm",
-						color = "$text.secondary",
-					},
-					ui.div {
-						id = `settings-preset-threads-readonly-{id}`,
-						shrink = 0,
-						ds.Switch {
-							value = threads_read_only,
-							label = ui.t("panel.bot_info.worker.read_only"),
-						},
-					},
-				},
-			},
+			control = model_control(`settings-preset-threads-model-{id}`, function()
+				return threads_model:get()
+			end, function(value: any?)
+				threads_model:set(value)
+			end, ui.t("settings.presets.not_declared")),
 		},
 		ds.Settings.Rule(),
 		ds.Settings.Row {
@@ -658,6 +871,9 @@ end)
 -- application to one bot.
 local PresetCard = ui.component(function(props: { preset: presets.Preset }): Node
 	local id = props.preset.id
+	-- (The Default preset is the recipe every new bot is born from, and it is
+	-- edited here rather than duplicated first: issue #1081.)
+	local is_default = id == presets.DEFAULT_ID
 	local live = ui.computed(function(): presets.Preset
 		return presets.get(id) or props.preset
 	end)
@@ -680,7 +896,8 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 		loading:set(true)
 		preview:set(nil)
 		preview_error:set("")
-		presets.preview_apply(id, bot):after(function(answer: any)
+		local owner = bot_of(bot)
+		presets.preview_apply(id, bot, if owner then owner.device else nil):after(function(answer: any)
 			if generation:peek() ~= mine or target:peek() ~= bot then
 				return
 			end
@@ -731,7 +948,8 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 			return
 		end
 		applying:set(true)
-		presets.apply(id, bot):after(function(answer: any)
+		local owner = bot_of(bot)
+		presets.apply(id, bot, if owner then owner.device else nil):after(function(answer: any)
 			applying:set(false)
 			preview:set(answer)
 			toast.show {
@@ -762,7 +980,7 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 
 	local function role_summary(p: presets.Preset): string
 		if #p.roles == 0 then
-			return ui.t("settings.presets.summary_undeclared"):get()
+			return ""
 		end
 		local parts: { string } = {}
 		for _, r in p.roles do
@@ -853,9 +1071,11 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 					local p = live:get()
 					return p.description or ""
 				end,
-				badge = if props.preset.bundled
-					then ds.Badge { ui.t("settings.presets.bundled"), tone = "neutral", size = "sm" }
-					else nil,
+				badge = if is_default
+					then ds.Badge { ui.t("settings.models.presets.default_badge"), tone = "accent", size = "sm" }
+					elseif props.preset.bundled
+						then ds.Badge { ui.t("settings.presets.bundled"), tone = "neutral", size = "sm" }
+						else nil,
 				control = ui.row {
 					gap = "$space.2",
 					items = "center",
@@ -867,7 +1087,9 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 						size = "sm",
 						on_click = duplicate,
 					},
-					if not props.preset.bundled
+					-- (The Default preset is what a new bot is born from, so it is
+					-- not deleted: edit it instead. Issue #1081.)
+					if not props.preset.bundled and not is_default
 						then ds.Button {
 							id = `settings-preset-delete-{id}`,
 							ui.t("settings.presets.delete"),
@@ -882,34 +1104,41 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 				label = ui.t("settings.presets.summary_model"),
 				description = function(): string
 					local b = live:get().backend
-					return if b then presets.binding_words(b) else ui.t("settings.presets.summary_undeclared"):get()
+					return if b then presets.binding_words(b) else ""
 				end,
+				badge = ui.show(function(): boolean
+					return live:get().backend == nil
+				end, ds.Badge { ui.t("settings.presets.not_declared"), tone = "neutral", size = "sm" }),
 			},
 			ds.Settings.Row {
 				label = ui.t("settings.presets.summary_threads"),
 				description = function(): string
 					local t = live:get().threads
-					return if t then threads_words(t) else ui.t("settings.presets.summary_undeclared"):get()
+					return if t then threads_words(t) else ""
 				end,
+				badge = ui.show(function(): boolean
+					return live:get().threads == nil
+				end, ds.Badge { ui.t("settings.presets.not_declared"), tone = "neutral", size = "sm" }),
 			},
 			ds.Settings.Row {
 				label = ui.t("settings.presets.summary_roles"),
 				description = function(): string
 					return role_summary(live:get())
 				end,
+				badge = ui.show(function(): boolean
+					return #live:get().roles == 0
+				end, ds.Badge { ui.t("settings.presets.not_declared"), tone = "neutral", size = "sm" }),
 			},
-			ui.show(function(): boolean
-				return not props.preset.bundled
-			end, function(): Node
-				return PresetEditor {
-					preset = props.preset,
-					on_saved = function()
-						if target:peek() ~= "" then
-							preview_request(target:peek())
-						end
-					end,
-				}
-			end),
+			-- (Every preset is edited in place now (issue #1081): the bundled
+			-- Default recipe used to be read-only, and the page copied it first.)
+			PresetEditor {
+				preset = props.preset,
+				on_saved = function()
+					if target:peek() ~= "" then
+						preview_request(target:peek())
+					end
+				end,
+			},
 			ds.Settings.Row {
 				label = ui.t("settings.presets.apply_label"),
 				description = ui.t("settings.presets.select_bot"),
@@ -1044,6 +1273,13 @@ end)
 
 function M.view(): Node
 	ui.effect(function()
+		local device = current_device()
+		chat_store.catalog_device(device)
+		if chat_store.catalog_for(device).state == "looking"
+			and (device == nil or chat_store.catalog_key(device) == "")
+		then
+			pcall(chat_store.load_catalog)
+		end
 		if presets.now:get().state ~= "ready" then
 			pcall(presets.load)
 		end
@@ -1052,21 +1288,28 @@ function M.view(): Node
 		return presets.now:get().rows
 	end)
 	return ds.Settings.Page {
-		title = ui.t("settings.presets.title"),
-		description = ui.t("settings.presets.description"),
+		title = ui.t("settings.models.title"),
+		description = ui.t("settings.models.description"),
+		-- Models are per device: which one's catalog the pickers show (the
+		-- same choice as Providers' and Plugins', once there's more than one).
+		trail = devices_page.picker(shown_device, choose_device),
+		trail_top = true,
+		-- Every app-wide model setting first (issue #1081), above the recipes:
+		-- these are the values every bot on this device shares, so they stand
+		-- above every bot rather than inside one.
 		ds.Settings.Section {
-			title = ui.t("settings.presets.list.title"),
-			description = ui.t("settings.presets.list.description"),
+			title = ui.t("settings.models.shared.title"),
+			description = ui.t("settings.models.shared.description"),
+			search.anchor("shared", SharedModels {}),
+		},
+		-- The preset recipes below: the Default a new bot is born from, and any
+		-- copy of it a person saves for another kind of bot.
+		ds.Settings.Section {
+			title = ui.t("settings.models.presets.title"),
+			description = ui.t("settings.models.presets.description"),
 			search.anchor("list", ui.column {
 				w_full = true,
 				gap = "$space.2",
-				ui.text {
-					ui.t("settings.presets.ownership"),
-					w_full = true,
-					wrap = true,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-				},
 				ui.each(rows, function(p: presets.Preset): Node
 					return PresetCard { preset = p }
 				end, {
