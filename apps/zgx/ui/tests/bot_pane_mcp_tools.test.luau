@@ -3,10 +3,10 @@
 -- global list with switches on `Bot.mcpServers`, and the Zeron tools group
 -- toggles `plugins`/`templates`/`themes` on `Bot.tool_profile`.
 --
--- On ui/bot_pane_fixture.luau: `test.bot_pane_mcp_tools` gives Ada two managed
--- servers, `linear` attached plus an unlisted `plugin-git` id that a toggle
--- must carry through, and the `themes` category enabled on the default
--- profile.
+-- On ui/bot_pane_fixture.luau: `test.bot_pane_mcp_tools` gives Ada three
+-- managed servers, `linear` attached plus an unlisted `plugin-git` id that a
+-- toggle must carry through, `supabase` needing attention, and the `themes`
+-- category enabled on the default profile.
 
 local function open(command: string): any
 	local app = mount("bot_pane_fixture.luau")
@@ -49,6 +49,21 @@ test("a bot's MCP servers are attached per bot, carrying unlisted ids through", 
 	app:frames(20)
 	expect(calls(app)).to_contain("mcp_servers:Ada:plugin-git+notion")
 	expect(checked(app, "#panel-bot-info-mcp-linear")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a Needs attention MCP server's gear opens the MCP settings", function()
+	local app = open("test.bot_pane_mcp_tools")
+	app:click("#panel-bot-info-group-mcp")
+	app:frames(30)
+	expect(app:tree("#panel-bot-info-mcp-supabase")).to_contain("Needs attention")
+	expect(app:has("#panel-bot-info-mcp-supabase-settings")).to_be(true)
+	expect(app:has("#panel-bot-info-mcp-linear-settings")).to_be(false)
+	expect(app:has("#panel-bot-info-mcp-notion-settings")).to_be(false)
+
+	app:click("#panel-bot-info-mcp-supabase-settings")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/settings/mcp")
 	expect(app:error()).to_be(nil)
 end)
 

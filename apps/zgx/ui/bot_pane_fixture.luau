@@ -652,6 +652,7 @@ ui.command {
 			servers = {
 				{ id = "linear", name = "Linear", preset = "linear", transport = "http", url = "https://mcp.linear.app/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = true, storage = "local", status = "connected", scopes = {}, agentName = "linear", updatedAt = 1 },
 				{ id = "notion", name = "Notion", preset = "notion", transport = "http", url = "https://mcp.notion.com/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = false, storage = "local", status = "disabled", scopes = {}, agentName = "notion", updatedAt = 1 },
+				{ id = "supabase", name = "Supabase", preset = "supabase", transport = "http", url = "https://mcp.supabase.com/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = true, storage = "local", status = "needsAuth", scopes = {}, agentName = "supabase", updatedAt = 1 },
 			},
 		}) :: any)
 		local rows = {}

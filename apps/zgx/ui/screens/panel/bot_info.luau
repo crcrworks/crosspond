@@ -44,6 +44,7 @@ local limits = require("@account/limits")
 local send_mode = require("@account/send_mode")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
+local route = require("@app/screens/shell/route")
 local toast = require("@ds/toast")
 local Links = require("@ds/links")
 
@@ -2054,6 +2055,7 @@ local McpServerRow = ui.component(function(props: { bot: string, server: any }):
 		elseif props.server.status == "needsAuth" or props.server.status == "reauthRequired" or props.server.status == "error"
 			then "$zeron.status.failed"
 			else "$text.tertiary"
+	local needs_attention = props.server.enabled and props.server.status ~= "connected"
 	local function revert()
 		local now = live_bot(props.bot)
 		on:set(uses_mcp_server(now, props.server.id))
@@ -2078,6 +2080,16 @@ local McpServerRow = ui.component(function(props: { bot: string, server: any }):
 			ui.text { name, w_full = true, truncate = true, text_size = "$font.size.sm" },
 			ui.text { status_word, w_full = true, truncate = true, text_size = SUB, color = "$text.tertiary" },
 		},
+		ui.show(needs_attention, IconButton {
+			id = `panel-bot-info-mcp-{props.server.id}-settings`,
+			icon = "settings",
+			label = locale.s("panel.bot_info.mcp.settings"),
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				route.settings("mcp")
+			end,
+		}),
 		ds.Switch {
 			value = on,
 			label = locale.s("panel.bot_info.mcp.attach", { name = name }),
