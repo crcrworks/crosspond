@@ -16,6 +16,7 @@ AUDIT_SHOTS='chat_fixture.luau@1240x820|!theme_light|!go_home|+300|^role:button 
   cargo test --manifest-path apps/zgx/Cargo.toml --bin zeron-zgx audit_shots -- --ignored --nocapture
 ```
 
+- `composer-before-dark.png`, `composer-before-light.png`: the new-chat composer before **+** is pressed (the unchanged pill; no menu or pad yet).
 - `attach-menu.png`, dark: the **+** menu on a new chat, offering **Attach files** and **Sketch**.
 - `sketch-open-dark.png`: the sketch pad chosen from **+**, its toolbar, white drawing paper and attach row replacing the pill's contents.
 - `sketch-open-light.png`: the same sketch pad in the light theme.
