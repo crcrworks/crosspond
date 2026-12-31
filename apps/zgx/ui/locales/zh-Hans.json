@@ -691,6 +691,24 @@
         "capacity": "容量 {n} tokens",
         "waiting": "正在等待上下文用量",
         "unreported": "此智能体尚未报告上下文用量"
+      },
+      "attach_files": "添加文件",
+      "sketch": {
+        "open": "草图",
+        "title": "草图",
+        "pen": "画笔",
+        "line": "直线",
+        "rect": "矩形",
+        "ellipse": "椭圆",
+        "pan": "平移",
+        "undo": "撤销",
+        "redo": "重做",
+        "clear": "清空",
+        "zoom_in": "放大",
+        "zoom_out": "缩小",
+        "cancel": "取消",
+        "confirm": "附上草图",
+        "hint": "用画笔或形状绘制，然后将草图附到消息中。"
       }
     },
     "markdown": {

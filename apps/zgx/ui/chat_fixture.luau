@@ -1700,6 +1700,12 @@ stub.paste_image = function()
 	note("paste_image")
 	return settled(if CLIPBOARD_IMAGE:peek() then "assets/favicons/zgx.png" else nil)
 end
+-- A sketch pad's PNG (base64) written out (noted): a picture of the app's
+-- own stands in for the written file.
+stub.save_sketch = function(png: string)
+	note(`sketch_save:{string.sub(png, 1, 12)}:{#png}`)
+	return settled("assets/favicons/zgx.png")
+end
 ui.command {
 	id = "clipboard_empty",
 	title = "The clipboard holds no picture",

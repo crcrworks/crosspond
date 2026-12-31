@@ -245,6 +245,12 @@ function M.paste_image(): any
 	return ui.call("chat.paste_image", nil)
 end
 
+-- A sketch pad's picture (base64 PNG) written out as a file to attach
+-- (src/sketch.rs): a promise of its path.
+function M.save_sketch(png: string): any
+	return ui.call("chat.sketch_save", png)
+end
+
 -- A send in this device's outbox (still uploading, or stopped) taken out for
 -- good, with its prompt shown as on its way: a promise of whether it was
 -- still there. An engine from before it can refuses it "unsupported".

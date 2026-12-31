@@ -691,6 +691,24 @@
         "capacity": "{n} token capacity",
         "waiting": "Waiting for context usage",
         "unreported": "Context usage not reported by this agent yet"
+      },
+      "attach_files": "Attach files",
+      "sketch": {
+        "open": "Sketch",
+        "title": "Sketch",
+        "pen": "Draw",
+        "line": "Line",
+        "rect": "Rectangle",
+        "ellipse": "Ellipse",
+        "pan": "Pan",
+        "undo": "Undo",
+        "redo": "Redo",
+        "clear": "Clear",
+        "zoom_in": "Zoom in",
+        "zoom_out": "Zoom out",
+        "cancel": "Cancel",
+        "confirm": "Attach sketch",
+        "hint": "Draw with pen or shapes, then attach the sketch to your message."
       }
     },
     "markdown": {

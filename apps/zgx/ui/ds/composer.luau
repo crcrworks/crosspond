@@ -48,6 +48,7 @@ local material = require("@self/material")
 local DropOverlay = require("@self/drop_overlay")
 local cargo = require("@self/composer_cargo")
 local Lightbox = require("@self/lightbox")
+local Sketch = require("@self/sketch")
 local dock = require("@self/composer_dock")
 local ask = require("@self/composer_ask")
 local mentions = require("@self/composer_mentions")
@@ -210,6 +211,9 @@ export type Props = {
 	-- dictation): true if it did something with it.
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
+	-- The sketch pad attached a picture, a PNG in base64: the caller saves
+	-- it and carries it. Offering Sketch turns + into a menu of its choices.
+	on_sketch: ((png: string) -> ())?,
 	-- Its menus open below it (a composer with room under it: a new
 	-- session's, floating mid-page); by default, above (one at the window's
 	-- foot). A function follows where the composer is (one travelling
@@ -1349,6 +1353,8 @@ return ui.component(function(props: Props): Node
 	-- A pure calculation owns all target geometry. The effect commits the
 	-- explicit text-hysteresis state; rendering/computeds mutate no history.
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
+	local sketch_open = ui.use_state(false)
+	local attach_menu = ui.use_state(false)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
 		return {
@@ -1364,6 +1370,7 @@ return ui.component(function(props: Props): Node
 			asking = asking(),
 			dictating = dictating(),
 			multiline = Draft.multiline(value),
+			sketch = sketch_open:get(),
 		}
 	end
 	local target_geometry = ui.use_state(Layout.calculate(layout_input(), previous_text_expanded:peek()))
@@ -1435,8 +1442,34 @@ return ui.component(function(props: Props): Node
 
 	-- +, as a secondary button: a fill of its own, so it reads as a control
 	-- beside the draft (the microphone stays ghost). Dictating, it is the
-	-- way out.
-	local attach = ui.show(dictating, Button {
+	-- way out. Offering Sketch, it opens a menu of what can be added; without
+	-- it (a composer with nowhere to draw), it is still the file picker.
+	local function side(): string
+		local below = props.menus_below
+		local on = if type(below) == "function" then below() else below == true
+		return if on then "bottom" else "top"
+	end
+	local function refocus_draft()
+		local tries = 0
+		local function again()
+			if sketch_open:peek() then
+				return
+			end
+			local el = field:peek()
+			if el then
+				el:focus()
+				local n = #value:peek()
+				el:set_selection_bytes(n, n)
+				return
+			end
+			tries += 1
+			if tries < 4 then
+				ui.after(16, again)
+			end
+		end
+		ui.after(0, again)
+	end
+	local cancel_dictation = Button {
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
@@ -1444,7 +1477,8 @@ return ui.component(function(props: Props): Node
 		label = locale.t("ds.composer.cancel_dictation"),
 		on_click = props.on_cancel_dictation,
 		Icon { name = "close", size = 16 },
-	}, Button {
+	}
+	local direct_attach = Button {
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
@@ -1453,18 +1487,65 @@ return ui.component(function(props: Props): Node
 		disabled = disabled,
 		on_click = props.on_attach,
 		Icon { name = "plus", size = 18 },
-	})
+	}
+	local function attach_control(): Node
+		if not props.on_sketch then
+			return direct_attach
+		end
+		local trigger = Button {
+			tone = "secondary",
+			shape = "pill",
+			size = "sm",
+			icon = true,
+			label = locale.t("ds.composer.attach"),
+			disabled = disabled,
+			on_click = function()
+				attach_menu:set(not attach_menu:peek())
+			end,
+			Icon { name = "plus", size = 18 },
+		}
+		return ui.menu(Menu.panel {
+			id = "composer-attach-menu",
+			open = attach_menu,
+			anchor = trigger,
+			label = locale.t("ds.composer.attach"),
+			placement = { side = side(), align = "start", offset = 4 },
+			w = 232,
+			build = function(): Node
+				return Menu.Group {
+					Menu.Row {
+						role = "menuitem",
+						icon = "folder",
+						label = locale.t("ds.composer.attach_files"),
+						on_click = function()
+							attach_menu:set(false)
+							if props.on_attach then
+								props.on_attach()
+							end
+						end,
+					},
+					Menu.Row {
+						role = "menuitem",
+						icon = "pen",
+						label = locale.t("ds.composer.sketch.open"),
+						on_click = function()
+							attach_menu:set(false)
+							sketch_open:set(true)
+						end,
+					},
+				}
+			end,
+		})
+	end
+	local attach = ui.show(dictating, function(): Node
+		return cancel_dictation
+	end, attach_control)
 	-- Up from the footer: the composer sits at the window's foot, so the
 	-- menu opens (and opens out, browsing) upward from a still bottom edge,
 	-- never flipping across the chip as it grows. With room below
 	-- (`menus_below`), down from it, its top edge still. (A placement is read
 	-- as the picker is built: one following the composer is built again as
 	-- it changes sides, its chip the same either way.)
-	local function side(): string
-		local below = props.menus_below
-		local on = if type(below) == "function" then below() else below == true
-		return if on then "bottom" else "top"
-	end
 	-- The footer folds a step at a time as it runs short of room, the
 	-- fullest that fits: 0, all of it; 1, the model without its effort; 2,
 	-- the access mode without "Plan" too; 3, the access mode's icon alone; 4,
@@ -2473,6 +2554,22 @@ return ui.component(function(props: Props): Node
 				end,
 			}
 			else nil,
+		-- The sketch pad, over everything in the pill while chosen from +.
+		ui.show(sketch_open, function(): Node
+			return Sketch.Sketch {
+				on_close = function()
+					sketch_open:set(false)
+					refocus_draft()
+				end,
+				on_attach = function(png: string)
+					sketch_open:set(false)
+					if props.on_sketch then
+						props.on_sketch(png)
+					end
+					refocus_draft()
+				end,
+			}
+		end),
 	}
 
 	local footer: Node? = nil
@@ -2950,7 +3047,7 @@ return ui.component(function(props: Props): Node
 				width = pill_w:peek(), sample = nil, trailing_width = trailing_seen:get(),
 				control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
 				header_height = 0, header_gap = 0, expanded = read(props.expanded) == true,
-				cargo = false, asking = false, dictating = false, multiline = false,
+				cargo = false, asking = false, dictating = false, multiline = false, sketch = false,
 			}, false).height
 		end)
 		local ready = ui.computed(function(): boolean
