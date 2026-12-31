@@ -289,7 +289,7 @@ jobs:
           test -n "$PLAY_SERVICE_ACCOUNT_JSON" || { echo 'Set GOOGLE_PLAY_SERVICE_ACCOUNT_JSON in the google-play environment.' >&2; exit 1; }
           case "$PLAY_TRACK" in beta|internal|production) ;; *) echo 'Use beta, internal or production for PLAY_TRACK.' >&2; exit 1;; esac
           case "$PLAY_STATUS" in draft|completed) ;; *) echo 'Use draft or completed for PLAY_RELEASE_STATUS.' >&2; exit 1;; esac
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           name: android-aab
           path: out/android
@@ -324,7 +324,7 @@ jobs:
       VERSION: ${{ needs.apk.outputs.version }}
       BUILD_NUMBER: ${{ needs.apk.outputs.build }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           name: android-apk
           path: out/android

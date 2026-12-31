@@ -549,11 +549,11 @@ jobs:
       # The scripts ship as they are on the other platforms: no CRLF.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@d3f86a1060a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           name: zgx-windows-engine-${{ runner.arch }}
           path: artifacts/engine
-      - uses: actions/download-artifact@d3f86a1060a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           name: zgx-windows-zgx-${{ runner.arch }}
           path: artifacts/zgx
