@@ -4360,6 +4360,7 @@
         "summary": "{attached} of {total} attached",
         "connected": "Connected",
         "problem": "Needs attention",
+        "settings": "MCP settings",
         "off": "Off",
         "empty": "No MCP servers yet.",
         "attach": "Attach {name}",

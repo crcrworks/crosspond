@@ -4390,6 +4390,7 @@
         "summary": "{attached}/{total} 已附加",
         "connected": "已连接",
         "problem": "需要处理",
+        "settings": "MCP 设置",
         "off": "停用",
         "empty": "还没有 MCP 服务器。",
         "attach": "附加 {name}",
