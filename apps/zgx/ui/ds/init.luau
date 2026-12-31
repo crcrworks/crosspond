@@ -75,6 +75,7 @@ return {
 	Segmented = require("@self/segmented"),
 	Dropdown = require("@self/dropdown"),
 	Composer = composer,
+	Sketch = require("@self/sketch").Sketch,
 	-- What shows as the pointer rests on something: every node tooltip's
 	-- frame (`HoverCard.Card`, `HoverCard.Tip`).
 	HoverCard = require("@self/hover_card"),

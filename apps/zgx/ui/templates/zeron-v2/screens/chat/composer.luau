@@ -1676,6 +1676,13 @@ local function Composer(): Node
 					end
 				end, function() end)
 			end,
+			on_sketch = function(png: string)
+				store.save_sketch(png):after(function(path: any)
+					if type(path) == "string" and path ~= "" then
+						shared.attach_files({ { name = "Sketch.png", path = path } })
+					end
+				end, function() end)
+			end,
 			-- (A drop on the pill: the chat's overlay goes with it.)
 			on_files = function(files: { any })
 				shared.dropping:set({})

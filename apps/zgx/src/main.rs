@@ -60,6 +60,7 @@ mod intro_handoff;
 mod links;
 mod main_windows;
 mod pasted;
+mod sketch;
 mod math;
 mod mcp;
 mod menu_bar;
@@ -1235,6 +1236,8 @@ fn serve_with(
     images::install(&host, platform.clone());
     // A picture pasted into the composer, written out to send.
     pasted::install(&host, platform.clone());
+    // A sketch pad's picture, written out to attach.
+    sketch::install(&host);
     // A page's icon, for the panel's browser tab.
     favicons::install(&host);
     // The project's dev servers, for the browser tab's start page.

@@ -8,6 +8,8 @@ local TEXT_TOP, TEXT_BOTTOM, TEXT_MIN, TEXT_MAX = 16, 4, 76, 260
 local CONTROL, TEXT_SIDE, TEXT_OPEN_SIDE = 28, 8, 16
 local INSET_LINE = (ONE_LINE - CONTROL) / 2
 local ACTIONS, ACTIONS_OVER, HYSTERESIS = 42, 3, 32
+-- The sketch pad's pill: the canvas between its toolbar and attach row.
+M.SKETCH_HEIGHT = 460
 M.BORDER = 1
 M.TEXT_MIN_VIEWPORT = TEXT_MIN - TEXT_TOP - TEXT_BOTTOM
 M.TEXT_MAX_VIEWPORT = TEXT_MAX - TEXT_TOP - TEXT_BOTTOM
@@ -27,6 +29,7 @@ export type Input = {
 	asking: boolean,
 	dictating: boolean,
 	multiline: boolean,
+	sketch: boolean?,
 }
 export type Controls = {
 	leading: { left: number, bottom: number, height: number },
@@ -35,7 +38,7 @@ export type Controls = {
 }
 export type Geometry = {
 	width: number,
-	mode: "compact" | "expanded",
+	mode: "compact" | "expanded" | "sketch",
 	expanded: boolean,
 	next_text_expanded: boolean,
 	natural_height: number,
@@ -131,7 +134,8 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local line_left = INSET_LINE + CONTROL + TEXT_SIDE
 	local line_right = TEXT_SIDE + tail + INSET_LINE
 	local room = p.width - M.BORDER * 2 - line_left - line_right
-	local forced = p.expanded or p.cargo or p.asking or p.dictating
+	local sketch = p.sketch == true
+	local forced = p.expanded or p.cargo or p.asking or p.dictating or sketch
 	local next_text_expanded = previous_text_expanded
 	local expanded = forced
 	if not forced and p.width > 0 then
@@ -154,14 +158,14 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local natural_box = natural_text + TEXT_TOP + TEXT_BOTTOM
 	local box = math.clamp(natural_box, TEXT_MIN, TEXT_MAX)
 	local head_adjustment = if head > 0 then head + p.header_gap - TEXT_TOP else 0
-	local height = if expanded then box + head_adjustment + chrome.actions_height + M.BORDER * 2 else ONE_LINE + M.BORDER * 2
-	local natural_height = if expanded then natural_box + head_adjustment + chrome.actions_height + M.BORDER * 2 else height
+	local height = if sketch then M.SKETCH_HEIGHT elseif expanded then box + head_adjustment + chrome.actions_height + M.BORDER * 2 else ONE_LINE + M.BORDER * 2
+	local natural_height = if sketch then height elseif expanded then natural_box + head_adjustment + chrome.actions_height + M.BORDER * 2 else height
 	local left = if expanded then TEXT_OPEN_SIDE else line_left
 	local right = if expanded then TEXT_OPEN_SIDE else line_right
 	local inset = if expanded then chrome.inset else INSET_LINE
 	return {
 		width = math.max(0, p.width),
-		mode = if expanded then "expanded" else "compact",
+		mode = if sketch then "sketch" elseif expanded then "expanded" else "compact",
 		expanded = expanded,
 		next_text_expanded = next_text_expanded,
 		-- Natural is before the text box's min/max; height is the limited
