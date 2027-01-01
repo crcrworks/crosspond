@@ -4640,7 +4640,16 @@
         "legacy_device": "旧版端末",
         "revoked_device": "已失效",
         "revoke_device": "撤销共享访问",
-        "device_revoke_note": "撤销端末只停止 Shared Bot 访问；直连配对的撤销是另一项操作。"
+        "device_revoke_note": "撤销端末只停止 Shared Bot 访问；直连配对的撤销是另一项操作。",
+        "sync_label": "同步",
+        "sync_source_owner": "同步自所有者端末",
+        "sync_source_peer": "同步自对等端末 {device}",
+        "sync_source_unknown": "尚未验证",
+        "sync_epoch_generation": "纪元 {epoch} · 世代 {generation}",
+        "sync_generation": "世代 {generation}",
+        "sync_generation_unknown": "尚无已验证的世代",
+        "sync_last_verified": "最后验证",
+        "sync_never_verified": "尚未"
       },
       "shared_room": {
         "rooms_heading": "房间",

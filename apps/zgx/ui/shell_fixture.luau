@@ -1423,10 +1423,50 @@ ui.command {
 						createdAt = stamp(at - 30 * 60),
 					},
 				},
-				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "mei", state = "active" },
+				localMembership = {
+					sharedBotId = "team-notes",
+					ownerDeviceId = "mac",
+					memberId = "mei",
+					state = "active",
+					syncSource = "peer",
+					syncPeerDeviceId = "box",
+					lastVerifiedEpoch = 2,
+					lastVerifiedGeneration = 7,
+					lastVerifiedAt = stamp(at - 2 * 60),
+				},
 				replica = true,
 			},
 		})
+	end,
+}
+-- Shared Bot v2 (PR 6): the same member replica after an owner-sourced
+-- verification that is now ten days old, so the sync UI shows the owner as
+-- the source and marks the copy stale.
+ui.command {
+	id = "fixture.shared_sync_stale",
+	title = "Fixture: a stale owner-sourced Shared Bot replica",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local doc = shared_bots.get("team-notes")
+		if doc then
+			local at = NOW
+			local next_doc = {}
+			for key, value in pairs(doc) do
+				next_doc[key] = value
+			end
+			next_doc.localMembership = {
+				sharedBotId = "team-notes",
+				ownerDeviceId = "mac",
+				memberId = "mei",
+				state = "active",
+				syncSource = "owner",
+				lastVerifiedEpoch = 1,
+				lastVerifiedGeneration = 3,
+				lastVerifiedAt = os.date("!%Y-%m-%dT%H:%M:%SZ", at - 10 * DAY),
+			}
+			next_doc.replica = true
+			shared_bots.seed({ next_doc })
+		end
 	end,
 }
 -- The engine's title for a bot's additional chat lands on its row (issue
