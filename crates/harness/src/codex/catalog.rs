@@ -118,6 +118,7 @@ fn model(
     options: Vec<ModelOption>,
 ) -> Model {
     Model {
+        kind: Default::default(),
         default: false,
         id: id.into(),
         label: label.into(),

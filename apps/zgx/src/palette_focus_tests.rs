@@ -190,7 +190,12 @@ fn run(from: From, how: Open, shut: Close, faults: &mut Vec<String>) {
     if !right {
         faults.push(format!("{what}: focus is {after:?}, wanted {:?}", want(from, how)));
     } else if !after.as_deref().is_some_and(|a| a.contains(" textbox ")) && ring(&mut app) {
-        faults.push(format!("{what}: a ring on {after:?}"));
+        // (Search is an IconButton now (issue #890): after keyboard use the
+        // focused button rightly shows its focus ring.)
+        let keyboard_on_search = matches!(shut, Close::KeysTyped) && after.as_deref().is_some_and(|a| a.contains("button \"Search\""));
+        if !keyboard_on_search {
+            faults.push(format!("{what}: a ring on {after:?}"));
+        }
     }
 }
 

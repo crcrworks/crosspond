@@ -213,7 +213,8 @@ async fn repos_round_trip_add_branches_worktrees() {
         .expect("wt identity");
     assert_ne!(main_identity.id, wt_identity.id);
 
-    // Delete: dir removed, zeron branch removed, refs pruned.
+    // Delete: dir removed, refs pruned, and the zeron branch is kept by
+    // default (issue #1038: the branch is the record of the work).
     repos
         .delete_worktree(&repo_dir, Path::new(&worktree.path))
         .await
@@ -224,8 +225,8 @@ async fn repos_round_trip_add_branches_worktrees() {
         .await
         .expect("branches after delete");
     assert!(
-        !branches.contains(&worktree.branch),
-        "zeron branch deleted: {branches:?}"
+        branches.contains(&worktree.branch),
+        "zeron branch preserved: {branches:?}"
     );
 
     // CreateRepo: sanitized name, initialized on main.
@@ -2024,8 +2025,14 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
         ],
     )
     .await;
-    let canonical_repo = std::fs::canonicalize(&repo).expect("canonical repo");
-    let canonical_worktree = std::fs::canonicalize(&worktree).expect("canonical worktree");
+    let canonical_repo = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&repo).expect("canonical repo"),
+    )
+    .expect("plain repo");
+    let canonical_worktree = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&worktree).expect("canonical worktree"),
+    )
+    .expect("plain worktree");
 
     let core = assemble(&tmp.path().join("data"));
     core.workspace

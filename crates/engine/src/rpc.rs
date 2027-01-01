@@ -20,7 +20,7 @@
 //!   `SignOut`, `ListOrgs`, `AccessToken`, `StepUp`, `DeleteAccount`) are gone
 //!   with the account (ADR 0083).
 //! - Repos (§3.5): `ListRepos`, `AddRepo {path}`, `CloneRepo {url}`,
-//!   `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
+//!   `RegisterProject {url, bot?}`, `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
 //!   `ListFolders {path?}`, `CreateWorktree {repoPath, branch}`, `DeleteWorktree
 //!   {repoPath, worktreePath}`; `WatchCheckoutDiffs` → stream of `CheckoutDiff[]`
 //! - Workspace files: lazy directory listing, recursive path search, bounded text
@@ -66,12 +66,14 @@ mod automations;
 mod bot_threads;
 mod bot_model_default;
 mod bots;
+mod common_models;
 mod collaborations;
 mod commitments;
 mod device_stats;
 mod direct_hosts_rpc;
 mod remote_plugins;
 mod presets;
+mod projects;
 mod usage;
 mod input_requests;
 mod reply_expectations;
@@ -324,6 +326,10 @@ struct DeleteWorktreeParams {
     repo_path: String,
     #[serde(alias = "path")]
     worktree_path: String,
+    /// Explicit opt-in to delete the retained `zeron/…` branch too; the
+    /// default preserves the branch (issue #1038).
+    #[serde(default, alias = "delete_branch")]
+    delete_branch: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -491,7 +497,7 @@ const CANVAS_TERMINAL_PREFIX: &str = "space-canvas:";
 /// while `{data}` and above still do not. A bypass keyed on the cwd text would
 /// not be safe — `~/.zeron/bots/ada/../..` reads as a home and canonicalizes
 /// to the whole data dir.
-fn chat_image_folder(
+pub(crate) fn chat_image_folder(
     cwd: Option<&str>,
     scratch_root: &std::path::Path,
     home: &std::path::Path,
@@ -1046,6 +1052,15 @@ pub struct EngineRpc {
     /// The forge a workflow's declared publish steps write to (issue #292):
     /// the real `gh` by default, and a scripted one in the tests.
     forge: std::sync::Arc<dyn crate::ForgePublisher>,
+    /// Whether `forge` is still the default one that follows the shared
+    /// GitHub client (a substituted forge is left as it is).
+    forge_is_default: bool,
+    /// How a rate-limited `publish-pr` waits and retries (issue #911).
+    publish_retry_policy:
+        std::sync::Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
+    /// The durable workflow wait service (issue #845): status reads its
+    /// cache, and event intake hands posted events to open waits.
+    workflow_waits: Option<crate::WorkflowWaits>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1065,6 +1080,9 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// Device-local Vault (Settings → Vault); absent in bare test assemblies
+    /// until a handler attaches or opens `settings_dir/vault/`.
+    local_vault: Option<std::sync::Arc<crate::local_vault::LocalVault>>,
     /// The GUI machines this engine holds (issue #412); absent in bare test
     /// assemblies.
     desktops: Option<std::sync::Arc<zeron_desktop::Supervisor>>,
@@ -1146,6 +1164,11 @@ impl EngineRpc {
             change_requests,
             github,
             forge,
+            forge_is_default: true,
+            publish_retry_policy: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::workflow_publish::PublishRetryPolicy::default(),
+            )),
+            workflow_waits: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1159,6 +1182,7 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            local_vault: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             bot_dashboards,
@@ -1232,6 +1256,345 @@ impl EngineRpc {
         self
     }
 
+    /// Attach the device-local Vault service.
+    pub fn with_local_vault(
+        mut self,
+        vault: std::sync::Arc<crate::local_vault::LocalVault>,
+    ) -> Self {
+        self.local_vault = Some(vault);
+        self
+    }
+
+    fn local_vault(&self) -> Result<std::sync::Arc<crate::local_vault::LocalVault>, RpcError> {
+        if let Some(vault) = self.local_vault.clone() {
+            return Ok(vault);
+        }
+        if self.settings_dir.as_os_str().is_empty() {
+            return Err(RpcError::Failed("Local Vault unavailable".into()));
+        }
+        crate::local_vault::LocalVault::open(&self.settings_dir)
+            .map(std::sync::Arc::new)
+            .map_err(|err| RpcError::Failed(format!("Local Vault unavailable: {err}")))
+    }
+
+    async fn local_vault_rpc(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let vault = self.local_vault()?;
+        match method {
+            methods::LOCAL_VAULT_STATUS => RpcReply::value(
+                &vault
+                    .status()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?,
+            ),
+            methods::LOCAL_VAULT_LIST => {
+                let status = vault
+                    .status()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let records = vault
+                    .list_views()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let connections = vault
+                    .connection_views()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "status": status,
+                    "records": records,
+                    "connections": connections,
+                }))
+            }
+            methods::LOCAL_VAULT_REVEAL => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    id: String,
+                    #[serde(default)]
+                    connection_id: Option<String>,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let material = match p.connection_id.as_deref() {
+                    Some(connection) => vault.material_for_use(&p.id, "reveal", Some(connection)),
+                    None => vault.reveal_material(&p.id),
+                }
+                .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "value": material.expose_for_grant() }))
+            }
+            methods::LOCAL_VAULT_DELETE => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let connections = vault
+                    .list_connections()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                for connection in connections {
+                    if connection.auth_ref.as_deref() == Some(p.id.as_str()) {
+                        let _ = vault.delete_connection(&connection.id);
+                    }
+                }
+                let deleted = vault
+                    .delete_secret(&p.id)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::LOCAL_VAULT_DELETE_CONNECTION => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let deleted = vault
+                    .delete_connection(&p.id)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::LOCAL_VAULT_SET_KILL_SWITCH => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    enabled: bool,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {enabled}".into()))?;
+                vault
+                    .set_kill_switch(p.enabled)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(
+                    &vault
+                        .status()
+                        .map_err(|err| RpcError::Failed(err.to_string()))?,
+                )
+            }
+            methods::LOCAL_VAULT_AUDIT => {
+                let entries = vault
+                    .audit()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "entries": entries }))
+            }
+            methods::BROWSER_LOGIN_APPROVE => {
+                crate::rpc::browser::approve_login(self, &vault, params).await
+            }
+            methods::BROWSER_LOGIN_PENDING => RpcReply::value(&serde_json::json!({
+                "requests": crate::rpc::browser::pending_login_requests(),
+            })),
+            methods::PLUGIN_VAULT_ALLOW => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                    connection_id: String,
+                    #[serde(default)]
+                    actions: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId, actions}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let grant = host
+                    .allow_connection(&p.plugin_id, &p.connection_id, &p.actions)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({
+                    "pluginId": grant.plugin_id,
+                    "connectionId": grant.connection_id,
+                    "actions": grant.actions,
+                }))
+            }
+            methods::PLUGIN_VAULT_REVOKE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                    connection_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                host.revoke_connection(&p.plugin_id, &p.connection_id)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "revoked": true }))
+            }
+            methods::PLUGIN_VAULT_CONNECTIONS => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let connections = host.connections_for_plugin(&p.plugin_id);
+                RpcReply::value(&serde_json::json!({ "connections": connections }))
+            }
+            methods::VAULT_ACTION_GET => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    confirmation_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {confirmationId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let info = host
+                    .confirmation(&p.confirmation_id)
+                    .ok_or_else(|| RpcError::Failed("There is no pending confirmation".into()))?;
+                RpcReply::value(&info)
+            }
+            methods::VAULT_ACTION_CONFIRM => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    confirmation_id: String,
+                    allow: bool,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {confirmationId, allow}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                // The token stays inside the engine; only the decision is
+                // reported. A cancelled action discards the pending entry.
+                match host.decide_confirmation(&p.confirmation_id, p.allow) {
+                    Ok(_) => RpcReply::value(&serde_json::json!({
+                        "confirmationId": p.confirmation_id,
+                        "confirmed": true,
+                    })),
+                    Err(why) if !p.allow => RpcReply::value(&serde_json::json!({
+                        "confirmationId": p.confirmation_id,
+                        "confirmed": false,
+                        "cancelled": true,
+                        "said": why,
+                    })),
+                    Err(why) => Err(RpcError::Failed(why)),
+                }
+            }
+            methods::VAULT_OAUTH_START => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    service: String,
+                    #[serde(default)]
+                    account_label: Option<String>,
+                    #[serde(default)]
+                    scopes: Vec<String>,
+                    client_id: String,
+                    #[serde(default)]
+                    client_secret: Option<String>,
+                    authorization_endpoint: String,
+                    token_endpoint: String,
+                    redirect_uri: String,
+                    #[serde(default)]
+                    allowed_endpoints: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params).map_err(|_| {
+                    RpcError::BadParams(
+                        "expected {service, scopes, clientId, authorizationEndpoint, tokenEndpoint, redirectUri, allowedEndpoints}"
+                            .into(),
+                    )
+                })?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let started = host
+                    .start_oauth(
+                        &p.service,
+                        p.account_label.as_deref(),
+                        &p.scopes,
+                        &p.client_id,
+                        p.client_secret.as_deref(),
+                        &p.authorization_endpoint,
+                        &p.token_endpoint,
+                        &p.redirect_uri,
+                        &p.allowed_endpoints,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&started)
+            }
+            methods::VAULT_OAUTH_COMPLETE => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    state: String,
+                    code: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {state, code}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let view = host
+                    .complete_oauth(&p.state, &p.code)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "connection": view }))
+            }
+            methods::VAULT_CONNECTION_SAVE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    service: String,
+                    #[serde(default)]
+                    account_label: Option<String>,
+                    #[serde(default)]
+                    username: Option<String>,
+                    #[serde(default)]
+                    email: Option<String>,
+                    secret: String,
+                    #[serde(default)]
+                    totp_secret: Option<String>,
+                    #[serde(default)]
+                    allowed_endpoints: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params).map_err(|_| {
+                    RpcError::BadParams(
+                        "expected {service, secret, allowedEndpoints}".into(),
+                    )
+                })?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let view = host
+                    .save_password_connection(
+                        &p.service,
+                        p.account_label.as_deref(),
+                        p.username.as_deref(),
+                        p.email.as_deref(),
+                        &p.secret,
+                        p.totp_secret.as_deref(),
+                        &p.allowed_endpoints,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "connection": view }))
+            }
+            _ => Err(RpcError::Failed("unknown Local Vault method".into())),
+        }
+    }
+
     /// What `GetDirectSync` answers: the runtime's live listener (or off).
     pub fn with_direct_sync(mut self, direct: crate::direct_sync::DirectSyncStatus) -> Self {
         self.direct_sync = direct;
@@ -1262,6 +1625,22 @@ impl EngineRpc {
     /// the engine's real `gh` unless a caller substitutes one.
     pub fn with_forge(mut self, forge: std::sync::Arc<dyn crate::ForgePublisher>) -> Self {
         self.forge = forge;
+        self.forge_is_default = false;
+        self
+    }
+
+    /// Share the engine's rate-limited `publish-pr` retry policy (issue #911).
+    pub fn with_publish_retry_policy(
+        mut self,
+        policy: std::sync::Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
+    ) -> Self {
+        self.publish_retry_policy = policy;
+        self
+    }
+
+    /// Attach the durable workflow wait service (issue #845).
+    pub fn with_workflow_waits(mut self, waits: crate::WorkflowWaits) -> Self {
+        self.workflow_waits = Some(waits);
         self
     }
 
@@ -1314,9 +1693,14 @@ impl EngineRpc {
         self
     }
 
-    #[cfg(test)]
+    /// Share one GitHub client (cache and rate-limit latch) across the board,
+    /// checkout badges, and the default forge.
     pub(crate) fn with_github(mut self, github: GitHubCli) -> Self {
-        self.github = github;
+        self.github = github.clone();
+        if self.forge_is_default {
+            self.forge =
+                std::sync::Arc::new(crate::source_control::GitHubForge::with_github(github));
+        }
         self
     }
 
@@ -2211,14 +2595,6 @@ impl EngineRpc {
         target: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if let Some(links) = &self.links
-            && let Err(err) = links.client(target).await
-        {
-            tracing::info!(%target, error = %err, "update asked of a device that can't be reached");
-            return Err(RpcError::Failed(
-                "That device can't be reached right now, so the update didn't start.".into(),
-            ));
-        }
         self.forward(target, methods::APPLY_UPDATE, params).await
     }
 
@@ -2234,7 +2610,16 @@ impl EngineRpc {
             self.peer_links.clone(),
         )
         .await
-        .map_err(|error| error.into_rpc_error())?;
+        .map_err(|error| {
+            if method == methods::APPLY_UPDATE {
+                tracing::info!(%target, error = %error, "update asked of a device that can't be reached");
+                RpcError::Failed(
+                    "That device can't be reached right now, so the update didn't start.".into(),
+                )
+            } else {
+                error.into_rpc_error()
+            }
+        })?;
         let client = resolved.client;
         let transport = resolved.transport;
         let invalidate = |target: &str| transport.invalidate(target);
@@ -2906,7 +3291,9 @@ fn change_request_rpc_error(error: ChangeRequestError) -> RpcError {
     let code = match error {
         ChangeRequestError::CliUnavailable => capability_errors::PULL_REQUESTS_CLI_UNAVAILABLE,
         ChangeRequestError::Authentication => capability_errors::PULL_REQUESTS_AUTHENTICATION,
-        ChangeRequestError::RateLimited => capability_errors::PULL_REQUESTS_RATE_LIMITED,
+        ChangeRequestError::RateLimited | ChangeRequestError::RateLimitedWindow(_) => {
+            capability_errors::PULL_REQUESTS_RATE_LIMITED
+        }
         ChangeRequestError::Timeout => capability_errors::PULL_REQUESTS_TIMEOUT,
         ChangeRequestError::Decode => capability_errors::PULL_REQUESTS_DECODE,
         ChangeRequestError::RepositoryUnavailable
@@ -3027,9 +3414,10 @@ fn forward_deadline(method: &str) -> std::time::Duration {
     }
     use std::time::Duration;
     match method {
-        methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
-            Duration::from_secs(15 * 60)
-        }
+        methods::CLONE_REPO
+        | methods::REGISTER_PROJECT
+        | methods::FETCH_ALL
+        | methods::APPLY_UPDATE => Duration::from_secs(15 * 60),
         methods::INSTALL_HARNESS | methods::ADD_ACP_AGENT => Duration::from_secs(15 * 60),
         methods::LIST_ACP_REGISTRY => Duration::from_secs(60),
         // An agent started, then asked for a session (its own timeouts).
@@ -3117,6 +3505,49 @@ fn forwardable(method: &str) -> bool {
             | methods::CANCEL_INSTALL
             | methods::GET_TITLE_SETTINGS
             | methods::SET_TITLE_SETTINGS
+            | methods::GET_DECISION_MODEL
+            | methods::SET_DECISION_MODEL
+            | methods::GET_BROWSER_DECISION_MODEL
+            | methods::SET_BROWSER_DECISION_MODEL
+            | methods::GET_TITLE_MODEL
+            | methods::SET_TITLE_MODEL
+            | methods::GET_BOT_MODEL_DEFAULT
+            | methods::SET_BOT_MODEL_DEFAULT
+            // Bot, subbot, role-binding and preset settings may name a model
+            // that belongs to a remote device. They travel to that device so
+            // its own harness catalog validates the binding, instead of the
+            // caller's local binary being demanded (issue #1180).
+            | methods::CREATE_BOT
+            | methods::SET_BOT_BINDING
+            | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
+            | methods::SET_BOT_TITLE_MODEL
+            | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
+            | methods::SET_BOT_TOOL_PROFILE
+            | methods::SET_BOT_THREAD_LIMITS
+            | methods::SET_BOT_SEND_MODE
+            | methods::SET_BOT_INSTRUCTIONS
+            | methods::SET_BOT_MEMORY
+            | methods::RENAME_BOT
+            | methods::SET_BOT_ARCHIVED
+            | methods::DELETE_BOT
+            | methods::NEW_BOT_CHAT
+            | methods::OPEN_BOT_CONVERSATION
+            | methods::CREATE_SUBBOT
+            | methods::CONFIGURE_SUBBOT
+            | methods::SET_SUBBOT_DONE
+            | methods::SET_ROLE_BINDING
+            | methods::LIST_PRESETS
+            | methods::CREATE_PRESET
+            | methods::UPDATE_PRESET
+            | methods::LIST_SUBBOTS
+            | methods::LIST_ROLE_BINDINGS
+            | methods::DUPLICATE_PRESET
+            | methods::DELETE_PRESET
+            | methods::PREVIEW_PRESET_APPLY
+            | methods::APPLY_PRESET
             | methods::GET_COMMIT_CREDIT
             | methods::SET_COMMIT_CREDIT
             | methods::GET_ASYNC_DELEGATION
@@ -3160,6 +3591,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_REPOS
             | methods::ADD_REPO
             | methods::CLONE_REPO
+            | methods::REGISTER_PROJECT
             // Answered by the Cloud device, which holds the GitHub grant.
             | methods::LIST_GITHUB_REPOS
             | methods::CREATE_REPO
@@ -3304,12 +3736,28 @@ fn forwardable(method: &str) -> bool {
             // the app reads them and records the person's verdict there.
             | methods::LIST_BOT_THREADS
             | methods::LIST_TASKS
+            | methods::SET_TASK_ISSUE
             | methods::LIST_COLLABORATIONS
             | methods::GET_WORKFLOW_STATE
+            | methods::WORKFLOW_WAIT
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            | methods::WORKFLOW_MERGE
             | methods::RECORD_WORKFLOW_VERDICT
+            // GUI machines run on the device that hosts the chat: its viewer
+            // asks the host's supervisor for the row, ticket and runtime, opens
+            // the host's display stream, and sends the person's input there.
+            | methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_MACHINES
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
+            | methods::WATCH_DESKTOP
+            | methods::DESKTOP_FRAMES
+            | methods::DESKTOP_TAKEOVER
+            | methods::DESKTOP_INPUT
+            | methods::DESKTOP_RUNTIME
     )
 }
 
@@ -4064,12 +4512,87 @@ impl EngineRpc {
     }
 }
 
+impl EngineRpc {
+    /// The device that owns the row a settings call edits, when the call
+    /// names one (a bot id, a subbot id, or the device a new subbot is made
+    /// on). `None` leaves the call on this device.
+    fn settings_device_for(&self, method: &str, params: &serde_json::Value) -> Option<String> {
+        let id = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| params.get(*key).and_then(|value| value.as_str()))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        match method {
+            methods::SET_BOT_BINDING
+            | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
+            | methods::SET_BOT_TITLE_MODEL
+            | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
+            | methods::SET_BOT_TOOL_PROFILE
+            | methods::SET_BOT_THREAD_LIMITS
+            | methods::SET_BOT_SEND_MODE
+            | methods::SET_BOT_INSTRUCTIONS
+            | methods::SET_BOT_MEMORY
+            | methods::RENAME_BOT
+            | methods::SET_BOT_ARCHIVED
+            | methods::DELETE_BOT
+            | methods::NEW_BOT_CHAT
+            | methods::OPEN_BOT_CONVERSATION
+            | methods::PREVIEW_PRESET_APPLY
+            | methods::APPLY_PRESET => {
+                let bot_id = id(&["botId", "bot"])?;
+                self.workspace.bot(bot_id).ok().flatten().map(|bot| bot.device_id)
+            }
+            // A new bot is made where its home and row live: the caller may
+            // name that device directly (issue #1200).
+            methods::CREATE_BOT => id(&["deviceId", "targetDeviceId"]).map(str::to_owned),
+            methods::CREATE_SUBBOT => id(&["deviceId"]).map(str::to_owned),
+            methods::CONFIGURE_SUBBOT | methods::SET_SUBBOT_DONE => {
+                let subbot_id = id(&["subbotId", "subbot"])?;
+                self.workspace
+                    .subbot(subbot_id)
+                    .ok()
+                    .flatten()
+                    .map(|subbot| subbot.device_id)
+            }
+            methods::SET_ROLE_BINDING => {
+                if let Some(bot_id) = id(&["botId", "bot"]) {
+                    self.workspace.bot(bot_id).ok().flatten().map(|bot| bot.device_id)
+                } else {
+                    let subbot_id = id(&["subbotId", "subbot"])?;
+                    self.workspace
+                        .subbot(subbot_id)
+                        .ok()
+                        .flatten()
+                        .map(|subbot| subbot.device_id)
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         // An agent's chats: capped at its own access, runs as the chat is
         // set, attributed by Crosspond (rpc/agent_gate.rs). Before forwarding.
-        let params = self.agent_gate(method, params)?;
+        let mut params = self.agent_gate(method, params)?;
+        // A settings call whose row lives on another device goes to that
+        // device even when the caller named only the bot or subbot: its own
+        // catalog is the one that can check the model binding (issue #1180).
+        if params
+            .get("targetDeviceId")
+            .and_then(|v| v.as_str())
+            .is_none()
+            && let Some(device) = self.settings_device_for(method, &params)
+            && device != self.doc_host.device_id()
+        {
+            params["targetDeviceId"] = serde_json::Value::String(device);
+        }
         // Machine stats: answered here, or asked of another of the
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {
@@ -4095,6 +4618,9 @@ impl RpcService for EngineRpc {
             }
             if method == methods::ADD_DIRECT_HOST {
                 return self.add_direct_host(params).await;
+            }
+            if method == methods::ENROLL_DIRECT_PEER {
+                return self.enroll_direct_peer(params).await;
             }
         }
         // Device-addressed routing: forward calls that target another device over its
@@ -4238,6 +4764,28 @@ impl RpcService for EngineRpc {
             ))
             .await;
         }
+        if matches!(
+            method,
+            methods::LOCAL_VAULT_STATUS
+                | methods::LOCAL_VAULT_LIST
+                | methods::LOCAL_VAULT_REVEAL
+                | methods::LOCAL_VAULT_DELETE
+                | methods::LOCAL_VAULT_DELETE_CONNECTION
+                | methods::LOCAL_VAULT_SET_KILL_SWITCH
+                | methods::LOCAL_VAULT_AUDIT
+                | methods::BROWSER_LOGIN_APPROVE
+                | methods::BROWSER_LOGIN_PENDING
+                | methods::PLUGIN_VAULT_ALLOW
+                | methods::PLUGIN_VAULT_REVOKE
+                | methods::PLUGIN_VAULT_CONNECTIONS
+                | methods::VAULT_ACTION_GET
+                | methods::VAULT_ACTION_CONFIRM
+                | methods::VAULT_OAUTH_START
+                | methods::VAULT_OAUTH_COMPLETE
+                | methods::VAULT_CONNECTION_SAVE
+        ) {
+            return Box::pin(self.local_vault_rpc(method, params)).await;
+        }
         if crate::cloud_client::handles(method) {
             // The person wakes a chat's machine (a size picked, a fresh one):
             // what waited for it goes with its clock started now, however
@@ -4363,6 +4911,14 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.title_settings())
             }
+            methods::GET_DECISION_MODEL => self.get_decision_model(params),
+            methods::SET_DECISION_MODEL => Box::pin(self.set_decision_model(params)).await,
+            methods::GET_BROWSER_DECISION_MODEL => self.get_browser_decision_model(params),
+            methods::SET_BROWSER_DECISION_MODEL => {
+                Box::pin(self.set_browser_decision_model(params)).await
+            }
+            methods::GET_TITLE_MODEL => self.get_title_model(params),
+            methods::SET_TITLE_MODEL => Box::pin(self.set_title_model(params)).await,
             methods::GET_NATIVE_SUBAGENTS => {
                 RpcReply::value(&self.registry.native_subagent_settings())
             }
@@ -4417,6 +4973,7 @@ impl RpcService for EngineRpc {
                 )
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let models = self.agent_accounts.models_for_listing(p.harness, models);
                 // A catalog that changed is told to plugins (models.updated).
                 if let Some(plugins) = &self.plugins {
                     plugins.agents().observe_models(p.harness, &models);
@@ -4510,6 +5067,9 @@ impl RpcService for EngineRpc {
                 self.list_input_requests(params)
             }
             methods::RESPOND_INPUT => Box::pin(self.respond_input_rpc(params)).await,
+            methods::REQUEST_VAULT_SECRET => self.request_vault_secret(params),
+            methods::GET_VAULT_SECRET_REQUEST => self.get_vault_secret_request(params),
+            methods::RESPOND_VAULT_SECRET => self.respond_vault_secret(params),
             methods::CANCEL_INPUT_REQUEST => self.cancel_input_request(params),
             methods::LIST_INPUT_GRANTS => self.list_input_grants(params),
             methods::REVOKE_INPUT_GRANT => self.revoke_input_grant(params),
@@ -4617,23 +5177,47 @@ impl RpcService for EngineRpc {
                     chat_id: String,
                     source_chat_id: String,
                     /// Where the fork hangs in the tree. Defaults to the
-                    /// source; a side chat's own fork button passes the
-                    /// side chat's parent so the copy lists as a sibling.
+                    /// source's root conversation so forks stay a flat set of
+                    /// sibling lanes instead of nesting indefinitely.
                     #[serde(default)]
                     parent_chat_id: Option<String>,
+                    /// The source entry to cut the fork at. Defaults to the
+                    /// last completed assistant entry.
+                    #[serde(
+                        default,
+                        alias = "entryId",
+                        alias = "forkPointEntryId",
+                        alias = "forkPointId",
+                        alias = "boundary",
+                        alias = "boundary_entry_id"
+                    )]
+                    boundary_entry_id: Option<String>,
                 }
                 let p: ForkParams = parse_params(params)?;
-                let parent_chat_id = p
-                    .parent_chat_id
-                    .clone()
-                    .filter(|id| !id.trim().is_empty())
-                    .unwrap_or_else(|| p.source_chat_id.clone());
                 let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
                 let source = self
                     .workspace
                     .chat(&p.source_chat_id)
                     .map_err(failed)?
                     .ok_or_else(|| RpcError::Failed("Source chat no longer exists".into()))?;
+                let root_parent =
+                    source.parent_chat_id.clone().unwrap_or_else(|| source.id.clone());
+                // Forks are a flat set of lanes under a root conversation: a
+                // requested child parent is lifted to its own root rather than
+                // nesting, and an omitted one lands under the source's root.
+                let parent_chat_id = p
+                    .parent_chat_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| {
+                        self.workspace
+                            .chat(&id)
+                            .ok()
+                            .flatten()
+                            .map(|row| row.parent_chat_id.clone().unwrap_or(row.id))
+                            .unwrap_or_else(|| root_parent.clone())
+                    })
+                    .unwrap_or(root_parent);
                 if source.device_id != self.doc_host.device_id() {
                     return Err(RpcError::Failed(
                         "Fork must be created on the source device".into(),
@@ -4654,28 +5238,49 @@ impl RpcService for EngineRpc {
                     .doc()
                     .read_entries()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let boundary = entries
-                    .iter()
-                    .rposition(|entry| {
-                        entry.role == zeron_doc::MessageRole::Assistant
-                            && entry.status == Some(zeron_doc::MessageStatus::Complete)
-                    })
-                    .ok_or_else(|| {
-                        RpcError::Failed(
-                            "Wait for a completed response before starting a side chat".into(),
-                        )
-                    })?;
+                let requested_boundary = p
+                    .boundary_entry_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                let boundary = match requested_boundary {
+                    Some(id) => entries
+                        .iter()
+                        .position(|entry| entry.id == id)
+                        .ok_or_else(|| {
+                            RpcError::Failed(format!("Fork point message no longer exists: {id}"))
+                        })?,
+                    None => entries
+                        .iter()
+                        .rposition(|entry| {
+                            entry.role == zeron_doc::MessageRole::Assistant
+                                && entry.status == Some(zeron_doc::MessageStatus::Complete)
+                        })
+                        .ok_or_else(|| {
+                            RpcError::Failed(
+                                "Wait for a completed response before starting a side chat"
+                                    .into(),
+                            )
+                        })?,
+                };
+                let fork_point_entry_id = entries[boundary].id.clone();
                 let mut chat = source.clone();
                 chat.id = p.chat_id;
                 chat.parent_chat_id = Some(parent_chat_id);
                 chat.title = None; // First side-chat turn receives its own generated title.
+                chat.title_auto = None;
                 chat.archived = false;
                 chat.created_at = chrono::Utc::now();
                 chat.last_message_at = None;
                 chat.last_message_preview = None;
                 chat.last_seen_at = None;
+                chat.unread_count = 0;
+                chat.unread_from = None;
+                chat.sleep = None;
                 chat.harness_session_id = None;
                 chat.harness_session_cwd = None;
+                chat.harness_session_harness = None;
+                chat.child_kind = None;
                 chat.room_gen = Some(2);
                 // Missing rows open on chat2. Persist history before publishing
                 // the registry row so a crash cannot leave a discoverable empty fork.
@@ -4742,6 +5347,7 @@ impl RpcService for EngineRpc {
                                 id: marker_id,
                                 source_chat_id: source.id.clone(),
                                 source_title,
+                                fork_point_entry_id,
                             }],
                             created_at: chrono::Utc::now().timestamp_millis(),
                             device_id: self.doc_host.device_id().to_owned(),
@@ -5364,6 +5970,14 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 Box::pin(self.set_bot_threads(params)).await
             }
+            methods::SET_BOT_DECISION_MODEL => {
+                self.settings_writer()?;
+                Box::pin(self.set_bot_decision_model(params)).await
+            }
+            methods::SET_BOT_TITLE_MODEL => {
+                self.settings_writer()?;
+                Box::pin(self.set_bot_title_model(params)).await
+            }
             // A bot's capability set (ADR 0023): the same gate as the binding
             // — the app's settings surface, and the settings bot's own
             // conversation, which is the machine-operable half.
@@ -5374,6 +5988,10 @@ impl RpcService for EngineRpc {
             methods::SET_BOT_MCP_SERVERS => {
                 self.settings_writer()?;
                 self.set_bot_mcp_servers(params)
+            }
+            methods::SET_BOT_DEVELOPMENT_WORKFLOW => {
+                self.settings_writer()?;
+                self.set_bot_development_workflow(params)
             }
             methods::SET_BOT_TOOL_PROFILE => {
                 self.settings_writer()?;
@@ -5470,6 +6088,7 @@ impl RpcService for EngineRpc {
             methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),
             methods::SET_TASK_STATUS => self.set_task_status(params),
+            methods::SET_TASK_ISSUE => self.set_task_issue(params),
             methods::GET_BOT_MODEL_DEFAULT => self.get_bot_model_default(params),
             // The shared bot default (issue #85): the same gate a bot's own
             // binding has — the person's app, and the settings bot.
@@ -5520,6 +6139,15 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::LIST_WORKFLOW_UPDATES => self.list_workflow_updates(params),
+            methods::UPDATE_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.update_workflow_seed(params)
+            }
+            methods::KEEP_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.keep_workflow_seed(params)
+            }
             methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
             methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
             methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
@@ -5530,16 +6158,20 @@ impl RpcService for EngineRpc {
             methods::RECORD_WORKFLOW_ARTIFACT => {
                 Box::pin(self.record_workflow_artifact(params)).await
             }
+            methods::WORKFLOW_MERGE => Box::pin(self.record_workflow_merge(params)).await,
             // A review thread's creation is a large future (chat, subbot row,
             // brief, ledger): box it so the dispatcher's own frame stays small.
             methods::START_WORKFLOW_REVIEW => Box::pin(self.start_workflow_review(params)).await,
             methods::RECORD_WORKFLOW_VERDICT => {
                 Box::pin(self.record_workflow_verdict(params)).await
             }
+            methods::WORKFLOW_WAIT => Box::pin(self.workflow_wait(params)).await,
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
             methods::JOIN_WORKFLOW_FAN_OUT => Box::pin(self.join_workflow_fanout(params)).await,
-            methods::ABANDON_WORKFLOW_FAN_OUT => self.abandon_workflow_fanout(params),
+            methods::ABANDON_WORKFLOW_FAN_OUT => {
+                Box::pin(self.abandon_workflow_fanout(params)).await
+            }
             methods::MENTION_BOTS => Box::pin(self.mention_bots(params)).await,
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
@@ -5731,7 +6363,36 @@ impl RpcService for EngineRpc {
                     }));
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
+                let archived_chat = match &p {
+                    MutateParams::SetChatArchived {
+                        chat_id,
+                        archived: true,
+                    } => Some(chat_id.clone()),
+                    _ => None,
+                };
                 self.mutate(p)?;
+                if let Some(chat_id) = archived_chat {
+                    let threads = self.doc_host.bot_threads();
+                    let workflows = self.doc_host.workflows();
+                    let report = crate::worktree_cleanup::cleanup_after_archive(
+                        &self.workspace,
+                        threads.as_ref(),
+                        workflows.as_ref(),
+                        &self.repos,
+                        &chat_id,
+                        chrono::Utc::now(),
+                        crate::worktree_cleanup::DEFAULT_IDLE,
+                    )
+                    .await;
+                    if report.changed() {
+                        tracing::info!(
+                            chat = %chat_id,
+                            removed = report.removed.len(),
+                            cleaned_ignored = report.cleaned_ignored.len(),
+                            "archived chat's worktree cleanup finished"
+                        );
+                    }
+                }
                 if sidebar_pins {
                     return RpcReply::value(&serde_json::json!({
                         "ok": true, "sidebarPreferences": self.workspace.sidebar_preferences_snapshot(),
@@ -6340,6 +7001,7 @@ impl RpcService for EngineRpc {
                 };
                 RpcReply::value(&serde_json::json!({ "repos": repos }))
             }
+            methods::REGISTER_PROJECT => Box::pin(self.register_project(params)).await,
             methods::CLONE_REPO => {
                 #[derive(Deserialize)]
                 struct P {
@@ -6737,10 +7399,13 @@ impl RpcService for EngineRpc {
                     Some(space_id) => {
                         let space = self.local_project_action_space(space_id)?;
                         let space_root = std::fs::canonicalize(&space.path)
+                            .and_then(|path| zeron_harness::process::plain_current_dir(&path))
                             .map_err(|_| RpcError::Failed("Project root is unavailable".into()))?;
-                        let repo_root = std::fs::canonicalize(&p.repo_path).map_err(|_| {
-                            RpcError::Failed("Worktree repository is unavailable".into())
-                        })?;
+                        let repo_root = std::fs::canonicalize(&p.repo_path)
+                            .and_then(|path| zeron_harness::process::plain_current_dir(&path))
+                            .map_err(|_| {
+                                RpcError::Failed("Worktree repository is unavailable".into())
+                            })?;
                         if space_root != repo_root {
                             return Err(RpcError::Failed(
                                 "Worktree repository does not match project space".into(),
@@ -6767,6 +7432,9 @@ impl RpcService for EngineRpc {
                     {
                         Ok(Some(action)) => {
                             let worktree_root = std::fs::canonicalize(&outcome.worktree.path)
+                                .and_then(|path| {
+                                    zeron_harness::process::plain_current_dir(&path)
+                                })
                                 .unwrap_or_else(|_| outcome.worktree.path.clone().into());
                             match crate::project_actions::launch_project_setup_action(
                                 &self.terminals,
@@ -6804,9 +7472,10 @@ impl RpcService for EngineRpc {
             methods::DELETE_WORKTREE => {
                 let p: DeleteWorktreeParams = parse_params(params)?;
                 self.repos
-                    .delete_worktree(
+                    .delete_worktree_with_branch(
                         std::path::Path::new(&p.repo_path),
                         std::path::Path::new(&p.worktree_path),
+                        p.delete_branch,
                     )
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -6884,7 +7553,11 @@ impl RpcService for EngineRpc {
                     .ok_or_else(|| {
                         RpcError::Failed("Project chat checkout is unavailable".into())
                     })?;
+                let checkout = zeron_harness::process::plain_current_dir(&checkout).map_err(
+                    |_| RpcError::Failed("Project chat checkout is unavailable".into()),
+                )?;
                 let project_root = std::fs::canonicalize(&space.path)
+                    .and_then(|path| zeron_harness::process::plain_current_dir(&path))
                     .map_err(|_| RpcError::Failed("Project root is unavailable".into()))?;
                 let action = self
                     .project_actions
@@ -8321,9 +8994,28 @@ mod tests {
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_GIT_STATUS));
+        // A GUI machine's supervisor — and so the ticket it mints and the
+        // stream that spends it — lives on the chat's host device.
+        for method in [
+            methods::DESKTOP,
+            methods::DESKTOP_STATUS,
+            methods::DESKTOP_MACHINES,
+            methods::DESKTOP_STOP,
+            methods::DESKTOP_TICKET,
+            methods::DESKTOP_FRAMES,
+            methods::DESKTOP_TAKEOVER,
+            methods::DESKTOP_INPUT,
+            methods::DESKTOP_RUNTIME,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
+        assert!(forwardable(methods::WATCH_DESKTOP));
+        assert!(is_stream_method(methods::WATCH_DESKTOP));
         // A bot conversation's ledgers live on its host device.
         for method in [
             methods::LIST_TASKS,
+            methods::SET_TASK_ISSUE,
             methods::LIST_BOT_THREADS,
             methods::LIST_COLLABORATIONS,
             methods::GET_WORKFLOW_STATE,
@@ -8331,6 +9023,45 @@ mod tests {
             methods::GET_WORKFLOW_SKILL,
             methods::LIST_WORKFLOW_TEMPLATES,
             methods::RECORD_WORKFLOW_VERDICT,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
+        // Bot, subbot, role-binding and preset settings travel to the device
+        // whose catalog can validate the model binding (issue #1180).
+        for method in [
+            methods::GET_BOT_MODEL_DEFAULT,
+            methods::SET_BOT_MODEL_DEFAULT,
+            methods::SET_BOT_BINDING,
+            methods::SET_BOT_THREADS,
+            methods::SET_BOT_DECISION_MODEL,
+            methods::SET_BOT_TITLE_MODEL,
+            methods::SET_BOT_SKILLS,
+            methods::SET_BOT_MCP_SERVERS,
+            methods::SET_BOT_DEVELOPMENT_WORKFLOW,
+            methods::SET_BOT_TOOL_PROFILE,
+            methods::SET_BOT_THREAD_LIMITS,
+            methods::SET_BOT_SEND_MODE,
+            methods::SET_BOT_INSTRUCTIONS,
+            methods::SET_BOT_MEMORY,
+            methods::RENAME_BOT,
+            methods::SET_BOT_ARCHIVED,
+            methods::DELETE_BOT,
+            methods::NEW_BOT_CHAT,
+            methods::OPEN_BOT_CONVERSATION,
+            methods::CREATE_SUBBOT,
+            methods::CONFIGURE_SUBBOT,
+            methods::SET_SUBBOT_DONE,
+            methods::SET_ROLE_BINDING,
+            methods::LIST_PRESETS,
+            methods::LIST_SUBBOTS,
+            methods::LIST_ROLE_BINDINGS,
+            methods::CREATE_PRESET,
+            methods::UPDATE_PRESET,
+            methods::DUPLICATE_PRESET,
+            methods::DELETE_PRESET,
+            methods::PREVIEW_PRESET_APPLY,
+            methods::APPLY_PRESET,
         ] {
             assert!(forwardable(method), "{method}");
             assert!(!is_stream_method(method), "{method}");

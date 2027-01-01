@@ -21,7 +21,7 @@ local control = require("@self/control")
 local locale = require("@self/locale")
 local status = require("@self/status")
 local subbots = require("@account/subbots")
-local sessions = require("@account/sessions")
+local TasksStore = require("@account/tasks")
 
 local M = {}
 
@@ -76,13 +76,9 @@ local function word(t: Chip): string?
 	return nil
 end
 
--- The identity the chip names (issue #717): the subbot the thread runs as,
--- or its parent bot when it names no subbot (issue #639). Empty before a bot
--- or subbot is known (the text then draws nothing).
-local function bot_name(t: Chip): string
-	local said = sessions.chat_speaker(t.bot, t.subbot)
-	return sessions.speaker_name(said, "")
-end
+-- (The chip does not name its bot or subbot: the thread's title and state
+-- are its identity here, issue #884. The speaker is named over the thread's
+-- own words, not on this chip.)
 
 -- What it is called: its title, the brief's first line when the row has none,
 -- else a plain name (a chip never reads as nothing).
@@ -105,8 +101,10 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 		id = `thread-chip-{t.id}`,
 		class = "message-thread-chip",
 		provide = { thread = t.chat },
-		h = 24,
-		px = ui.raw(8, "a chip's inside air"),
+		-- (Tall enough for the PR badge inside it (h=16) to sit with air
+		-- above and below, never against the pill's borders, issue #884.)
+		h = 28,
+		px = ui.raw(10, "a chip's inside air"),
 		gap = ui.raw(6, "its glyph's air from its name"),
 		items = "center",
 		min_w = 0,
@@ -147,23 +145,24 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 			literal = true,
 			truncate = true,
 			min_w = 0,
+			grow = 1,
+			shrink = 1,
 			text_size = "$font.size.sm",
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
-		-- (Whose thread it is: its subbot's name, or the parent bot's when it
-		-- names no subbot. Issue #717.)
+		-- (A row around the slot: the slot region's own box inside a button
+		-- is only line-height tall in zgx, so its contributed PR chip hangs
+		-- past the chip's bottom border; the row sizes to the chip and centres
+		-- it. Issue #857. No bot/subbot name follows it, issue #884. A task's
+		-- thread has its PRs on the task row, so only a loose single thread
+		-- keeps its own chip — issue #861.)
 		ui.show(function(): boolean
-			return bot_name(now()) ~= ""
-		end, ui.text {
-			function(): string
-				return bot_name(now())
-			end,
-			literal = true,
+			return not TasksStore.holds_thread(t.chat)
+		end, ui.row {
 			shrink = 0,
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
+			items = "center",
+			ui.slot("zeron.thread.pr", { shrink = 0 }),
 		}),
 		ui.show(function(): boolean
 			return word(now()) ~= nil

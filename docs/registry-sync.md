@@ -117,6 +117,9 @@ Writers keep their rows quiet too:
   after its turn is not restamped at all; it used to be every 15 s for 30 minutes.
 - `lastMessagePreview`/`lastMessageAt` are written when a message is sent and when a
   segment ends, never per streamed delta.
+- `summary` is written by the auto-titler in the same model call as `title` (and is
+  still refreshed for a manually named chat whose `titleAuto` is false); it is its own
+  field write, so a rename and a summary refresh never overwrite each other.
 - Host stamps that repeat every turn (harness session, source context, branch, checkout,
   cwd, `roomGen`) push only fields whose value changed.
 

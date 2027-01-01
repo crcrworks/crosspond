@@ -48,6 +48,7 @@ local material = require("@self/material")
 local DropOverlay = require("@self/drop_overlay")
 local cargo = require("@self/composer_cargo")
 local Lightbox = require("@self/lightbox")
+local Sketch = require("@self/sketch")
 local dock = require("@self/composer_dock")
 local ask = require("@self/composer_ask")
 local mentions = require("@self/composer_mentions")
@@ -146,6 +147,12 @@ export type Props = {
 	-- auto-review): the picker offers Auto.
 	access_auto: (() -> boolean)?,
 	plan: State<boolean>?,
+	-- Which model kinds the composer's picker offers (standard only by default:
+	-- a chat cannot run a Decision model, so those rows stay disabled).
+	allowStandard: boolean?,
+	allowDecision: boolean?,
+	allow_standard: boolean?,
+	allow_decision: boolean?,
 	-- The model (a ModelPicker: its agents' tabs, its models, its reasoning,
 	-- Fast mode and its other options' picks).
 	model: State<string?>,
@@ -210,6 +217,9 @@ export type Props = {
 	-- dictation): true if it did something with it.
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
+	-- The sketch pad attached a picture, a PNG in base64: the caller saves
+	-- it and carries it. Offering Sketch turns + into a menu of its choices.
+	on_sketch: ((png: string) -> ())?,
 	-- Its menus open below it (a composer with room under it: a new
 	-- session's, floating mid-page); by default, above (one at the window's
 	-- foot). A function follows where the composer is (one travelling
@@ -304,9 +314,14 @@ export type Props = {
 	on_back: (() -> ())?,
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
+	-- A Vault secret card: masked entry, saved by the host into the Local
+	-- Vault; the composer draft is not used for the secret.
+	vault: State<ask.Vault?>?,
+	on_vault_answer: ((answer: { text: string }) -> ())?,
+	on_vault_close: (() -> ())?,
 	-- A chat can have several pending asks at once (issue #745): their
 	-- counts, and the way to step through them.
-	ask_counts: State<{ total: number, approvals: number, questions: number }>?,
+	ask_counts: State<{ total: number, approvals: number, questions: number, vaults: number? }>?,
 	on_prev_ask: (() -> ())?,
 	on_next_ask: (() -> ())?,
 	on_approve: ((scope: "once" | "always") -> ())?,
@@ -1127,6 +1142,10 @@ return ui.component(function(props: Props): Node
 		return CHIP_H + tray_gap() * 2 + TRAY_TUCK
 	end
 	local value = props.value
+	-- The Vault card's secret lives only in this masked field, apart from
+	-- the chat draft, and is cleared as its card is answered.
+	local vault_secret = ui.use_state("")
+	local vault_seen = ui.use_state("")
 	local running = props.running
 	local spoken = props.dictation
 	if spoken then
@@ -1226,8 +1245,21 @@ return ui.component(function(props: Props): Node
 	local function approval(): ask.Approval?
 		return if props.approval then props.approval:get() else nil
 	end
+	local function vault(): ask.Vault?
+		return if props.vault then props.vault:get() else nil
+	end
+	-- A Vault card's typed value belongs to that card alone: another card,
+	-- or the card closing, starts the masked field empty.
+	ui.effect(function()
+		local v = vault()
+		local key = if v then `{v.service}:{v.label or ""}` else ""
+		if key ~= vault_seen:peek() then
+			vault_seen:set(key)
+			vault_secret:set("")
+		end
+	end)
 	local function asking(): boolean
-		return question() ~= nil or approval() ~= nil
+		return question() ~= nil or approval() ~= nil or vault() ~= nil
 	end
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
@@ -1247,9 +1279,23 @@ return ui.component(function(props: Props): Node
 		end
 		return n
 	end
-	-- A question can go on once something is picked or typed.
+	-- A question can go on once something is picked or typed; a Vault card
+	-- once a secret is typed.
 	local function can_answer(): boolean
+		if vault() ~= nil then
+			return string.find(vault_secret:get(), "%S") ~= nil
+		end
 		return picked() > 0 or has_text()
+	end
+	local function submit_vault()
+		local text = vault_secret:peek()
+		if vault() == nil or not string.find(text, "%S") then
+			return
+		end
+		if props.on_vault_answer then
+			props.on_vault_answer({ text = text })
+		end
+		vault_secret:set("")
 	end
 	local function answer()
 		local q = question()
@@ -1274,6 +1320,10 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		local text = value:peek()
+		if vault() ~= nil then
+			submit_vault()
+			return
+		end
 		if asking() then
 			answer()
 			return
@@ -1349,6 +1399,8 @@ return ui.component(function(props: Props): Node
 	-- A pure calculation owns all target geometry. The effect commits the
 	-- explicit text-hysteresis state; rendering/computeds mutate no history.
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
+	local sketch_open = ui.use_state(false)
+	local attach_menu = ui.use_state(false)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
 		return {
@@ -1364,6 +1416,7 @@ return ui.component(function(props: Props): Node
 			asking = asking(),
 			dictating = dictating(),
 			multiline = Draft.multiline(value),
+			sketch = sketch_open:get(),
 		}
 	end
 	local target_geometry = ui.use_state(Layout.calculate(layout_input(), previous_text_expanded:peek()))
@@ -1435,8 +1488,34 @@ return ui.component(function(props: Props): Node
 
 	-- +, as a secondary button: a fill of its own, so it reads as a control
 	-- beside the draft (the microphone stays ghost). Dictating, it is the
-	-- way out.
-	local attach = ui.show(dictating, Button {
+	-- way out. Offering Sketch, it opens a menu of what can be added; without
+	-- it (a composer with nowhere to draw), it is still the file picker.
+	local function side(): string
+		local below = props.menus_below
+		local on = if type(below) == "function" then below() else below == true
+		return if on then "bottom" else "top"
+	end
+	local function refocus_draft()
+		local tries = 0
+		local function again()
+			if sketch_open:peek() then
+				return
+			end
+			local el = field:peek()
+			if el then
+				el:focus()
+				local n = #value:peek()
+				el:set_selection_bytes(n, n)
+				return
+			end
+			tries += 1
+			if tries < 4 then
+				ui.after(16, again)
+			end
+		end
+		ui.after(0, again)
+	end
+	local cancel_dictation = Button {
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
@@ -1444,7 +1523,8 @@ return ui.component(function(props: Props): Node
 		label = locale.t("ds.composer.cancel_dictation"),
 		on_click = props.on_cancel_dictation,
 		Icon { name = "close", size = 16 },
-	}, Button {
+	}
+	local direct_attach = Button {
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
@@ -1453,18 +1533,65 @@ return ui.component(function(props: Props): Node
 		disabled = disabled,
 		on_click = props.on_attach,
 		Icon { name = "plus", size = 18 },
-	})
+	}
+	local function attach_control(): Node
+		if not props.on_sketch then
+			return direct_attach
+		end
+		local trigger = Button {
+			tone = "secondary",
+			shape = "pill",
+			size = "sm",
+			icon = true,
+			label = locale.t("ds.composer.attach"),
+			disabled = disabled,
+			on_click = function()
+				attach_menu:set(not attach_menu:peek())
+			end,
+			Icon { name = "plus", size = 18 },
+		}
+		return ui.menu(Menu.panel {
+			id = "composer-attach-menu",
+			open = attach_menu,
+			anchor = trigger,
+			label = locale.t("ds.composer.attach"),
+			placement = { side = side(), align = "start", offset = 4 },
+			w = 232,
+			build = function(): Node
+				return Menu.Group {
+					Menu.Row {
+						role = "menuitem",
+						icon = "folder",
+						label = locale.t("ds.composer.attach_files"),
+						on_click = function()
+							attach_menu:set(false)
+							if props.on_attach then
+								props.on_attach()
+							end
+						end,
+					},
+					Menu.Row {
+						role = "menuitem",
+						icon = "pen",
+						label = locale.t("ds.composer.sketch.open"),
+						on_click = function()
+							attach_menu:set(false)
+							sketch_open:set(true)
+						end,
+					},
+				}
+			end,
+		})
+	end
+	local attach = ui.show(dictating, function(): Node
+		return cancel_dictation
+	end, attach_control)
 	-- Up from the footer: the composer sits at the window's foot, so the
 	-- menu opens (and opens out, browsing) upward from a still bottom edge,
 	-- never flipping across the chip as it grows. With room below
 	-- (`menus_below`), down from it, its top edge still. (A placement is read
 	-- as the picker is built: one following the composer is built again as
 	-- it changes sides, its chip the same either way.)
-	local function side(): string
-		local below = props.menus_below
-		local on = if type(below) == "function" then below() else below == true
-		return if on then "bottom" else "top"
-	end
 	-- The footer folds a step at a time as it runs short of room, the
 	-- fullest that fits: 0, all of it; 1, the model without its effort; 2,
 	-- the access mode without "Plan" too; 3, the access mode's icon alone; 4,
@@ -1603,6 +1730,10 @@ return ui.component(function(props: Props): Node
 			options = props.options,
 			harnesses = props.harnesses :: any,
 			models = props.models :: any,
+			allowStandard = props.allowStandard,
+			allowDecision = props.allowDecision,
+			allow_standard = props.allow_standard,
+			allow_decision = props.allow_decision,
 			loading = props.models_loading,
 			model_label = props.model_label,
 			default_model = props.default_model,
@@ -1719,6 +1850,23 @@ return ui.component(function(props: Props): Node
 		return ui.row {
 			gap = "$space.2",
 			items = "center",
+			ui.show(function()
+				return vault() ~= nil
+			end, ui.row {
+				hook = false,
+				gap = "$space.2",
+				items = "center",
+				Button { locale.t("ds.composer_ask.vault_cancel"), size = "sm", tone = "ghost", on_click = props.on_vault_close },
+				Button {
+					locale.t("ds.composer_ask.vault_save"),
+					size = "sm",
+					shape = "pill",
+					disabled = function()
+						return not can_answer()
+					end,
+					on_click = submit_vault,
+				},
+			}),
 			ui.show(function()
 				local q = question()
 				return q ~= nil and (q.page or 1) > 1
@@ -1982,9 +2130,11 @@ return ui.component(function(props: Props): Node
 					local c = if props.ask_counts then props.ask_counts:get() else nil
 					local approvals = if c then c.approvals or 0 else 0
 					local questions = if c then c.questions or 0 else 0
-					return locale.s("ds.composer_ask.pending", {
+					local vaults = if c then c.vaults or 0 else 0
+					return locale.s(if vaults > 0 then "ds.composer_ask.pending_vault" else "ds.composer_ask.pending", {
 						approvals = tostring(approvals),
 						questions = tostring(questions),
+						vaults = tostring(vaults),
 					})
 				end,
 				grow = 1,
@@ -2015,10 +2165,20 @@ return ui.component(function(props: Props): Node
 				return `question:{q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
 			elseif approval() then
 				return "approval"
+			elseif vault() then
+				local a: ask.Vault = vault() :: ask.Vault
+				return `vault:{a.service}:{a.label or ""}`
 			end
 			return nil
 		end, function(key: string): Node
 			local kind = string.match(key, "^(%a+)")
+			if kind == "vault" then
+				return ask.Vault {
+					vault = vault() :: ask.Vault,
+					value = vault_secret,
+					on_submit = submit_vault,
+				}
+			end
 			if kind == "question" then
 				local q = question() :: ask.Question
 				return ask.Question {
@@ -2214,7 +2374,9 @@ return ui.component(function(props: Props): Node
 			top = presented(function(g) return g.text.top end),
 			h = presented(function(g) return g.text.height end),
 			overflow = "hidden",
-			ui.textarea(EditorMenu.on({
+			ui.show(function(): boolean
+				return vault() == nil
+			end, ui.textarea(EditorMenu.on({
 				ref = field,
 				value = value,
 				atoms = props.atoms,
@@ -2360,6 +2522,30 @@ return ui.component(function(props: Props): Node
 					if m.keys(e) then
 						return true
 					end
+					-- Up on the first visual line goes to the start of the whole
+					-- draft; deeper lines (including a wrapped first line's later
+					-- rows) keep zgx's line-by-line movement.
+					if e.key == "ArrowUp" and not (e.shift or e.alt or e.ctrl or e.meta or e.cmd) then
+						local el = field:peek()
+						if el then
+							local _, focus = el:selection_bytes()
+							if focus and not string.find(string.sub(value:peek(), 1, focus), "\n", 1, true) then
+								local first_line = true
+								local line = ui.theme.get("zeron.composer.line")
+								local x, y, w = el.x, el.y, el.width
+								if type(line) == "number" and x and y and w then
+									local top = y + line * 0.5
+									local left = ui.editor.offset_at(el, x, top)
+									local right = ui.editor.offset_at(el, x + w, top)
+									first_line = left == 0 and right ~= nil and focus <= right
+								end
+								if first_line then
+									el:set_selection_bytes(0, 0)
+									return true
+								end
+							end
+						end
+					end
 					local q = question()
 					if q then
 						local d = string.match(e.key, "^(%d)$")
@@ -2428,7 +2614,7 @@ return ui.component(function(props: Props): Node
 					end
 					return false
 				end,
-			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil })),
+			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil }))),
 		},
 		-- The controls, on the pill's foot.
 		ui.div {
@@ -2473,6 +2659,22 @@ return ui.component(function(props: Props): Node
 				end,
 			}
 			else nil,
+		-- The sketch pad, over everything in the pill while chosen from +.
+		ui.show(sketch_open, function(): Node
+			return Sketch.Sketch {
+				on_close = function()
+					sketch_open:set(false)
+					refocus_draft()
+				end,
+				on_attach = function(png: string)
+					sketch_open:set(false)
+					if props.on_sketch then
+						props.on_sketch(png)
+					end
+					refocus_draft()
+				end,
+			}
+		end),
 	}
 
 	local footer: Node? = nil
@@ -2950,7 +3152,7 @@ return ui.component(function(props: Props): Node
 				width = pill_w:peek(), sample = nil, trailing_width = trailing_seen:get(),
 				control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
 				header_height = 0, header_gap = 0, expanded = read(props.expanded) == true,
-				cargo = false, asking = false, dictating = false, multiline = false,
+				cargo = false, asking = false, dictating = false, multiline = false, sketch = false,
 			}, false).height
 		end)
 		local ready = ui.computed(function(): boolean

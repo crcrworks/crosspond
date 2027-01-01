@@ -312,7 +312,7 @@ function M.bind(c: Choices)
 		end
 		if not cloud_offered() then
 			local p = project_row(c.project:peek())
-			c.device:set(if p and device_row(p.device) then p.device else sessions.now:peek().here)
+			c.device:set(if p and device_row(p.device) then p.device else sessions.default_device(computers()))
 		end
 	end)
 	-- No device yet, or one no longer yours: the one last used, else this one.
@@ -325,10 +325,25 @@ function M.bind(c: Choices)
 			return
 		end
 		local last = M.remembered:peek().device
-		local pick = if last and device_row(last) then last else sessions.here:get()
+		local pick = if last and device_row(last) then last else sessions.default_device(computers())
 		if pick and pick ~= d then
 			c.device:set(pick)
 		end
+	end)
+	-- The active paired host arrives after boot: a fresh chat still on the
+	-- implicit default follows it, unless the person already has a last-used
+	-- device (issue #1200).
+	local default_was = sessions.default_device(computers())
+	ui.effect(function()
+		if not c.active() then
+			return
+		end
+		local pick = sessions.default_device(computers())
+		local d = c.device:peek()
+		if pick and d == default_was and pick ~= d then
+			c.device:set(pick)
+		end
+		default_was = pick
 	end)
 	-- Another device: its projects. The project stays if it's there; else
 	-- the one last used there, else its first, else none.

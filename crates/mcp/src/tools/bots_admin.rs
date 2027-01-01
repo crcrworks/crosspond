@@ -65,8 +65,9 @@ pub(super) struct CreateBotArgs {
     /// What the bot is for, in the person's words: the engine writes it as the
     /// new bot's `BOTS.md`, so it decides how that bot behaves.
     purpose: Option<String>,
-    /// The agent it runs on. Optional when `preset` declares a backend (or a
-    /// shared bot default exists on the device).
+    /// The agent it runs on. Optional: with no harness (and no shared bot
+    /// default on this device) the Default preset's backend applies, and a
+    /// device that pins none either lets the agent choose its own model.
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
@@ -75,7 +76,11 @@ pub(super) struct CreateBotArgs {
     projects: Vec<String>,
     /// A preset id, unique id prefix or exact name to apply at birth: every
     /// item the preset declares (backend, threads, workflow roles) is applied.
+    /// Omitted: the **Default** preset applies (issue #1081).
     preset: Option<String>,
+    /// The engine that should own the new bot. MCP bot creation is local-only
+    /// (issue #1200): omit it, or name this engine's own device.
+    device_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,10 +120,10 @@ pub(super) struct ConfigureBotCapabilitiesArgs {
     /// MCP server ids (`list_mcp_servers`). Omitted: leave the server set
     /// alone. An empty list detaches every one.
     mcp_servers: Option<Vec<String>>,
-    /// Optional zeron tool profile: `default`, `full`, or a whole
+    /// Optional Crosspond tool profile: `default`, `full`, or a whole
     /// `{profile?, categories?}` object (issue #659). Omitted: leave it alone.
     tool_profile: Option<ToolProfileArg>,
-    /// Optional zeron tool categories, written whole (`plugins`, `templates`,
+    /// Optional Crosspond tool categories, written whole (`plugins`, `templates`,
     /// `themes`). Omitted: leave the category list alone; empty clears it.
     tool_categories: Option<Vec<String>>,
     /// False leaves the device-wide skill list and MCP server snapshot out of
@@ -164,7 +169,7 @@ pub(super) struct CreateSubbotArgs {
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
-    /// `inherit` (the default), `own` or `off`.
+    /// `off` (the default), `inherit` or `own`.
     memory: Option<String>,
     skills: Option<Vec<String>>,
     mcp_servers: Option<Vec<String>>,
@@ -279,7 +284,7 @@ pub(super) struct CreatePresetArgs {
     backend: Option<zeron_proto::BotBinding>,
     /// The bot's Threads setting this recipe declares. Omit to leave it alone.
     threads: Option<zeron_proto::BotThreads>,
-    /// The optional zeron tool categories this recipe enables (issue #659).
+    /// The optional Crosspond tool categories this recipe enables (issue #659).
     tool_profile: Option<zeron_proto::BotToolProfile>,
     /// Workflow roles this recipe declares: `{role, subbotId?, model?}`.
     #[serde(default)]
@@ -342,15 +347,27 @@ impl Tools {
     pub(super) async fn create_bot(&self, args: CreateBotArgs) -> anyhow::Result<Value> {
         let name = args.name.trim();
         anyhow::ensure!(!name.is_empty(), "a bot needs a name");
+        if let Some(target) = args
+            .device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+        {
+            let local = self.zeron.local_device_id().await?;
+            anyhow::ensure!(
+                target == local,
+                "bot creation over MCP is local-only: this engine is device `{local}`, so it cannot create a bot owned by `{target}`; create it on that computer, or omit deviceId to make it here"
+            );
+        }
         let preset = args
             .preset
             .as_deref()
             .map(str::trim)
             .filter(|preset| !preset.is_empty());
-        anyhow::ensure!(
-            args.harness.is_some() || preset.is_some(),
-            "name a harness (and optional model/reasoning), or a preset that declares a backend"
-        );
+        // No harness and no preset is no longer a refusal (issue #1081): the
+        // engine applies the Default preset, whose backend (or this device's
+        // shared bot default) decides what the bot runs. Only a device with
+        // neither has nothing to run.
         let mut params = json!({
             "name": name,
             "purpose": args.purpose,
@@ -558,7 +575,7 @@ impl Tools {
                 ToolProfileArg::Name(word) => {
                     let parsed = zeron_proto::ZeronToolProfile::parse(word)
                         .ok_or_else(|| anyhow::anyhow!(
-                            "`{word}` is not a zeron tool profile: use `default` or `full`"
+                            "`{word}` is not a Crosspond tool profile: use `default` or `full`"
                         ))?;
                     profile_params.insert("profile".into(), json!(parsed.as_str()));
                 }
@@ -583,7 +600,7 @@ impl Tools {
             for word in categories {
                 let parsed = zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
                     anyhow::anyhow!(
-                        "`{word}` is not a zeron tool category: use plugins, templates or themes"
+                        "`{word}` is not a Crosspond tool category: use plugins, templates or themes"
                     )
                 })?;
                 words.push(parsed.as_str().to_owned());
@@ -624,7 +641,7 @@ impl Tools {
                 .await
                 .map_err(|error| match error {
                     zeron_rpc::RpcError::UnknownMethod(_) => anyhow::anyhow!(
-                        "This device's running Crosspond is too old to filter a bot's zeron tools: update Crosspond and restart it"
+                        "This device's running Crosspond is too old to filter a bot's Crosspond tools: update Crosspond and restart it"
                     ),
                     other => anyhow::anyhow!("{other}"),
                 })?;
@@ -819,13 +836,20 @@ impl Tools {
         args: ConfigureSubbotArgs,
     ) -> anyhow::Result<Value> {
         // The legacy `worker` name is the bot itself (issue #639), not a
-        // subbot: its thread model and read-only flag are the bot's
-        // `threads` setting (`SetBotThreads`). Keep old callers working by
-        // routing those two fields there, and refuse anything a subbot owns.
+        // subbot: its thread model is the bot's `threads` setting
+        // (`SetBotThreads`). Keep old callers working by routing the model
+        // there, and refuse anything a subbot owns — including read-only,
+        // which is a capability of a named subbot only.
         let raw = args.subbot.trim();
         if raw.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
             || raw.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
         {
+            if args.read_only.is_some() {
+                anyhow::bail!(
+                    "readOnly is a capability of a named subbot, not the bot's own threads: \
+                     name the subbot whose read-only flag you mean"
+                );
+            }
             if args.name.is_some()
                 || args.description.is_some()
                 || args.clear_description
@@ -879,13 +903,10 @@ impl Tools {
                     "reasoning": args.reasoning,
                 });
             }
-            if let Some(read_only) = args.read_only {
-                params["readOnly"] = json!(read_only);
-            }
             anyhow::ensure!(
                 params.as_object().is_some_and(|fields| fields.len() > 1),
                 "nothing to change: name a threads model (harness/model/reasoning or \
-                 inheritModel) or readOnly"
+                 inheritModel)"
             );
             let saved = self
                 .zeron
@@ -1146,7 +1167,7 @@ impl Tools {
         anyhow::ensure!(
             !(named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
                 || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)),
-            "`{named}` is the legacy alias for the bot itself, not a subbot: its threads model and readOnly live on the bot row (read_bot_settings shows them)"
+            "`{named}` is the legacy alias for the bot itself, not a subbot: its threads model lives on the bot row (read_bot_settings shows it); read-only is a capability of a named subbot"
         );
         let mut params = json!({});
         let mut scoped_bot = None;
@@ -1220,7 +1241,7 @@ impl Tools {
             })?;
         Ok(json!({
             "bot": bot,
-            "note": "Read-only. Thread limits and send mode are the person's settings: a bot cannot raise its own limits or choose how its turns are driven, and archiving is the person's too. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. Change them only in Crosspond's Settings. `toolProfile` shows which optional plugin/template/theme categories the bot is offered; change it with configure_bot_capabilities.",
+            "note": "Read-only. Thread limits, send mode, archiving and `developmentWorkflow` are the person's settings: a bot cannot raise its own limits, choose how its turns are driven, archive itself or turn its development workflow on or off — change them only in Crosspond's Settings. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. `toolProfile` shows which optional plugin/template/theme categories the bot is offered; change it with configure_bot_capabilities. `developmentWorkflow` says whether the bot offers the built-in `development` workflow (true by default).",
         }))
     }
 
@@ -1501,8 +1522,8 @@ fn subbot_memory(memory: Option<&str>) -> anyhow::Result<Option<String>> {
         None | Some("") => Ok(None),
         Some("inherit" | "own" | "off") => Ok(memory.map(|memory| memory.trim().to_string())),
         Some(other) => anyhow::bail!(
-            "a subbot's memory is `inherit` (the bot's own, the default), `own` (its own files) or \
-             `off` (none), not `{other}`"
+            "a subbot's memory is `off` (none, the default), `inherit` (the bot's own) or \
+             `own` (its own files), not `{other}`"
         ),
     }
 }
@@ -1525,7 +1546,7 @@ impl Tools {
             })?;
         Ok(json!({
             "presets": listed["presets"],
-            "note": "Read-only. A bundled preset (such as Development) ships with Crosspond and is edited by duplicating it first; applying a preset overwrites only the items it declares.",
+            "note": "Read-only. The Default preset is the recipe every new bot is born from and is edited in place; any other preset is applied to a bot, and creating a bot with no preset named uses Default. Applying a preset overwrites only the items it declares.",
         }))
     }
 

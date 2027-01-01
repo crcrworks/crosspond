@@ -92,6 +92,15 @@ pub enum HarnessId {
     /// Meta's Muse Code agent, driven natively over the Muse Session Protocol
     /// (MSP: `muse` speaking JSON-RPC on stdio).
     Muse,
+    /// The typed decision model's harness (`crates/proto`'s
+    /// [`crate::decision::DECISION_PROVIDERS`]): it answers `choice` / `noul` /
+    /// `score` questions over a provider's decision API — Google Gemini's
+    /// Decisions API (`POST /v1beta/decisions`), TypeSafe AI's System One
+    /// (`POST /v1/systemone`), later others — and cannot hold a conversation, so
+    /// its catalog rows are marked [`ModelKind::Decision`]. Its wire slug stays
+    /// `gemini-decision` from when Gemini was the only provider; see
+    /// [`HarnessId::as_str`].
+    DecisionModel,
     /// Test harness; never shown in production pickers.
     Mock,
     /// An agent added from the ACP registry (`acp.<registry id>`), driven by
@@ -124,6 +133,7 @@ impl<'de> Deserialize<'de> for HarnessId {
                     "opencode",
                     "antigravity",
                     "muse",
+                    "gemini-decision",
                     "mock",
                     "acp.<registry id>",
                 ],
@@ -135,7 +145,7 @@ impl<'de> Deserialize<'de> for HarnessId {
 impl HarnessId {
     /// Every built-in harness, in declaration order (a registry agent is
     /// one a device added: the engine's registry lists those).
-    pub const ALL: [HarnessId; 12] = [
+    pub const ALL: [HarnessId; 13] = [
         HarnessId::ClaudeCode,
         HarnessId::Codex,
         HarnessId::Cursor,
@@ -147,6 +157,7 @@ impl HarnessId {
         HarnessId::Opencode,
         HarnessId::Antigravity,
         HarnessId::Muse,
+        HarnessId::DecisionModel,
         HarnessId::Mock,
     ];
 
@@ -164,6 +175,16 @@ impl HarnessId {
             HarnessId::Opencode => "opencode",
             HarnessId::Antigravity => "antigravity",
             HarnessId::Muse => "muse",
+            // FROZEN. That slug is stored in five places (the
+            // `agent-accounts/gemini-decision/` slot directory,
+            // `harness-prefs.json`, `BotBinding.harness` in bot rows and the
+            // device-wide prefs, `config.harness` on review-thread chat rows,
+            // and `"gemini-decision/<model>"` model values), and an older
+            // build's `from_slug` knows no `decision-model` variant — so
+            // renaming it would orphan every one of them and break a
+            // downgrade. Only the display name moved (the Decision Model
+            // harness reads "Decision Model", issue #1075).
+            HarnessId::DecisionModel => "gemini-decision",
             HarnessId::Mock => "mock",
             HarnessId::Registry(agent) => agent.slug(),
         }
@@ -174,7 +195,18 @@ impl HarnessId {
         if let Some(agent) = RegistryAgent::from_slug(slug) {
             return Some(HarnessId::Registry(agent));
         }
-        Self::ALL.into_iter().find(|id| id.as_str() == slug)
+        if let Some(id) = Self::ALL.into_iter().find(|id| id.as_str() == slug) {
+            return Some(id);
+        }
+        // Accepted aliases for the decision model's harness, so a binding
+        // written with the new name, the model id or the plural spelling reads
+        // as the harness.
+        match slug {
+            "decision-model" | "gemini-decisions" | "gemini-decision-2" => {
+                Some(HarnessId::DecisionModel)
+            }
+            _ => None,
+        }
     }
 
     /// The registry agent this is, if it is one.
@@ -248,6 +280,7 @@ pub enum HarnessUpdatePolicy {
 pub enum HarnessInstallSource {
     Npm,
     Homebrew,
+    Mise,
     Cargo,
     Vendor,
     ManagedByZeron,
@@ -554,6 +587,26 @@ pub enum SteeringMode {
     TurnBoundary,
 }
 
+/// What a model can do: a standard conversational model runs a chat, turn or
+/// title; a decision model answers structured preference questions (a decision
+/// provider's typed-question API, `crates::decision`) and is only offered in the
+/// Decision Model picker. Pickers keep unsupported kinds visible but disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelKind {
+    /// A normal conversation/turn model.
+    #[default]
+    Standard,
+    /// A typed decision model (Gemini Decision 2, Jev, and their kind).
+    Decision,
+}
+
+impl ModelKind {
+    pub fn is_standard(&self) -> bool {
+        *self == ModelKind::Standard
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
@@ -568,6 +621,10 @@ pub struct Model {
     /// can list the same model twice). `None` for a harness with one source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ModelProvider>,
+    /// What kind of work this model can do (`standard` or `decision`). Older
+    /// engines omit it; a missing kind reads as standard.
+    #[serde(default, skip_serializing_if = "ModelKind::is_standard")]
+    pub kind: ModelKind,
     #[serde(default)]
     pub reasoning_levels: Vec<ReasoningLevel>,
     #[serde(default)]
@@ -887,7 +944,76 @@ impl std::fmt::Debug for McpHttp {
     }
 }
 
+/// Which kind of chat a run is in, for context-specific tool timeouts.
+///
+/// A bot's own conversation (the main chat) is interactive and must not hang
+/// on one long shell call; a thread may legitimately run a build or test suite
+/// for minutes. Manual CLI runs (`Origin::from_env` without the host marker)
+/// are `Unknown` and keep the old fallback default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolTimeoutContext {
+    /// The bot's own conversation with the person (or a top-level chat).
+    Main,
+    /// A thread, child chat, side chat, collaboration or other worker context.
+    Thread,
+    /// No host marker (a human running `zeron mcp` directly, or a probe).
+    #[default]
+    Unknown,
+}
+
+impl ToolTimeoutContext {
+    /// The value carried in [`McpServer::TOOL_TIMEOUT_CONTEXT_ENV`].
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::Main => Some("main"),
+            Self::Thread => Some("thread"),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Parse the marker leniently; anything else is `Unknown`.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("main") => Self::Main,
+            Some("thread") => Self::Thread,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const ENV: &'static str = TOOL_TIMEOUT_CONTEXT_ENV;
+
+    pub fn from_env() -> Self {
+        Self::parse(std::env::var(Self::ENV).ok().as_deref())
+    }
+
+    pub fn from_env_map(env: &std::collections::BTreeMap<String, String>) -> Self {
+        Self::parse(env.get(Self::ENV).map(String::as_str))
+    }
+}
+
+/// The environment marker the engine stamps on both the harness child and
+/// Crosspond's MCP server (`main` or `thread`).
+pub const TOOL_TIMEOUT_CONTEXT_ENV: &str = "ZERON_TOOL_TIMEOUT_CONTEXT";
+
+/// Default timeout for the `run_command` tool in the bot's main conversation.
+pub const MAIN_CHAT_TOOL_TIMEOUT_SECS: u64 = 30;
+/// Default timeout for the `run_command` tool in a thread.
+pub const THREAD_TOOL_TIMEOUT_SECS: u64 = 600;
+/// Default timeout when no chat context is known (manual `zeron mcp`).
+pub const FALLBACK_TOOL_TIMEOUT_SECS: u64 = 120;
+
+/// The bot-facing notice returned when a main-conversation command reaches
+/// the 30-second default timeout. It names both the risk (a command killed
+/// part-way may already have changed files or services) and the way out
+/// (threads and the existing `automation` tool with `thread: child`).
+pub const MAIN_CHAT_TIMEOUT_NOTICE: &str = "This command ran past the 30-second tool timeout of the bot's main conversation and was stopped. It may already have changed files, git state, or running services before it stopped: check what it did before retrying it here. Long-running work and periodic monitoring belong in a thread (`create_thread`) or an existing automation (`automation`, kind `once` or `recurring`, `thread: child`) — move the work there instead of retrying it in this conversation.";
+
 impl McpServer {
+    /// Context marker for tool timeouts: `main` for the bot's own
+    /// conversation, `thread` for a thread or worker chat.
+    pub const TOOL_TIMEOUT_CONTEXT_ENV: &'static str = TOOL_TIMEOUT_CONTEXT_ENV;
+
     /// The stdio proxy's endpoint URL ([`Self::http`]'s, for agents that
     /// only speak stdio).
     pub const URL_ENV: &'static str = "ZERON_MCP_URL";
@@ -983,6 +1109,10 @@ impl McpServer {
     /// compact form. The engine records the surface it handed from the same
     /// value (`zeron_mcp::offered`), so the two never disagree.
     pub const HARNESS_ENV: &'static str = "ZERON_HARNESS";
+
+    /// The local directory where oversized tool results are persisted whole
+    /// and from which their previews point (`zeron_proto::tool_output`).
+    pub const TOOL_OUTPUT_DIR_ENV: &'static str = crate::tool_output::TOOL_OUTPUT_DIR_ENV;
 
     /// The named zeron tool profile this run is offered (issue #659):
     /// `default` for the core surface, `full` for every optional category.
@@ -1447,6 +1577,14 @@ impl UserInputQuestion {
 /// header or an option label never makes something an approval.
 pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
     questions.iter().any(|q| q.kind.is_approval())
+}
+
+/// Whether these questions ask for a secret to be written straight into the
+/// Local Vault (a Vault card). Decided from the structured kind alone.
+pub fn is_vault_secret(questions: &[UserInputQuestion]) -> bool {
+    questions
+        .iter()
+        .any(|q| q.kind == crate::UserInputKind::VaultSecret)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2099,5 +2237,27 @@ mod todo_item_tests {
         assert_eq!(TodoStatus::parse("pending"), TodoStatus::Pending);
         assert_eq!(TodoStatus::parse("cancelled"), TodoStatus::Pending);
         assert_eq!(TodoStatus::parse(""), TodoStatus::Pending);
+    }
+
+    #[test]
+    fn tool_timeout_context_round_trips_and_defaults_safely() {
+        use super::ToolTimeoutContext;
+        assert_eq!(ToolTimeoutContext::parse(Some("main")), ToolTimeoutContext::Main);
+        assert_eq!(ToolTimeoutContext::parse(Some("thread")), ToolTimeoutContext::Thread);
+        assert_eq!(ToolTimeoutContext::parse(Some("other")), ToolTimeoutContext::Unknown);
+        assert_eq!(ToolTimeoutContext::parse(None), ToolTimeoutContext::Unknown);
+        assert_eq!(ToolTimeoutContext::Main.as_str(), Some("main"));
+        assert_eq!(ToolTimeoutContext::Thread.as_str(), Some("thread"));
+        assert_eq!(ToolTimeoutContext::Unknown.as_str(), None);
+        let mut env = std::collections::BTreeMap::new();
+        assert_eq!(ToolTimeoutContext::from_env_map(&env), ToolTimeoutContext::Unknown);
+        env.insert(ToolTimeoutContext::ENV.into(), "main".into());
+        assert_eq!(ToolTimeoutContext::from_env_map(&env), ToolTimeoutContext::Main);
+        env.insert(ToolTimeoutContext::ENV.into(), "thread".into());
+        assert_eq!(ToolTimeoutContext::from_env_map(&env), ToolTimeoutContext::Thread);
+        assert_eq!(super::MAIN_CHAT_TOOL_TIMEOUT_SECS, 30);
+        assert_eq!(super::THREAD_TOOL_TIMEOUT_SECS, 600);
+        assert!(super::MAIN_CHAT_TIMEOUT_NOTICE.contains("thread: child"));
+        assert!(super::MAIN_CHAT_TIMEOUT_NOTICE.contains("automation"));
     }
 }

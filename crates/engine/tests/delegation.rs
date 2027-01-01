@@ -76,6 +76,9 @@ async fn play(
 ) -> bool {
     stage.prompts.lock().unwrap().push(prompt.to_owned());
     let mut reply = format!("ok {}", prompt.chars().take(12).collect::<String>());
+    if let Some(path) = prompt.strip_prefix("show ") {
+        reply.push_str(&format!("\n\n![shot]({})", path.trim()));
+    }
     if let Some(name) = prompt.strip_prefix("hold ") {
         let mut gate = stage.gate(name);
         tokio::select! {
@@ -848,6 +851,78 @@ async fn acknowledged_and_cancelled_tasks_release_the_parent_without_a_wake() {
     )
     .await
     .unwrap_err();
+    rig.core.shutdown().await;
+}
+
+/// A delegated result naming a Markdown image inside the child chat's folder
+/// has that image copied into the parent chat's folder and the reference
+/// rewritten, so the parent can display it under its own reply-image jail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegated_results_image_is_copied_into_the_parent_chat() {
+    use base64::Engine as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let parent_dir = tempfile::tempdir().unwrap();
+    let child_dir = tempfile::tempdir().unwrap();
+    rig.core
+        .workspace
+        .set_chat_cwd("parent", &parent_dir.path().to_string_lossy())
+        .unwrap();
+    rig.child("img", HarnessId::Codex, &rig.core.device_id);
+    rig.core
+        .workspace
+        .set_chat_cwd("img", &child_dir.path().to_string_lossy())
+        .unwrap();
+    let png = {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let child_image = child_dir.path().join("shot.png");
+    std::fs::write(&child_image, &png).unwrap();
+    let child_image_text = child_image.to_string_lossy().into_owned();
+
+    rig.parent_working().await;
+    rig.delegate(
+        "img",
+        HarnessId::Codex,
+        &format!("show {child_image_text}"),
+        "always",
+    )
+    .await;
+    rig.parent_parked().await;
+    rig.finished().await;
+    let wakes = rig.wakes();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    let body = &wakes[0].1;
+    let (_, at) = body.split_once("![shot](").expect("the Markdown image");
+    let (shown, _) = at.split_once(')').expect("the image path's end");
+    let shown = shown.trim().to_string();
+    assert_ne!(shown, child_image_text, "{body}");
+    let refused = rig
+        .rpc(
+            methods::READ_CHAT_IMAGE_CHUNK,
+            json!({ "chatId": "parent", "path": child_image_text, "offset": 0 }),
+        )
+        .await
+        .expect_err("the child's folder stays outside the parent's jail");
+    assert!(refused.contains("outside the chat's folder"), "{refused}");
+    let chunk = rig
+        .rpc(
+            methods::READ_CHAT_IMAGE_CHUNK,
+            json!({ "chatId": "parent", "path": shown, "offset": 0 }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("parent cannot show {shown}: {e}\n{body}"));
+    let data = chunk["data"].as_str().expect("the image chunk");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(data).unwrap(),
+        png
+    );
+    assert_eq!(chunk["mimeType"], "image/png");
     rig.core.shutdown().await;
 }
 

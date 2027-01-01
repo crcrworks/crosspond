@@ -994,7 +994,6 @@ end
 local function agents_page(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.providers.title"),
-		description = ui.t("settings.providers.description"),
 		-- Agents are per device: which one's (a choice once there's more
 		-- than this one).
 		-- (The same choice as Plugins': screens/settings/devices.)

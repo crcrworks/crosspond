@@ -44,6 +44,9 @@ $exe = Join-Path $dir 'zeron.exe'
 foreach ($file in @('zeron.exe', 'zeron-update.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/fonts', 'unins000.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $dir $file))) { throw "Installed file missing: $file" }
 }
+if (Test-Path -LiteralPath (Join-Path $dir 'zeron-atspi-helper')) {
+    throw 'The Windows installer must not carry the Linux arm64 GUI helper'
+}
 Write-Output 'PASS: installed files'
 
 # The update marker makes the in-app updater manage this install.
@@ -68,6 +71,17 @@ try {
     }
 } finally { $process.Dispose() }
 Write-Output "PASS: installed executable is $version"
+
+# The exe's VERSIONINFO names the product Crosspond (dist/windows/zeron.rc):
+# without it the taskbar falls back to the exe's file name, `zeron`.
+$versionInfo = (Get-Item -LiteralPath $exe).VersionInfo
+if ($versionInfo.FileDescription -ne 'Crosspond' -or $versionInfo.ProductName -ne 'Crosspond') {
+    throw "VERSIONINFO names '$($versionInfo.FileDescription)' / '$($versionInfo.ProductName)', expected Crosspond"
+}
+if ($versionInfo.FileVersion -ne $version) {
+    throw "VERSIONINFO FileVersion is '$($versionInfo.FileVersion)', expected '$version'"
+}
+Write-Output 'PASS: executable VERSIONINFO names Crosspond'
 
 $entry = Get-ItemProperty -LiteralPath $uninstallKey
 if ($entry.DisplayVersion -ne $version) { throw "DisplayVersion is '$($entry.DisplayVersion)', expected '$version'" }

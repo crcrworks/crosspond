@@ -3,13 +3,14 @@
 //!
 //! The page's script (`script::SNAPSHOT`) answers JSON; this is the only place
 //! that trusts it, and it trusts nothing: every field is bounded to
-//! [`MAX_TEXT`], the node count to [`MAX_NODES`], and a node whose ref, role or
+//! [`MAX_TEXT`] (body text to [`MAX_PAGE_TEXT`]), the node count to
+//! [`MAX_NODES`], the scan count to [`MAX_SCAN`], and a node whose ref, role or
 //! name is not the shape the script makes is dropped rather than passed on.
 //! This is what keeps a page from spending a model's context on its own
 //! behalf, and from naming a ref the host never made.
 
 use serde::Deserialize;
-use zeron_proto::browser::{MAX_NODES, MAX_TEXT, Node, Snapshot};
+use zeron_proto::browser::{MAX_NODES, MAX_PAGE_TEXT, MAX_SCAN, MAX_TEXT, Node, Snapshot};
 
 /// One node as the page's script writes it.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -27,6 +28,8 @@ pub struct RawNode {
     #[serde(default)]
     pub sensitive: bool,
     #[serde(default)]
+    pub in_view: bool,
+    #[serde(default)]
     pub depth: u32,
 }
 
@@ -36,7 +39,13 @@ pub struct RawNode {
 pub struct RawSnapshot {
     pub nodes: Vec<RawNode>,
     #[serde(default)]
+    pub text: String,
+    #[serde(default)]
     pub truncated: bool,
+    #[serde(default)]
+    pub scanned: u32,
+    #[serde(default)]
+    pub matched: u32,
     #[serde(default)]
     pub url: String,
     #[serde(default)]
@@ -56,10 +65,10 @@ fn is_ref(reference: &str) -> bool {
 /// The states a node may carry: the ones the script reads, and no invented one.
 const STATES: &[&str] = &["checked", "expanded", "selected", "disabled", "required", "password"];
 
-fn clipped(text: &str) -> String {
+fn clipped_at(text: &str, max: usize) -> String {
     let mut out = String::new();
     for (i, ch) in text.chars().enumerate() {
-        if i >= MAX_TEXT {
+        if i >= max {
             out.push('…');
             break;
         }
@@ -67,6 +76,10 @@ fn clipped(text: &str) -> String {
         out.push(if ch.is_control() { ' ' } else { ch });
     }
     out
+}
+
+fn clipped(text: &str) -> String {
+    clipped_at(text, MAX_TEXT)
 }
 
 /// Read the script's answer into a snapshot of `tab`, or say why it cannot be
@@ -82,7 +95,8 @@ pub fn parse_raw(tab: &str, raw: RawSnapshot) -> Result<Snapshot, String> {
     if raw.generation == 0 {
         return Err("the page's script isn't running (no snapshot generation)".into());
     }
-    let mut nodes = Vec::with_capacity(raw.nodes.len().min(MAX_NODES));
+    let raw_node_count = raw.nodes.len();
+    let mut nodes = Vec::with_capacity(raw_node_count.min(MAX_NODES));
     let mut seen = std::collections::HashSet::new();
     for node in raw.nodes {
         if nodes.len() >= MAX_NODES {
@@ -103,6 +117,7 @@ pub fn parse_raw(tab: &str, raw: RawSnapshot) -> Result<Snapshot, String> {
                 .collect(),
             kind: node.kind.map(|kind| clipped(&kind)),
             sensitive: node.sensitive,
+            in_view: node.in_view,
             depth: node.depth.min(64),
         };
         // (The script marks what it reads; this marks what it means, and a
@@ -118,7 +133,23 @@ pub fn parse_raw(tab: &str, raw: RawSnapshot) -> Result<Snapshot, String> {
         }
         nodes.push(read);
     }
-    let truncated = raw.truncated || nodes.len() >= MAX_NODES;
+    let text = clipped_at(&raw.text, MAX_PAGE_TEXT);
+    let scanned = raw.scanned.min(MAX_SCAN);
+    let matched = raw.matched.max(nodes.len() as u32);
+    let in_view = nodes.iter().filter(|node| node.in_view).count() as u32;
+    let outside_view = nodes.len() as u32 - in_view;
+    let text_cut = raw.text.chars().count() > MAX_PAGE_TEXT;
+    let truncated = raw.truncated
+        || nodes.len() >= MAX_NODES
+        || raw_node_count > MAX_NODES
+        || scanned >= MAX_SCAN
+        || text_cut;
+    let hint = truncated.then(|| {
+        format!(
+            "truncated: scanned {scanned} elements, {matched} matched, showing {} ({in_view} in viewport, {outside_view} outside). Narrow with scope (a ref or landmark such as `main`), role, or nameContains, or scroll elements into view.",
+            nodes.len()
+        )
+    });
     Ok(Snapshot {
         tab: tab.to_owned(),
         generation: raw.generation,
@@ -126,7 +157,13 @@ pub fn parse_raw(tab: &str, raw: RawSnapshot) -> Result<Snapshot, String> {
         url: clipped(&raw.url),
         title: raw.title.map(|title| clipped(&title)),
         nodes,
+        text,
         truncated,
+        scanned,
+        matched,
+        in_view,
+        outside_view,
+        hint,
     })
 }
 
@@ -238,6 +275,50 @@ mod tests {
         assert!(parse_snapshot("tab-1", "not json").is_err());
         let raw = r#"{"nodes":[],"truncated":false,"url":"https://example.com/","generation":0}"#;
         assert!(parse_snapshot("tab-1", raw).is_err());
+    }
+
+    #[test]
+    fn body_text_is_separate_bounded_and_truncation_names_how_to_narrow() {
+        let long = "word ".repeat(MAX_PAGE_TEXT);
+        let raw = r#"{
+            "nodes":[
+                {"ref":"e1","role":"button","name":"Add rule","inView":true,"depth":2},
+                {"ref":"e2","role":"button","name":"Footer action","inView":false,"depth":2}
+            ],
+            "text":"Policy overview details for Zero Trust.",
+            "truncated":true,
+            "scanned":10000,
+            "matched":1200,
+            "inView":1,
+            "outsideView":1,
+            "url":"https://example.com/",
+            "title":"Example",
+            "generation":3
+        }"#;
+        let snapshot = parse_snapshot("tab-1", raw).unwrap();
+        assert_eq!(snapshot.text, "Policy overview details for Zero Trust.");
+        assert_eq!(snapshot.nodes.len(), 2);
+        assert!(snapshot.nodes[0].in_view);
+        assert!(!snapshot.nodes[1].in_view);
+        assert_eq!(snapshot.scanned, MAX_SCAN);
+        assert_eq!(snapshot.matched, 1200);
+        assert_eq!(snapshot.in_view, 1);
+        assert_eq!(snapshot.outside_view, 1);
+        assert!(snapshot.truncated);
+        let hint = snapshot.hint.expect("a truncated snapshot says how to narrow");
+        for needle in ["10000 elements", "1200 matched", "1 in viewport", "1 outside", "scope", "role", "nameContains", "scroll"] {
+            assert!(hint.contains(needle), "{needle} missing from {hint}");
+        }
+
+        // The text channel is bounded and never carries control characters.
+        let raw = format!(
+            r#"{{"nodes":[],"text":"a\nb {}","truncated":false,"url":"https://example.com/","generation":3}}"#,
+            long
+        );
+        let snapshot = parse_snapshot("tab-1", &raw).unwrap();
+        assert!(snapshot.text.chars().count() <= MAX_PAGE_TEXT + 1);
+        assert!(snapshot.text.starts_with("a b word"));
+        assert!(snapshot.text.ends_with('…'));
     }
 
     #[test]

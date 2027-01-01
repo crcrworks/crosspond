@@ -375,7 +375,9 @@ impl VoiceManager {
                     match &event {
                         VoiceEvent::Final{transcript}=>{
                             if transcript.session_id!=lease.session_id{continue;}
-                            if doc.commit_voice(transcript).map_err(|_|VoiceRejection::Protocol)?.is_some(){workspace.note_message(&chat,&transcript.text);}
+                            let _ = doc
+                                .commit_voice(transcript)
+                                .map_err(|_|VoiceRejection::Protocol)?;
                         },
                         VoiceEvent::Partial{generation,..} | VoiceEvent::InvalidatePlayout{generation,..} if *generation!=lease.generation=>continue,
                         VoiceEvent::Closed{generation,reason}=>{if *generation!=lease.generation{continue;}return reason.map_or(Ok(()),Err);},

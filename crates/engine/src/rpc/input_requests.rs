@@ -1,8 +1,14 @@
 //! Engine RPC surface for the durable input/approval ledger and "Always
 //! allow" grants (issue #745).
 
+use std::collections::HashSet;
+
 use serde_json::json;
-use zeron_proto::{InputActor, InputGrantSpec, InputRequestStatus, UserInputAnswer};
+use zeron_proto::vault::{SecretKind, SecretMaterial, SecretStatus};
+use zeron_proto::{
+    InputActor, InputGrantSpec, InputRequestMetadata, InputRequestRecord, InputRequestStatus,
+    InputTarget, UserInputAnswer, UserInputKind, UserInputQuestion,
+};
 use zeron_rpc::{Caller, RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -130,6 +136,290 @@ impl EngineRpc {
         RpcReply::value(&json!({ "request": row }))
     }
 
+    /// Ask the person for a secret in one chat's composer (a Vault card).
+    /// The request carries only what the card shows; the value is entered in
+    /// the app and written straight into the Local Vault by
+    /// `respond_vault_secret`.
+    pub(super) fn request_vault_secret(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            chat_id: Option<String>,
+            service: String,
+            #[serde(default)]
+            label: Option<String>,
+            #[serde(default)]
+            kind: Option<String>,
+            #[serde(default)]
+            reason: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let chat_id = match zeron_rpc::caller() {
+            Caller::Agent { chat: Some(chat) } => {
+                if let Some(named) = p.chat_id.as_deref().filter(|c| !c.is_empty())
+                    && named != chat
+                {
+                    return Err(RpcError::Failed(
+                        "an agent asks for a Vault secret only in its own chat".into(),
+                    ));
+                }
+                chat
+            }
+            Caller::Agent { chat: None } => {
+                return Err(RpcError::Failed(
+                    "this agent's connection names no chat: it cannot ask for a Vault secret"
+                        .into(),
+                ));
+            }
+            _ => p.chat_id.filter(|c| !c.is_empty()).ok_or_else(|| {
+                RpcError::Failed("a Vault secret card needs a chat to appear in".into())
+            })?,
+        };
+        let chat = self
+            .workspace
+            .chat(&chat_id)
+            .map_err(|err| RpcError::Failed(err.to_string()))?
+            .ok_or_else(|| RpcError::Failed("no such chat for a Vault secret card".into()))?;
+        let service = validate_vault_service(&p.service)?;
+        let label = validate_vault_text(p.label.as_deref(), "label", 80)?;
+        let reason = validate_vault_text(p.reason.as_deref(), "reason", 300)?;
+        let kind = validate_vault_kind(p.kind.as_deref())?;
+        let ledger = self
+            .doc_host
+            .input_ledger()
+            .ok_or_else(|| RpcError::Failed("the input ledger is not wired here".into()))?;
+        let now = crate::now_ms();
+        // A repeated ask for the same service/label in the same chat waits on
+        // the card already there instead of minting duplicates.
+        let scope: HashSet<String> = [chat_id.clone()].into_iter().collect();
+        if let Some(existing) = ledger
+            .list(Some(&scope), true, now)
+            .map_err(|err| RpcError::Failed(err.to_string()))?
+            .into_iter()
+            .find(|row| {
+                row.kind == UserInputKind::VaultSecret
+                    && row.metadata.vault_service.as_deref() == Some(service.as_str())
+                    && row.metadata.vault_label == label
+            })
+        {
+            return RpcReply::value(&json!({ "request": existing }));
+        }
+        let request_id = crate::new_id();
+        let title = match &label {
+            Some(label) => format!("Enter the {label} secret for {service}"),
+            None => format!("Enter the {service} secret"),
+        };
+        let expires_at = now + crate::input_ledger::DEFAULT_INPUT_TTL_MS;
+        let metadata = InputRequestMetadata {
+            source_chat_id: Some(chat_id.clone()),
+            source_run_id: None,
+            source_bot_id: chat.bot_id.clone(),
+            parent_chat_id: chat.parent_chat_id.clone(),
+            target: Some(InputTarget::new("vault", service.clone())),
+            reason: reason.clone(),
+            requires_human: true,
+            expires_at: Some(expires_at),
+            consumer: None,
+            title: Some(title.clone()),
+            command: None,
+            cwd: None,
+            actions: Vec::new(),
+            vault_service: Some(service.clone()),
+            vault_kind: Some(kind.clone()),
+            vault_label: label.clone(),
+        };
+        let question = UserInputQuestion {
+            id: "q-vault-secret".into(),
+            header: "Vault secret".into(),
+            question: "This value is saved straight into this device's Local Vault. It never enters the chat, the model's context, or any log.".into(),
+            options: Vec::new(),
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+            note: reason,
+            kind: UserInputKind::VaultSecret,
+            metadata: Some(metadata.clone()),
+        };
+        let record = crate::input_ledger::record_from_questions(
+            request_id,
+            chat_id.clone(),
+            None,
+            chat.parent_chat_id.clone(),
+            chat.bot_id.clone(),
+            vec![question],
+            now,
+        );
+        let (saved, _) = ledger
+            .register(record, now)
+            .map_err(|err| RpcError::Failed(err.to_string()))?;
+        self.doc_host
+            .emit_input_request(&chat_id, &saved)
+            .map_err(|err| RpcError::Failed(err.to_string()))?;
+        RpcReply::value(&json!({ "request": saved }))
+    }
+
+    /// Poll a Vault secret card: returns the created reference when answered,
+    /// a cancellation when closed without answering, and never the value.
+    pub(super) fn get_vault_secret_request(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            request_id: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        let ledger = self
+            .doc_host
+            .input_ledger()
+            .ok_or_else(|| RpcError::Failed("the input ledger is not wired here".into()))?;
+        let now = crate::now_ms();
+        self.doc_host.sync_expired_inputs(now);
+        let row = ledger
+            .get(&p.request_id, now)
+            .map_err(|err| RpcError::Failed(err.to_string()))?
+            .ok_or_else(|| RpcError::Failed("no such Vault secret request".into()))?;
+        if row.kind != UserInputKind::VaultSecret {
+            return Err(RpcError::Failed("no such Vault secret request".into()));
+        }
+        if let Caller::Agent { chat } = zeron_rpc::caller() {
+            let Some(chat) = chat else {
+                return Err(RpcError::Failed(
+                    "this agent's connection names no chat: it reaches no Vault secret request"
+                        .into(),
+                ));
+            };
+            if row.chat_id != chat && row.metadata.source_chat_id.as_deref() != Some(chat.as_str())
+            {
+                return Err(RpcError::Failed(
+                    "an agent reaches only a Vault secret request of its own chat".into(),
+                ));
+            }
+        }
+        let vault_secret_ref = row
+            .answers
+            .as_ref()
+            .filter(|_| row.status == InputRequestStatus::Answered)
+            .and_then(|answers| answers.iter().flat_map(|a| a.labels.iter()).next())
+            .cloned();
+        RpcReply::value(&json!({
+            "request": vault_secret_request_view(&row),
+            "status": row.status.as_str(),
+            "vaultSecretRef": vault_secret_ref,
+        }))
+    }
+
+    /// The person's masked card submit: write the typed value straight into
+    /// this device's Local Vault, then close the card with only the created
+    /// reference as its answer. The value is never put in the ledger, the
+    /// transcript, a command, a response, or a log.
+    pub(super) fn respond_vault_secret(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            request_id: String,
+            secret: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        let actor = actor_from_caller(self.doc_host.device_id());
+        if !actor.is_human() || !matches!(zeron_rpc::caller(), Caller::Local) {
+            return Err(RpcError::Failed(
+                "only the person can enter a Vault secret in Crosspond".into(),
+            ));
+        }
+        if p.secret.is_empty() {
+            return Err(RpcError::Failed("the secret value is empty".into()));
+        }
+        if p.secret.len() > 16 * 1024 {
+            return Err(RpcError::Failed("the secret value is too long".into()));
+        }
+        let ledger = self
+            .doc_host
+            .input_ledger()
+            .ok_or_else(|| RpcError::Failed("the input ledger is not wired here".into()))?;
+        let now = crate::now_ms();
+        self.doc_host.sync_expired_inputs(now);
+        let row = ledger
+            .get(&p.request_id, now)
+            .map_err(|err| RpcError::Failed(err.to_string()))?
+            .ok_or_else(|| RpcError::Failed("no such Vault secret request".into()))?;
+        if row.kind != UserInputKind::VaultSecret {
+            return Err(RpcError::Failed("no such Vault secret request".into()));
+        }
+        if !row.status.is_pending() {
+            return Err(RpcError::Failed(format!(
+                "input request is already {}",
+                row.status.as_str()
+            )));
+        }
+        let vault = self.local_vault()?;
+        let service = row
+            .metadata
+            .vault_service
+            .clone()
+            .unwrap_or_else(|| "chat".into());
+        let kind: SecretKind = row
+            .metadata
+            .vault_kind
+            .as_deref()
+            .unwrap_or("api_key")
+            .parse()
+            .unwrap_or(SecretKind::ApiKey);
+        let label = row
+            .metadata
+            .vault_label
+            .clone()
+            .unwrap_or_else(|| format!("Chat secret ({service})"));
+        let record_id = format!("chat-input-{}", row.id);
+        let material = SecretMaterial::from_secret(p.secret);
+        let view = vault
+            .put_secret_with_id(
+                &record_id,
+                kind,
+                &service,
+                &label,
+                Default::default(),
+                &material,
+                SecretStatus::Active,
+            )
+            .map_err(|err| {
+                RpcError::Failed(format!("Local Vault could not store the secret: {err}"))
+            })?;
+        let question_id = row
+            .questions
+            .first()
+            .map(|q| q.id.clone())
+            .unwrap_or_else(|| "q-vault-secret".into());
+        let answers = vec![UserInputAnswer {
+            question_id,
+            labels: vec![view.id.clone()],
+        }];
+        let updated = match ledger.resolve(&row.id, answers.clone(), actor, None, now) {
+            Ok(updated) => updated,
+            Err(err) => {
+                // Do not leave an orphaned record if the card settled between
+                // the read and the resolve.
+                let _ = vault.delete_secret(&record_id);
+                return Err(RpcError::Failed(err.to_string()));
+            }
+        };
+        let _ = self
+            .doc_host
+            .resolve_input_part(&row.chat_id, &row.id, &answers);
+        RpcReply::value(&json!({
+            "request": vault_secret_request_view(&updated),
+            "vaultSecretRef": view.id,
+        }))
+    }
+
     pub(super) fn list_input_grants(
         &self,
         params: serde_json::Value,
@@ -173,6 +463,82 @@ impl EngineRpc {
             .map_err(|err| RpcError::Failed(err.to_string()))?;
         RpcReply::value(&json!({ "grant": grant }))
     }
+}
+
+fn validate_vault_service(raw: &str) -> Result<String, RpcError> {
+    let service = raw.trim();
+    if service.is_empty() || service.len() > 64 {
+        return Err(RpcError::Failed(
+            "a Vault secret card needs a service name (1 to 64 characters)".into(),
+        ));
+    }
+    if !service
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(RpcError::Failed(
+            "the Vault secret service may use only letters, digits, '-', '_' and '.'".into(),
+        ));
+    }
+    Ok(service.to_owned())
+}
+
+fn validate_vault_text(raw: Option<&str>, field: &str, max: usize) -> Result<Option<String>, RpcError> {
+    let Some(text) = raw.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    if text.len() > max {
+        return Err(RpcError::Failed(format!(
+            "the Vault secret {field} is too long (at most {max} characters)"
+        )));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(RpcError::Failed(format!(
+            "the Vault secret {field} cannot contain control characters"
+        )));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+fn validate_vault_kind(raw: Option<&str>) -> Result<String, RpcError> {
+    let kind = raw.map(str::trim).filter(|k| !k.is_empty()).unwrap_or("api_key");
+    if kind.len() > 32
+        || !kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Err(RpcError::Failed(
+            "the Vault secret kind may use only lowercase letters, digits and '_'".into(),
+        ));
+    }
+    Ok(kind.to_owned())
+}
+
+/// A secret-free view of a Vault card row for the bot-facing poll: no
+/// questions' full metadata is needed, and the only answer ever shown is the
+/// created reference (or a cancellation).
+fn vault_secret_request_view(row: &InputRequestRecord) -> serde_json::Value {
+    let vault_secret_ref = row
+        .answers
+        .as_ref()
+        .filter(|_| row.status == InputRequestStatus::Answered)
+        .and_then(|answers| answers.iter().flat_map(|a| a.labels.iter()).next());
+    json!({
+        "id": row.id,
+        "chatId": row.chat_id,
+        "kind": row.kind.as_str(),
+        "status": row.status.as_str(),
+        "service": row.metadata.vault_service,
+        "secretKind": row.metadata.vault_kind,
+        "label": row.metadata.vault_label,
+        "reason": row.metadata.reason,
+        "requiresHuman": row.requires_human,
+        "vaultSecretRef": vault_secret_ref,
+        "answeredBy": row.answered_by,
+        "answeredAt": row.answered_at,
+        "createdAt": row.created_at,
+        "expiresAt": row.expires_at,
+    })
 }
 
 /// The verdict word a resolved workflow card asks the workflow ledger to

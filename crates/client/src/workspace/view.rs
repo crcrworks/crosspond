@@ -793,7 +793,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         created_at_ms: chat.created_at.timestamp_millis(),
         unseen: zeron_proto::view::has_unseen_activity(chat, session),
         unread_count: chat.unread_count,
-        running_subagents: zeron_proto::view::running_subagents(session, cx.now),
+        running_subagents: zeron_proto::view::last_known_running_subagents(session, cx.now),
         working_side_chats: rc
             .working_side_chats
             .get(chat.id.as_str())
@@ -856,10 +856,11 @@ fn working_side_chats_by_chat(
         .chats
         .iter()
         .filter(|c| {
+            let session = sessions.get(c.id.as_str()).copied();
             matches!(
-                display_status(c, sessions.get(c.id.as_str()).copied(), now),
+                display_status(c, session, now),
                 ChatIndicator::Working | ChatIndicator::Waiting
-            )
+            ) || zeron_proto::view::last_known_under_way(session, now)
         })
         .map(|c| c.id.as_str())
         .collect();
@@ -1119,11 +1120,12 @@ pub(crate) fn derive(
 
     let bot_rank: HashMap<&str, usize> = prefs
         .map(|p| {
-            p.bot_order
-                .iter()
-                .enumerate()
-                .map(|(i, id)| (id.as_str(), i))
-                .collect()
+            let mut rank = HashMap::new();
+            for (i, id) in p.bot_order.iter().enumerate() {
+                // First mention wins, as the desktop sidebar's rank table does.
+                rank.entry(id.as_str()).or_insert(i);
+            }
+            rank
         })
         .unwrap_or_default();
     let rank = |id: &str| bot_rank.get(id).copied().unwrap_or(usize::MAX);
@@ -1388,6 +1390,46 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_bot_order_entries_keep_the_first_rank() {
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [],
+            "spaces": [],
+            "bots": [
+                {"id": "ada", "name": "Ada", "deviceId": "mac",
+                 "backend": {"harness": "claude-code"},
+                 "createdAt": "2026-11-01T00:00:00Z"},
+                {"id": "bo", "name": "Bo", "deviceId": "mac",
+                 "backend": {"harness": "claude-code"},
+                 "createdAt": "2026-11-02T00:00:00Z"}
+            ],
+            "chats": [],
+            "sessions": []
+        }))
+        .unwrap();
+        let prefs = SidebarPreferences {
+            pinned_session_ids: vec![],
+            sections: vec![],
+            bot_order: vec!["bo".into(), "ada".into(), "bo".into()],
+        };
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            Some(&prefs),
+            &DeriveContext {
+                self_device_id: "phone",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        let ids: Vec<&str> = snapshot.bots.iter().map(|bot| bot.id.as_str()).collect();
+        assert_eq!(ids, ["bo", "ada"]);
+    }
+
+    #[test]
     fn a_chat_with_a_dangling_space_id_is_hidden_from_active_lists() {
         let state: WorkspaceState = serde_json::from_value(serde_json::json!({
             "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
@@ -1600,7 +1642,9 @@ mod tests {
     fn rows_carry_unread_count_and_fresh_running_subagents() {
         let now = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
         let fresh = now - chrono::Duration::seconds(10);
-        let stale = now - chrono::Duration::seconds(60);
+        let stale = now - chrono::Duration::milliseconds(
+            zeron_proto::view::THREAD_COUNT_GRACE_MS + 1,
+        );
         let state = |updated_at: DateTime<Utc>| -> WorkspaceState {
             serde_json::from_value(serde_json::json!({
                 "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
@@ -1642,7 +1686,7 @@ mod tests {
         );
         assert_eq!(row.running_subagents, 2);
 
-        // A session row nobody refreshed inside the 45s window counts none.
+        // A session row past the last-known grace counts none.
         let snapshot = derive(&state(stale));
         let row = snapshot.session("chat-1").unwrap();
         assert_eq!(
@@ -1656,12 +1700,14 @@ mod tests {
     fn rows_count_working_side_chats_below_them_at_any_depth() {
         let now = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
         let fresh = now - chrono::Duration::seconds(10);
-        let stale = now - chrono::Duration::seconds(60);
+        let stale = now - chrono::Duration::milliseconds(
+            zeron_proto::view::THREAD_COUNT_GRACE_MS + 1,
+        );
         let at = |t: DateTime<Utc>| t.to_rfc3339();
         // chat-1 runs 2 subagents of its own and has side chats under it:
         // one working (with a working grandchild under it), one idle, and
-        // one whose working row is past the 45s window. As the desktop
-        // sidebar sums them (`sidebar.luau`), the row reads 2 + 2.
+        // one whose working row is past even the last-known grace. As the
+        // desktop sidebar sums them (`sidebar.luau`), the row reads 2 + 2.
         let state: WorkspaceState = serde_json::from_value(serde_json::json!({
             "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
             "spaces": [],
@@ -1711,6 +1757,64 @@ mod tests {
         // The grandchild counts for the side chat above it too.
         assert_eq!(snapshot.session("side-1").unwrap().working_side_chats, 1);
         assert_eq!(snapshot.session("grand-1").unwrap().working_side_chats, 0);
+    }
+
+    #[test]
+    fn restarted_engine_thread_counts_get_a_short_last_known_grace_then_clear() {
+        let now = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let state = |age_secs: i64, status: &str, running: u32, child_status: &str| -> WorkspaceState {
+            let at = (now - chrono::Duration::seconds(age_secs)).to_rfc3339();
+            serde_json::from_value(serde_json::json!({
+                "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+                "spaces": [],
+                "chats": [
+                    {"id": "chat-1", "deviceId": "mac", "title": "Work", "archived": false,
+                     "createdAt": "2026-12-15T00:00:00Z"},
+                    {"id": "side-1", "deviceId": "mac", "title": "Side", "archived": false,
+                     "createdAt": "2026-12-15T00:00:00Z", "parentChatId": "chat-1"}
+                ],
+                "sessions": [
+                    {"chatId": "chat-1", "deviceId": "mac", "status": status,
+                     "startedAt": at, "updatedAt": at, "runningSubagents": running},
+                    {"chatId": "side-1", "deviceId": "mac", "status": child_status,
+                     "startedAt": at, "updatedAt": at, "runningSubagents": 0}
+                ]
+            }))
+            .unwrap()
+        };
+        let derive = |state: &WorkspaceState| {
+            super::derive(
+                state,
+                None,
+                &DeriveContext {
+                    self_device_id: "phone",
+                    now,
+                    presence: &HashMap::new(),
+                    change_requests: &[],
+                    send_states: &HashMap::new(),
+                    synced: true,
+                    previous: None,
+                },
+            )
+        };
+        // Past the 45s live gate (an engine restart stopped the heartbeat):
+        // the last-known count stays visible for a short grace.
+        let snapshot = derive(&state(90, "working", 2, "working"));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.running_subagents, 2);
+        assert_eq!(row.working_side_chats, 1);
+        assert_eq!(row.running_subagents + row.working_side_chats, 3);
+        // The grace is bounded: a thread that died with its engine cannot
+        // stay counted forever.
+        let snapshot = derive(&state(10 * 60, "working", 2, "working"));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.running_subagents, 0);
+        assert_eq!(row.working_side_chats, 0);
+        // A thread that actually ended does not count.
+        let snapshot = derive(&state(1, "idle", 0, "idle"));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.running_subagents, 0);
+        assert_eq!(row.working_side_chats, 0);
     }
 
     #[test]
@@ -1803,6 +1907,7 @@ mod tests {
                 state: ChangeRequestState::Open,
                 base_ref: "main".into(),
                 head_ref: "zeron/thread-pr".into(),
+                head_ref_oid: String::new(),
                 signals: Some(ChangeRequestSignals {
                     review_decision: ChangeRequestReviewDecision::ReviewRequired,
                     review_requested_of_viewer: Some(false),

@@ -25,6 +25,7 @@ local ascii = require("@self/ascii")
 local Menu = require("@self/menu")
 local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
+local material = require("@self/material")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 
@@ -90,8 +91,10 @@ export type Action = { label: string | Message | () -> string, icon: Icon.Name, 
 export type Empty = { title: string | Message, hint: (string | Message)? }
 -- The trigger's weight: `filled` (a control on its own, with a chevron),
 -- `ghost` (a chip among a bar's controls: no fill until touched), `chip` (a
--- footer's small quiet label). Only `filled` shows a chevron.
-export type Tone = "filled" | "ghost" | "chip"
+-- footer's small quiet label), and `field` (a setting's field-shaped control,
+-- full width with the ds.Select field fill, edge and chevron). `filled` and
+-- `field` show a chevron.
+export type Tone = "filled" | "ghost" | "chip" | "field"
 export type Props = {
 	value: State<string?>,
 	-- The items: a list, or a state or function of one (items that come
@@ -339,6 +342,24 @@ local TRIGGER = {
 		detail = "$text.disabled",
 		glyph = 12,
 	},
+	field = {
+		-- (A setting's control, sized and edged as ds.Select's field: a full
+		-- row one reaches for, not a chip.)
+		h = 32,
+		px = "$zeron.space.snug",
+		pr = "$space.2",
+		gap = "$space.2",
+		w_full = true,
+		rounded = "$radius.lg",
+		text_size = "$font.size.md",
+		bg = "$zeron.field.bg",
+		color = "$text.secondary",
+		hover = {},
+		active = {},
+		label = "$text.primary",
+		detail = "$text.tertiary",
+		glyph = 16,
+	},
 }
 
 -- A chip's label: how wide it may grow, and how long its end fades when
@@ -392,6 +413,7 @@ return ui.component(function(props: Props): Node
 		return given
 	end
 	local open = ui.use_state(false)
+	local trigger_hovered = ui.use_state(false)
 	local query = ui.use_state("")
 	local value = props.value
 	-- Opening upward (above its trigger): its far edge, the top, is the one
@@ -863,10 +885,38 @@ return ui.component(function(props: Props): Node
 		end
 		return ""
 	end
-	-- Open, the trigger keeps the wash it has under the pointer.
+	-- Open, the trigger keeps the wash it has under the pointer. A field
+	-- follows the settings fields' glass or solid fill and edge.
 	local trigger_props = table.clone(TRIGGER[tone]) :: any
-	trigger_props.bg = function()
-		return if open:get() then TRIGGER[tone].hover.bg else TRIGGER[tone].bg
+	if tone == "field" then
+		trigger_props.border = 1
+		trigger_props.cursor = "pointer"
+		trigger_props.focus = {
+			outline = "$zeron.focus.width",
+			outline_offset = "$zeron.focus.offset",
+			outline_color = "$zeron.focus.ring",
+		}
+		trigger_props.bg = function()
+			if material.see_through() then
+				return if trigger_hovered:get() or open:get() then "$zeron.field.glass_hover" else "$zeron.field.glass"
+			end
+			return if trigger_hovered:get() or open:get() then "$zeron.field.hover" else "$zeron.field.bg"
+		end
+		trigger_props.border_color = function()
+			if open:get() then
+				return "$zeron.field.edge_focus"
+			elseif trigger_hovered:get() then
+				return "$zeron.field.edge_hover"
+			end
+			return "$zeron.field.edge"
+		end
+		trigger_props.on_hover = function(inside: boolean)
+			trigger_hovered:set(inside)
+		end
+	else
+		trigger_props.bg = function()
+			return if open:get() then TRIGGER[tone].hover.bg else TRIGGER[tone].bg
+		end
 	end
 	local leading: Child = nil
 	if props.mark then
@@ -952,6 +1002,7 @@ return ui.component(function(props: Props): Node
 			mb = TRIGGER[tone].lift,
 			roll = true,
 			rolls = rolls,
+			shrink = if tone == "field" then 0 else nil,
 			color = TRIGGER[tone].detail,
 		})
 	end
@@ -977,6 +1028,10 @@ return ui.component(function(props: Props): Node
 			end,
 			RollText { chosen, rolls = rolls, ref = text, shrink = 0, color = TRIGGER[tone].label },
 		}
+	elseif tone == "field" then
+		-- (The name takes the field's free width, its end fading where it
+		-- still runs past it: the effort and chevron keep their room.)
+		label_node = FadeText { chosen, grow = 1, min_w = 0, roll = true, rolls = rolls, color = TRIGGER[tone].label }
 	else
 		label_node = FadeText { chosen, roll = true, rolls = rolls, color = TRIGGER[tone].label }
 	end
@@ -1158,16 +1213,24 @@ return ui.component(function(props: Props): Node
 		label = props.label,
 		h = trigger_props.h,
 		px = trigger_props.px,
+		pr = trigger_props.pr,
 		gap = trigger_props.gap,
+		w_full = trigger_props.w_full,
 		items = "center",
 		rounded = trigger_props.rounded,
+		border = trigger_props.border,
+		border_color = trigger_props.border_color,
 		text_size = trigger_props.text_size,
 		weight = "$font.weight.medium",
 		min_w = 0,
+		cursor = trigger_props.cursor,
 		bg = trigger_props.bg,
 		color = trigger_props.color,
 		hover = trigger_props.hover,
 		active = trigger_props.active,
+		focus = trigger_props.focus,
+		expanded = if tone == "field" then function(): boolean return open:get() end else nil,
+		on_hover = trigger_props.on_hover,
 		-- (Open, a press on it closes it, as a menu's trigger does.)
 		on_click = toggle,
 		leading,
@@ -1178,7 +1241,19 @@ return ui.component(function(props: Props): Node
 			else label_node,
 		detail,
 		props.trail,
-		if tone == "filled" then Icon { name = "alt-arrow-down", size = 12 } else nil,
+		if tone == "filled" then
+			Icon { name = "alt-arrow-down", size = 12 }
+		elseif tone == "field" then
+			ui.div {
+				shrink = 0,
+				color = function()
+					return if open:get() then "$text.secondary" else "$text.tertiary"
+				end,
+				rotate = motion.spring(open, { from = 0, to = 180, stiffness = 380, damping = 30 }),
+				Icon { name = "alt-arrow-down", size = 14 },
+			}
+		else
+			nil,
 	}
 
 	-- The menus' glass (frosted: a light tint over the platform's own

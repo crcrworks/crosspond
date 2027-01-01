@@ -54,13 +54,16 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn models(&self, harness: HarnessId) -> BoxFuture<'static, Result<Vec<Model>, String>> {
-        let (registry, data_dir) = (self.registry.clone(), self.data_dir.clone());
+        let (registry, data_dir, accounts) =
+            (self.registry.clone(), self.data_dir.clone(), self.accounts.clone());
         Box::pin(async move {
             let lease = Arc::new(registry.execution_lease(harness).await);
             let resolved = registry.resolve(harness).map_err(|e| e.to_string())?;
-            crate::model_catalogs::list_with_lease(&data_dir, resolved, false, Some(lease))
-                .await
-                .map_err(|e| e.to_string())
+            let models =
+                crate::model_catalogs::list_with_lease(&data_dir, resolved, false, Some(lease))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            Ok(accounts.models_for_listing(harness, models))
         })
     }
 

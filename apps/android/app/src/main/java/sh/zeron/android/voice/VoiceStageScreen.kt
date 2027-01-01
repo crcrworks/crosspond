@@ -157,7 +157,7 @@ fun VoiceStageScreen(
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 TonalCircleButton(
                     R.drawable.zi_alt_arrow_down,
-                    "Back to Zeron",
+                    "Back to Crosspond",
                     onClick = close,
                     modifier = Modifier.align(Alignment.CenterStart),
                     container = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -388,7 +388,7 @@ private fun PillButton(title: String, container: Color, content: Color, onClick:
     ) { Text(title, style = MaterialTheme.typography.titleMediumEmphasized.copy(fontSize = 16.sp)) }
 }
 
-/** Zeron's warning tone (transcript palette `WARNING`). */
+/** Crosspond's warning tone (transcript palette `WARNING`). */
 @Composable
 internal fun warningColor(): Color = if (LocalDarkTheme.current) Color(0xFFFACC15) else Color(0xFFA16207)
 

@@ -1,5 +1,7 @@
 //! Native Pi JSONL RPC driver. See PROTOCOL.md for the legacy ACK barrier.
+mod bash_timeout;
 mod catalog;
+mod compaction;
 /// A provider's name as people say it (`openai-codex` → Codex), for every
 /// agent that reaches models through several providers.
 pub(crate) use catalog::provider_name;
@@ -107,15 +109,26 @@ one's output.";
 /// starts (output, time, and the whole process group when the chat goes away),
 /// but the model reached for `bash` first and never read that tool's own
 /// description. The note therefore names the tool and the mode, and says what
-/// `sleep` costs; `zeron_command_output` takes `wait_secs`, so waiting for the
+/// `sleep` costs; `crosspond_command_output` takes `wait_secs`, so waiting for the
 /// end needs no sleep between polls either.
+/// Appended in the bot's own conversation only: Pi's `bash` default is 30 s
+/// there (600 s in a thread), so a long command must be moved rather than run
+/// here, and a timeout must be checked for side effects before a retry.
+const MAIN_CHAT_BASH_TIMEOUT_NOTE: &str = "\
+In this bot's main conversation, Pi's `bash` tool runs with a 30-second default timeout (a \
+thread uses 600 seconds). Long builds, test suites and periodic monitoring belong in a thread \
+(`create_thread`) or an existing automation (`automation`, kind `once` or `recurring`, \
+`thread: child`) — move the work there instead of retrying a long command here. If a command \
+times out, check what it may already have changed (files, git state, running services) before \
+retrying it.";
+
 const BACKGROUND_COMMAND_NOTE: &str = "\
 `bash` blocks until its command ends and has no background mode, so a build, a test suite, a \
 server or a watcher run through it spends the turn waiting, and `sleep` is not how to wait for one: \
-use the Crosspond tool `zeron_run_command` with `background: true` instead. It returns an `id` at \
-once; call `zeron_command_output` with that id and `wait_secs` (up to 600) to wait for it to end — \
+use the Crosspond tool `crosspond_run_command` with `background: true` instead. It returns an `id` at \
+once; call `crosspond_command_output` with that id and `wait_secs` (up to 600) to wait for it to end — \
 it returns as soon as it does, or with `running` and what it printed so far when the wait runs out — \
-check `running`, `exited` or `stopped`, and `zeron_stop_command` ends it. A `sleep` long enough \
+check `running`, `exited` or `stopped`, and `crosspond_stop_command` ends it. A `sleep` long enough \
 to cover a build is a turn spent doing nothing: waiting with `wait_secs` is how you wait, not \
 sleeping between polls. Keep `bash` for the short commands whose end you need before the next step.";
 
@@ -180,6 +193,7 @@ impl PiHarness {
             None,
             &[],
             &crate::catalog_env::get(HarnessId::Pi),
+            false,
         )?;
         let (mut tx, rx) = tokio::sync::oneshot::channel();
         let grace = self.kill_grace;
@@ -204,6 +218,7 @@ impl PiHarness {
         mcp: Option<&zeron_proto::McpServer>,
         extra_mcp: &[zeron_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
+        bash_timeout_guard: bool,
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable()?;
         if self.executable.is_none() {
@@ -230,7 +245,13 @@ impl PiHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let scratch = self::mcp::configure_all(&mut cmd, mcp, extra_mcp)?;
+        let mut scratch = Vec::new();
+        if let Some(dir) = self::mcp::configure_all(&mut cmd, mcp, extra_mcp)? {
+            scratch.push(dir);
+        }
+        if bash_timeout_guard {
+            scratch.push(self::bash_timeout::configure(&mut cmd)?);
+        }
         let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, Some(cwd), || crate::executable::binary_hint(&exe))
         })?;
@@ -261,7 +282,7 @@ impl PiHarness {
 }
 struct Process {
     child: Child,
-    _scratch: Option<crate::scratch::ScratchDir>,
+    _scratch: Vec<crate::scratch::ScratchDir>,
     transport: rpc::Transport,
     tail: crate::StderrTail,
     stderr_task: tokio::task::JoinHandle<()>,
@@ -334,6 +355,24 @@ fn thinking_selected(request: &RunRequest) -> bool {
             .model_options
             .get("pi_thinking")
             .is_some_and(|v| v == "off")
+}
+
+/// The nearest thinking level a model supports for `desired`: the closest
+/// lower level first (so a cheaper effort never becomes a costlier one), then
+/// the nearest higher one when the model has no level at or below it (models
+/// that start at `low` reject `minimal` instead of running without a level).
+fn pick_thinking_level(levels: &[Value], desired: &str) -> Option<String> {
+    const ORDER: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let rank = ORDER
+        .iter()
+        .position(|s| *s == desired)
+        .unwrap_or(ORDER.len() - 1);
+    ORDER[..=rank]
+        .iter()
+        .rev()
+        .chain(ORDER[rank + 1..].iter())
+        .find(|s| levels.iter().any(|v| v == **s))
+        .map(|s| (*s).to_owned())
 }
 fn response_data(frame: Value) -> Result<Value, HarnessError> {
     if frame["success"] == true {
@@ -421,12 +460,27 @@ impl PiHarness {
         args.push(BASH_CWD_NOTE.to_owned());
         args.push("--append-system-prompt".to_owned());
         args.push(BACKGROUND_COMMAND_NOTE.to_owned());
+        if zeron_proto::ToolTimeoutContext::from_env_map(&request.env)
+            == zeron_proto::ToolTimeoutContext::Main
+        {
+            args.push("--append-system-prompt".to_owned());
+            args.push(MAIN_CHAT_BASH_TIMEOUT_NOTE.to_owned());
+        }
+        // Large-window models otherwise compact only near the window edge
+        // (contextWindow - 16,384); merge cost-effective per-model reserves
+        // into Pi's settings before it starts. Best-effort: a missing or
+        // corrupt settings file must not fail the run.
+        let agent_dir = sessions::agent_dir(self.agent_dir.clone());
+        if let Err(error) = compaction::configure(&agent_dir) {
+            tracing::warn!(%error, "Pi compaction settings were left unchanged");
+        }
         let process = self.spawn(
             Path::new(&request.cwd),
             &args,
             request.mcp.as_ref(),
             &request.extra_mcp,
             &request.env,
+            !title_only,
         )?;
         let (tx, rx) = mpsc::channel(256);
         let kill_grace = self.kill_grace;
@@ -535,6 +589,9 @@ impl Harness for PiHarness {
         live.cwd == next.cwd
             && (model(next) || !model(live))
             && (thinking_selected(next) || !thinking_selected(live))
+            // The timeout extension reads its context from the process env.
+            && zeron_proto::ToolTimeoutContext::from_env_map(&live.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&next.env)
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(self.model_catalog(false).await?.models)
@@ -585,6 +642,7 @@ impl Harness for PiHarness {
     }
     fn fallback_models(&self) -> Vec<Model> {
         vec![Model {
+            kind: Default::default(),
             default: false,
             id: "default".into(),
             label: "Pi default".into(),
@@ -814,18 +872,9 @@ impl Runner {
                     .unwrap_or("medium")
                     .to_owned()
             };
-            let order = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-            let rank = order
-                .iter()
-                .position(|s| *s == desired)
-                .unwrap_or(order.len() - 1);
-            let effective = order[..=rank]
-                .iter()
-                .rev()
-                .find(|s| levels.iter().any(|v| v == **s))
-                .ok_or_else(|| {
-                    HarnessError::Protocol("Pi returned no supported thinking level".into())
-                })?;
+            let effective = pick_thinking_level(&levels, &desired).ok_or_else(|| {
+                HarnessError::Protocol("Pi returned no supported thinking level".into())
+            })?;
             self.process
                 .query(
                     json!({"type":"set_thinking_level","level":effective}),
@@ -1338,7 +1387,19 @@ pub(crate) async fn load_images_capped(paths: &[String], each: u64, total: u64) 
 
 #[cfg(test)]
 mod tests {
-    use super::{load_images, load_images_capped};
+    use super::{load_images, load_images_capped, pick_thinking_level};
+    use serde_json::json;
+
+    #[test]
+    fn thinking_level_falls_back_to_the_nearest_supported_one() {
+        let levels = vec![json!("off"), json!("low"), json!("medium"), json!("high")];
+        assert_eq!(pick_thinking_level(&levels, "minimal").as_deref(), Some("off"));
+        assert_eq!(pick_thinking_level(&levels, "medium").as_deref(), Some("medium"));
+        assert_eq!(pick_thinking_level(&levels, "max").as_deref(), Some("high"));
+        let low_and_up = vec![json!("low"), json!("medium")];
+        assert_eq!(pick_thinking_level(&low_and_up, "minimal").as_deref(), Some("low"));
+        assert_eq!(pick_thinking_level(&[], "minimal"), None);
+    }
 
     #[tokio::test]
     async fn unsupported_or_missing_attachments_do_not_fail_the_turn() {

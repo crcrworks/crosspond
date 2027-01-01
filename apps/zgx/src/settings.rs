@@ -141,6 +141,7 @@ const ENGINE_METHODS: &[&str] = &[
     "ValidateDirectPairing",
     "ListDirectHosts",
     "AddDirectHost",
+    "EnrollDirectPeer",
     "ActivateDirectHost",
     "DeactivateDirectHost",
     "RemoveDirectHost",
@@ -461,6 +462,21 @@ fn install_direct_sync(host: &ScriptHost) {
                 .map_err(|error| engine_word(&error))
         }
     });
+    host.async_action("settings.enroll_direct_peer", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.enroll_direct_peer");
+        let id = args.field("id").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("EnrollDirectPeer", json!({ "id": id }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
     host.async_action("settings.activate_direct_host", |args| {
         let allowed = crate::plugins::preview::refuse("settings.activate_direct_host");
         let id = args.field("id").map(text).unwrap_or_default();
@@ -632,7 +648,7 @@ fn keep_wallpaper(
     let target = dir.join(format!("new-chat-{stamp:x}-{}.{ext}", std::process::id()));
     let temp = target.with_extension(format!("{ext}.tmp"));
     if std::fs::write(&temp, &bytes)
-        .and_then(|()| std::fs::rename(&temp, &target))
+        .and_then(|()| zeron_fs::rename_replacing(&temp, &target))
         .is_err()
     {
         let _ = std::fs::remove_file(&temp);
@@ -731,7 +747,7 @@ fn write_settings_at(
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let next = path.with_extension(format!("json.zgx-{}-{id}", std::process::id()));
     std::fs::write(&next, bytes).map_err(|_| ())?;
-    std::fs::rename(&next, path).map_err(|_| {
+    zeron_fs::rename_replacing(&next, path).map_err(|_| {
         let _ = std::fs::remove_file(&next);
     })
 }

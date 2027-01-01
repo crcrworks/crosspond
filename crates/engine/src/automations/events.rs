@@ -56,7 +56,7 @@ impl Event {
 
     /// The fields a filter may read, with the source included as one of them
     /// so a filter can match on it without a special case.
-    fn value(&self, field: &str) -> Option<&str> {
+    pub(crate) fn value(&self, field: &str) -> Option<&str> {
         if field.eq_ignore_ascii_case("source") {
             return self.source.as_deref();
         }

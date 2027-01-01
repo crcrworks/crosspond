@@ -11,6 +11,9 @@
 --                                       is_repo } }, indexing }
 --   projects.release_home(device)
 --   projects.clone(device, url, parent) { path, name }
+--   projects.add_url(device, url, bot?)  clone/reuse a GitHub repository and
+--                                       register it: `{ project, alreadyRegistered,
+--                                       cloned }`
 --   projects.create(device, path, git)  the new project's id
 --   projects.delete(id)                 gone, and its sessions with it
 --   projects.artwork(project, done)     its repository's own picture, as the
@@ -52,6 +55,9 @@ function M.release_home(device: string)
 end
 function M.clone(device: string, url: string, parent: string): any
 	return ui.call("projects.clone", with(device, { url = url, parent = parent }))
+end
+function M.add_url(device: string, url: string, bot: string?): any
+	return ui.call("projects.add_url", with(device, { url = url, bot = bot }))
 end
 -- (`repo`: a Cloud project's GitHub repository, `owner/name`: it has no
 -- folder to read one from.)

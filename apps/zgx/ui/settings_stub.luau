@@ -24,6 +24,210 @@ local photo_word = ui.state("settings_stub_photo_word", "ok")
 -- The last square a photo was cut at, for a test to read.
 local last_crop = ui.state("settings_stub_last_crop", {} :: any)
 local photo_n = 0
+-- Local Vault (Settings → Vault): a fixture with one API key and one MCP
+-- server. `settings_stub.vault_offline` makes reads fail;
+-- `settings_stub.vault_key_file` reports the owner-only key-file fallback.
+local vault_offline = ui.state("settings_stub_vault_offline", false)
+local vault = ui.state("settings_stub_vault", {
+	status = {
+		vaultId = "local",
+		storage = "os_secure_store",
+		usingKeyFile = false,
+		notice = "",
+		killSwitch = false,
+		records = 2,
+		connections = 2,
+	},
+	records = {
+		{
+			id = "api-key:pi:openrouter:0123456789abcdef",
+			kind = "api_key",
+			provider = "openrouter",
+			service = "openrouter",
+			label = "OpenRouter",
+			identifiers = { keySuffix = "WXYZ" },
+			status = "stored",
+			updated_at = 1793600000000,
+			secret = "sk-or-v1-fixture-not-a-real-key-WXYZ",
+		},
+		{
+			id = "mcp:notion:credentials",
+			kind = "mcp",
+			provider = "mcp",
+			service = "mcp",
+			label = "Notion",
+			identifiers = { server = "notion", headerKeys = { "Authorization" } },
+			status = "stored",
+			updated_at = 1793500000000,
+			secret = { headers = { Authorization = "Bearer fixture-not-a-real-token" } },
+		},
+	},
+	connections = {
+		{ id = "provider:pi:openrouter:0123456789abcdef", kind = "provider", service = "openrouter", status = "connected" },
+		{ id = "mcp:notion", kind = "mcp", service = "notion", status = "connected" },
+	},
+	entries = {
+		{ operation = "put_secret", provider = "openrouter", record_id = "api-key:pi:openrouter:0123456789abcdef", result = "ok", at = 1793600000000 },
+		{ operation = "put_connection", provider = "openrouter", record_id = "api-key:pi:openrouter:0123456789abcdef", connection_id = "provider:pi:openrouter:0123456789abcdef", result = "ok", at = 1793500000000 },
+	},
+	-- Plugin connection grants (what `vault.plugin_*` answers with).
+	grants = {},
+	-- Pending external-action confirmations (`vault.action_get/confirm`).
+	confirmations = {
+		{
+			id = "confirm-mail-send-1",
+			plugin = "mail-helper",
+			action = "mail.send",
+			connectionId = "conn-mail-work",
+			actionHash = "9f3a7c2e5b1d4f60a8c9e2d1b3f4a5c6d7e8f90123456789abcdef0123456789",
+			summary = "Send Weekly update to ada@example.com",
+			expiresAt = 4102444800000,
+			confirmed = false,
+			used = false,
+		},
+	},
+	pending_oauth = {},
+} :: any)
+
+local function vault_copy(): any
+	local now = vault:peek()
+	local next = table.clone(now)
+	next.status = table.clone(now.status)
+	next.records = {}
+	for _, r in now.records do
+		table.insert(next.records, table.clone(r))
+	end
+	next.connections = {}
+	for _, c in now.connections do
+		table.insert(next.connections, table.clone(c))
+	end
+	next.entries = {}
+	for _, e in now.entries do
+		table.insert(next.entries, table.clone(e))
+	end
+	next.grants = {}
+	for _, g in now.grants or {} do
+		local grant = table.clone(g)
+		grant.actions = {}
+		for _, a in g.actions or {} do
+			table.insert(grant.actions, a)
+		end
+		table.insert(next.grants, grant)
+	end
+	next.confirmations = {}
+	for _, c in now.confirmations or {} do
+		table.insert(next.confirmations, table.clone(c))
+	end
+	next.pending_oauth = {}
+	for k, v in now.pending_oauth or {} do
+		next.pending_oauth[k] = table.clone(v)
+	end
+	return next
+end
+local function vault_audit(copy: any, entry: any)
+	entry.at = os.time() * 1000
+	table.insert(copy.entries, entry)
+end
+
+local vault_seq = 0
+local function vault_number(): number
+	vault_seq += 1
+	return vault_seq
+end
+
+local function vault_service_ok(service: any): boolean
+	return service == "mail" or service == "google" or service == "apple"
+end
+
+local function vault_endpoints_ok(list: any): boolean
+	if type(list) ~= "table" or #list == 0 then
+		return false
+	end
+	for _, raw in list do
+		if type(raw) ~= "string" then
+			return false
+		end
+		if not (string.match(raw, "^https://") or string.match(raw, "^http://localhost") or string.match(raw, "^http://127%.0%.0%.1")) then
+			return false
+		end
+	end
+	return true
+end
+
+local function vault_action_ok(action: string): boolean
+	local service = string.match(action, "^([^.]+)%.") or ""
+	return vault_service_ok(service)
+		and (string.match(action, "^[^.]+%.([^.]+)$") == "list"
+			or string.match(action, "^[^.]+%.([^.]+)$") == "read"
+			or string.match(action, "^[^.]+%.([^.]+)$") == "search"
+			or string.match(action, "^[^.]+%.([^.]+)$") == "draft"
+			or string.match(action, "^[^.]+%.([^.]+)$") == "send"
+			or string.match(action, "^[^.]+%.([^.]+)$") == "delete")
+end
+
+local function vault_find_connection(now: any, id: any): any
+	for _, c in now.connections do
+		if c.id == id then
+			return c
+		end
+	end
+	return nil
+end
+
+local function vault_put_connection(copy: any, opts: any): any
+	local n = vault_number()
+	local record_id = `conn-{opts.service}-{n}-secret`
+	local connection_id = `conn-{opts.service}-{n}`
+	local label = opts.label
+	if label == nil or label == "" then
+		label = opts.username
+	end
+	if label == nil or label == "" then
+		label = opts.email
+	end
+	if label == nil or label == "" then
+		label = opts.service
+	end
+	local identifiers: any = {}
+	if opts.username and opts.username ~= "" then
+		identifiers.username = opts.username
+	end
+	if opts.email and opts.email ~= "" then
+		identifiers.email = opts.email
+	end
+	table.insert(copy.records, {
+		id = record_id,
+		kind = opts.kind or "app_password",
+		provider = opts.service,
+		service = opts.service,
+		label = label,
+		identifiers = identifiers,
+		status = "stored",
+		updated_at = os.time() * 1000,
+		secret = opts.secret,
+	})
+	local connection = {
+		id = connection_id,
+		kind = "provider",
+		service = opts.service,
+		account_label = label,
+		allowed_endpoints = opts.allowedEndpoints or {},
+		status = "connected",
+		auth_ref = record_id,
+	}
+	table.insert(copy.connections, connection)
+	copy.status.records = #copy.records
+	copy.status.connections = #copy.connections
+	vault_audit(copy, { operation = "put_secret", provider = opts.service, record_id = record_id, result = "ok" })
+	vault_audit(copy, {
+		operation = "put_connection",
+		provider = opts.service,
+		record_id = record_id,
+		connection_id = connection_id,
+		result = "ok",
+	})
+	return connection
+end
 
 local function log(entry: string)
 	calls:push(entry)
@@ -143,13 +347,14 @@ local function hosts_copy(): any
 	return d
 end
 
--- Settings → Preset's rows: the bundled Development recipe (read-only) and
--- one editable recipe (issue #687), with a previewed apply to a chosen bot.
+-- Settings → Models → Presets' rows (issue #1081): the engine-seeded Default
+-- recipe (editable in place, never deleted) and one saved recipe, with a
+-- previewed apply to a chosen bot.
 local preset_rows: { any } = {
 	{
-		id = "development",
-		name = "Development",
-		description = "The Development recipe: implement with the implementer subbot and review with the reviewer subbot.",
+		id = "default",
+		name = "Default",
+		description = "The Default recipe: what every new bot starts with.",
 		roles = {
 			{ role = "implementer", subbotId = "implementer" },
 			{ role = "reviewer", subbotId = "reviewer" },
@@ -161,7 +366,7 @@ local preset_rows: { any } = {
 		name = "My recipe",
 		description = "My own combination.",
 		backend = { harness = "claude-code", model = "sonnet-5" },
-		threads = { model = { harness = "pi", model = "plan" }, readOnly = true },
+		threads = { model = { harness = "pi", model = "plan" } },
 		roles = { { role = "implementer", subbotId = "s1", model = { harness = "claude-code", model = "opus-4.5" } } },
 		bundled = false,
 	},
@@ -174,6 +379,62 @@ local function preset_by_id(id: any): any?
 		end
 	end
 	return nil
+end
+
+-- Issue #849: a locally edited seeded workflow with a newer bundled copy,
+-- empty until a test's command publishes one.
+local workflow_updates = ui.state("settings_stub_workflow_updates", {} :: { any })
+local function sample_workflow_update(kept: boolean?): any
+	return {
+		botId = "sora",
+		botName = "Sora",
+		templateId = "development",
+		title = "Development",
+		bundledHash = "bundled-hash-2",
+		localHash = "local-hash-1",
+		locallyModified = true,
+		updateAvailable = true,
+		kept = kept == true,
+		files = {
+			{
+				name = "development.yaml",
+				kind = "template",
+				locallyModified = true,
+				updateAvailable = true,
+				localHash = "local-yaml",
+				bundledHash = "bundled-yaml",
+				diff = {
+					added = 1,
+					removed = 1,
+					more = 0,
+					lines = {
+						{ kind = "hunk", old = nil, new = nil, text = "@@ -1,3 +1,3 @@" },
+						{ kind = " ", old = 1, new = 1, text = "title: Development" },
+						{ kind = "-", old = 2, new = nil, text = "  review-fix limit: 5" },
+						{ kind = "+", old = nil, new = 2, text = "  review-fix limit: 3" },
+					},
+				},
+			},
+			{
+				name = "development.md",
+				kind = "skill",
+				locallyModified = false,
+				updateAvailable = true,
+				localHash = "local-md",
+				bundledHash = "bundled-md",
+				diff = {
+					added = 1,
+					removed = 0,
+					more = 0,
+					lines = {
+						{ kind = "hunk", old = nil, new = nil, text = "@@ -1,2 +1,3 @@" },
+						{ kind = " ", old = 1, new = 1, text = "# Development workflow" },
+						{ kind = "+", old = nil, new = 2, text = "A newer shipped sentence." },
+					},
+				},
+			},
+		},
+	}
 end
 
 local answers: { [string]: (arg: any) -> any } = {
@@ -373,6 +634,19 @@ local answers: { [string]: (arg: any) -> any } = {
 		direct_hosts:set(d)
 		return settled({ ok = true, active = arg.id, ["local"] = false })
 	end,
+	["settings.enroll_direct_peer"] = function(arg: any)
+		local d = hosts_copy()
+		for _, h in d.hosts do
+			if h.id == arg.id then
+				h.runsEngine = true
+				h.peer = true
+				h.deviceId = h.deviceId or "studio"
+				h.hostDeviceId = h.hostDeviceId or "studio"
+			end
+		end
+		direct_hosts:set(d)
+		return settled({ ok = true, outcome = "approved", id = arg.id })
+	end,
 	["settings.deactivate_direct_host"] = function()
 		local d = hosts_copy()
 		d.active = nil
@@ -444,6 +718,41 @@ local answers: { [string]: (arg: any) -> any } = {
 			rejected = {},
 		})
 	end,
+	-- Issue #849: locally modified seeded workflow updates, and their explicit
+	-- Update / Keep mine actions.
+	["workflows.updates"] = function()
+		return settled({ updates = workflow_updates:peek() })
+	end,
+	["workflows.update"] = function(arg: any)
+		local r = change({ updated = { "development.yaml" } })
+		if r.error then
+			return r
+		end
+		local next: { any } = {}
+		for _, u in workflow_updates:peek() do
+			if u.botId ~= arg.bot or u.templateId ~= arg.template then
+				table.insert(next, u)
+			end
+		end
+		workflow_updates:set(next)
+		return settled({ updated = { "development.yaml" } })
+	end,
+	["workflows.keep"] = function(arg: any)
+		local r = change({ kept = true })
+		if r.error then
+			return r
+		end
+		local next: { any } = {}
+		for _, u in workflow_updates:peek() do
+			local copy = if u.botId == arg.bot and u.templateId == arg.template then table.clone(u) else u
+			if u.botId == arg.bot and u.templateId == arg.template then
+				copy.kept = true
+			end
+			table.insert(next, copy)
+		end
+		workflow_updates:set(next)
+		return settled({ kept = true })
+	end,
 	["roles.list"] = function(arg: any)
 		if type(arg) == "table" and type(arg.bot) == "string" and arg.bot ~= "" then
 			return settled({
@@ -460,9 +769,9 @@ local answers: { [string]: (arg: any) -> any } = {
 			},
 		})
 	end,
-	-- Settings → Preset (issues #642 and #687): the bundled Development recipe
-	-- and one editable copy, with a previewed apply to a chosen bot. Writes
-	-- mutate this list so the page reads back what was saved.
+	-- Settings → Models → Presets (issues #642, #687 and #1081): the engine's
+	-- Default recipe and one saved copy, with a previewed apply to a chosen bot.
+	-- Writes mutate this list so the page reads back what was saved.
 	["presets.list"] = function()
 		return settled({ presets = preset_rows })
 	end,
@@ -490,7 +799,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		local bot = if type(arg) == "table" then arg.bot else nil
 		return settled({
 			presetId = preset,
-			presetName = "Development",
+			presetName = "Default",
 			botId = bot,
 			hasChanges = true,
 			changes = {
@@ -514,9 +823,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		if row == nil then
 			return settled(nil, "no such preset")
 		end
-		if row.bundled then
-			return settled(nil, "bundled presets cannot be edited: duplicate it")
-		end
+		-- (The Default preset is edited in place since issue #1081.)
 		if type(arg.name) == "string" and arg.name ~= "" then
 			row.name = arg.name
 		end
@@ -556,7 +863,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		local name = if type(arg) == "table" and type(arg.name) == "string" and arg.name ~= ""
 			then arg.name
-			else if source then `{source.name} copy` else "Development copy"
+			else if source then `{source.name} copy` else "Default copy"
 		local copy = {
 			id = id,
 			name = name,
@@ -571,6 +878,9 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["presets.delete"] = function(arg: any)
 		local id = if type(arg) == "table" then arg.preset else nil
+		if id == "default" then
+			return settled(nil, "the Default preset cannot be deleted: edit it instead")
+		end
 		for i, row in preset_rows do
 			if row.id == id then
 				table.remove(preset_rows, i)
@@ -690,6 +1000,462 @@ local answers: { [string]: (arg: any) -> any } = {
 	["wallpaper.keep"] = function(arg: any)
 		local name = string.match(arg.path, "[^/]+$") or arg.path
 		return settled({ path = arg.path, name = name, w = 512, h = 512 })
+	end,
+	-- Settings → Vault: the Local Vault's status, records/connections and
+	-- audit entries; reveal is person-only and logged, kill switch stops
+	-- reveal while metadata stays listable.
+	["vault.list"] = function()
+		if vault_offline:peek() then
+			return settled(nil, "offline")
+		end
+		local now = vault:peek()
+		local records = {}
+		for _, r in now.records do
+			local copy = table.clone(r)
+			copy.secret = nil
+			table.insert(records, copy)
+		end
+		local connections = {}
+		for _, c in now.connections do
+			table.insert(connections, table.clone(c))
+		end
+		return settled({
+			status = table.clone(now.status),
+			records = records,
+			connections = connections,
+		})
+	end,
+	["vault.audit"] = function()
+		if vault_offline:peek() then
+			return settled(nil, "offline")
+		end
+		local entries = {}
+		for _, e in vault:peek().entries do
+			table.insert(entries, table.clone(e))
+		end
+		return settled({ entries = entries })
+	end,
+	["vault.reveal"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local now = vault:peek()
+		if now.status.killSwitch then
+			return settled(nil, "kill switch")
+		end
+		local found = nil
+		for _, rec in now.records do
+			if rec.id == arg.id then
+				found = rec
+				break
+			end
+		end
+		if not found then
+			return settled(nil, "secret record not found")
+		end
+		local copy = vault_copy()
+		vault_audit(copy, { operation = "reveal", provider = found.provider, record_id = found.id, result = "ok" })
+		vault:set(copy)
+		return settled({ value = found.secret })
+	end,
+	["vault.delete"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local copy = vault_copy()
+		local found = nil
+		for i, rec in copy.records do
+			if rec.id == arg.id then
+				found = rec
+				table.remove(copy.records, i)
+				break
+			end
+		end
+		if not found then
+			return settled(nil, "secret record not found")
+		end
+		local kept = {}
+		for _, c in copy.connections do
+			local uses = c.kind == "provider" and c.service == found.provider or c.kind == "mcp" and c.id == `mcp:{found.identifiers.server or ""}`
+			if not uses then
+				table.insert(kept, c)
+			end
+		end
+		copy.connections = kept
+		copy.status.records = #copy.records
+		copy.status.connections = #copy.connections
+		vault_audit(copy, { operation = "delete_secret", provider = found.provider, record_id = found.id, result = "ok" })
+		vault:set(copy)
+		return settled({ deleted = true })
+	end,
+	["vault.delete_connection"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local copy = vault_copy()
+		local found = nil
+		for i, c in copy.connections do
+			if c.id == arg.id then
+				found = c
+				table.remove(copy.connections, i)
+				break
+			end
+		end
+		if not found then
+			return settled(nil, "connection not found")
+		end
+		copy.status.connections = #copy.connections
+		vault_audit(copy, { operation = "delete_connection", result = "ok" })
+		vault:set(copy)
+		return settled({ deleted = true })
+	end,
+	["vault.set_kill_switch"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local copy = vault_copy()
+		copy.status.killSwitch = arg.enabled == true
+		vault_audit(copy, {
+			operation = if arg.enabled then "kill_switch_on" else "kill_switch_off",
+			result = "ok",
+		})
+		vault:set(copy)
+		return settled(table.clone(copy.status))
+	end,
+	-- Stage 2 Vault host actions: connection save, OAuth, plugin grants and
+	-- one-time external-action confirmations. Secrets stay inside the fixture
+	-- and no answer here returns one.
+	["vault.pending_fills"] = function()
+		return settled({ requests = {} })
+	end,
+	["vault.save_connection"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		arg = arg or {}
+		local service = arg.service or ""
+		if not vault_service_ok(service) then
+			return settled(nil, "the connection service must be mail, google or apple")
+		end
+		local secret = arg.secret
+		if type(secret) ~= "string" or secret == "" or #secret > 4096 then
+			return settled(nil, "the connection needs a password")
+		end
+		if type(arg.totpSecret) == "string" and #arg.totpSecret > 512 then
+			return settled(nil, "the one-time-code secret is too long")
+		end
+		if not vault_endpoints_ok(arg.allowedEndpoints) then
+			return settled(nil, "connection endpoint names at least one allowed endpoint")
+		end
+		local copy = vault_copy()
+		local connection = vault_put_connection(copy, {
+			service = service,
+			kind = "app_password",
+			label = arg.accountLabel,
+			username = arg.username,
+			email = arg.email,
+			secret = secret,
+			allowedEndpoints = if type(arg.allowedEndpoints) == "table" then arg.allowedEndpoints else {},
+		})
+		vault:set(copy)
+		return settled({ connection = table.clone(connection) })
+	end,
+	["vault.oauth_start"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		arg = arg or {}
+		local service = arg.service or ""
+		if not vault_service_ok(service) then
+			return settled(nil, "the connection service must be mail, google or apple")
+		end
+		if type(arg.clientId) ~= "string" or arg.clientId == "" then
+			return settled(nil, "an OAuth connect needs a client id")
+		end
+		if type(arg.authorizationEndpoint) ~= "string" or not string.match(arg.authorizationEndpoint, "^https://") then
+			return settled(nil, "the authorization endpoint must be https")
+		end
+		if type(arg.tokenEndpoint) ~= "string" or not string.match(arg.tokenEndpoint, "^https://") then
+			return settled(nil, "the token endpoint must be https")
+		end
+		if type(arg.redirectUri) ~= "string" or arg.redirectUri == "" then
+			return settled(nil, "an OAuth connect needs a redirect URI")
+		end
+		if not vault_endpoints_ok(arg.allowedEndpoints) then
+			return settled(nil, "OAuth endpoint names at least one allowed endpoint")
+		end
+		local scopes = if type(arg.scopes) == "table" then arg.scopes else {}
+		if #scopes == 0 then
+			return settled(nil, "an OAuth connect needs a scope")
+		end
+		local state = `oauth-{vault_number()}`
+		local copy = vault_copy()
+		copy.pending_oauth[state] = {
+			service = service,
+			label = arg.accountLabel,
+			scopes = scopes,
+			clientId = arg.clientId,
+			authorizationEndpoint = arg.authorizationEndpoint,
+			redirectUri = arg.redirectUri,
+			allowedEndpoints = if type(arg.allowedEndpoints) == "table" then arg.allowedEndpoints else {},
+		}
+		vault:set(copy)
+		local sep = if string.find(arg.authorizationEndpoint, "?") then "&" else "?"
+		local url = string.format(
+			"%s%sresponse_type=code&client_id=%s&redirect_uri=%s&state=%s",
+			arg.authorizationEndpoint,
+			sep,
+			arg.clientId,
+			arg.redirectUri,
+			state
+		)
+		return settled({ authorizationUrl = url, state = state, expiresAt = os.time() * 1000 + 600000 })
+	end,
+	["vault.oauth_complete"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		arg = arg or {}
+		if type(arg.state) ~= "string" or arg.state == "" or type(arg.code) ~= "string" or arg.code == "" then
+			return settled(nil, "invalid")
+		end
+		local now = vault:peek()
+		local pending = now.pending_oauth and now.pending_oauth[arg.state]
+		if not pending then
+			return settled(nil, "that OAuth connect request is no longer pending")
+		end
+		local copy = vault_copy()
+		copy.pending_oauth[arg.state] = nil
+		local connection = vault_put_connection(copy, {
+			service = pending.service,
+			kind = "oauth_bundle",
+			label = pending.label,
+			secret = { accessToken = `fixture-oauth-token-{arg.state}`, refreshToken = "fixture-refresh-token" },
+			allowedEndpoints = pending.allowedEndpoints or {},
+		})
+		vault:set(copy)
+		return settled({ connection = table.clone(connection) })
+	end,
+	["vault.plugin_connections"] = function(arg: any)
+		arg = arg or {}
+		local pluginId = arg.pluginId or ""
+		if pluginId == "" then
+			return settled(nil, "invalid")
+		end
+		local now = vault:peek()
+		local out = {}
+		for _, g in now.grants or {} do
+			if g.pluginId == pluginId then
+				local c = vault_find_connection(now, g.connectionId)
+				if c and c.kind ~= "plugin" and c.status == "connected" and c.service == g.service then
+					table.insert(out, {
+						id = c.id,
+						service = c.service,
+						account_label = c.account_label,
+						status = c.status,
+					})
+				end
+			end
+		end
+		return settled({ connections = out })
+	end,
+	["vault.plugin_allow"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		arg = arg or {}
+		local pluginId = arg.pluginId or ""
+		local connectionId = arg.connectionId or ""
+		if pluginId == "" or connectionId == "" then
+			return settled(nil, "A grant needs a plugin and a connection")
+		end
+		local now = vault:peek()
+		local c = vault_find_connection(now, connectionId)
+		if not c then
+			return settled(nil, "connection not found")
+		end
+		if c.kind == "plugin" then
+			return settled(nil, "a plugin connection is never shared with another plugin")
+		end
+		if c.status ~= "connected" then
+			return settled(nil, "connection is not connected")
+		end
+		local service = c.service
+		if type(service) ~= "string" or service == "" then
+			return settled(nil, "connection has no service")
+		end
+		if not vault_service_ok(service) then
+			return settled(nil, "this connection isn't shared with plugins")
+		end
+		local actions = {}
+		local seen = {}
+		for _, action in arg.actions or {} do
+			if type(action) == "string" and action ~= "" and not seen[action] then
+				if string.match(action, "^" .. service .. "%.") == nil or not vault_action_ok(action) then
+					return settled(nil, "the requested action isn't available for this connection")
+				end
+				seen[action] = true
+				table.insert(actions, action)
+			end
+		end
+		if #actions == 0 then
+			return settled(nil, "A grant needs at least one action")
+		end
+		local copy = vault_copy()
+		local kept = {}
+		for _, g in copy.grants do
+			if not (g.pluginId == pluginId and g.connectionId == connectionId) then
+				table.insert(kept, g)
+			end
+		end
+		table.insert(kept, {
+			pluginId = pluginId,
+			connectionId = connectionId,
+			service = service,
+			actions = actions,
+		})
+		copy.grants = kept
+		vault_audit(copy, {
+			operation = "plugin_allow",
+			provider = pluginId,
+			connection_id = connectionId,
+			result = "ok",
+		})
+		vault:set(copy)
+		return settled({ pluginId = pluginId, connectionId = connectionId, actions = actions })
+	end,
+	["vault.plugin_revoke"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		arg = arg or {}
+		local pluginId = arg.pluginId or ""
+		local connectionId = arg.connectionId or ""
+		if pluginId == "" or connectionId == "" then
+			return settled(nil, "A grant needs a plugin and a connection")
+		end
+		local copy = vault_copy()
+		local kept = {}
+		for _, g in copy.grants do
+			if not (g.pluginId == pluginId and g.connectionId == connectionId) then
+				table.insert(kept, g)
+			end
+		end
+		copy.grants = kept
+		vault_audit(copy, {
+			operation = "plugin_revoke",
+			provider = pluginId,
+			connection_id = connectionId,
+			result = "ok",
+		})
+		vault:set(copy)
+		return settled({ revoked = true })
+	end,
+	["vault.action_get"] = function(arg: any)
+		arg = arg or {}
+		local id = arg.confirmationId or ""
+		if id == "" then
+			return settled(nil, "invalid")
+		end
+		local now = vault:peek()
+		for _, c in now.confirmations or {} do
+			if c.id == id and not c.used and c.expiresAt > os.time() * 1000 then
+				return settled({
+					confirmationId = c.id,
+					action = c.action,
+					connectionId = c.connectionId,
+					actionHash = c.actionHash,
+					summary = c.summary,
+					expiresAt = c.expiresAt,
+					confirmed = c.confirmed == true,
+				})
+			end
+		end
+		return settled(nil, "There is no pending confirmation")
+	end,
+	["vault.approve_fill"] = function()
+		return settled(nil, "Vault fills aren't available in preview")
+	end,
+	["vault.action_confirm"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		arg = arg or {}
+		local id = arg.confirmationId or ""
+		if id == "" then
+			return settled(nil, "invalid")
+		end
+		local allow = arg.allow == true
+		local now = vault:peek()
+		local found = nil
+		for _, c in now.confirmations or {} do
+			if c.id == id then
+				found = c
+				break
+			end
+		end
+		if not allow then
+			if found then
+				local copy = vault_copy()
+				local kept = {}
+				for _, c in copy.confirmations do
+					if c.id ~= id then
+						table.insert(kept, c)
+					end
+				end
+				copy.confirmations = kept
+				vault:set(copy)
+				return settled({
+					confirmationId = id,
+					confirmed = false,
+					cancelled = true,
+					said = "The person cancelled the action",
+				})
+			end
+			return settled({
+				confirmationId = id,
+				confirmed = false,
+				cancelled = true,
+				said = "The confirmation isn't pending",
+			})
+		end
+		if not found or found.used then
+			return settled(nil, "The confirmation isn't pending")
+		end
+		if found.expiresAt <= os.time() * 1000 then
+			local copy = vault_copy()
+			local kept = {}
+			for _, c in copy.confirmations do
+				if c.id ~= id then
+					table.insert(kept, c)
+				end
+			end
+			copy.confirmations = kept
+			vault:set(copy)
+			return settled(nil, "The confirmation has expired")
+		end
+		if found.confirmed then
+			return settled(nil, "The confirmation was already given")
+		end
+		local copy = vault_copy()
+		for _, c in copy.confirmations do
+			if c.id == id then
+				c.confirmed = true
+				break
+			end
+		end
+		vault:set(copy)
+		return settled({ confirmationId = id, confirmed = true })
 	end,
 }
 
@@ -918,6 +1684,25 @@ ui.command {
 		})
 	end,
 }
+-- Local Vault: reads fail, and the owner-only key-file fallback is in use.
+ui.command {
+	id = "settings_stub.vault_offline",
+	title = "Local Vault cannot be read",
+	run = function()
+		vault_offline:set(not vault_offline:peek())
+	end,
+}
+ui.command {
+	id = "settings_stub.vault_key_file",
+	title = "Local Vault uses the owner-only key file fallback",
+	run = function()
+		local copy = vault_copy()
+		copy.status.storage = "owner_only_file"
+		copy.status.usingKeyFile = true
+		copy.status.notice = "using owner-only key file"
+		vault:set(copy)
+	end,
+}
 -- Direct sync off, on and loopback: the row's three faces.
 ui.command {
 	id = "settings_stub.direct_sync_off",
@@ -1020,10 +1805,43 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_stub.viewer_host",
+	title = "Active host is a viewer pairing only",
+	run = function()
+		direct_hosts:set({
+			hosts = {
+				{ id = "studio.example.ts.net:47821", name = "Mac Studio", address = "studio.example.ts.net:47821", platform = "macos", active = true, seenAt = 1793600000, hostDeviceId = "studio" },
+				{ id = "air.example.ts.net:47821", name = "MacBook Air", address = "air.example.ts.net:47821", platform = "macos", active = false },
+			},
+			active = "studio.example.ts.net:47821",
+			["local"] = false,
+			applies = true,
+		} :: any)
+		require("@account/direct_hosts").load(true)
+	end,
+}
+ui.command {
+	id = "settings_stub.peer_host",
+	title = "Active host is an engine peer",
+	run = function()
+		direct_hosts:set({
+			hosts = {
+				{ id = "studio.example.ts.net:47821", name = "Mac Studio", address = "studio.example.ts.net:47821", platform = "macos", active = true, seenAt = 1793600000, deviceId = "studio", hostDeviceId = "studio", runsEngine = true, peer = true },
+				{ id = "air.example.ts.net:47821", name = "MacBook Air", address = "air.example.ts.net:47821", platform = "macos", active = false },
+			},
+			active = "studio.example.ts.net:47821",
+			["local"] = false,
+			applies = true,
+		} :: any)
+		require("@account/direct_hosts").load(true)
+	end,
+}
+ui.command {
 	id = "settings_stub.no_hosts",
 	title = "No paired hosts",
 	run = function()
 		direct_hosts:set({ hosts = {}, ["local"] = true } :: any)
+		require("@account/direct_hosts").load(true)
 	end,
 }
 ui.command {
@@ -1034,12 +1852,42 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_stub.workflow_updates",
+	title = "A locally modified workflow with a newer bundled copy",
+	run = function()
+		workflow_updates:set({ sample_workflow_update(false) })
+	end,
+}
+ui.command {
+	id = "settings_stub.workflow_updates_kept",
+	title = "The workflow update kept mine",
+	run = function()
+		workflow_updates:set({ sample_workflow_update(true) })
+	end,
+}
+ui.command {
 	id = "settings_stub.refuse_next",
 	title = "Refuse the next change",
 	run = function()
 		refuse:set(true)
 	end,
 }
+-- Issue #849: a fixture (or a test) may publish the locally modified workflow
+-- update before opening Settings → Workflow.
+function M.workflow_update(state: any)
+	if state == nil then
+		workflow_updates:set({})
+	elseif state == true then
+		workflow_updates:set({ sample_workflow_update(true) })
+	elseif state == false then
+		workflow_updates:set({ sample_workflow_update(false) })
+	elseif type(state) == "table" then
+		workflow_updates:set(state)
+	else
+		workflow_updates:set({ sample_workflow_update(false) })
+	end
+end
+
 -- Cloud, Billing and GitHub for Cloud (Settings → Cloud and → Billing),
 -- the same way: none until `cloud_stub.offer`.
 require("./cloud_stub")

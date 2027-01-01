@@ -197,6 +197,7 @@ impl EngineRpc {
         methods::START_TASK,
         methods::LIST_TASKS,
         methods::SET_TASK_STATUS,
+        methods::SET_TASK_ISSUE,
         methods::MEMORY_SEARCH,
         methods::CREATE_AUTOMATION,
         methods::LIST_AUTOMATIONS,
@@ -219,12 +220,14 @@ impl EngineRpc {
         methods::LIST_COLLABORATIONS,
         methods::START_WORKFLOW,
         methods::GET_WORKFLOW_STATE,
+        methods::WORKFLOW_WAIT,
         methods::ADVANCE_WORKFLOW,
         methods::SET_WORKFLOW_CRITERIA,
         methods::LIST_WORKFLOW_RUNS,
         methods::GET_WORKFLOW_SKILL,
         methods::LIST_WORKFLOW_TEMPLATES,
         methods::RECORD_WORKFLOW_ARTIFACT,
+        methods::WORKFLOW_MERGE,
         methods::START_WORKFLOW_REVIEW,
         methods::RECORD_WORKFLOW_VERDICT,
         methods::START_WORKFLOW_FAN_OUT,
@@ -252,11 +255,13 @@ impl EngineRpc {
         methods::BOT_SETTINGS,
         methods::SET_BOT_BINDING,
         methods::SET_BOT_THREADS,
+        methods::SET_BOT_DECISION_MODEL,
         methods::RENAME_BOT,
         methods::DELETE_BOT,
         methods::SET_BOT_SKILLS,
         methods::SET_BOT_TOOL_PROFILE,
         methods::SET_BOT_MCP_SERVERS,
+        methods::SET_BOT_DEVELOPMENT_WORKFLOW,
         methods::LINK_BOT_PROJECT,
         methods::UNLINK_BOT_PROJECT,
     ];
@@ -345,7 +350,10 @@ impl EngineRpc {
         // another device would receive it as a peer and could not check that
         // identity (it would take an agent's write for the person's). An agent
         // never carries one across devices; only the person's app routes them.
-        if Self::BOT_SCOPED_METHODS.contains(&method)
+        // `DesktopRuntime` is device-wide rather than bot-scoped, but stays on
+        // this device for an agent for the same reason: the target would see a
+        // peer and skip the agent gate's ownership checks with the next `Desktop`.
+        if (Self::BOT_SCOPED_METHODS.contains(&method) || method == methods::DESKTOP_RUNTIME)
             && let Some(target) = params
                 .get("targetDeviceId")
                 .and_then(Value::as_str)
@@ -353,10 +361,17 @@ impl EngineRpc {
                 .filter(|target| !target.is_empty())
             && target != self.workspace.device_id()
         {
-            return Err(refused(format!(
-                "{method} belongs to the bot conversation on this device, and an agent's call \
-                 reaches no other device for it: only the person's app may route it there"
-            )));
+            return Err(refused(if method == methods::DESKTOP_RUNTIME {
+                format!(
+                    "{method} is answered on this device for an agent, and an agent's call \
+                     reaches no other device for it: only the person's app may route it there"
+                )
+            } else {
+                format!(
+                    "{method} belongs to the bot conversation on this device, and an agent's call \
+                     reaches no other device for it: only the person's app may route it there"
+                )
+            }));
         }
         // The same holds for everything whose subject is a chat named by
         // argument: with no chat of its own a run cannot say which chat it is
@@ -414,17 +429,40 @@ impl EngineRpc {
             params["fromChatId"] = json!(chat);
             return Ok(params);
         }
-        // A browser tab is the calling chat's, whatever `chatId` the call
-        // carries: the engine takes the owner from the transport (issue #472),
-        // so a claim in the arguments cannot reach another chat's page.
+        // A browser call's `chatId` is the calling chat, whatever the
+        // arguments carry: the engine takes the owner from the transport
+        // (issue #472), so a new tab is attributed to the real caller; any tab
+        // in the window may still be named (issue #1040).
         if method == methods::BROWSER {
             if let Some(chat) = chat {
                 params["chatId"] = json!(chat);
             }
             return Ok(params);
         }
-        // Every tab in the window is the person's viewer's read (issue #535),
-        // not something an agent may use to look across chats.
+        // Stage 2 Vault host actions are the person's own (docs/design/vault.md
+        // §5.1, §5.4, §5.2): filling a browser field from the Vault, sharing a
+        // connection with a plugin, and confirming an external action are
+        // never triggered by an agent turn or a plugin message.
+        if matches!(
+            method,
+            methods::BROWSER_LOGIN_APPROVE
+                | methods::BROWSER_LOGIN_PENDING
+                | methods::PLUGIN_VAULT_ALLOW
+                | methods::PLUGIN_VAULT_REVOKE
+                | methods::PLUGIN_VAULT_CONNECTIONS
+                | methods::VAULT_ACTION_GET
+                | methods::VAULT_ACTION_CONFIRM
+                | methods::VAULT_OAUTH_START
+                | methods::VAULT_OAUTH_COMPLETE
+                | methods::VAULT_CONNECTION_SAVE
+        ) && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+        {
+            return Err(refused(
+                "Only the person approves a Vault fill, shares a connection with a plugin, or confirms an external action",
+            ));
+        }
+        // `BrowserTabs` is the app viewer's whole-window read with task/thread
+        // titles (issue #535); a bot's `browser` tool lists tabs itself.
         if method == methods::BROWSER_TABS
             && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
         {
@@ -446,6 +484,17 @@ impl EngineRpc {
                 return Err(refused("Only an agent running in a Crosspond chat waits on its work"));
             };
             params["chatId"] = json!(chat);
+            return Ok(params);
+        }
+        if method == methods::REGISTER_PROJECT {
+            let Some(chat) = chat.as_deref() else {
+                return Err(refused(format!(
+                    "Only an agent running in a Crosspond chat registers a project: the row records which chat added it ({no_chat})"
+                )));
+            };
+            // Provenance is the engine's, not the caller's: whatever the params
+            // said, the row records the chat this call runs in.
+            params["createdByChatId"] = json!(chat);
             return Ok(params);
         }
         let command = matches!(
@@ -1799,5 +1848,47 @@ mod tests {
         core.commands.stop(&own).await.unwrap();
         core.commands.stop(&others).await.unwrap();
         core.sessions.shutdown().await;
+    }
+
+    /// The desktop viewer's calls are the person's app's to route to a chat's
+    /// host. An agent's token names its own chat on this device, so forwarding
+    /// one would reach the host as a peer and lose that gate; the four
+    /// bot-scoped methods and the device-wide runtime probe stay local.
+    #[tokio::test]
+    async fn an_agents_desktop_calls_stay_on_its_own_device() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for method in [
+            methods::DESKTOP,
+            methods::DESKTOP_STATUS,
+            methods::DESKTOP_STOP,
+            methods::DESKTOP_TICKET,
+            methods::DESKTOP_RUNTIME,
+        ] {
+            let refused = with_caller(agent("chat-a"), async {
+                rpc.agent_gate(
+                    method,
+                    json!({ "targetDeviceId": "device-b", "chatId": "chat-a" }),
+                )
+            })
+            .await;
+            let said = match refused {
+                Ok(params) => panic!("{method} reached device-b as an agent: {params}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                said.contains("reaches no other device"),
+                "{method}: {said}"
+            );
+            // The same call addressed here passes the forwarding guard.
+            with_caller(agent("chat-a"), async {
+                rpc.agent_gate(
+                    method,
+                    json!({ "targetDeviceId": core.device_id, "chatId": "chat-a" }),
+                )
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{method} locally: {error}"));
+        }
     }
 }

@@ -212,10 +212,21 @@ pub(crate) struct AutomationCard {
 
 /// Routine machinery in a bot's conversation (a wake, mail, a labelled turn),
 /// folded to one line with a count: opened, it shows the underlying rows.
+/// A finished thread's result is the exception: it never unfolds, its one
+/// line says `Open thread` and opens that thread's child chat.
 pub(crate) struct Backstage {
     pub summary: PText,
     pub expanded: bool,
     pub items: Vec<BackstageItem>,
+    /// A finished thread's result: one line with no fold; `open_thread` (when
+    /// the body names its chat) is the action that opens the thread.
+    pub thread_result: bool,
+    pub open_thread: Option<BackstageOpen>,
+}
+
+pub(crate) struct BackstageOpen {
+    pub action: PText,
+    pub url: String,
 }
 
 pub(crate) struct BackstageItem {
@@ -745,14 +756,21 @@ impl RowBuilder {
             // carry no label and stay theirs.
             if bot.is_some() {
                 if let Some((label, body)) = zeron_proto::bot_turn::TurnLabel::parse(&text) {
-                    let core = self.backstage_row(
-                        ctx,
-                        &entry.id,
-                        "turn",
-                        &turn_summary(&label),
-                        turn_attention(&label, body),
-                        turn_items(&label, body),
-                    );
+                    let core = match &label {
+                        // A finished thread is opened, never unfolded: its result
+                        // body is Crosspond's prompt to the bot (desktop issue
+                        // #434). One line, a trailing Open thread action that
+                        // opens the thread's child chat.
+                        zeron_proto::bot_turn::TurnLabel::Result { about } => self.result_row(ctx, &entry.id, about, body),
+                        _ => self.backstage_row(
+                            ctx,
+                            &entry.id,
+                            "turn",
+                            &turn_summary(&label),
+                            turn_attention(&label, body),
+                            turn_items(&label, body),
+                        ),
+                    };
                     rows.push(Placed { core: Arc::new(core), gap, card: None });
                     return rows;
                 }
@@ -1161,8 +1179,49 @@ impl RowBuilder {
                 summary: prepare_plain(ctx, summary, style, lh, if attention { ColorRole::DangerSoft } else { ColorRole::TextTertiary }, WhiteSpace::Normal),
                 expanded,
                 items,
+                thread_result: false,
+                open_thread: None,
             }),
             copy_text: copy,
+        }
+    }
+
+    /// A thread's finished result in a bot's conversation: one line naming the
+    /// thread, with an `Open thread` action that opens its child chat (as
+    /// desktop's backstage row does). It has no disclosure and keeps no body:
+    /// what Crosspond handed the bot is never unfolded (issue #434).
+    fn result_row(&mut self, ctx: &mut Ctx, entry_id: &str, about: &str, body: &str) -> RowCore {
+        let key = row_key(&format!("{entry_id}#turn"));
+        let (size, lh) = TYPE.small;
+        let lh = ctx.typo.px(lh);
+        let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
+        let about = about.trim();
+        let summary = if about.is_empty() { "A thread's result".to_owned() } else { format!("A thread's result: {about}") };
+        let chat = zeron_proto::bot_thread::result_chat(body).map(str::to_owned);
+        let open_thread = chat.map(|chat| {
+            let action_style = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
+            BackstageOpen {
+                action: prepare_plain(ctx, "Open thread", action_style, lh, ColorRole::Accent, WhiteSpace::Normal),
+                url: format!("{OPEN_CHAT_SCHEME}://open?id={}", link_id(&chat)),
+            }
+        });
+        let mut copy_text = summary.clone();
+        if open_thread.is_some() {
+            copy_text.push_str("\nOpen thread");
+        }
+        RowCore {
+            key,
+            version: next_version(),
+            kind: RowKind::Backstage,
+            entry_id: Arc::from(entry_id),
+            content: Content::Backstage(Backstage {
+                summary: prepare_plain(ctx, &summary, style, lh, ColorRole::TextTertiary, WhiteSpace::Normal),
+                expanded: false,
+                items: Vec::new(),
+                thread_result: true,
+                open_thread,
+            }),
+            copy_text,
         }
     }
 }
@@ -2340,6 +2399,33 @@ fn place_automation(a: &AutomationCard, px: Px, x: f32, top: f32, cw: f32, mut o
 /// Open, the events sit under a hairline rail, each with its glyph.
 fn place_backstage(b: &Backstage, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
     use geom::*;
+    if b.thread_result {
+        // A finished thread: one line that never unfolds, its optional Open
+        // thread action trailing and the whole line a tap target for that chat.
+        let gap = px.v(10.0);
+        let action_w = b
+            .open_thread
+            .as_ref()
+            .map_or(0.0, |open| open.action.p.max_content_width().ceil().min((cw * 0.5).max(px.v(40.0))));
+        let summary_w = if action_w > 0.0 { (cw - action_w - gap).max(px.v(40.0)) } else { cw };
+        let summary_h = place_text(&b.summary, x, top, summary_w, None).min(b.summary.lh);
+        if let Some(out) = out.as_deref_mut() {
+            place_text_lines(&b.summary, x, top, summary_w, 1, px, out);
+            if let Some(open) = &b.open_thread {
+                let ax = x + (cw - action_w).max(0.0);
+                place_text_lines(&open.action, ax, top, action_w.max(1.0), 1, px, out);
+                out.links.push(super::display::LinkHit {
+                    x,
+                    y: top,
+                    w: cw,
+                    h: summary_h,
+                    url: open.url.clone(),
+                    scroller: None,
+                });
+            }
+        }
+        return summary_h;
+    }
     let chevron = px.v(BACKSTAGE_CHEVRON);
     let gap = px.v(7.0);
     let text_x = x + chevron + gap;
@@ -2420,10 +2506,12 @@ fn place_thread_chip(c: &ThreadChipRow, px: Px, x: f32, top: f32, cw: f32, mut o
 pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines: usize, px: Px, out: &mut DisplayBuilder) -> f32 {
     let runs_before = out.runs.len();
     let links_before = out.links.len();
-    if max_lines == 1 && t.p.max_content_width() > width {
-        // One unwrapped line; runs starting past the slot are dropped, the
-        // straddling one is clipped by the fade.
-        place_text(t, x, y, t.p.max_content_width() + 1.0, Some(out));
+    if max_lines == 1 {
+        // A one-line slot keeps only its first line and never folds downward:
+        // a forced break or a taller line box must not turn it into a
+        // bottom-faded first line. Overflow fades at the trailing edge instead.
+        let full = t.p.max_content_width();
+        place_text(t, x, y, full + 1.0, Some(out));
         let limit = x + width;
         let first_baseline = y + t.base;
         let mut i = runs_before;
@@ -2439,8 +2527,10 @@ pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines:
         // (an action trailing the clamped text) is not this line's to drop.
         let tail = out.links.split_off(links_before);
         out.links.extend(tail.into_iter().filter(|l| l.x < limit && l.y < y + t.lh));
-        let fw = px.v(geom::FADE).min(width);
-        out.fade(limit - fw, y, fw, t.lh, FadeEdge::Trailing);
+        if full > width {
+            let fw = px.v(geom::FADE).min(width);
+            out.fade(limit - fw, y, fw, t.lh, FadeEdge::Trailing);
+        }
         return t.lh;
     }
     let h = place_text(t, x, y, width, Some(out));
@@ -2571,7 +2661,11 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Automation(a) => {
             a.name.p.heap_bytes() + a.trigger.p.heap_bytes() + a.state.p.heap_bytes() + a.bot.p.heap_bytes() + a.action.as_ref().map_or(0, |(_, l)| l.p.heap_bytes())
         }
-        Content::Backstage(b) => b.summary.p.heap_bytes() + b.items.iter().map(|i| i.text.p.heap_bytes()).sum::<usize>(),
+        Content::Backstage(b) => {
+            b.summary.p.heap_bytes()
+                + b.items.iter().map(|i| i.text.p.heap_bytes()).sum::<usize>()
+                + b.open_thread.as_ref().map_or(0, |o| o.action.p.heap_bytes() + o.url.len())
+        }
         Content::ThreadChip(c) => c.text.p.heap_bytes() + c.open.len(),
         Content::Image { reference } => reference.len(),
         Content::Working { .. } | Content::Visual(_) => 0,

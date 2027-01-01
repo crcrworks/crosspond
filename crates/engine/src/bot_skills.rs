@@ -16,11 +16,12 @@
 //!   skill the bot has privately under the same name is left alone (the
 //!   private one is more specific, and it is the person's file).
 //!
-//! A link is removed only when it is ours — a symlink that resolves inside the
-//! library — so a folder someone put there by hand is never deleted by a later
-//! run. Syncing is idempotent and cheap (a directory read and a stat per
-//! entry), so run assembly does it before every bot turn: attaching a skill
-//! takes effect on the next turn, with no restart and no second store.
+//! A link is removed only when it is ours — a symlink (or, on Windows, an NTFS
+//! junction fallback) that resolves inside the library — so a folder someone
+//! put there by hand is never deleted by a later run. Syncing is idempotent
+//! and cheap (a directory read and a stat per entry), so run assembly does it
+//! before every bot turn: attaching a skill takes effect on the next turn, with
+//! no restart and no second store.
 
 use std::path::{Path, PathBuf};
 
@@ -203,7 +204,7 @@ pub fn sync(
         }
         let path = root.join(id);
         match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_symlink() => {
+            Ok(meta) if is_link(&meta) => {
                 if is_library_link(&path, library_root.as_deref()) {
                     outcome.linked.push(id.clone());
                 } else {
@@ -274,8 +275,9 @@ fn entries(root: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
-/// Whether `path` is a link this engine made: a symlink whose target resolves
-/// inside the library. A folder (or a link elsewhere) is the person's.
+/// Whether `path` is a link this engine made: a symlink or Windows junction
+/// whose target resolves inside the library. A folder (or a link elsewhere)
+/// is the person's.
 fn is_library_link(path: &Path, library_root: Option<&Path>) -> bool {
     let Some(library_root) = library_root else {
         return false;
@@ -283,7 +285,7 @@ fn is_library_link(path: &Path, library_root: Option<&Path>) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
-    if !meta.is_symlink() {
+    if !is_link(&meta) {
         return false;
     }
     let Ok(target) = std::fs::read_link(path) else {
@@ -297,6 +299,26 @@ fn is_library_link(path: &Path, library_root: Option<&Path>) -> bool {
     std::fs::canonicalize(target).is_ok_and(|target| target.starts_with(library_root))
 }
 
+/// Whether a directory entry is a link we may manage: a symlink, or on
+/// Windows any reparse point (which covers an NTFS junction, whether or not
+/// Rust's `FileType::is_symlink` classifies its mount-point tag as one).
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    if meta.is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(unix)]
 fn link(target: PathBuf, path: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, path)
@@ -304,10 +326,155 @@ fn link(target: PathBuf, path: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn link(target: PathBuf, path: &Path) -> std::io::Result<()> {
-    // A directory symlink. Creating one needs a privilege Windows grants only
-    // to elevated sessions or Developer Mode, so on a plain Windows profile
-    // this still reports the skill missing — as any link failure would.
-    std::os::windows::fs::symlink_dir(target, path)
+    link_with(&target, path, |target, path| {
+        std::os::windows::fs::symlink_dir(target, path)
+    })
+}
+
+/// Link `path` to `target` with `symlink`, falling back to an NTFS junction
+/// when symlinking is unavailable (a stock Windows profile without Developer
+/// Mode or elevation refuses directory symlinks with `ERROR_PRIVILEGE_NOT_HELD`).
+#[cfg(windows)]
+fn link_with(
+    target: &Path,
+    path: &Path,
+    symlink: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match symlink(target, path) {
+        Ok(()) => Ok(()),
+        Err(symlink_error) => match junction(target, path) {
+            Ok(()) => Ok(()),
+            Err(junction_error) => {
+                if symlink_error.raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD as i32)
+                {
+                    Err(junction_error)
+                } else {
+                    Err(symlink_error)
+                }
+            }
+        },
+    }
+}
+
+/// Create an NTFS directory junction at `link` pointing to the directory
+/// `target`. A junction is a mount-point reparse point, which the owner of the
+/// new directory can set without the symlink privilege; the buffer layout and
+/// DeviceIoControl call match Rust std's `junction_point`.
+#[cfg(windows)]
+fn junction(target: &Path, link: &Path) -> std::io::Result<()> {
+    use std::mem::{MaybeUninit, offset_of};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_POSIX_SEMANTICS,
+        MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+
+    let original: Vec<u16> = target.as_os_str().encode_wide().collect();
+    let verbatim_drive = [b'\\', b'\\', b'?', b'\\'].map(u16::from);
+    let nt_prefix = [b'\\', b'?', b'?', b'\\'].map(u16::from);
+    let nt_path: Vec<u16> =
+        if original.starts_with(&verbatim_drive) || original.starts_with(&nt_prefix) {
+            // Already verbatim: turn `\\?\` / `\??\` into `\??\`.
+            r"\??\"
+                .encode_utf16()
+                .chain(original[4..].iter().copied())
+                .collect()
+        } else {
+            let absolute = std::path::absolute(target)?;
+            let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+            if wide.len() >= 3 && wide[1] == b':' as u16 && wide[2] == b'\\' as u16 {
+                r"\??\".encode_utf16().chain(wide.iter().copied()).collect()
+            } else if wide.starts_with(&[b'\\' as u16, b'\\' as u16, b'.' as u16, b'\\' as u16]) {
+                r"\??\"
+                    .encode_utf16()
+                    .chain(wide[4..].iter().copied())
+                    .collect()
+            } else if wide.starts_with(&[b'\\' as u16, b'\\' as u16]) {
+                r"\??\UNC\"
+                    .encode_utf16()
+                    .chain(wide[2..].iter().copied())
+                    .collect()
+            } else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "junction target must be an absolute path",
+                ));
+            }
+        };
+
+    #[repr(C)]
+    struct MountPointBuffer {
+        reparse_tag: u32,
+        reparse_data_length: u16,
+        reserved: u16,
+        substitute_name_offset: u16,
+        substitute_name_length: u16,
+        print_name_offset: u16,
+        print_name_length: u16,
+        // The constant is the buffer size in bytes; this holds u16 units.
+        path_buffer: [MaybeUninit<u16>; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize / 2],
+    }
+
+    let mut buffer = MountPointBuffer {
+        reparse_tag: IO_REPARSE_TAG_MOUNT_POINT,
+        reparse_data_length: 0,
+        reserved: 0,
+        substitute_name_offset: 0,
+        substitute_name_length: (nt_path.len() * 2) as u16,
+        print_name_offset: ((nt_path.len() + 1) * 2) as u16,
+        print_name_length: 0,
+        path_buffer: [MaybeUninit::uninit(); MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize / 2],
+    };
+    let Some(path_buffer) = buffer.path_buffer.get_mut(..nt_path.len() + 2) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "junction target path is too long",
+        ));
+    };
+    let (name, terminators) = path_buffer.split_at_mut(nt_path.len());
+    for (slot, unit) in name.iter_mut().zip(nt_path.iter().copied()) {
+        slot.write(unit);
+    }
+    for slot in terminators {
+        slot.write(0);
+    }
+    let total_len = offset_of!(MountPointBuffer, path_buffer) + (nt_path.len() + 2) * 2;
+    buffer.reparse_data_length =
+        (total_len - offset_of!(MountPointBuffer, substitute_name_offset)) as u16;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true);
+    options.write(true);
+    options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_POSIX_SEMANTICS);
+    options.attributes(FILE_ATTRIBUTE_DIRECTORY);
+    let directory = options.open(link)?;
+    let mut returned = 0u32;
+    let result = unsafe {
+        DeviceIoControl(
+            directory.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            (&raw const buffer).cast(),
+            total_len as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if result == 0 {
+        let error = std::io::Error::last_os_error();
+        drop(directory);
+        // Do not leave the empty directory we made behind as a stray.
+        let _ = std::fs::remove_dir(link);
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -361,8 +528,11 @@ mod tests {
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
             threads: Default::default(),
+            decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            development_workflow: true,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -516,13 +686,103 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         let path = store.home("one").join(SKILLS_DIR).join("review");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&elsewhere, &path).unwrap();
+        link(elsewhere, &path).unwrap();
 
         let outcome = sync(&store, &library, &bot("one", &["review"])).unwrap();
         assert_eq!(outcome.shadowed, vec!["review".to_string()]);
-        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert!(is_link(&std::fs::symlink_metadata(&path).unwrap()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_link_falls_back_to_a_junction_without_symlink_privilege() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        write_skill(&library, "review", "Shared.");
+        let path = store.home("one").join(SKILLS_DIR).join("review");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // Stock Windows refuses symlink_dir with ERROR_PRIVILEGE_NOT_HELD;
+        // the fallback must still activate the skill as a junction.
+        link_with(&library.dir("review"), &path, |_, _| {
+            Err(std::io::Error::from_raw_os_error(
+                windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD as i32,
+            ))
+        })
+        .unwrap();
+
+        assert!(path.join(SKILL_FILE).is_file());
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(is_link(&meta));
+        let library_root = std::fs::canonicalize(library.root()).unwrap();
+        assert!(is_library_link(&path, Some(&library_root)));
+        assert!(private_skills(&store, "one", &library).is_empty());
+
+        let outcome = sync(&store, &library, &bot("one", &["review"])).unwrap();
+        assert_eq!(outcome.linked, vec!["review".to_string()]);
+        assert!(outcome.is_complete());
+        // A re-sync accepts the junction as ours and leaves it in place.
+        let again = sync(&store, &library, &bot("one", &["review"])).unwrap();
+        assert_eq!(again.linked, vec!["review".to_string()]);
+        assert!(path.join(SKILL_FILE).is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_into_the_library_is_detected_and_removed_without_touching_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        write_skill(&library, "review", "Shared.");
+        let path = store.home("one").join(SKILLS_DIR).join("review");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        junction(&library.dir("review"), &path).unwrap();
+
+        assert!(path.join(SKILL_FILE).is_file());
+        let library_root = std::fs::canonicalize(library.root()).unwrap();
+        assert!(is_library_link(&path, Some(&library_root)));
+        assert!(private_skills(&store, "one", &library).is_empty());
+        assert_eq!(
+            sync(&store, &library, &bot("one", &["review"]))
+                .unwrap()
+                .linked,
+            vec!["review".to_string()]
+        );
+
+        // Detaching removes the junction, never the library definition.
+        sync(&store, &library, &bot("one", &[])).unwrap();
+        assert!(!path.exists());
+        assert!(library.dir("review").join(SKILL_FILE).is_file());
+
+        // Re-attaching makes it again, and deleting the library entry takes
+        // the link away on the next sync.
+        junction(&library.dir("review"), &path).unwrap();
+        sync(&store, &library, &bot("one", &["review"])).unwrap();
+        std::fs::remove_dir_all(library.dir("review")).unwrap();
+        let outcome = sync(&store, &library, &bot("one", &["review"])).unwrap();
+        assert_eq!(outcome.missing, vec!["review".to_string()]);
+        assert!(!path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_foreign_junction_is_not_moved_by_a_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        write_skill(&library, "review", "Shared.");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let path = store.home("one").join(SKILLS_DIR).join("review");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        junction(&elsewhere, &path).unwrap();
+
+        let outcome = sync(&store, &library, &bot("one", &["review"])).unwrap();
+        assert_eq!(outcome.shadowed, vec!["review".to_string()]);
+        assert!(is_link(&std::fs::symlink_metadata(&path).unwrap()));
+        assert_eq!(private_skills(&store, "one", &library), vec!["review"]);
+        sync(&store, &library, &bot("one", &[])).unwrap();
+        assert!(path.exists(), "a foreign junction is left alone");
     }
 }

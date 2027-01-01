@@ -104,6 +104,9 @@ impl Harness for HeldHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        // Subscribe before recording the prompt: a test that waits for the
+        // prompt to land and then finishes the turn must find a receiver.
+        let finish = self.finish.subscribe();
         self.prompts.lock().unwrap().push(request.prompt.clone());
         self.requests.lock().unwrap().push(request.clone());
         let answer = self.asks.then(|| {
@@ -121,7 +124,6 @@ impl Harness for HeldHarness {
                 ..Default::default()
             }])
         });
-        let finish = self.finish.subscribe();
         let steering = controls.steering;
         let prompts = self.prompts.clone();
         let gate = self.mailbox_gate.lock().unwrap().take();
@@ -1129,7 +1131,10 @@ async fn queued_text_waits_for_a_steerable_turn_even_with_legacy_policy() {
 
     harness.finish.send(()).unwrap();
     wait_for(
-        || user_messages(&core).iter().any(|m| m == "first queued"),
+        || {
+            user_messages(&core).iter().any(|m| m == "first queued")
+                && prompts.lock().unwrap().iter().any(|p| p == "first queued")
+        },
         "first queued turn",
     )
     .await;
@@ -2413,9 +2418,17 @@ async fn a_send_issued_before_the_running_turn_started_is_the_next_turn_not_a_st
         .queue_command(&sent("second", "second, sent while away", 58_000))
         .unwrap();
     core.doc_host.enqueue_wakeup(CHAT).expect("wake the host");
+    // Both halves matter: the second sitting in the visible queue only proves
+    // it was held. The first's dispatch spawns its run and returns before the
+    // harness records the prompt, so the prompt landing is waited on too —
+    // asserting on the queue alone raced that spawn on a loaded runner and
+    // read `["opening"]` as a steer that never happened (issue #874).
     wait_for(
-        || queue_texts(&core) == vec!["second, sent while away"],
-        "the second to wait for the first turn",
+        || {
+            queue_texts(&core) == vec!["second, sent while away"]
+                && *prompts.lock().unwrap() == vec!["opening", "first, sent while away"]
+        },
+        "the second to wait for the first turn, with the first prompt delivered",
     )
     .await;
     assert_eq!(

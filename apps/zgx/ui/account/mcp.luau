@@ -64,6 +64,8 @@ export type Request = {
 	name: string?,
 	url: string?,
 	authKind: AuthKind?,
+	-- The id of an existing Vault secret the host resolves (never its value).
+	vaultSecretRef: string?,
 	command: string?,
 	args: { string }?,
 	accountLabel: string?,
@@ -103,6 +105,7 @@ export type UpsertRequest = {
 	args: { string }?,
 	env: { [string]: string }?,
 	authKind: AuthKind,
+	vaultSecretRef: string?,
 	bearerToken: string?,
 	headers: { [string]: string }?,
 	enabled: boolean?,

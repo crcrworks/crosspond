@@ -413,6 +413,7 @@ mod tests {
         let mut models: Vec<zeron_proto::Model> = listed
             .iter()
             .map(|id| zeron_proto::Model {
+                kind: Default::default(),
                 id: (*id).into(),
                 label: (*id).into(),
                 description: None,
@@ -450,6 +451,7 @@ mod tests {
         let mut rows: Vec<zeron_proto::Model> = both
             .iter()
             .map(|id| zeron_proto::Model {
+                kind: Default::default(),
                 id: (*id).into(),
                 label: (*id).into(),
                 description: None,
@@ -479,6 +481,7 @@ mod tests {
 
     fn model(id: &str, label: &str, provider: &str) -> Model {
         Model {
+            kind: Default::default(),
             id: id.into(),
             label: label.into(),
             provider: Some(zeron_proto::ModelProvider {

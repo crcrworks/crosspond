@@ -33,7 +33,7 @@ import sh.zeron.android.core.AppModel
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SignInScreen(model: AppModel, onConnectToHost: () -> Unit = {}) {
+fun SignInScreen(model: AppModel, onConnectToHost: () -> Unit = {}, onScanPairing: () -> Unit = {}) {
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -47,7 +47,7 @@ fun SignInScreen(model: AppModel, onConnectToHost: () -> Unit = {}) {
                 .background(colorResource(R.color.icon_background)),
         )
         Spacer(Modifier.height(32.dp))
-        Text("Zeron", style = MaterialTheme.typography.displayMedium)
+        Text("Crosspond", style = MaterialTheme.typography.displayMedium)
         Spacer(Modifier.height(10.dp))
         Text(
             "Follow and steer your coding agents from anywhere.",
@@ -63,6 +63,14 @@ fun SignInScreen(model: AppModel, onConnectToHost: () -> Unit = {}) {
             contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
         ) {
             Text("Connect to a computer", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onScanPairing,
+            modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight),
+            shapes = ButtonDefaults.shapes(),
+        ) {
+            Text("Scan pairing code", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
         }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(

@@ -152,7 +152,7 @@ test("Browser settings: a search of your own, checked for where its words go", f
 	app:set_state("browser_custom_search", "https://%s.example/")
 	app:frames(10)
 	-- (The tree cuts a long line short: its start.)
-	expect(shows(app, PAGE, "Use a web address with %s after the site")).to_be(true)
+	expect(shows(app, PAGE, "Use a web address with %s")).to_be(true)
 end)
 
 test("Browser settings: sites with their own zoom, reset", function()

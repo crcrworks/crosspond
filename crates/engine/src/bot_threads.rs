@@ -346,6 +346,32 @@ fn prune(state: &mut State) {
     state.threads.retain(|_| keep.next().unwrap_or(true));
 }
 
+/// The chats' archive flags, by id: what the supervisor watches on the
+/// workspace row stream so an archive wakes it at once without ordinary
+/// message/status row changes doing the same.
+fn archived_flags(chats: &[zeron_proto::Chat]) -> HashMap<String, bool> {
+    chats
+        .iter()
+        .map(|chat| (chat.id.clone(), chat.archived))
+        .collect()
+}
+
+async fn next_archive_change(
+    chats: &mut tokio::sync::watch::Receiver<Vec<zeron_proto::Chat>>,
+    seen: &mut HashMap<String, bool>,
+) -> bool {
+    loop {
+        if chats.changed().await.is_err() {
+            return false;
+        }
+        let now = archived_flags(&chats.borrow_and_update());
+        if now != *seen {
+            *seen = now;
+            return true;
+        }
+    }
+}
+
 /// Drains the sends, and reports what came back. One task, for the life of the
 /// engine.
 #[derive(Clone)]
@@ -364,6 +390,8 @@ impl Supervisor {
 
     async fn run(self) {
         let mut changed = self.threads.inner.changed.subscribe();
+        let mut chat_rows = self.workspace.watch_chats();
+        let mut archived = archived_flags(&chat_rows.borrow_and_update());
         // Sends that found the child busy: tries so far, and when to look again.
         let mut backoff: HashMap<String, (u32, tokio::time::Instant)> = HashMap::new();
         // Settles held back until a remote child's transcript catches up, and
@@ -377,6 +405,9 @@ impl Supervisor {
             let tick = tokio::time::sleep(wait);
             tokio::select! {
                 changed = changed.changed() => if changed.is_err() { return },
+                archive_changed = next_archive_change(&mut chat_rows, &mut archived) => {
+                    if !archive_changed { return };
+                }
                 () = tick => {}
             }
         }
@@ -407,8 +438,8 @@ impl Supervisor {
                     continue;
                 }
             };
-            if chat.archived && thread.is_open() {
-                self.settle(&thread, BotThreadStatus::Cancelled);
+            if thread.is_open() && self.archived_lineage(&chat) {
+                self.stop_archived_thread(thread, &chat).await;
                 continue;
             }
             // A message that never ran must not read as running. A send whose
@@ -531,6 +562,16 @@ impl Supervisor {
                 // another device has two channels to wait on (see
                 // `settle_when_replied`), and the look comes back sooner.
                 let hosted_here = chat.device_id == self.doc_host.device_id();
+                // A session row may still carry the previous turn's outcome
+                // while the current brief's turn has only been queued (a
+                // reviewer thread re-briefed for the next stage before the old
+                // turn settled). A settled status counts only once this brief's
+                // own message exists and its outcome finished no earlier than
+                // that message; remote transcripts may lag and use the catch-up
+                // path below.
+                if !self.outcome_belongs_to_brief(&thread, row, hosted_here) {
+                    continue;
+                }
                 if !self.settle_when_replied(&thread, status, hosted_here, settling) {
                     let wait = self.threads.timing().retry;
                     next = Some(next.map_or(wait, |n: Duration| n.min(wait)));
@@ -545,6 +586,46 @@ impl Supervisor {
         // no wait: keep the map to the threads this store still holds.
         settling.retain(|thread_id, _| rows.iter().any(|row| &row.thread_id == thread_id));
         next
+    }
+
+    /// Whether this chat or any chat above it in its parent chain is archived.
+    /// A bot thread hangs under its conversation, and a workflow reviewer can
+    /// hang under the thread that did the work, so archiving an ancestor takes
+    /// the thread off the screen too.
+    fn archived_lineage(&self, chat: &zeron_proto::Chat) -> bool {
+        if chat.archived {
+            return true;
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut parent = chat.parent_chat_id.clone();
+        while let Some(id) = parent {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            let Ok(Some(row)) = self.workspace.chat(&id) else {
+                break;
+            };
+            if row.archived {
+                return true;
+            }
+            parent = row.parent_chat_id.clone();
+        }
+        false
+    }
+
+    /// Stop an archived thread's live run, then settle its row as Cancelled.
+    /// The Interrupt goes through the command plane so it reaches a thread
+    /// hosted on another device and pauses any sends queued behind the turn,
+    /// rather than leaving the agent working invisibly behind the archive.
+    async fn stop_archived_thread(&self, thread: &BotThread, chat: &zeron_proto::Chat) {
+        if let Err(error) = self.doc_host.queue_command(
+            &chat.id,
+            zeron_doc::SessionCommandPayload::Interrupt {},
+        ) {
+            tracing::warn!(thread = %thread.thread_id, chat = %chat.id, %error,
+                "an archived thread's run couldn't be interrupted");
+        }
+        self.settle(thread, BotThreadStatus::Cancelled);
     }
 
     /// Whether the child's transcript holds the thread's first message.
@@ -587,6 +668,45 @@ impl Supervisor {
     /// The `Run` command that carried `thread`'s message, as the child's
     /// ledger last left it — the brief, or the follow-up that reopened a
     /// settled row (issue #409). `None`: no command ever carried that message.
+    /// When the thread's brief message entered its chat transcript, if it has
+    /// entered it yet. An old turn's session outcome must not settle a newer
+    /// brief whose message has not even been written to the transcript.
+    fn brief_message_created_at(&self, thread: &BotThread) -> Option<i64> {
+        let entries = self
+            .doc_host
+            .open(&thread.child_chat_id)
+            .ok()?
+            .doc()
+            .read_entries_shared()
+            .ok()?;
+        entries
+            .iter()
+            .find(|entry| entry.id == thread.message_id)
+            .map(|entry| entry.created_at)
+    }
+
+    /// Whether the session outcome a settled status was read from can belong
+    /// to this brief rather than to a previous turn in the same chat.
+    fn outcome_belongs_to_brief(
+        &self,
+        thread: &BotThread,
+        row: Option<&zeron_proto::Session>,
+        hosted_here: bool,
+    ) -> bool {
+        let Some(created_at) = self.brief_message_created_at(thread) else {
+            return !hosted_here;
+        };
+        let Some(outcome) = row.and_then(|row| row.last_turn_outcome.as_ref()) else {
+            return true;
+        };
+        let Some(message_at) =
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(created_at)
+        else {
+            return true;
+        };
+        outcome.finished_at >= message_at
+    }
+
     fn brief_command(&self, thread: &BotThread) -> Option<zeron_doc::SessionCommandEntry> {
         use zeron_doc::SessionCommandPayload;
         self.doc_host
@@ -741,23 +861,40 @@ impl Supervisor {
         // carried (the result body says where to look otherwise).
         let reply = read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id)
             .filter(|text| !text.trim().is_empty());
-        self.threads.update_thread(&thread.thread_id, |row| {
-            if row.status.is_settled() {
-                return;
-            }
-            row.status = status;
-            row.settled_at = Some(Utc::now());
-        });
-        if let Some(settled) = self.threads.get(&thread.thread_id) {
+        let now = Utc::now();
+        // The snapshot names the turn that actually settled. A row reopened
+        // for a new brief carries a different message id, and an old turn's
+        // settle must not mark that new row settled or report it as the new
+        // brief's outcome.
+        let applied = self
+            .threads
+            .update_thread(&thread.thread_id, |row| {
+                if row.status.is_settled() || row.message_id != thread.message_id {
+                    return false;
+                }
+                row.status = status;
+                row.settled_at = Some(now);
+                true
+            })
+            .unwrap_or(false);
+        if !applied {
+            return;
+        }
+        if let Some(settled) = self.threads.get(&thread.thread_id)
+            && settled.message_id == thread.message_id
+        {
             self.report(&settled, reply.as_deref());
             // A workflow thread that finishes its turn while its stage still
             // owes a deliverable (or carries an unspent exception) is woken
             // again with the exception brief, so a run cannot be stranded by
-            // an implementer that ended in prose (issue #823).
+            // an implementer that ended in prose (issue #823). The watchdog
+            // judges the turn this snapshot names, not whatever brief the row
+            // points at now.
             if settled.status == BotThreadStatus::Completed {
                 crate::rpc::workflows::workflow_thread_settled(
                     &self.doc_host,
                     &settled.child_chat_id,
+                    &thread.message_id,
                 );
             }
         }
@@ -774,7 +911,16 @@ impl Supervisor {
         let reply = match reply {
             Some(reply) => Some(reply.to_owned()),
             None => read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id),
-        };
+        }
+        .map(|reply| {
+            crate::reply_images::rewrite_result_images(
+                &self.doc_host,
+                &self.workspace,
+                &thread.child_chat_id,
+                &thread.parent_chat_id,
+                &reply,
+            )
+        });
         let body = zeron_proto::bot_thread::result_body(
             thread,
             reply.as_deref().filter(|r| !r.trim().is_empty()),

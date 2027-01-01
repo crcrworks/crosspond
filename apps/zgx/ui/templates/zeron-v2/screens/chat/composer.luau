@@ -1029,6 +1029,9 @@ local function Composer(): Node
 		chat = function(): string?
 			return session_id:get()
 		end,
+		bot = function(): string?
+			return bot_of(open())
+		end,
 	}
 
 	-- A queued message being edited in the composer: which, and the draft
@@ -1673,6 +1676,13 @@ local function Composer(): Node
 					end
 				end, function() end)
 			end,
+			on_sketch = function(png: string)
+				store.save_sketch(png):after(function(path: any)
+					if type(path) == "string" and path ~= "" then
+						shared.attach_files({ { name = "Sketch.png", path = path } })
+					end
+				end, function() end)
+			end,
 			-- (A drop on the pill: the chat's overlay goes with it.)
 			on_files = function(files: { any })
 				shared.dropping:set({})
@@ -1829,6 +1839,9 @@ local function Composer(): Node
 			on_close_question = asks.on_close_question,
 			on_back = asks.on_back,
 			approval = asks.approval,
+			vault = asks.vault,
+			on_vault_answer = asks.on_vault_answer,
+			on_vault_close = asks.on_vault_close,
 			ask_counts = asks.ask_counts,
 			on_prev_ask = asks.on_prev_ask,
 			on_next_ask = asks.on_next_ask,

@@ -145,6 +145,52 @@ function M.add(device: string, path: string, git: boolean, repo: string?)
 	end)
 end
 
+-- A GitHub repository URL (or `owner/repo`) added in one pass: clone/reuse,
+-- register the project, then link the bot the flow was opened for (or land in
+-- a new chat). `repo` is the canonical `owner/repo` the row showed.
+function M.add_url(device: string, url: string, repo: string?)
+	-- (Which bot this pick is for is taken now and let go, as M.add does.)
+	local bot = link_bot:peek()
+	link_bot:set(nil)
+	local function landed(id: string)
+		if bot == nil then
+			route.new_chat(id)
+			return
+		end
+		sessions.link_bot_project(bot, id):after(function() end, function(err: any)
+			toast.show { title = locale.s("shell.add_project.couldnt_link"), body = says(err), tone = "danger" }
+		end)
+	end
+	toast.show { title = locale.s("shell.add_project.adding_repo", { repo = repo or url }) }
+	projects.add_url(device, url, bot):after(function(added: any)
+		local id: string? = nil
+		if type(added) == "string" then
+			id = added
+		elseif type(added) == "table" then
+			if type(added.id) == "string" then
+				id = added.id
+			elseif type(added.project) == "table" and type(added.project.id) == "string" then
+				id = added.project.id
+			end
+		end
+		if not id then
+			return
+		end
+		if bot then
+			-- (The engine links the named bot in the same call; a fixture or
+			-- older engine that did not still gets the link here.)
+			local linked = type(added) == "table" and type(added.linkedBotId) == "string" and added.linkedBotId ~= ""
+			if not linked then
+				landed(id)
+			end
+		else
+			arriving:set(id)
+		end
+	end, function(err: any)
+		toast.show { title = locale.s("shell.add_project.couldnt_add"), body = says(err, url), tone = "danger" }
+	end)
+end
+
 -- `name` inside `parent`, with the separator the path already uses.
 local function join(parent: string, name: string): string
 	local sep = if string.find(parent, "\\", 1, true) and not string.find(parent, "/", 1, true) then "\\" else "/"
@@ -173,6 +219,100 @@ local function git_url(text: string): string?
 	tail = string.gsub(tail, "/$", "")
 	local owner, name = string.match(tail, "^([^/]+)/([^/]+)$")
 	return if owner and name then `{owner}/{name}` else nil
+end
+
+-- A GitHub repository address (`https://github.com/owner/repo`, `owner/repo`,
+-- `git@github.com:owner/repo.git`, …): its `owner/repo`, else nil. Other
+-- hosts are not GitHub projects and are refused by the row, not cloned.
+local function github_repo(text: string): string?
+	local t = string.match(text, "^%s*(.-)%s*$") or ""
+	if t == "" or string.find(t, "%s") then
+		return nil
+	end
+	local lower = string.lower(t)
+	local rest: string? = nil
+	for _, prefix in {
+		"https://github.com/",
+		"http://github.com/",
+		"https://www.github.com/",
+		"http://www.github.com/",
+		"ssh://git@github.com/",
+		"git@github.com:",
+	} do
+		if string.sub(lower, 1, #prefix) == prefix then
+			rest = string.sub(t, #prefix + 1)
+			break
+		end
+	end
+	if not rest then
+		if string.sub(lower, 1, 11) == "github.com/" then
+			rest = string.sub(t, 12)
+		elseif string.sub(lower, 1, 15) == "www.github.com/" then
+			rest = string.sub(t, 16)
+		else
+			rest = t
+		end
+	end
+	rest = string.gsub(rest, "[/]+$", "")
+	rest = string.gsub(rest, "%.git$", "")
+	if string.sub(rest, 1, 1) == "/" or string.sub(rest, 1, 1) == "~" or string.sub(rest, 1, 1) == "." then
+		return nil
+	end
+	local owner, name = string.match(rest, "^([%w_.-]+)/([%w_.-]+)$")
+	if not owner or not name or owner == "." or owner == ".." or name == "." or name == ".." then
+		return nil
+	end
+	return `{owner}/{name}`
+end
+-- Whether what's typed looks like a repository address at all (so an invalid
+-- or non-GitHub one is answered with a row that says why, not silence).
+local function looks_repo_url(text: string): boolean
+	local t = string.match(text, "^%s*(.-)%s*$") or ""
+	if t == "" then
+		return false
+	end
+	if string.find(t, "://", 1, true) or string.sub(t, 1, 4) == "git@" then
+		return true
+	end
+	return string.match(t, "^[%w_.-]+/[%w_.-]+$") ~= nil
+end
+-- A GitHub repository URL typed on a page: cloned/reused, registered, and
+-- linked (or an explicit refusal for a malformed or non-GitHub address).
+local function repo_item(device: string?, query: string, section: string, verb: string): any
+	local text = string.match(query, "^%s*(.-)%s*$") or query
+	if not looks_repo_url(text) then
+		return nil
+	end
+	local repo = github_repo(text)
+	return {
+		id = `repo-url:{text}`,
+		label = if repo
+			then locale.s("shell.add_project.add_from_url", { repo = repo })
+			else locale.s("shell.add_project.add_from_url_generic"),
+		section = section,
+		icon = "git-branch",
+		keywords = query,
+		verb = verb,
+		run = function()
+			if not repo then
+				toast.show {
+					title = locale.s("shell.add_project.couldnt_add"),
+					body = locale.s("shell.add_project.not_github_url", { url = text }),
+					tone = "danger",
+				}
+				return
+			end
+			if not device then
+				toast.show {
+					title = locale.s("shell.add_project.couldnt_add"),
+					body = locale.s("shell.add_project.not_connected"),
+					tone = "danger",
+				}
+				return
+			end
+			M.add_url(device, text, repo)
+		end,
+	}
 end
 
 -- A folder on `device` (nil `path`: its home), as a page: "Add this folder",
@@ -666,6 +806,11 @@ folder_page = function(device: string, path: string?, title: string, git: boolea
 				asked += 1
 				return offer(go_to(device, query))
 			end
+			local short = repo_item(device, query, locale.s("shell.add_project.from_github_url"), locale.s("shell.add_project.add_project"))
+			if short then
+				asked += 1
+				return offer(short)
+			end
 			local github = from_github(query)
 			local found = if home then in_home(query) else nil
 			if not found then
@@ -689,6 +834,11 @@ folder_page = function(device: string, path: string?, title: string, git: boolea
 		end
 		asked += 1
 		local url = string.match(query, "^%s*(.-)%s*$") or query
+		-- Only GitHub repository addresses are cloned from a typed address;
+		-- anything else is answered with a refusal rather than cloned.
+		if not github_repo(url) then
+			return offer(repo_item(device, query, locale.s("shell.add_project.from_github_url"), locale.s("shell.add_project.add_project")))
+		end
 		return {
 			after = function(_, ok: (any) -> ())
 				ok({
@@ -723,6 +873,10 @@ local function locations_page(device: string, name: string): Page
 	page.search = function(query: string): any
 		if typed_path(string.match(query, "^%s*(.-)%s*$") or "") then
 			return offer(go_to(device, query))
+		end
+		local item = repo_item(device, query, locale.s("shell.add_project.from_github_url"), locale.s("shell.add_project.add_project"))
+		if item then
+			return offer(item)
 		end
 		return nil
 	end
@@ -933,6 +1087,20 @@ local function root(): Page
 				return locale.s("shell.add_project.search_devices")
 			elseif field == "empty" then
 				return { title = locale.s("shell.add_project.no_devices"), hint = locale.s("shell.add_project.no_devices_hint") }
+			elseif field == "search" then
+				-- A repository URL typed at the first step clones on this
+				-- computer (the device the window runs on).
+				return function(query: string): any
+					local here = sessions.here:peek()
+					if not here then
+						return nil
+					end
+					local item = repo_item(here, query, locale.s("shell.add_project.from_github_url"), locale.s("shell.add_project.add_project"))
+					if not item then
+						return nil
+					end
+					return offer(item)
+				end
 			end
 			return nil
 		end,

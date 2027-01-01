@@ -72,6 +72,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         id: CHAT.into(),
         device_id: HOST.into(),
         title: Some("Live chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/Users/dev/live".into()),
         branch: Some("main".into()),
@@ -656,6 +657,16 @@ impl zeron_rpc::RpcService for HostService {
                     .push(params["spaceId"].as_str().unwrap_or_default().to_owned());
                 json!({ "ok": true })
             }
+            m::NEW_BOT_CHAT => {
+                let (_, _, mut chat) = host_rows(Utc::now());
+                chat.id = "chat-ada-new".into();
+                chat.title = Some("Ada 2".into());
+                chat.bot_id = Some(params["botId"].as_str().unwrap_or("ada").to_owned());
+                chat.bot_chat_kind = Some(zeron_proto::BotChatKind::Chat);
+                chat.last_message_at = None;
+                chat.room_gen = Some(2);
+                json!({ "chatId": chat.id, "chat": chat })
+            }
             m::GET_SEND_MODE => {
                 serde_json::to_value(SendModeStatus::of(*self.send_mode.lock().unwrap())).unwrap()
             }
@@ -871,6 +882,52 @@ async fn host_rpcs_ride_the_device_relay() {
         .await
         .unwrap();
     assert!(service.spaces.lock().unwrap().contains(&space_id));
+    client.shutdown();
+}
+
+/// The phone's bot-row `+`: the host writes the chat's row and answers
+/// `NewBotChat` with it. Even when that row has not reached this device's
+/// registry yet, the client holds the reply's copy so the chat can open at
+/// once instead of waiting for the next sync frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_bot_conversation_holds_its_chat_row_before_registry_sync() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let start = Instant::now();
+    while !(edge.relay_host_connected(HOST)
+        && client.workspace().device(HOST).is_some_and(|d| d.online))
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "host never reachable"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let made = client
+        .new_bot_conversation(HOST, "ada", None)
+        .await
+        .expect("NewBotChat crosses the relay");
+    assert!(
+        client.workspace().session(&made.chat_id).is_some(),
+        "the chat row from the reply is held before registry sync"
+    );
+    assert!(
+        client.open_session(&made.chat_id).is_ok(),
+        "the new chat opens at once, without waiting for the row to sync"
+    );
     client.shutdown();
 }
 

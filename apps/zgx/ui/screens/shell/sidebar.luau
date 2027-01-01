@@ -11,6 +11,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local Tasks = require("@account/tasks")
 local direct = require("@account/direct_hosts")
 local project_calls = require("@account/projects")
 -- The project editor (screens/shell/project_editor, its emoji picker and
@@ -37,6 +38,7 @@ local ds_session_row = require("@ds/session_row")
 -- sidebar's chats goes the way the rows stand, issue #479.)
 local ds_bot_row = require("@ds/bot_row")
 local activity = require("@app/screens/shell/activity")
+local Updates = require("@app/screens/shell/updates")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -340,18 +342,36 @@ local function asked_under(c: sessions.Chat, asked: { [string]: string }): strin
 	if next(asked) == nil then
 		return nil
 	end
-	local found: string? = nil
-	for _, child in sessions.descendants(c.id) do
-		local ask = asked[child.id]
-		if child.child_kind == "subagent" and ask then
-			if ask == "approval" then
-				return "approval"
-			elseif c.status == nil or c.status == "done" or c.status == "waiting" then
-				found = "input"
+	local closed = Tasks.closed_threads()
+	local children = (sessions.now:get().children or {}) :: { [string]: { sessions.Child } }
+	local seen: { [string]: boolean } = { [c.id] = true }
+	local function walk(id: string, blocked: boolean): string?
+		local found: string? = nil
+		for _, child in children[id] or {} do
+			if not seen[child.id] then
+				seen[child.id] = true
+				local hidden = blocked or closed[child.id] == true
+				if not hidden then
+					local ask = asked[child.id]
+					if child.child_kind == "subagent" and ask then
+						if ask == "approval" then
+							return "approval"
+						elseif c.status == nil or c.status == "done" or c.status == "waiting" then
+							found = "input"
+						end
+					end
+				end
+				local below = walk(child.id, hidden)
+				if below == "approval" then
+					return "approval"
+				elseif below ~= nil and found == nil then
+					found = below
+				end
 			end
 		end
+		return found
 	end
-	return found
+	return walk(c.id, closed[c.id] == true)
 end
 
 -- Which sessions show, as a plugin allowed to change how the sidebar shows
@@ -515,8 +535,9 @@ end)
 --
 -- Every such chat is the bot's row's, so the lists of chats leave them out
 -- (`bot_chats` below): one bot, its chats under it. A chat with nothing said
--- in it yet takes no row until its first message (issue #672); it still
--- exists, and the bot's `+` returns to it.
+-- in it yet takes no row until its first message (issue #672) — unless a bot
+-- opened it (`created_by_chat`, issue #894), which the person must be able
+-- to find; it still exists either way, and the bot's `+` returns to it.
 local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
 	local asked = asks:get()
@@ -549,6 +570,65 @@ local bots = ui.computed(function(): { any }
 		end
 		return a.i < b.i
 	end)
+	-- (A chat of an archived bot open now — chosen from the palette or a
+	-- link: the bot and that chat stand in the Bots tab for as long as the
+	-- chat is open, without restoring the bot or the chat. Derived from the
+	-- route alone, so leaving or closing the chat takes the temporary row
+	-- away, and nothing is written anywhere.)
+	local reveal_bot: any = nil
+	local reveal_chat: any = nil
+	local open_id = route.chat:get().session
+	if open_id then
+		local chat: any = nil
+		for _, c in now.chats do
+			if c.id == open_id then
+				chat = c
+				break
+			end
+		end
+		if not chat then
+			for _, c in now.archived or {} do
+				if c.id == open_id then
+					chat = c
+					break
+				end
+			end
+		end
+		if chat then
+			local bot_id = chat.bot
+			if not bot_id then
+				for _, b in now.archived_bots or {} do
+					if b.conversation == open_id then
+						bot_id = b.id
+						break
+					end
+				end
+			end
+			if bot_id then
+				local live = false
+				for _, b in now.bots or {} do
+					if b.id == bot_id then
+						live = true
+						break
+					end
+				end
+				if not live then
+					for _, b in now.archived_bots or {} do
+						local theirs = (chat.bot == b.id and chat.bot_kind == "chat")
+							or (chat.bot_kind == nil and chat.id == b.conversation)
+						if b.id == bot_id and theirs then
+							reveal_bot = b
+							reveal_chat = chat
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+	if reveal_bot then
+		table.insert(listed, { b = reveal_bot, i = #listed + 1 })
+	end
 	for _, entry in listed do
 		local b = entry.b
 		local row: any = {
@@ -606,9 +686,11 @@ local bots = ui.computed(function(): { any }
 				rank = if act then activity.rank(c, on_shelf) else nil,
 				-- (Nothing said in it yet — the host reads it off the chat row's
 				-- `lastMessageAt` — so the row can be one the bot's `+` opens
-				-- instead of making another, issue #212. Empty chats take no row
-				-- in the sidebar until their first message (issue #672).)
+				-- instead of making another, issue #212. A person's empty chats
+				-- take no row in the sidebar until their first message (#672);
+				-- a bot-opened one does (issue #894).)
 				empty = c.empty == true,
+				created_by_chat = c.created_by_chat,
 			}
 		end
 		-- (Its chats: every one it has that the person talks to it in — a
@@ -628,13 +710,22 @@ local bots = ui.computed(function(): { any }
 			local theirs = (c.bot == b.id and c.bot_kind == "chat")
 				or (c.bot_kind == nil and c.id == b.conversation)
 			local on_device = b.device == nil or b.device == "" or c.device == b.device
-			-- (An empty chat is hidden from the sidebar until its first message
-			-- (issue #672), while still existing for the bot's `+` to reuse —
-			-- `empty_chat` reads `sessions.now` directly, not this row.)
-			if theirs and on_device and c.empty ~= true and not seen[c.id] then
+			-- (A person's empty chat is hidden from the sidebar until its first
+			-- message (issue #672), while still existing for the bot's `+` to
+			-- reuse — `empty_chat` reads `sessions.now` directly, not this
+			-- row. A bot-opened empty chat (`created_by_chat`, issue #894) is
+			-- shown: the bot said it opened it, so it must be findable.)
+			if theirs and on_device and (c.empty ~= true or c.created_by_chat ~= nil) and not seen[c.id] then
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end
+		end
+		-- (The chat that revealed this archived bot: it may be archived
+		-- itself (in `now.archived`), so it is not among the live `chats`
+		-- above; it stands under the bot while it is the open one.)
+		if reveal_chat ~= nil and reveal_bot ~= nil and b.id == reveal_bot.id and not seen[reveal_chat.id] then
+			seen[reveal_chat.id] = true
+			table.insert(row.chats, entry(reveal_chat))
 		end
 		-- (The bot's row copies nothing from any chat: not a state, an unread
 		-- count, a thread count or a title (issues #545, #575). Each chat under
@@ -1009,12 +1100,37 @@ local function machine_name(): string
 	return locale.s("shell.sidebar.this_machine")
 end
 
--- You, at the foot: this computer's name. There is no account to name here
+-- The computer this session actually works through: the active paired host,
+-- when one is in use (the same active-host state the Devices switcher marks),
+-- else this machine. Never `"Local"`.
+local function active_host_name(): string?
+	if direct.local_mode:get() then
+		return nil
+	end
+	local active = direct.active:get()
+	for _, h in direct.hosts:get() or {} do
+		if (active ~= nil and h.id == active) or (active == nil and h.active == true) then
+			if h.name and h.name ~= "" then
+				return h.name
+			end
+		end
+	end
+	return nil
+end
+local direct_asked = false
+ui.effect(function()
+	if not direct_asked then
+		direct_asked = true
+		direct.load(true)
+	end
+end)
+
+-- You, at the foot: the computer in use. There is no account to name here
 -- any more (ADR 0083): the foot says which machine you are on, and the
 -- Devices page is where its hosts and pairings live.
 type User = { id: string?, name: string }
 local function user(): User
-	return { name = machine_name() }
+	return { name = active_host_name() or machine_name() }
 end
 
 -- What stands over you at the foot: the engine's update notice (C's
@@ -1099,7 +1215,16 @@ local function foot_notes(): Node
 		ui.div {
 			w_full = true,
 			mt = function(): any
-				return if notice_h:get() > 0 then "$zeron.list.gap" else 0
+				return if notice_h:get() > 0 and Updates.card_shown() then "$zeron.list.gap" else 0
+			end,
+			boundary.screen(boundary.named("shell.boundary.screen.update_card"), "@app/screens/shell/updates", function(updates): Node
+				return updates.Card()
+			end, { pass = true }),
+		},
+		ui.div {
+			w_full = true,
+			mt = function(): any
+				return if notice_h:get() > 0 or Updates.card_shown() then "$zeron.list.gap" else 0
 			end,
 			star(),
 		},
@@ -1349,9 +1474,6 @@ M.order = ui.state("shell_sidebar_order", {} :: { string })
 -- row the person can see is a row the keys reach — the bots' own rows are
 -- not among them: a click on one opens its Dashboard, not a chat.
 M.chats = ui.state("shell_sidebar_chats", {} :: { string })
--- (Whether the bots' section is open. The sidebar's own title toggles it, so
--- it is kept here, as its folds are, and read back by the step above.)
-M.bots_open = ui.state("shell_sidebar_bots_open", true)
 -- (Which sidebar tab — Bots or Chats — is chosen, for this window (a reload
 -- keeps it); nil until the person picks one, so it opens on Bots while there
 -- are bots and the tab bar is there, else on Chats. Issue #748.)
@@ -1364,14 +1486,12 @@ ui.effect(function()
 	local open = shared.expanded:get()
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
-	if M.bots_open:get() then
-		for _, b in bots do
-			local whole = open[ds_bot_row.more_key(b.id)] == true
-			for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
-				if not seen[c.id] then
-					seen[c.id] = true
-					table.insert(out, c.id)
-				end
+	for _, b in bots do
+		local whole = open[ds_bot_row.more_key(b.id)] == true
+		for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
+			if not seen[c.id] then
+				seen[c.id] = true
+				table.insert(out, c.id)
 			end
 		end
 	end
@@ -1682,6 +1802,23 @@ local function ask_delete(ids: { string })
 	end
 end
 
+-- Whether a chat has work that archiving it would leave running behind the
+-- screen: its own turn working or waiting, or a running thread / subagent
+-- under it (the row's own counts, at any depth).
+local function busy_chat(c: any): boolean
+	if c == nil then
+		return false
+	end
+	if c.status == "working" or c.status == "waiting" then
+		return true
+	end
+	return ((c.running_subagents or 0) + (c.working_side_chats or 0)) > 0
+end
+
+function M.busy_chat(c: any): boolean
+	return busy_chat(c)
+end
+
 -- A session's menu, as the gallery's (Crosspond's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
@@ -1698,7 +1835,7 @@ local function menu_of(wanted: { string }): { any }?
 		if c then
 			table.insert(ids, id)
 			table.insert(chats, c)
-			busy += if c.status == "working" or c.status == "waiting" then 1 else 0
+			busy += if busy_chat(c) then 1 else 0
 		end
 	end
 	if #ids == 0 then
@@ -2271,9 +2408,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 		bots = if props.island
 			then nil
 			else bots :: any,
-		-- (Its section's fold, kept here so the step above knows whether its
-		-- rows are the person's to reach.)
-		bots_open = if props.island then nil else M.bots_open,
 		tab = if props.island then nil else M.tab,
 		-- (A bot row dragged among the bots, issue #697: the new order goes to
 		-- the shared places preference (issue #798) and keeps a local mirror.
@@ -2327,7 +2461,13 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.show(function(): boolean
+				-- (Nothing to say while neither the project filter nor a narrowed
+				-- list shows: an empty notice still opened a gap under New chat.)
+				return shared.details.project_filter:get() or narrow:get() ~= nil
+			end, function(): Node
+				return ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() }
+			end),
 		tip = if props.island then nil else foot_notes(),
 		-- (The rail has no list to scroll, and its own folds.)
 		offset = if props.island then nil else shared.offset,

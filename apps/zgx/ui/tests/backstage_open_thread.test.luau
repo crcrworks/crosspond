@@ -91,3 +91,32 @@ test("a failed thread's row needs the person without unfolding the prompt", func
 	expect(app:has('.message-backstage >> role:button "Hide details"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+-- A thread title can be as long as the chat that named it. The row keeps to
+-- the transcript's measure: the title shortens (or wraps) instead of pushing
+-- the metadata and the row's own action out past the container's edge.
+local function bounds(app: any, target: string): (number, number, number, number)
+	local line = string.match(app:tree(target), "[^\n]+") or ""
+	local x, y, w, h = line:match(" (%-?[%d%.]+),(%-?[%d%.]+) ([%d%.]+)x([%d%.]+)")
+	expect(x ~= nil).to_be(true)
+	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
+end
+
+test("a long thread title keeps the row's metadata and action inside its container", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1000, 900)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("notice_ran_long")
+	app:frames(30)
+	local rx, _, rw = bounds(app, ".message-backstage")
+	local right = rx + rw
+	local tqx, _, tqw = bounds(app, '.message-backstage >> ~"Development workflow"')
+	local mqx, _, mqw = bounds(app, '.message-backstage >> ~"Dec 22, 8:36 PM"')
+	local bqx, _, bqw = bounds(app, '.message-backstage >> role:button "Open thread"')
+	expect(tqx >= rx).to_be(true)
+	expect(tqx + tqw <= right).to_be(true)
+	expect(mqx + mqw <= right).to_be(true)
+	expect(bqx + bqw <= right).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

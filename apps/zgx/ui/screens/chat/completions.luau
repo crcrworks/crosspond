@@ -18,6 +18,10 @@ local sessions = require("@account/sessions")
 local subbots = require("@account/subbots")
 local Carried = require("@app/screens/chat/carried")
 local ChatLinks = require("@app/screens/chat/chat_links")
+local TabLinks = require("@app/screens/chat/tab_links")
+local PanelState = require("@app/screens/panel/state")
+local BrowserTitles = require("@app/screens/panel/browser_titles")
+local BrowserApi = require("@app/screens/panel/browser_api")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
 local mentions = require("@ds/composer_mentions")
@@ -61,13 +65,17 @@ export type Bind = {
 	-- in (not listed among the chats `@` offers).
 	cargo: (() -> { any })?,
 	chat: (() -> string?)?,
+	-- The bot whose chat this is: `@` offers that bot's subbots and no other
+	-- bot's. Nil in an ordinary chat (which offers no subbot at all).
+	bot: (() -> string?)?,
 }
 
 -- `@`'s sections, in their order: the bots a message can name, the chat's
--- files, other chats, what the draft carries.
+-- files, the browser tabs open beside it, other chats, what the draft carries.
 local SECTIONS = {
 	{ id = "bots", key = "chat.composer.mention_sections.bots" },
 	{ id = "files", key = "chat.composer.mention_sections.files" },
+	{ id = "tabs", key = "chat.composer.mention_sections.tabs" },
 	{ id = "chats", key = "chat.composer.mention_sections.chats" },
 	{ id = "attachments", key = "chat.composer.mention_sections.attachments" },
 }
@@ -85,13 +93,19 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		return found
 	end
+	-- The bot whose chat this is, when it has one: only its subbots are offered
+	-- under `@` (never another bot's).
+	local function current_bot(): string?
+		local id = if b.bot then b.bot() else nil
+		return if type(id) == "string" and id ~= "" then id else nil
+	end
 	-- The bots and their subbots a message can name (`sessions.bots`, from the
 	-- engine's `WatchBots`; `subbots` from the account's list): each by the
 	-- handle the engine derives, so what the list offers is what the send
 	-- resolves against. A bot on another device is listed too and says where,
 	-- because the engine only hands a mention to an identity whose home is here.
 	local function bots(): { any }
-		return BotMention.section(sessions.bots:get(), sessions.device_name, subbots_by_bot())
+		return BotMention.section(sessions.bots:get(), sessions.device_name, subbots_by_bot(), current_bot())
 	end
 	-- What `@` offers: the bots, then the files of where it works, searched as
 	-- the mention is typed. (`/` and `$` come from the catalog, below.)
@@ -168,6 +182,47 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		return out
 	end
+	-- The browser tabs open in the panel beside this chat (screens/panel/
+	-- state): each by its page's title (else the one its tab opened with,
+	-- else its host), its host or address under it, its page id and address
+	-- in the link. A tab the panel holds is either the person's
+	-- `panel-browser-<tab>` page or a bot's `bot-<owner>-<n>` page; both are
+	-- ids the host's browser registry accepts.
+	local function tabs(): { any }
+		local page = if route.page then route.page:peek() else nil
+		local key = PanelState.key(
+			if route.session then route.session:peek() else nil,
+			if route.project then route.project:peek() else nil,
+			page
+		) or (if b.chat and b.chat() then `chat:{b.chat()}` else nil)
+		if not key then
+			return {}
+		end
+		local out = {}
+		for _, tab in PanelState.of(key).tabs do
+			if tab.kind == "browser" and type(tab.id) == "string" and tab.id ~= "" then
+				local web = if type(tab.web) == "string" and tab.web ~= "" then tab.web else `panel-browser-{tab.id}`
+				local url = if type(tab.url) == "string" and tab.url ~= "" then tab.url else nil
+				local named = BrowserTitles.of(tab.id)
+					or (if type(tab.title) == "string" and tab.title ~= "" then tab.title else nil)
+				local host = BrowserApi.host_of(url)
+				local title = TabLinks.title(named or host)
+				local link = TabLinks.link(web, title, url)
+				if link then
+					local detail = if host and host ~= title then host elseif url and url ~= title then url else nil
+					table.insert(out, {
+						section = "tabs",
+						value = BotMention.word(title),
+						label = title,
+						detail = detail,
+						icon = "global",
+						link = link,
+					})
+				end
+			end
+		end
+		return out
+	end
 	-- Whether the draft has an `@` anywhere: `@`'s other chats are listed
 	-- only then. (They're made from every chat, and the chat list changes
 	-- every few seconds while chats work on any device: each change made
@@ -187,6 +242,9 @@ function M.bind(b: Bind): { [string]: any }
 			local item = table.clone(f)
 			item.section = "files"
 			table.insert(at, item)
+		end
+		for _, tab in tabs() do
+			table.insert(at, tab)
 		end
 		if at_typed:get() then
 			for _, c in chats() do

@@ -549,6 +549,7 @@ end
 -- icon (or a chat's) before it. Its click is the document's `open`.
 local function mention_chip(span: { [any]: any }, target: string, name: string)
 	local chat = string.match(target, "^zeron%-chat:") ~= nil
+	local tab = string.match(target, "^zeron%-browser%-tab:") ~= nil
 	local dir = string.sub(target, -1) == "/"
 	-- (Its icon by its file's own name: a reply's link may say it in other
 	-- words, `[the config](src/config.rs:12)`.)
@@ -571,6 +572,7 @@ local function mention_chip(span: { [any]: any }, target: string, name: string)
 	span.radius = CHIP_RADIUS
 	span.icon = if chat
 		then chip_icon { src = "assets/icons/ui/side-chat.svg", tint = "$zeron.chip.glyph" }
+		elseif tab then chip_icon { src = "assets/icons/ui/global.svg", tint = "$zeron.chip.glyph" }
 		else chip_icon { src = `assets/icons/files/{set}/{FileIcon.of(if string.find(file, ".", 1, true) or dir then file else name, dir)}.svg` }
 end
 
@@ -901,6 +903,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				if
 					string.match(r.a, "^zeron%-file:")
 					or string.match(r.a, "^zeron%-chat:")
+					or string.match(r.a, "^zeron%-browser%-tab:")
 					or (chip and chip.file)
 				then
 					mention_chip(span, r.a, r.x)

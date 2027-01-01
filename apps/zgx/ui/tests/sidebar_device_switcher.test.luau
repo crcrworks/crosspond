@@ -6,7 +6,7 @@
 -- answered by ui/settings_stub.luau.
 
 local SIDE = "#shell-sidebar"
-local FOOT = `{SIDE} >> #sidebar-foot >> role:button "MacBook Pro"`
+local FOOT = `{SIDE} >> #sidebar-foot >> role:button`
 local MENU = "#sidebar-devices-menu"
 
 local function open(before: { string }?): any
@@ -48,6 +48,18 @@ local function switcher(app: any): any
 	app:frames(20)
 	return app
 end
+
+test("the footer names the active paired host and agrees with the switcher checkmark", function()
+	local app = open()
+	-- (Issue #1200: the footer and the Computers menu derive from the same
+	-- active-host state, never the local device row.)
+	expect(app:has(`{SIDE} >> #sidebar-foot >> role:button "Mac Studio"`)).to_be(true)
+	expect(app:has(`{SIDE} >> #sidebar-foot >> role:button "MacBook Pro"`)).to_be(false)
+	switcher(app)
+	expect(checked(app, "Mac Studio")).to_be(true)
+	expect(app:has(`{SIDE} >> #sidebar-foot >> role:button "Local"`)).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
 
 test("the footer device switcher lists paired hosts and marks the one in use", function()
 	local app = open()
@@ -106,6 +118,8 @@ test("switching back to this machine keeps the paired hosts for switching back",
 	expect(asked(app, "engine.restart")).to_be(true)
 	expect(closed(app)).to_be(true)
 	expect(app:state("direct_hosts_local")).to_be(true)
+	-- The footer follows the same state back to this computer's own name.
+	expect(app:has(`{SIDE} >> #sidebar-foot >> role:button "MacBook Pro"`)).to_be(true)
 	-- Reopened: this machine is checked, and every paired host is still there.
 	switcher(app)
 	expect(checked(app, "This machine")).to_be(true)

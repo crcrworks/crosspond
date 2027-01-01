@@ -21,7 +21,7 @@
 
 use chrono::Utc;
 use serde_json::json;
-use zeron_proto::task::{Task, TaskStatus, TaskThread};
+use zeron_proto::task::{Task, TaskIssue, TaskStatus, TaskThread};
 use zeron_rpc::{RpcError, RpcReply};
 
 use crate::tasks::{self, NewTask, TaskStore};
@@ -31,7 +31,7 @@ use super::EngineRpc;
 
 impl EngineRpc {
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
-    /// project?, worktree?, subbot?}` → `{task, thread, run}`.
+    /// project?, worktree?, subbot?, issue?}` → `{task, thread, run}`.
     ///
     /// Starts one thread with the brief and writes the task that holds it, in
     /// one call: a task without its thread is a note, and a thread without its
@@ -58,13 +58,25 @@ impl EngineRpc {
             #[serde(default)]
             workflow: Option<String>,
             /// The named route the task's run walks (issue #419): `feature`,
-            /// `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
             /// `prototype`, `spec`, `eval`, `visual-parity`.
-            /// Omitted is the template's own default route.
+            /// Omitted is the template's own default route; each path starts
+            /// at its own entry stage (issue #1206).
             #[serde(default)]
             path: Option<String>,
+            /// The start node the starter names directly (issue #1206): the
+            /// stage the run begins in. Omitted is the path's entry (or the
+            /// template's own entry). A name the template does not declare is
+            /// refused by name before any thread starts.
+            #[serde(default, alias = "startNode", alias = "entry")]
+            start: Option<String>,
             #[serde(default)]
             criteria: Option<Vec<String>>,
+            /// The GitHub issue this task is linked to up front (issue #861):
+            /// its URL or `owner/repo#N`. A workflow's `publish-issue` fills it
+            /// when this is absent.
+            #[serde(default)]
+            issue: Option<String>,
             #[serde(default)]
             project: Option<String>,
             /// An existing worktree of that project to work in instead of a
@@ -107,6 +119,15 @@ impl EngineRpc {
         let Some(store) = self.doc_host.tasks() else {
             return Err(RpcError::Failed("the task ledger is not wired here".into()));
         };
+        let linked_issue = match p
+            .issue
+            .as_deref()
+            .map(str::trim)
+            .filter(|issue| !issue.is_empty())
+        {
+            Some(raw) => Some(TaskIssue::parse(raw).map_err(RpcError::BadParams)?),
+            None => None,
+        };
         let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
         let task_id = format!("task-{}", crate::new_id());
         let mut new = NewTask {
@@ -117,7 +138,9 @@ impl EngineRpc {
             title: p.title,
             workflow: p.workflow,
             path: p.path,
+            start: p.start,
             criteria: p.criteria.unwrap_or_default(),
+            issue: linked_issue,
             threads: Vec::new(),
             workflow_run_id: None,
         };
@@ -125,17 +148,26 @@ impl EngineRpc {
         // the ledger would refuse. The templates are this bot's own (issue
         // #145), so a workflow the bot wrote is as good as the bundled one.
         let templates =
-            crate::workflows::TemplateLibrary::for_bot_home(&self.bot_store().home(&bot.id));
+            crate::workflows::TemplateLibrary::for_bot(&bot, &self.bot_store().home(&bot.id));
         let prepared = tasks::prepare(&new, &templates).map_err(RpcError::Failed)?;
         // Who does the work (ADR 0046 §5, issues #241, #310, #365 and #641):
         // the subbot this bot's binding puts on the entry stage's role
         // (`implementer` for the bundled workflow), else the bot itself. A
         // plain task names no workflow and so no role, and runs as it did.
-        let entry_role = prepared
-            .template
-            .as_ref()
-            .and_then(|template| template.role_of(&template.entry))
-            .map(str::to_string);
+        let entry_role = prepared.template.as_ref().and_then(|template| {
+            let entry = prepared
+                .start
+                .as_deref()
+                .and_then(|stage| template.stage_name(stage))
+                .or_else(|| {
+                    prepared
+                        .path
+                        .as_deref()
+                        .and_then(|path| template.entry_of(Some(path)))
+                })
+                .unwrap_or(&template.entry);
+            template.role_of(entry)
+        }).map(str::to_string);
         // Resolved through the one chain (issue #387, issue #641): this bot's
         // own binding → the bot's thread model, with the acting subbot resolved
         // on its own axis first. The account's shared binding is only a birth
@@ -208,43 +240,68 @@ impl EngineRpc {
             tracing::info!(task = %task_id, %note, "the task's entry role resolved");
         }
         // The machine layer, when the task walks a workflow: one run, whose task
-        // id is this task's. A failure here releases the held thread row rather
-        // than leaving it unsent.
-        let started = (|| -> Result<Option<WorkflowRun>, RpcError> {
+        // id is this task's. Its entry stage's forge steps run at birth (issue
+        // #362), so an issue the run files or adopts can be linked on the task
+        // (issue #861). A failure here releases the held thread row rather than
+        // leaving it unsent.
+        let started = async {
             match prepared.workflow {
                 Some(ref workflow) => {
                     let workflows = self.doc_host.workflows().ok_or_else(|| {
                         RpcError::Failed("the workflow ledger is not wired here".into())
                     })?;
-                    let run = workflows
-                        .start(
-                            NewRun {
-                                task_id: task_id.clone(),
-                                chat_id: Some(thread.child_chat_id.clone()),
-                                // The thread's own folder (issue #297): a task's
-                                // thread is placed where its spawn says, and its
-                                // run works there — the thread row is the only
-                                // place that says where.
-                                cwd: self
-                                    .workspace
-                                    .chat(&thread.child_chat_id)
-                                    .ok()
-                                    .flatten()
-                                    .and_then(|row| row.cwd),
-                                workflow: workflow.clone(),
-                                path: prepared.path.clone(),
-                                template: prepared.template.clone(),
-                                criteria: prepared.criteria.clone(),
-                                note: Some(format!("started as task `{}`", prepared.title)),
-                            },
-                            Utc::now(),
-                        )
-                        .map_err(RpcError::Failed)?;
-                    Ok(Some(run))
+                    let template = prepared.template.as_ref().ok_or_else(|| {
+                        RpcError::Failed("the workflow template is missing".into())
+                    })?;
+                    // The thread's own folder (issue #297): a task's thread is
+                    // placed where its spawn says, and its run works there — the
+                    // thread row is the only place that says where.
+                    let raw_cwd = self
+                        .workspace
+                        .chat(&thread.child_chat_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|row| row.cwd);
+                    // Persist the host-absolute folder, never the stored `~`
+                    // spelling (issue #1004).
+                    let cwd = self.resolved_cwd_string(raw_cwd.as_deref()).map_err(|reason| {
+                        RpcError::Failed(format!(
+                            "the run's working folder could not be resolved: {reason}"
+                        ))
+                    })?;
+                    let note = format!("started as task `{}`", prepared.title);
+                    let new_run = NewRun {
+                        task_id: task_id.clone(),
+                        chat_id: Some(thread.child_chat_id.clone()),
+                        cwd,
+                        workflow: workflow.clone(),
+                        path: prepared.path.clone(),
+                        start: prepared.start.clone(),
+                        template: prepared.template.clone(),
+                        criteria: prepared.criteria.clone(),
+                        note: Some(note.clone()),
+                    };
+                    let publications = Box::pin(self.publish_start(
+                        template,
+                        &new_run,
+                        Some(note.as_str()),
+                    ))
+                    .await?;
+                    let now = Utc::now();
+                    let run = workflows.start(new_run, now).map_err(RpcError::Failed)?;
+                    let run = if publications.is_empty() {
+                        run
+                    } else {
+                        workflows
+                            .record_publications(&run.id, publications, now)
+                            .map_err(RpcError::Failed)?
+                    };
+                    Ok::<Option<WorkflowRun>, RpcError>(Some(run))
                 }
                 None => Ok(None),
             }
-        })();
+        }
+        .await;
         let run = match started {
             Ok(run) => run,
             Err(error) => {
@@ -308,6 +365,20 @@ impl EngineRpc {
         if let Some(threads) = self.doc_host.bot_threads() {
             threads.release(&thread.thread_id);
         }
+        // A workflow that declares forge publish steps is starting without a
+        // project in a folder that is not a GitHub checkout (issue #991): say
+        // so in the reply, without refusing a legitimate local run.
+        let warning = match run.as_ref() {
+            Some(run) => {
+                self.publish_setup_warning(
+                    prepared.template.as_ref(),
+                    thread.workspace.is_some(),
+                    run.cwd.as_deref(),
+                )
+                .await
+            }
+            None => None,
+        };
         // The container: both the thread and (when it walks one) the run.
         new.title = prepared.title;
         new.workflow = prepared.workflow;
@@ -319,6 +390,16 @@ impl EngineRpc {
             added_at: Utc::now(),
         }];
         new.workflow_run_id = run.as_ref().map(|run| run.id.clone());
+        // A workflow's `publish-issue` filed or adopted the task's issue at the
+        // run's birth (issue #362): link it unless the caller named one
+        // explicitly (issue #861: an explicit link is never overwritten).
+        if new.issue.is_none() {
+            new.issue = run
+                .as_ref()
+                .and_then(|run| run.published_issue())
+                .and_then(|row| row.url.as_deref())
+                .and_then(|url| TaskIssue::parse(url).ok());
+        }
         // The per-task cap as this bot resolves it (issue #406): its own
         // override, else this device's, else the constant — and the refusal
         // names that number.
@@ -326,28 +407,31 @@ impl EngineRpc {
         let task = store
             .create(new, &templates, limits.max_per_task as usize, Utc::now())
             .map_err(RpcError::Failed)?;
-        // An entry stage that is judged (development's `triage` gate, issue
-        // #810) opens its review once the task row exists, so the reviewer
+        // An entry stage that is judged (issue #810) opens its review once the
+        // task row exists, so the reviewer
         // thread joins the task beside the implementer and reads the run's
-        // checkout. The run is re-read first: the host may already have cut
-        // the thread's worktree and stamped its path on the run.
-        let run = run.map(|run| {
-            if let Some(store) = self.doc_host.workflows() {
-                let current = store.get(&run.id).unwrap_or(run);
-                self.open_entry_review(&store, &current)
-            } else {
-                run
-            }
-        });
+        // checkout. The entry review waits for the drain to stamp the thread's
+        // worktree on the run before building the reviewer (issue #959).
+        let run = match run {
+            Some(run) => Some(match self.doc_host.workflows() {
+                Some(store) => self.open_entry_review(&store, &run).await,
+                None => run,
+            }),
+            None => None,
+        };
         let task = store.get(&task.task_id).unwrap_or(task);
         tracing::info!(task = %task.task_id, bot = %task.bot_id, thread = %thread.thread_id,
             workflow = task.workflow.as_deref().unwrap_or("none"),
             "a task was started");
-        RpcReply::value(&json!({
+        let mut reply = json!({
             "task": self.task_view(&task),
             "thread": thread,
             "run": run.as_ref().map(|run| self.workflow_view(run)),
-        }))
+        });
+        if let Some(warning) = warning {
+            reply["warning"] = json!(warning);
+        }
+        RpcReply::value(&reply)
     }
 
     /// `ListTasks {botId?, chatId?, open?}` → `{tasks}`, newest first: what a
@@ -430,6 +514,49 @@ impl EngineRpc {
             .map_err(RpcError::Failed)?;
         tracing::info!(task = %moved.task_id, status = moved.status.as_str(),
             "a task's status moved");
+        // Closing the task ends the run's wait for a person and its pending
+        // workflow cards (issue #1041): the run keeps its history and position,
+        // but a closed task's card must not stay answerable.
+        self.doc_host.settle_closed_task(&moved);
+        RpcReply::value(&json!({ "task": self.task_view(&moved) }))
+    }
+
+    /// `SetTaskIssue {task, issue?}` → `{task}`: link, replace or clear a
+    /// task's GitHub issue (issue #861). `issue` is a GitHub issue URL or
+    /// `owner/repo#N`; absent/empty clears the link. An agent changes only its
+    /// own bot's tasks.
+    pub(super) fn set_task_issue(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            task: String,
+            #[serde(default)]
+            issue: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.task_store()?;
+        let calling = super::bot_threads::calling_chat();
+        let scope = match &calling {
+            Some(chat) => Some(self.bot_conversation(chat)?),
+            None => None,
+        };
+        let task = store
+            .resolve(&p.task, scope.as_deref())
+            .map_err(RpcError::Failed)?;
+        let issue = match p
+            .issue
+            .as_deref()
+            .map(str::trim)
+            .filter(|issue| !issue.is_empty())
+        {
+            Some(raw) => Some(TaskIssue::parse(raw).map_err(RpcError::BadParams)?),
+            None => None,
+        };
+        let moved = store
+            .set_issue(&task.task_id, issue, Utc::now())
+            .map_err(RpcError::Failed)?;
+        tracing::info!(task = %moved.task_id, issue = ?moved.issue.as_ref().map(|i| &i.url),
+            "a task's issue moved");
         RpcReply::value(&json!({ "task": self.task_view(&moved) }))
     }
 

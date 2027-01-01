@@ -393,6 +393,59 @@ local GROUPS: { Group } = {
 					end,
 				}
 			end)(),
+			{
+				id = "sketch",
+				title = "Sketch",
+				about = "The composer's drawing pad: pen and shapes, pan and zoom, undo and redo, then attach the sketch as a PNG.",
+				demo = function()
+					local open = ui.state("sketch_page_open", true)
+					local saved = ui.state("sketch_page_saved", "")
+					return ui.column {
+						gap = "$space.4",
+						ui.row {
+							gap = "$space.3",
+							items = "center",
+							ds.Button {
+								"Open sketch pad",
+								tone = "secondary",
+								size = "sm",
+								disabled = function(): boolean
+									return open:get()
+								end,
+								on_click = function()
+									open:set(true)
+								end,
+							},
+							ui.text {
+								function(): string
+									return if saved:get() ~= "" then saved:get() else "Draw with the pen or a shape, then attach."
+								end,
+								text_size = "$font.size.sm",
+								color = "$text.secondary",
+							},
+						},
+						ui.div {
+							w_full = true,
+							h = 460,
+							rounded = "$radius.md",
+							overflow = "hidden",
+							border = 1,
+							border_color = "$border",
+							ui.show(open, function(): Node
+								return ds.Sketch {
+									on_close = function()
+										open:set(false)
+									end,
+									on_attach = function(png: string)
+										saved:set(`Attached a {#png}-byte PNG sketch.`)
+										open:set(false)
+									end,
+								}
+							end),
+						},
+					}
+				end,
+			},
 		},
 	},
 	{

@@ -50,6 +50,10 @@ export type Model = {
 	value: string,
 	label: string,
 	harness: string,
+	-- "standard" (a conversation/turn model) or "decision" (a typed decision
+	-- model: Gemini Decision 2, or Jev (jev-latest)). Omitted reads as
+	-- standard.
+	kind: string?,
 	provider: Provider?,
 	efforts: { EffortSlider.Level }?,
 	effort: string?,
@@ -57,6 +61,10 @@ export type Model = {
 	options: { Option }?,
 	default: boolean?,
 }
+-- A subbot a workflow role may choose in the opt-in Subbot tab: its name,
+-- what it is for, the model it effectively runs (its own, or the bot's it
+-- follows), and that model's harness when known (whose mark the row wears).
+export type Subbot = { id: string, name: string, description: string?, model: string?, harness: string? }
 -- An account of an agent: how much of its plan it has used (what the ring
 -- and the row say; nil: nothing reported), its windows said in words (or why
 -- not), whether it's the one in use, and whether it can be moved to.
@@ -87,6 +95,29 @@ export type Props = {
 	on_accounts_open: (() -> ())?,
 	model: State<string?>,
 	effort: State<string?>,
+	-- Which model kinds this picker offers: both default to allowing standard
+	-- models and refusing Decision models, which stay listed but disabled in
+	-- a standard-only picker rather than vanishing. `allow_standard` and
+	-- `allow_decision` are accepted spellings for script callers.
+	allowStandard: boolean?,
+	allowDecision: boolean?,
+	allow_standard: boolean?,
+	allow_decision: boolean?,
+	-- The Subbot tab, opt-in: hidden unless `allowSubbot` is true
+	-- (`allow_subbot` is an accepted spelling for script callers). A picker
+	-- that does not accept subbots (Conversation, Threads, Title Model,
+	-- Decision Model) never renders the tab, not even disabled.
+	allowSubbot: boolean?,
+	allow_subbot: boolean?,
+	-- The subbot chosen (its id; nil or "" is the default / the bot itself),
+	-- mutually exclusive with `model`: picking a subbot clears the model and
+	-- its effort, picking a model clears the subbot.
+	subbot: State<string?>?,
+	-- The subbots the Subbot tab lists, followed as they change.
+	subbots: { Subbot } | State<{ Subbot }> | () -> { Subbot }?,
+	-- A subbot picked (nil: the default / the bot itself), after the picker's
+	-- own model and effort were cleared.
+	on_subbot_pick: ((id: string?) -> ())?,
 	fast: State<boolean>?,
 	-- The choices made of the model's options (option id to choice id; one
 	-- left out is at its default), changed as they're picked.
@@ -166,6 +197,10 @@ local function ordered(m: Model): { Option }
 end
 -- The starred tab's id (no agent's).
 local STARRED = "*starred"
+-- The Subbot tab's id and the prefix its rows carry (so a subbot id can never
+-- collide with a model value `<agent>/<model>`).
+local SUBBOT = "*subbot"
+local SUBBOT_PREFIX = "subbot:"
 
 -- What a tab with no models says: why, when the host knows why (an agent
 -- configured here but signed out, or whose command isn't installed: its tab
@@ -204,6 +239,44 @@ return ui.component(function(props: Props): Node
 	local function harness_list(): { Harness }
 		return read(props.harnesses) :: { Harness }
 	end
+	local function subbot_enabled(): boolean
+		return props.allowSubbot == true or props.allow_subbot == true
+	end
+	local function subbot_rows(): { Subbot }
+		if not subbot_enabled() or props.subbots == nil then
+			return {}
+		end
+		return read(props.subbots) :: { Subbot }
+	end
+	local function chosen_subbot_id(): string?
+		local v = if props.subbot then props.subbot:get() else nil
+		if v == nil or v == "" then
+			return nil
+		end
+		return v
+	end
+	local function chosen_subbot(): Subbot?
+		local id = chosen_subbot_id()
+		if id == nil then
+			return nil
+		end
+		for _, s in subbot_rows() do
+			if s.id == id then
+				return s
+			end
+		end
+		return nil
+	end
+	local function subbot_selected(): boolean
+		return subbot_enabled() and chosen_subbot_id() ~= nil
+	end
+	local function is_subbot_value(value: string): boolean
+		return string.sub(value, 1, #SUBBOT_PREFIX) == SUBBOT_PREFIX
+	end
+	local function subbot_id_of(value: string): string?
+		local id = string.sub(value, #SUBBOT_PREFIX + 1)
+		return if id == "" then nil else id
+	end
 	local by_id = ui.computed(function(): { [string]: Model }
 		local out: { [string]: Model } = {}
 		for _, m in read(props.models) :: { Model } do
@@ -218,8 +291,12 @@ return ui.component(function(props: Props): Node
 		end
 		return out
 	end)
-	-- The model shown: the one chosen, else what runs without one.
+	-- The model shown: the one chosen, else what runs without one. A subbot
+	-- chosen instead of a model hides the model (and so its reasoning).
 	local function shown_id(): string?
+		if subbot_selected() then
+			return nil
+		end
 		local v = props.model:get()
 		if v == nil and props.default_model then
 			return props.default_model()
@@ -247,6 +324,9 @@ return ui.component(function(props: Props): Node
 	end
 	-- The effort shown: the one chosen, else the shown model's own.
 	local function shown_effort(): string?
+		if subbot_selected() then
+			return nil
+		end
 		local e = props.effort:get()
 		if e == nil then
 			local m = current()
@@ -274,6 +354,10 @@ return ui.component(function(props: Props): Node
 	-- The chosen model's name when the catalog can't say it, or what runs
 	-- when none is chosen (nil: the catalog says it, or no one can).
 	local function named(): string?
+		if subbot_selected() then
+			local s = chosen_subbot()
+			return if s then s.name else chosen_subbot_id()
+		end
 		if current() ~= nil or not props.model_label then
 			return nil
 		end
@@ -323,8 +407,11 @@ return ui.component(function(props: Props): Node
 	local expanded = ui.use_state(false)
 	local function viewed(): string
 		local t = tab:get()
-		if t then
+		if t and (t ~= SUBBOT or subbot_enabled()) then
 			return t
+		end
+		if subbot_selected() then
+			return SUBBOT
 		end
 		local agent = chosen_agent()
 		if agent then
@@ -336,6 +423,9 @@ return ui.component(function(props: Props): Node
 		return if first then first.id else STARRED
 	end
 	local function levels(): { EffortSlider.Level }
+		if subbot_selected() then
+			return {}
+		end
 		local m = current()
 		return if m and m.efforts then m.efforts else {}
 	end
@@ -359,6 +449,20 @@ return ui.component(function(props: Props): Node
 		props.effort:set(own_effort(m))
 	end)
 
+	-- Whether the picker offers a model of this kind. Unsupported kinds stay
+	-- visible but disabled; a decision model is never silently treated as a
+	-- chat model (and a standard model keeps working in the Decision picker).
+	local function allows(m: Model): boolean
+		if m.kind == "decision" then
+			return props.allowDecision == true or props.allow_decision == true
+		end
+		return props.allowStandard ~= false and props.allow_standard ~= false
+	end
+	local function allowed_value(value: string): boolean
+		local m = by_id:get()[value]
+		return m == nil or allows(m)
+	end
+
 	-- The models as the dropdown's items, each in its agent's mark. A model
 	-- with a provider (Pi's, OpenCode's, Hermes's: agents that reach models
 	-- through providers) has its name as the row's hint, always: which GPT-6
@@ -375,10 +479,53 @@ return ui.component(function(props: Props): Node
 				mark = if agent then agent.mark else nil,
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
+				disabled = not allows(m),
 				hint = if m.provider then m.provider.name else nil,
 				-- (Always: where a model comes from is part of which it is.)
 				hint_when_found = nil,
 			})
+		end
+		if subbot_enabled() then
+			local listed = by_id:get()
+			for _, s in subbot_rows() do
+				local description: string? = nil
+				if s.description and s.description ~= "" and s.model and s.model ~= "" then
+					description = `{s.description} · {s.model}`
+				elseif s.description and s.description ~= "" then
+					description = s.description
+				elseif s.model and s.model ~= "" then
+					description = s.model
+				end
+				-- The effective model's harness, named by the caller or read
+				-- from a model value (`<agent>/<model>`); its mark is the icon
+				-- the model's own rows wear. Nothing resolvable keeps the
+				-- robot.
+				local harness = if s.harness and s.harness ~= "" then s.harness else nil
+				if harness == nil and s.model and s.model ~= "" then
+					local m = listed[s.model]
+					if m then
+						harness = m.harness
+					else
+						local prefix = string.match(s.model, "^([^/]+)/.")
+						if prefix and by_agent[prefix] then
+							harness = prefix
+						end
+					end
+				end
+				local agent = if harness then by_agent[harness] else nil
+				local mark = if agent then agent.mark else nil
+				local svg = if agent then agent.icon else nil
+				local resolved = mark ~= nil or (svg ~= nil and svg ~= "")
+				table.insert(out, {
+					value = SUBBOT_PREFIX .. s.id,
+					label = s.name,
+					mark = mark,
+					svg = svg,
+					svg_seed = harness,
+					icon = if resolved then nil else "bot",
+					description = description,
+				})
+			end
 		end
 		return out
 	end)
@@ -439,6 +586,9 @@ return ui.component(function(props: Props): Node
 			size = 16,
 		}
 	)
+	-- The opt-in Subbot tab: rendered only where subbots are accepted, never
+	-- as a disabled tab elsewhere.
+	local subbot_tab = ui.show(subbot_enabled, tab_of(SUBBOT, locale.t("ds.model_picker.subbot"), Icon { name = "bot", size = 16 }))
 	-- An agent's tab each, following the agents as they come and go.
 	local agent_tabs = ui.each(ui.computed(harness_list), function(h: Harness): Node
 		return tab_of(h.id, h.label, AgentMark { label = h.label, seed = h.id, mark = if h.icon then nil else h.mark, icon = h.icon, size = 16, bare = true })
@@ -901,6 +1051,10 @@ return ui.component(function(props: Props): Node
 		tone = props.tone or "chip",
 		mark = true,
 		detail = function(): string
+			if subbot_selected() then
+				local s = chosen_subbot()
+				return if s and s.model then s.model else ""
+			end
 			local e = shown_effort()
 			for _, l in levels() do
 				if l.value == e then
@@ -915,6 +1069,9 @@ return ui.component(function(props: Props): Node
 		-- (Dropdown hands its label on, as the trigger's name.)
 		label = props.label or locale.t("ds.model_picker.model") :: any,
 		search = function(): string
+			if viewed() == SUBBOT then
+				return locale.s("ds.model_picker.search_subbot")
+			end
 			if viewed() == STARRED then
 				return locale.s("ds.model_picker.search_starred")
 			end
@@ -922,13 +1079,21 @@ return ui.component(function(props: Props): Node
 			return if agent then locale.s("ds.model_picker.search_agent", { agent = agent.label }) else locale.s("ds.model_picker.search_all")
 		end,
 		filter = function(item: Dropdown.Item): boolean
+			if viewed() == SUBBOT then
+				return is_subbot_value(item.value)
+			end
 			if viewed() == STARRED then
 				return starred(item.value)
 			end
 			local m = by_id:get()[item.value]
 			return m ~= nil and m.harness == viewed()
 		end,
-		trailing_item = star,
+		trailing_item = function(item: Dropdown.Item, lit: () -> boolean): Node?
+			if is_subbot_value(item.value) then
+				return nil
+			end
+			return star(item, lit)
+		end,
 		-- Starred and nothing starred: how to star one. A search that finds
 		-- nothing: what it looked for, and where.
 		empty = function(q: string): Dropdown.Empty
@@ -942,7 +1107,9 @@ return ui.component(function(props: Props): Node
 					hint = if agent then none_to_offer(agent) else nil,
 				}
 			end
-			local where = if viewed() == STARRED
+			local where = if viewed() == SUBBOT
+				then locale.s("ds.model_picker.where_subbots")
+				elseif viewed() == STARRED
 				then locale.s("ds.model_picker.where_starred")
 				elseif agent then agent.label
 				else locale.s("ds.model_picker.where_models")
@@ -964,7 +1131,29 @@ return ui.component(function(props: Props): Node
 		end,
 		keep_open = props.keep_open ~= false,
 		on_choose = function(v: string)
+			if subbot_enabled() and is_subbot_value(v) then
+				local id = subbot_id_of(v)
+				ui.batch(function()
+					props.model:set(nil)
+					props.effort:set(nil)
+					if props.subbot then
+						props.subbot:set(id)
+					end
+				end)
+				expanded:set(false)
+				tab:set(nil)
+				if props.on_subbot_pick then
+					props.on_subbot_pick(id)
+				end
+				return
+			end
+			if not allowed_value(v) then
+				return
+			end
 			props.model:set(v)
+			if props.subbot then
+				props.subbot:set(nil)
+			end
 			expanded:set(false)
 			tab:set(nil)
 			if props.on_pick then
@@ -1018,6 +1207,7 @@ return ui.component(function(props: Props): Node
 				-- them, on the rule by the list) stays inside the strip's clip.
 				items = if bottom_up then "end" else "start",
 				starred_tab,
+				subbot_tab,
 				agent_tabs,
 			},
 		},

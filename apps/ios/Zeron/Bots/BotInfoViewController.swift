@@ -271,7 +271,10 @@ final class BotInfoViewController: UIViewController, UICollectionViewDelegate {
     // MARK: Rendering
 
     private var runningThreads: [BotThreadSummary] {
-        threads.filter { !BotInfoFormat.settled($0.status) }
+        BotThreadFilter.loose(
+            threads.filter { !BotInfoFormat.settled($0.status) },
+            tasks: tasks
+        )
     }
 
     private var settledThreads: [BotThreadSummary] {

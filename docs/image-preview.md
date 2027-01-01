@@ -41,6 +41,8 @@ An image part (a harness's generated image, or one an agent showed with `show_im
 - The UI decodes within the shared raster limits (4096 pixels per side, 64 MiB decoder allocation, first frame), at most four reads at a time per transcript, cached by host, chat, path and type.
 - Anything refused or unreadable keeps the link. A failed image retries on the shared 2 s → 15 s backoff behind the link, without flashing a placeholder.
 
+When a child thread's or delegated chat's final reply is handed to a parent chat (`bot_threads::report`, `bot_mentions::Supervisor::post`, `delegation::Supervisor::deliver`), the engine copies each Markdown image reference that resolves to a valid raster strictly inside the child chat's own folder into `<parent-folder>/thread-images/<sha256>.<ext>` and rewrites the destination to that parent-side path. The copy is written without following links and the read jails above are unchanged: a parent still reads only its own folder, and a path outside the child folder, a link, a missing file, a non-raster, an invalid parent/child folder, or a remote child is left untouched with nothing copied.
+
 `cargo run --locked -p zeron-ui --example reply-images-fixture --features appshots-fixture,resource-profile` renders one reply naming two images in its chat's folder and nine paths that stay links, after printing the engine's verdict for each; `-- 20 zeron-fixture-chat show-image` shows the image parts `show_image` publishes instead. Captures: `docs/screenshots/agent-images/`.
 
 ## Verification

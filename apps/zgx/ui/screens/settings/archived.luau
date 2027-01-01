@@ -443,28 +443,6 @@ local function archived_entities(): Node
 	)
 end
 
--- The header's count line: what is archived, across sessions, bots and
--- subbots.
-local function description(): string
-	local chats = #all()
-	local bots = #archived_bots()
-	local subs = #archived_subbots()
-	if chats == 0 and bots == 0 and subs == 0 then
-		return locale.s("settings.archived.description_none")
-	end
-	local parts: { string } = {}
-	if chats > 0 then
-		table.insert(parts, locale.s("settings.archived.count_sessions", { n = chats }))
-	end
-	if bots > 0 then
-		table.insert(parts, locale.s("settings.archived.count_bots", { n = bots }))
-	end
-	if subs > 0 then
-		table.insert(parts, locale.s("settings.archived.count_subbots", { n = subs }))
-	end
-	return locale.s("settings.archived.description_items", { items = table.concat(parts, ", ") })
-end
-
 -- Delete all's line: how many, and the Cloud machines that go with them.
 function M.delete_all_body(count: number, on_cloud: number): string
 	local what = locale.s("settings.archived.sessions", { n = count })
@@ -569,7 +547,6 @@ function M.view(): Node
 	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.archived.title"),
-		description = description,
 		trail = delete_all_button(),
 		-- (At the top right, on the title's line, as Plugins' is.)
 		trail_top = true,

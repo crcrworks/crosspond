@@ -49,7 +49,13 @@ use self::vault_client::{
 };
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const RESERVED_SERVER_ID: &str = "zeron";
+/// Ids reserved for Crosspond's built-in server: the current name and the
+/// name installations and external configs may still carry.
+const RESERVED_SERVER_IDS: [&str; 2] = ["crosspond", "zeron"];
+
+fn is_reserved_server_id(id: &str) -> bool {
+    RESERVED_SERVER_IDS.contains(&id)
+}
 const MAX_SERVER_ID_LEN: usize = 64;
 /// The longest account name (it rides into agents' tool names, slugged).
 const MAX_ACCOUNT_LABEL_LEN: usize = 40;
@@ -167,7 +173,20 @@ impl McpServers {
     ) -> Arc<Self> {
         let device_id = device_id.into();
         let http = build_http_client();
-        let local_store = LocalStore::open(local_store::store_path_for(profile, data_dir));
+        let local_path = local_store::store_path_for(profile, data_dir);
+        let local_store = match crate::local_vault::LocalVault::open(data_dir) {
+            Ok(vault) => match LocalStore::open_with_vault(local_path.clone(), std::sync::Arc::new(vault)) {
+                Ok(store) => store,
+                Err(err) => {
+                    tracing::warn!(%err, "mcp_servers: Local Vault migration failed; keeping existing store untouched");
+                    LocalStore::open(local_path)
+                }
+            },
+            Err(err) => {
+                tracing::warn!(%err, "mcp_servers: Local Vault unavailable; using legacy local store");
+                LocalStore::open(local_path)
+            }
+        };
         let presets = presets::default_presets();
 
         let vault_client = if profile.scope() != WorkspaceScope::Local
@@ -230,7 +249,20 @@ impl McpServers {
         vault_client: Option<Arc<VaultClient>>,
     ) -> Arc<Self> {
         let http = build_http_client();
-        let local_store = LocalStore::open(local_store::store_path_for(profile, data_dir));
+        let local_path = local_store::store_path_for(profile, data_dir);
+        let local_store = match crate::local_vault::LocalVault::open(data_dir) {
+            Ok(vault) => match LocalStore::open_with_vault(local_path.clone(), std::sync::Arc::new(vault)) {
+                Ok(store) => store,
+                Err(err) => {
+                    tracing::warn!(%err, "mcp_servers: Local Vault migration failed; keeping existing store untouched");
+                    LocalStore::open(local_path)
+                }
+            },
+            Err(err) => {
+                tracing::warn!(%err, "mcp_servers: Local Vault unavailable; using legacy local store");
+                LocalStore::open(local_path)
+            }
+        };
         let presets = presets::default_presets();
         let (snapshot_tx, _) = watch::channel(McpServersSnapshot::default());
         let manager = Arc::new(Self {
@@ -542,6 +574,7 @@ impl McpServers {
                 self.publish_snapshot();
             }
             let local = result?;
+            register_upstream_secrets(&local.headers);
             return Ok(ResolvedUpstream {
                 url: local.url,
                 headers: local.headers,
@@ -564,11 +597,14 @@ impl McpServers {
             .is_some_and(|c| c.auth_kind == "oauth");
 
         match vault.grant_connection(server_id, force_refresh).await {
-            Ok(grant) => Ok(ResolvedUpstream {
-                url: grant.url,
-                headers: grant.headers,
-                is_oauth,
-            }),
+            Ok(grant) => {
+                register_upstream_secrets(&grant.headers);
+                Ok(ResolvedUpstream {
+                    url: grant.url,
+                    headers: grant.headers,
+                    is_oauth,
+                })
+            }
             Err(err) => {
                 if err.is_needs_reconnect() {
                     self.mark_vault_reauth_required(server_id, err.message.clone());
@@ -587,7 +623,7 @@ impl McpServers {
     ///   `Authorization: Bearer {grant_token}` AND fallback `mcp-proxy` stdio
     ///   command (`ZERON_MCP_URL`, `ZERON_MCP_TOKEN`).
     /// - Local (`Stdio`) servers that are enabled get direct stdio configs.
-    /// - Never emits a server named `"zeron"`.
+    /// - Never emits a server named `"crosspond"` or `"zeron"`.
     ///
     /// `only` is a bot's attachment set (ADR 0023): `Some` stamps only those
     /// servers, by id, because a bot holds the servers it was given rather than
@@ -603,7 +639,9 @@ impl McpServers {
     ) -> Vec<McpServer> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        seen.insert(RESERVED_SERVER_ID.to_owned());
+        for id in RESERVED_SERVER_IDS {
+            seen.insert(id.to_owned());
+        }
         let attached = |id: &str| -> bool {
             only.is_none_or(|only| only.iter().any(|attached| attached == id))
         };
@@ -720,6 +758,7 @@ impl McpServers {
                 to_unary(&shown_to(&caller, snap))
             }
             methods::UPSERT_MCP_SERVER => {
+                reject_raw_secret_params(&params, true)?;
                 let req: UpsertMcpServerRequest = parse_params(params)?;
                 let snap = self
                     .upsert_server(req)
@@ -744,6 +783,7 @@ impl McpServers {
                 to_unary(&snap)
             }
             methods::REQUEST_MCP_CHANGE => {
+                reject_raw_secret_params(&params, false)?;
                 let req: zeron_proto::RequestMcpChangeParams = parse_params(params)?;
                 let view = self.request_change(req).await.map_err(RpcError::Failed)?;
                 to_unary(&view)
@@ -815,11 +855,56 @@ impl McpServers {
         ))
     }
 
+    /// Check a Vault secret reference using metadata only (never decrypts or
+    /// returns the value). Shared by agent requests and direct upserts.
+    pub(super) fn validate_vault_secret_ref(&self, raw_ref: &str) -> Result<String, String> {
+        let vault = self
+            .local_store
+            .vault()
+            .ok_or_else(|| "the Local Vault is not available on this device".to_owned())?;
+        local_store::validate_vault_secret_ref(vault, raw_ref)
+    }
+
     /// Create or update an MCP server in Vault or Local storage.
     pub async fn upsert_server(
         &self,
         req: UpsertMcpServerRequest,
     ) -> Result<McpServersSnapshot, String> {
+        let mut req = req;
+        if let Some(raw_ref) = req.vault_secret_ref.clone() {
+            if req.transport == McpTransport::Stdio {
+                return Err(
+                    "a Vault secret reference is for a remote MCP server, not a command".into(),
+                );
+            }
+            let has_raw = req
+                .bearer_token
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
+                || req.headers.values().any(|v| !v.trim().is_empty())
+                || req.env.values().any(|v| !v.trim().is_empty())
+                || req
+                    .oauth_client_secret
+                    .as_deref()
+                    .is_some_and(|v| !v.is_empty());
+            if has_raw {
+                return Err(
+                    "raw secrets must not be sent: pass only a Vault secret reference (vault_secret_ref)"
+                        .into(),
+                );
+            }
+            if req.command.as_deref().is_some_and(|c| !c.trim().is_empty())
+                && req.url.as_deref().is_none_or(|u| u.trim().is_empty())
+            {
+                return Err(
+                    "a Vault secret reference is for a remote MCP server, not a command".into(),
+                );
+            }
+            req.vault_secret_ref = Some(self.validate_vault_secret_ref(&raw_ref)?);
+            if req.auth_kind != McpAuthKind::Headers {
+                req.auth_kind = McpAuthKind::Bearer;
+            }
+        }
         let name = req.name.trim().to_owned();
         if name.is_empty() {
             return Err("server name must not be empty".into());
@@ -871,6 +956,7 @@ impl McpServers {
                     },
                     last_error: None,
                     reauth_required: false,
+                    vault_secret_ref: None,
                     updated_at: 0,
                 };
                 self.local_store.upsert(record)?;
@@ -890,6 +976,18 @@ impl McpServers {
                 if scheme != "https" && scheme != "http" {
                     return Err("MCP server URL must use http:// or https://".into());
                 }
+                if scheme == "https" {
+                    // Same SSRF/endpoint contract as the Local Vault and Cloud
+                    // `assertSafeHttpsUrl`: no userinfo, no private/literal IP,
+                    // public host only (custom ports are allowed for MCP).
+                    crate::vault_host::assert_safe_https_url(&raw_url, "MCP server URL", true)?;
+                } else {
+                    // Plain HTTP is only for a loopback MCP server on this device.
+                    let host = parsed_url.host_str().unwrap_or_default();
+                    if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+                        return Err("MCP server URL must use https:// (http:// is only allowed for localhost)".into());
+                    }
+                }
 
                 // Moved to another origin: a sign-in under way was to the old
                 // one, as was the app (client) the person gave for it.
@@ -903,8 +1001,10 @@ impl McpServers {
                 }
 
                 // Decide storage: Vault when available, not marked local_only,
-                // and URL is HTTPS (Vault rejects non-HTTPS URLs).
-                let vault = if !req.local_only && scheme == "https" {
+                // and URL is HTTPS (Vault rejects non-HTTPS URLs). A server
+                // attached to an existing Local Vault secret stays local so
+                // the reference resolves host-side without copying the value.
+                let vault = if req.vault_secret_ref.is_none() && !req.local_only && scheme == "https" {
                     self.vault_client()
                 } else {
                     None
@@ -1121,6 +1221,11 @@ impl McpServers {
             Vec::new()
         };
 
+        let vault_secret_ref = match req.vault_secret_ref.clone() {
+            Some(raw_ref) => Some(self.validate_vault_secret_ref(&raw_ref)?),
+            None if same_auth => existing.as_ref().and_then(|e| e.vault_secret_ref.clone()),
+            None => None,
+        };
         let record = LocalMcpServer {
             id: id.to_owned(),
             name,
@@ -1156,6 +1261,7 @@ impl McpServers {
             } else {
                 false
             },
+            vault_secret_ref,
             updated_at: 0,
         };
         self.local_store.upsert(record)?;
@@ -1176,7 +1282,7 @@ impl McpServers {
             .filter(|s| !s.is_empty())
             .unwrap_or(name);
         let base = slugify_id(seed);
-        let base = if base.is_empty() || base == RESERVED_SERVER_ID {
+        let base = if base.is_empty() || is_reserved_server_id(&base) {
             "mcp-server".to_owned()
         } else {
             base
@@ -1472,11 +1578,70 @@ fn shown_to(caller: &zeron_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mcp
 }
 
 fn build_http_client() -> reqwest::Client {
+    // Never auto-follow redirects on requests carrying credentials or reaching
+    // a server we validated (Vault §4.4 / `ssrf.ts` parity).
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Reject raw credentials at the RPC edge before they can reach a request,
+/// persistent store, log, or agent-visible reply. A vault reference is the
+/// only credential input accepted when adding a keyed server.
+fn reject_raw_secret_params(params: &Value, allow_known_raw: bool) -> Result<(), RpcError> {
+    let Some(object) = params.as_object() else {
+        return Ok(());
+    };
+    let present = |key: &str| {
+        object.get(key).is_some_and(|value| match value {
+            Value::Null => false,
+            Value::String(s) => !s.trim().is_empty(),
+            _ => true,
+        })
+    };
+    for key in [
+        "token",
+        "key",
+        "apiKey",
+        "api_key",
+        "secret",
+        "secretValue",
+        "secret_value",
+        "password",
+        "accessToken",
+        "access_token",
+    ] {
+        if present(key) {
+            return Err(RpcError::Failed(
+                "raw secrets must not be sent: pass only a Vault secret reference (vault_secret_ref)"
+                    .into(),
+            ));
+        }
+    }
+    if !allow_known_raw {
+        let raw_field = ["bearerToken", "bearer_token", "oauthClientSecret", "oauth_client_secret"]
+            .iter()
+            .any(|key| present(key));
+        let raw_map = ["headers", "env"].iter().any(|key| {
+            object
+                .get(*key)
+                .and_then(Value::as_object)
+                .is_some_and(|map| map.values().any(|value| match value {
+                    Value::String(s) => !s.trim().is_empty(),
+                    _ => true,
+                }))
+        });
+        if raw_field || raw_map {
+            return Err(RpcError::Failed(
+                "raw secrets must not be sent: pass only a Vault secret reference (vault_secret_ref)"
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn to_unary<T: serde::Serialize>(value: &T) -> Result<RpcReply, RpcError> {
@@ -1485,6 +1650,21 @@ fn to_unary<T: serde::Serialize>(value: &T) -> Result<RpcReply, RpcError> {
 
 pub(crate) fn is_remote_ready(view: &McpServerView) -> bool {
     view.enabled && (view.status == McpServerStatus::Connected || view.auth_kind == McpAuthKind::None)
+}
+
+/// Put the credential values of a resolved upstream into the engine's
+/// known-secret registry, so responses, tool results, docs, and logs redact
+/// them even when they do not look like a token. Header values and the bare
+/// bearer token are registered; header names are not secret.
+fn register_upstream_secrets(headers: &std::collections::BTreeMap<String, String>) {
+    for value in headers.values() {
+        crate::secret_redaction::register_known_secret(value);
+        if let Some((scheme, token)) = value.split_once(' ')
+            && scheme.eq_ignore_ascii_case("bearer")
+        {
+            crate::secret_redaction::register_known_secret(token);
+        }
+    }
 }
 
 fn build_gateway_mcp_server(
@@ -1558,8 +1738,8 @@ fn validate_server_id(id: &str) -> Result<(), String> {
             "MCP server id must be 1..={MAX_SERVER_ID_LEN} characters"
         ));
     }
-    if id == RESERVED_SERVER_ID {
-        return Err("MCP server id 'zeron' is reserved".into());
+    if is_reserved_server_id(id) {
+        return Err(format!("MCP server id '{id}' is reserved"));
     }
     let bytes = id.as_bytes();
     if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
@@ -1600,8 +1780,8 @@ fn agent_slug(input: &str, max: usize) -> String {
 /// name's: two custom servers of one name are two accounts of it. One
 /// account goes by the service's name (`linear`); several by it and each's
 /// account name (`linear_work`), or its place among them when it has none
-/// (`linear_2`). Never `zeron` (Crosspond's own server, whose id an install
-/// already has configured), never two alike.
+/// (`linear_2`). Never `crosspond` or `zeron` (Crosspond's own server, whose
+/// id an install already has configured), never two alike.
 fn assign_agent_names(servers: &mut [McpServerView]) {
     const SERVICE_MAX: usize = 20;
     let service = |v: &McpServerView| {
@@ -1614,7 +1794,7 @@ fn assign_agent_names(servers: &mut [McpServerView]) {
         let slug = agent_slug(seed, SERVICE_MAX);
         match slug.as_str() {
             "" => "mcp".to_owned(),
-            RESERVED_SERVER_ID => format!("{RESERVED_SERVER_ID}_mcp"),
+            reserved if is_reserved_server_id(reserved) => format!("{reserved}_mcp"),
             _ => slug,
         }
     };
@@ -1626,7 +1806,10 @@ fn assign_agent_names(servers: &mut [McpServerView]) {
             None => groups.push((key, vec![i])),
         }
     }
-    let mut taken: HashSet<String> = HashSet::from([RESERVED_SERVER_ID.to_owned()]);
+    let mut taken: HashSet<String> = RESERVED_SERVER_IDS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
     for (key, members) in groups {
         let several = members.len() > 1;
         for (place, &i) in members.iter().enumerate() {
@@ -1767,6 +1950,7 @@ mod tests {
         // A bot: one server, and never the built-in one.
         let one = mgr.extra_mcp_servers(None, None, Some(&ids[..1]));
         assert_eq!(one.len(), 1, "{one:?}");
+        assert_ne!(one[0].name, "crosspond");
         assert_ne!(one[0].name, "zeron");
 
         // Nothing attached is nothing stamped — never "all of them".
@@ -1855,20 +2039,22 @@ mod tests {
             .unwrap();
         assert!(mgr.snapshot().servers.is_empty());
 
-        // Reject reserved "zeron" id
-        let err = mgr
-            .handle_rpc(
-                methods::UPSERT_MCP_SERVER,
-                serde_json::json!({
-                    "id": "zeron",
-                    "name": "Crosspond",
-                    "transport": "http",
-                    "url": "https://example.com/mcp",
-                    "authKind": "none"
-                }),
-            )
-            .await;
-        assert!(err.is_err());
+        // Reject reserved built-in ids, both the current and legacy names.
+        for id in ["crosspond", "zeron"] {
+            let err = mgr
+                .handle_rpc(
+                    methods::UPSERT_MCP_SERVER,
+                    serde_json::json!({
+                        "id": id,
+                        "name": "Crosspond",
+                        "transport": "http",
+                        "url": "https://example.com/mcp",
+                        "authKind": "none"
+                    }),
+                )
+                .await;
+            assert!(err.is_err(), "{id} is reserved");
+        }
     }
 
     #[tokio::test]
@@ -2549,11 +2735,11 @@ mod tests {
     }
 
     #[test]
-    fn agent_names_are_never_zeron_alike_or_long() {
+    fn agent_names_are_never_reserved_or_long() {
         let mut servers = [
-            // The reserved id is ours (`zeron`, the one an install already has
-            // configured), so a person's server of that name steps aside; one
-            // named Crosspond is an ordinary service name.
+            // The reserved ids are ours (`crosspond`, and the legacy `zeron`
+            // an install already has configured), so a person's server of
+            // either name steps aside.
             view("zeron-1", "Zeron", None, None),
             view("crosspond-1", "Crosspond", None, None),
             view("a", "Sentry", Some("sentry"), Some("Work")),
@@ -2562,7 +2748,7 @@ mod tests {
         ];
         let names = named(&mut servers);
         assert_eq!(names[0].1, "zeron_mcp");
-        assert_eq!(names[1].1, "crosspond");
+        assert_eq!(names[1].1, "crosspond_mcp");
         assert_eq!(names[2].1, "sentry_work");
         assert_eq!(names[3].1, "sentry_work_2");
         assert!(names[4].1.starts_with("sentry_an_account"));
@@ -2634,6 +2820,36 @@ mod tests {
         };
         // (The keyed one has no key stored in this local test: only Personal is ready.)
         assert_eq!(route("linear_personal"), Some(ep.server_url("linear-2")));
+    }
+
+    #[tokio::test]
+    async fn remote_mcp_urls_follow_the_vault_ssrf_contract() {
+        let (_dir, mgr) = local_manager();
+        let server = |name: &str, url: &str| UpsertMcpServerRequest {
+            name: name.into(),
+            transport: McpTransport::Http,
+            url: Some(url.into()),
+            auth_kind: McpAuthKind::None,
+            local_only: true,
+            ..Default::default()
+        };
+        for (name, bad) in [
+            ("plain", "http://mcp.linear.app/mcp"),
+            ("loopback", "https://127.0.0.1/mcp"),
+            ("metadata", "https://169.254.169.254/mcp"),
+            ("userinfo", "https://user:pass@mcp.linear.app/mcp"),
+        ] {
+            assert!(
+                mgr.upsert_server(server(name, bad)).await.is_err(),
+                "{bad} must be refused"
+            );
+        }
+        mgr.upsert_server(server("local", "http://127.0.0.1:9/mcp"))
+            .await
+            .unwrap();
+        mgr.upsert_server(server("remote", "https://mcp.linear.app/mcp"))
+            .await
+            .unwrap();
     }
 
     /// A run lists the vault's servers again once its list is stale, and only

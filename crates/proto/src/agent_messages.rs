@@ -203,7 +203,7 @@ pub fn outgoing_messages(call: &ToolCall) -> Option<Vec<OutgoingMessage>> {
     let ToolCall::Mcp { server, tool, input } = call else {
         return None;
     };
-    if server != "zeron" {
+    if server != "crosspond" && server != "zeron" {
         return None;
     }
     let one = |args: &serde_json::Value| {

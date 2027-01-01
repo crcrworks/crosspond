@@ -21,8 +21,9 @@
 --                                     newest one with nothing said in it yet
 --                                     (issue #212), never its main conversation
 --   BotSections.visible_chats_of(b)   the chats its lists show: chats_of
---                                     without the empty ones still waiting for
---                                     their first message (issue #672)
+--                                     without the person's empty ones still
+--                                     waiting for their first message (#672);
+--                                     a bot-opened empty chat shows (#894)
 --
 -- Every read is the store's (`account/sessions`, `account/bot_threads`,
 -- `account/tasks`, `account/automations`), read again as the bot's rows move
@@ -303,9 +304,14 @@ end
 
 -- One task's row: its state, its title, where it stands, when it last moved.
 function M.task_row(prefix: string, t: TasksStore.Task, opening: (id: string) -> ()): Node
+	local task_links = ui.computed(function(): any
+		local current = TasksStore.get(t.chat, t.id) or t
+		return TasksStore.links(current)
+	end)
 	return ui.button {
 		id = `{prefix}-task-{t.id}`,
 		class = "bot-section-task",
+		provide = { task = task_links },
 		w_full = true,
 		h = ROW,
 		px = CARD_PAD,
@@ -337,11 +343,16 @@ function M.task_row(prefix: string, t: TasksStore.Task, opening: (id: string) ->
 				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
-			ui.text {
-				task_where(t),
-				truncate = true,
-				text_size = SUB,
-				color = "$text.tertiary",
+			ui.row {
+				gap = "$zeron.space.tight",
+				items = "center",
+				ui.text {
+					task_where(t),
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.slot("zeron.task.links", { direction = "row", shrink = 0, items = "center", gap = "$zeron.space.hair" }),
 			},
 		},
 		badge.Badge { task_word(t), tone = task_tone(t), size = "sm", shape = "pill" },
@@ -373,50 +384,6 @@ local function on_bot_device(c: sessions.Chat, b: sessions.Bot): boolean
 	return b.device == nil or b.device == "" or c.device == b.device
 end
 
--- The chat a `+` on a bot opens (issue #212): the newest of the chats it
--- made that has nothing said in it yet, nil when there is none to reuse. One
--- implementation for the sidebar's `+` and the Dashboard's, so pressing either
--- twice in a row makes one chat, not two. Since issue #425's Phase 3 there is
--- no main conversation to leave out: `chats_of` lists only the ones the person
--- talks to the bot in, and an empty one of those is exactly what `+` reuses.
---
--- Only a chat on the bot row's own device (`b.device`) can be reused (issues
--- #605, #618): a bot id can be shared across devices — the built-in Settings
--- bot is `settings` on every one — so another device's empty chat (archived or
--- not) must never be opened from this row. `chats_of` scopes its chats to the
--- row's device, and a row whose device is not stated keeps the old unscoped
--- read. An own-device archived empty chat is still reused, as it was:
--- archiving it does not change that it is this device's chat to open.
-function M.empty_chat(b: sessions.Bot?): sessions.Chat?
-	if b == nil then
-		return nil
-	end
-	local newest: sessions.Chat? = nil
-	local newest_at = -1
-	for _, c in M.chats_of(b) do
-		if c.empty == true then
-			local at = c.created or 0
-			if newest == nil or at > newest_at then
-				newest, newest_at = c, at
-			end
-		end
-	end
-	return newest
-end
-
--- The bot's chats as its lists show them: `chats_of` without the chats with
--- nothing said in them yet (issue #672). An empty chat still exists and is
--- what `+` reuses (`empty_chat`), but it takes no row until its first message.
-function M.visible_chats_of(b: sessions.Bot): { sessions.Chat }
-	local out: { sessions.Chat } = {}
-	for _, c in M.chats_of(b) do
-		if c.empty ~= true then
-			table.insert(out, c)
-		end
-	end
-	return out
-end
-
 -- Whether a chat row is one the person talks to the bot in: the engine's
 -- `bot_kind = "chat"`, or — for a row written before a bot could own more than
 -- one chat — the chat the bot row still names as its old conversation. Never a
@@ -427,6 +394,64 @@ local function is_person_chat(c: sessions.Chat, b: sessions.Bot): boolean
 		return true
 	end
 	return kind == nil and b.conversation ~= nil and c.id == b.conversation
+end
+
+-- Whether a chat row is one of this bot row's own user-face chats: its bot,
+-- one the person talks to it in, and on the row's own device when it names one
+-- (issues #618, #863).
+local function bot_chat(c: sessions.Chat, b: sessions.Bot): boolean
+	return (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b)
+end
+
+-- The chat a `+` on a bot opens (issue #212): the newest of the chats it
+-- made that has nothing said in it yet, nil when there is none to reuse. One
+-- implementation for the sidebar's `+` and the Dashboard's, so pressing either
+-- twice in a row makes one chat, not two. Since issue #425's Phase 3 there is
+-- no main conversation to leave out: only the ones the person talks to the bot
+-- in count, and an empty one of those is exactly what `+` reuses.
+--
+-- Only a live chat is reused (issue #863): a chat put away in the archive is
+-- retired from reuse, and `+` makes a new chat rather than pulling it back up
+-- (which would also open a chat the tree hides, issue #672).
+--
+-- Only a chat on the bot row's own device (`b.device`) can be reused (issues
+-- #605, #618): a bot id can be shared across devices — the built-in Settings
+-- bot is `settings` on every one — so another device's empty chat must never
+-- be opened from this row. A row whose device is not stated keeps the old
+-- unscoped read.
+function M.empty_chat(b: sessions.Bot?): sessions.Chat?
+	if b == nil then
+		return nil
+	end
+	local newest: sessions.Chat? = nil
+	local newest_at = -1
+	-- (`now.chats` alone: `chats_of` merges the archived list too.)
+	for _, c in sessions.now:get().chats or {} do
+		if bot_chat(c, b) and c.empty == true then
+			local at = c.created or 0
+			if newest == nil or at > newest_at then
+				newest, newest_at = c, at
+			end
+		end
+	end
+	return newest
+end
+
+-- The bot's chats as its lists show them: `chats_of` without the chats with
+-- nothing said in them yet made by the person (issue #672). An empty chat
+-- still exists and is what `+` reuses (`empty_chat`), but a person's takes
+-- no row until its first message. A chat a bot opened
+-- (`new_bot_conversation`, its `created_by_chat` stamped) does take a row
+-- even while empty: the bot told the person about it, so it must be
+-- findable (issue #894).
+function M.visible_chats_of(b: sessions.Bot): { sessions.Chat }
+	local out: { sessions.Chat } = {}
+	for _, c in M.chats_of(b) do
+		if c.empty ~= true or c.created_by_chat ~= nil then
+			table.insert(out, c)
+		end
+	end
+	return out
 end
 
 -- The bot's chats the person talks to it in: each newest first by when it last
@@ -447,12 +472,12 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 		end
 	end
 	for _, c in now.chats or {} do
-		if (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b) then
+		if bot_chat(c, b) then
 			add(c)
 		end
 	end
 	for _, c in now.archived or {} do
-		if (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b) then
+		if bot_chat(c, b) then
 			add(c)
 		end
 	end

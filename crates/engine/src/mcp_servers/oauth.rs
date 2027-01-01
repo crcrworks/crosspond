@@ -23,6 +23,22 @@ use zeron_proto::{McpAuthFlowStatus, PollMcpAuthResponse, StartMcpAuthResponse};
 
 use crate::{new_id, now_ms};
 
+/// Validate a discovered OAuth endpoint with the same SSRF contract as the
+/// Vault (`ssrf.ts` / `assert_safe_https_url`). Loopback plain HTTP remains
+/// allowed only for the local test/mock server path; every remote endpoint
+/// must be public HTTPS and redirects are never followed.
+fn validate_oauth_endpoint(raw: &str, label: &str) -> Result<(), String> {
+    let parsed = Url::parse(raw).map_err(|e| format!("OAuth {label} is not a valid URL: {e}"))?;
+    if parsed.scheme() == "http" {
+        let host = parsed.host_str().unwrap_or_default();
+        if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+            return Ok(());
+        }
+    }
+    crate::vault_host::assert_safe_https_url(raw, &format!("OAuth {label}"), true)?;
+    Ok(())
+}
+
 const AUTH_FLOW_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const FINISHED_FLOW_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CALLBACK_REQUEST_BYTES: usize = 32 * 1024;
@@ -450,6 +466,9 @@ pub async fn discover_oauth(
 
     let mut prm: Option<ProtectedResourceMetadata> = None;
     for candidate in prm_candidates {
+        if validate_oauth_endpoint(&candidate, "protected resource metadata").is_err() {
+            continue;
+        }
         if let Ok(resp) = http
             .get(&candidate)
             .header("Accept", "application/json")
@@ -471,6 +490,9 @@ pub async fn discover_oauth(
 
     let mut auth_meta: Option<AuthServerMetadata> = None;
     for base in &auth_server_bases {
+        if validate_oauth_endpoint(base, "authorization server").is_err() {
+            continue;
+        }
         let Ok(base_url) = Url::parse(base) else {
             continue;
         };
@@ -518,6 +540,11 @@ pub async fn discover_oauth(
             "OAuth discovery failed for '{server_url}': no authorization server metadata found"
         )
     })?;
+    validate_oauth_endpoint(&auth_meta.authorization_endpoint, "authorization endpoint")?;
+    validate_oauth_endpoint(&auth_meta.token_endpoint, "token endpoint")?;
+    if let Some(registration) = auth_meta.registration_endpoint.as_deref() {
+        validate_oauth_endpoint(registration, "registration endpoint")?;
+    }
 
     let scopes = if let Some(hint) = hinted_scope {
         hint.split_whitespace().map(str::to_owned).collect()
@@ -1416,6 +1443,32 @@ mod tests {
                 Ok(d) => eprintln!("ok {} resource={:?}", p.id, d.resource),
                 Err(e) => panic!("{}: {e}", p.id),
             }
+        }
+    }
+
+    #[test]
+    fn discovered_oauth_endpoints_reject_private_or_plain_http_hosts() {
+        for bad in [
+            "http://evil.example/token",
+            "https://127.0.0.1/token",
+            "https://169.254.169.254/token",
+            "https://localhost/token",
+            "https://user:pass@auth.example/token",
+        ] {
+            assert!(
+                super::validate_oauth_endpoint(bad, "token endpoint").is_err(),
+                "{bad} must be refused"
+            );
+        }
+        for good in [
+            "https://auth.example/token",
+            "http://127.0.0.1:8080/token",
+            "http://localhost:8080/token",
+        ] {
+            assert!(
+                super::validate_oauth_endpoint(good, "token endpoint").is_ok(),
+                "{good} is allowed"
+            );
         }
     }
 
