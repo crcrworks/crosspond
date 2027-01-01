@@ -40,8 +40,9 @@ use crate::EngineError;
 const SHARED_DOC_FILE: &str = "shared-bot.json";
 const SHARED_MEMORY_FILE: &str = "shared-memory.json";
 const LINKS_FILE: &str = "links.json";
+const MEMBERSHIP_FILE: &str = "membership.json";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct SharedBotDocFile {
     bot: Option<SharedBot>,
@@ -52,9 +53,12 @@ struct SharedBotDocFile {
     /// same atomic document as the message list so acceptance and dedupe move
     /// together.
     accepted_submissions: BTreeMap<String, String>,
+    /// A member's pull-only replica of an owner-hosted Shared Bot. Local shared
+    /// document writes are refused while this flag is set.
+    replica: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct SharedMemoryDocFile {
     entries: Vec<SharedMemoryEntry>,
@@ -67,15 +71,54 @@ struct LocalLinksFile {
 }
 
 /// A member message submission before the owner assigns its id and `seq`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SharedMessageDraft {
     pub room_id: String,
     pub author_member_id: String,
     pub author_device_id: String,
+    #[serde(default)]
     pub kind: SharedMessageKind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    #[serde(default = "default_now")]
     pub created_at: DateTime<Utc>,
+}
+
+fn default_now() -> DateTime<Utc> {
+    Utc::now()
+}
+
+/// The owner-hosted Shared Bot document exported to a pull-only member replica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBotSnapshot {
+    pub bot: SharedBot,
+    #[serde(default)]
+    pub members: Vec<SharedBotMember>,
+    #[serde(default)]
+    pub profiles: Vec<SharedMemberProfile>,
+    #[serde(default)]
+    pub messages: Vec<SharedMessage>,
+}
+
+/// The owner-hosted Shared Memory document exported to a pull-only member replica.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SharedBotMemorySnapshot {
+    pub entries: Vec<SharedMemoryEntry>,
+}
+
+/// Device-local bookkeeping for a Shared Bot this device follows as a member.
+/// It is deliberately separate from the shared documents and is never synced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSharedMembership {
+    pub shared_bot_id: String,
+    pub owner_device_id: String,
+    pub member_id: String,
+    pub state: SharedMemberState,
 }
 
 /// Persistence for Shared Bot documents rooted at `<data_dir>/shared-bots/`.
@@ -114,6 +157,10 @@ impl SharedBotStore {
 
     fn links_path(&self, shared_bot_id: &str) -> Result<PathBuf, EngineError> {
         Ok(self.bot_dir(shared_bot_id)?.join(LINKS_FILE))
+    }
+
+    fn membership_path(&self, shared_bot_id: &str) -> Result<PathBuf, EngineError> {
+        Ok(self.bot_dir(shared_bot_id)?.join(MEMBERSHIP_FILE))
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -166,6 +213,7 @@ impl SharedBotStore {
         }
         let _guard = self.lock();
         let mut doc = self.load_doc(&bot.id)?;
+        ensure_writable(&doc, &bot.id)?;
         if doc.bot.is_some() {
             return Err(denied(format!("shared bot {:?} already exists", bot.id)));
         }
@@ -202,6 +250,7 @@ impl SharedBotStore {
         }
         let _guard = self.lock();
         let mut doc = self.load_doc(&bot.id)?;
+        ensure_writable(&doc, &bot.id)?;
         let existing = require_bot(&doc, &bot.id)?.clone();
         require_current_member(&doc, subject)?;
         if existing.owner_member_id != subject.member_id
@@ -231,6 +280,7 @@ impl SharedBotStore {
         validate_member_fields(member_id, peer_device_id)?;
         let _guard = self.lock();
         let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
         if let Some(existing) = doc.members.iter().find(|m| m.member_id == member_id) {
@@ -275,6 +325,7 @@ impl SharedBotStore {
         )?;
         let _guard = self.lock();
         let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
         let member = doc
@@ -310,6 +361,7 @@ impl SharedBotStore {
         }
         let _guard = self.lock();
         let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
         let target = doc
@@ -359,6 +411,7 @@ impl SharedBotStore {
         }
         let _guard = self.lock();
         let doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
         let mut memory = self.load_memory(shared_bot_id)?;
@@ -431,6 +484,7 @@ impl SharedBotStore {
         }
         let _guard = self.lock();
         let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
         let submission_key = submission_key(&subject.member_id, idempotency_key);
@@ -582,6 +636,364 @@ impl SharedBotStore {
         let _guard = self.lock();
         Ok(read_json_or_default::<LocalLinksFile>(&self.links_path(shared_bot_id)?)?.links)
     }
+
+    /// The local member binding for a Shared Bot this device was invited to.
+    pub fn local_membership(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Option<LocalSharedMembership>, EngineError> {
+        let path = self.membership_path(shared_bot_id)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+                EngineError::Other(format!(
+                    "shared bots: invalid membership {}: {error}",
+                    path.display()
+                ))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Every local member binding under this data directory, sorted by id.
+    pub fn local_memberships(&self) -> Result<Vec<LocalSharedMembership>, EngineError> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut memberships = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !valid_shared_bot_id(&name) {
+                continue;
+            }
+            if let Some(membership) = self.local_membership(&name)? {
+                memberships.push(membership);
+            }
+        }
+        memberships.sort_by(|a, b| a.shared_bot_id.cmp(&b.shared_bot_id));
+        Ok(memberships)
+    }
+
+    fn save_membership(
+        &self,
+        membership: &LocalSharedMembership,
+    ) -> Result<(), EngineError> {
+        write_json_atomic(
+            &self.membership_path(&membership.shared_bot_id)?,
+            membership,
+        )
+    }
+
+    /// Record an invitation received from the owner device. Only the owner
+    /// writes this document; local writes to the replica are refused.
+    pub fn record_invite(
+        &self,
+        shared_bot_id: &str,
+        owner_device_id: &str,
+        member_id: &str,
+        snapshot: SharedBotSnapshot,
+    ) -> Result<LocalSharedMembership, EngineError> {
+        if !valid_shared_bot_id(shared_bot_id) {
+            return Err(denied(format!("invalid shared bot id {shared_bot_id:?}")));
+        }
+        if snapshot.bot.id != shared_bot_id {
+            return Err(denied("the invited bot does not match the shared bot id"));
+        }
+        let member = snapshot
+            .members
+            .iter()
+            .find(|member| member.member_id == member_id && member.role == SharedBotRole::Member)
+            .ok_or_else(|| denied("the invitation does not contain the invited member"))?;
+        if member.shared_bot_id != shared_bot_id {
+            return Err(denied("the invited member belongs to another shared bot"));
+        }
+        let member_id = member.member_id.clone();
+        let member_state = member.state;
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        if doc.bot.is_some() && !doc.replica {
+            return Err(denied(format!(
+                "shared bot {shared_bot_id:?} is already owned by this device"
+            )));
+        }
+        if let Some(existing) = doc.bot.as_ref() {
+            if existing.id != shared_bot_id {
+                return Err(denied("the invited bot conflicts with a local shared bot"));
+            }
+        }
+        doc.bot = Some(snapshot.bot);
+        doc.members = snapshot.members;
+        if !snapshot.profiles.is_empty() {
+            doc.profiles = snapshot.profiles;
+        }
+        if !snapshot.messages.is_empty() {
+            doc.messages = snapshot.messages;
+        }
+        doc.replica = true;
+        self.save_doc(shared_bot_id, &doc)?;
+        let membership = LocalSharedMembership {
+            shared_bot_id: shared_bot_id.to_string(),
+            owner_device_id: owner_device_id.to_string(),
+            member_id,
+            state: member_state,
+        };
+        self.save_membership(&membership)?;
+        Ok(membership)
+    }
+
+    /// Move this device's local member binding (and its replica member row)
+    /// after the owner accepted or revoked it. This is engine bookkeeping from
+    /// an owner-verified response, not a local user edit to shared content.
+    pub fn set_local_membership_state(
+        &self,
+        shared_bot_id: &str,
+        next: SharedMemberState,
+        now: DateTime<Utc>,
+    ) -> Result<LocalSharedMembership, EngineError> {
+        let _guard = self.lock();
+        let mut membership = self
+            .local_membership(shared_bot_id)?
+            .ok_or_else(|| denied(format!("no local membership for shared bot {shared_bot_id:?}")))?;
+        if !membership.state.can_transition_to(next) {
+            return Err(denied(format!(
+                "local membership cannot move from {} to {}",
+                membership.state.as_str(),
+                next.as_str()
+            )));
+        }
+        let mut doc = self.load_doc(shared_bot_id)?;
+        if doc.replica {
+            let member = doc
+                .members
+                .iter_mut()
+                .find(|member| member.member_id == membership.member_id)
+                .ok_or_else(|| denied("the replica does not contain this local member"))?;
+            member
+                .transition_state(next, now)
+                .map_err(|error| denied(error.to_string()))?;
+            self.save_doc(shared_bot_id, &doc)?;
+        }
+        membership.state = next;
+        self.save_membership(&membership)?;
+        Ok(membership)
+    }
+
+    /// The persisted owner subject for a locally owned Shared Bot.
+    pub fn owner_subject(&self, shared_bot_id: &str) -> Result<SharedSubject, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        let owner = doc
+            .members
+            .iter()
+            .find(|member| member.role == SharedBotRole::Owner && member.state == SharedMemberState::Active)
+            .ok_or_else(|| denied("this shared bot has no active owner membership"))?;
+        Ok(SharedSubject::from_member(owner))
+    }
+
+    /// Find the member bound to an authenticated peer device. If the request
+    /// names a member id, that id must be the one bound to this device; a
+    /// mismatch is refused before any body is read or stored.
+    pub fn member_by_device(
+        &self,
+        shared_bot_id: &str,
+        peer_device_id: &str,
+        claimed_member_id: Option<&str>,
+    ) -> Result<SharedBotMember, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        if let Some(claimed) = claimed_member_id {
+            let member = doc
+                .members
+                .iter()
+                .find(|member| member.member_id == claimed && member.role == SharedBotRole::Member)
+                .ok_or_else(|| denied(format!("member {claimed:?} is not in this shared bot")))?;
+            if member.peer_device_id != peer_device_id {
+                return Err(denied(format!(
+                    "member {claimed:?} is not bound to the authenticated peer device {peer_device_id:?}"
+                )));
+            }
+            return Ok(member.clone());
+        }
+        let mut bound = doc
+            .members
+            .iter()
+            .filter(|member| {
+                member.role == SharedBotRole::Member && member.peer_device_id == peer_device_id
+            });
+        let Some(member) = bound.next() else {
+            return Err(denied(format!(
+                "no shared bot member is bound to the authenticated peer device {peer_device_id:?}"
+            )));
+        };
+        if bound.next().is_some() {
+            return Err(denied(
+                "multiple members are bound to this peer device; name the member id",
+            ));
+        }
+        Ok(member.clone())
+    }
+
+    /// Whether this device locally owns (rather than replicates) the Shared Bot.
+    pub fn is_local_owner(&self, shared_bot_id: &str) -> Result<bool, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        Ok(doc.bot.is_some() && !doc.replica)
+    }
+
+    pub fn export_snapshot(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<SharedBotSnapshot, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        let bot = require_bot(&doc, shared_bot_id)?.clone();
+        Ok(SharedBotSnapshot {
+            bot,
+            members: doc.members,
+            profiles: doc.profiles,
+            messages: doc.messages,
+        })
+    }
+
+    pub fn export_memory(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<SharedBotMemorySnapshot, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        Ok(SharedBotMemorySnapshot {
+            entries: self.load_memory(shared_bot_id)?.entries,
+        })
+    }
+
+    pub fn replica_snapshot(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Option<SharedBotSnapshot>, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        if !doc.replica {
+            return Ok(None);
+        }
+        let Some(bot) = doc.bot else {
+            return Ok(None);
+        };
+        Ok(Some(SharedBotSnapshot {
+            bot,
+            members: doc.members,
+            profiles: doc.profiles,
+            messages: doc.messages,
+        }))
+    }
+
+    pub fn replica_memory(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Option<SharedBotMemorySnapshot>, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        if !doc.replica || doc.bot.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(SharedBotMemorySnapshot {
+            entries: self.load_memory(shared_bot_id)?.entries,
+        }))
+    }
+
+    /// Install a pull-only Shared Bot snapshot from the owner. Returns whether
+    /// the local replica document changed.
+    pub fn install_replica_snapshot(
+        &self,
+        snapshot: &SharedBotSnapshot,
+    ) -> Result<bool, EngineError> {
+        let shared_bot_id = snapshot.bot.id.as_str();
+        if !valid_shared_bot_id(shared_bot_id) {
+            return Err(denied(format!("invalid shared bot id {shared_bot_id:?}")));
+        }
+        let _guard = self.lock();
+        let old = self.load_doc(shared_bot_id)?;
+        if old.bot.is_some() && !old.replica {
+            return Err(denied(format!(
+                "shared bot {shared_bot_id:?} is owned by this device and cannot be replaced by a replica"
+            )));
+        }
+        let new = SharedBotDocFile {
+            bot: Some(snapshot.bot.clone()),
+            members: snapshot.members.clone(),
+            profiles: snapshot.profiles.clone(),
+            messages: snapshot.messages.clone(),
+            accepted_submissions: if old.replica {
+                old.accepted_submissions.clone()
+            } else {
+                BTreeMap::new()
+            },
+            replica: true,
+        };
+        let changed = !(old.replica && old == new);
+        if changed {
+            self.save_doc(shared_bot_id, &new)?;
+        }
+        // Keep the local binding's state in step with the owner's membership row.
+        let path = self.membership_path(shared_bot_id)?;
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(mut membership) = serde_json::from_slice::<LocalSharedMembership>(&bytes)
+            && let Some(member) = new
+                .members
+                .iter()
+                .find(|member| member.member_id == membership.member_id)
+            && membership.state != member.state
+        {
+            membership.state = member.state;
+            self.save_membership(&membership)?;
+        }
+        Ok(changed)
+    }
+
+    /// Install a pull-only Shared Memory snapshot from the owner. Returns
+    /// whether the local replica document changed.
+    pub fn install_replica_memory(
+        &self,
+        shared_bot_id: &str,
+        snapshot: &SharedBotMemorySnapshot,
+    ) -> Result<bool, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        if !doc.replica || doc.bot.is_none() {
+            return Err(denied(format!(
+                "shared bot {shared_bot_id:?} has no local replica"
+            )));
+        }
+        let old = self.load_memory(shared_bot_id)?;
+        let new = SharedMemoryDocFile {
+            entries: snapshot.entries.clone(),
+        };
+        let changed = old != new;
+        if changed {
+            self.save_memory(shared_bot_id, &new)?;
+        }
+        Ok(changed)
+    }
+}
+
+fn ensure_writable(doc: &SharedBotDocFile, shared_bot_id: &str) -> Result<(), EngineError> {
+    if doc.replica {
+        return Err(denied(format!(
+            "shared bot {shared_bot_id:?} is a pull-only replica on this device; local shared writes are refused"
+        )));
+    }
+    Ok(())
 }
 
 fn ensure_allowed(

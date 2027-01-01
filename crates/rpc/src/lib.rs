@@ -485,6 +485,38 @@ pub mod methods {
     /// the device that runs the bot, so a skill is added with ordinary file
     /// tools and appears here at once.
     pub const LIST_SHARED_SKILLS: &str = "ListSharedSkills";
+    /// `SharedBotInvite {sharedBotId, memberId, peerDeviceId}` → the invited
+    /// `SharedBotMember`. Owner-side: records the invitation and delivers it to
+    /// the paired peer device over the pinned direct link.
+    pub const SHARED_BOT_INVITE: &str = "SharedBotInvite";
+    /// `AcceptSharedBotInvite {sharedBotId, memberId?}` → the active
+    /// `SharedBotMember`. Member-side: forwards the acceptance to the owner
+    /// device over the pinned direct link, which moves the membership to
+    /// `active`.
+    pub const ACCEPT_SHARED_BOT_INVITE: &str = "AcceptSharedBotInvite";
+    /// `RevokeSharedBotMember {sharedBotId, memberId}` → the revoked
+    /// `SharedBotMember`. Owner-side: future pulls and submissions from the
+    /// revoked device are refused.
+    pub const REVOKE_SHARED_BOT_MEMBER: &str = "RevokeSharedBotMember";
+    /// `UpdateMySharedMemberProfile {sharedBotId, memberId?, displayName?, model?,
+    /// harness?, reasoning?, updatedAt?, profile?}` → the updated
+    /// `SharedMemberProfile`. The owner verifies the authenticated peer device
+    /// is bound to the member id before writing the profile.
+    pub const UPDATE_MY_SHARED_MEMBER_PROFILE: &str = "UpdateMySharedMemberProfile";
+    /// `SubmitSharedMessage {sharedBotId, memberId?, idempotencyKey, draft?,
+    /// roomId?, authorMemberId?, authorDeviceId?, kind?, text?, replyTo?,
+    /// createdAt?}` → the accepted `SharedMessage`. The owner verifies the
+    /// authenticated member/device, applies the shared redaction boundary, and
+    /// deduplicates by `(memberId, idempotencyKey)`.
+    pub const SUBMIT_SHARED_MESSAGE: &str = "SubmitSharedMessage";
+    /// `PullSharedBotDocument {sharedBotId, memberId?}` → `{sharedBotId,
+    /// bytes, ...}`: the owner's Shared Bot document as encoded
+    /// `RegistryDoc` bytes in base64 for a pull-only member replica.
+    pub const PULL_SHARED_BOT_DOCUMENT: &str = "PullSharedBotDocument";
+    /// `PullSharedMemoryDocument {sharedBotId, memberId?}` → `{sharedBotId,
+    /// bytes, ...}`: the owner's Shared Memory document as encoded
+    /// `RegistryDoc` bytes in base64 for a pull-only member replica.
+    pub const PULL_SHARED_MEMORY_DOCUMENT: &str = "PullSharedMemoryDocument";
     /// `SetBotSkills {botId, skills: [libraryId]}` → the bot row: the shared
     /// skills this bot may use, **written whole** (last writer wins, like the
     /// linked projects). An empty list is a bot with no shared skill — never
@@ -2092,6 +2124,17 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             // target device still runs its own updater and refuses if it has
             // none.
             | methods::APPLY_UPDATE
+            // Shared Bot v1 (PR 3): invite/accept/revoke, profile and message
+            // submission, and pull-only document/memory replica sync travel
+            // over existing pinned direct peer links. The engine still
+            // verifies the authenticated peer device and membership state.
+            | methods::SHARED_BOT_INVITE
+            | methods::ACCEPT_SHARED_BOT_INVITE
+            | methods::REVOKE_SHARED_BOT_MEMBER
+            | methods::UPDATE_MY_SHARED_MEMBER_PROFILE
+            | methods::SUBMIT_SHARED_MESSAGE
+            | methods::PULL_SHARED_BOT_DOCUMENT
+            | methods::PULL_SHARED_MEMORY_DOCUMENT
     )
 }
 
@@ -3640,6 +3683,22 @@ mod tests {
             Err(error) => error.to_string(),
         };
         assert!(error.contains("rejected"), "{error}");
+    }
+
+    #[test]
+    fn shared_bot_pr3_methods_are_allowed_to_pinned_direct_peers() {
+        for method in [
+            methods::SHARED_BOT_INVITE,
+            methods::ACCEPT_SHARED_BOT_INVITE,
+            methods::REVOKE_SHARED_BOT_MEMBER,
+            methods::UPDATE_MY_SHARED_MEMBER_PROFILE,
+            methods::SUBMIT_SHARED_MESSAGE,
+            methods::PULL_SHARED_BOT_DOCUMENT,
+            methods::PULL_SHARED_MEMORY_DOCUMENT,
+        ] {
+            assert!(peer_allowed(method, &serde_json::json!({})), "{method}");
+            assert!(!local_only(method), "{method} crosses the peer seam");
+        }
     }
 
     #[tokio::test]
