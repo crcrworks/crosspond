@@ -377,9 +377,11 @@ revive_on_send = function(req: any)
 	if not id then
 		return
 	end
+	local changed = false
 	for i, c in model.archived do
 		if c.id == id then
 			table.insert(model.chats, table.remove(model.archived, i))
+			changed = true
 			break
 		end
 	end
@@ -407,12 +409,17 @@ revive_on_send = function(req: any)
 					local row = table.remove(model.archived_bots, i)
 					row.archived_at = nil
 					table.insert(model.bots, row)
+					changed = true
 					break
 				end
 			end
 		end
 	end
-	publish()
+	-- Only an archived chat or bot changes the snapshot; a plain send in a
+	-- live chat belongs to the fixture that owns that chat's transcript.
+	if changed then
+		publish()
+	end
 end
 
 -- What the shell asked of the host, in order (`calls`).
