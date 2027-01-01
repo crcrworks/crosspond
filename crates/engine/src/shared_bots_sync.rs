@@ -25,7 +25,7 @@ use zeron_proto::{
     KIND_SHARED_BOT_MEMBER_DEVICES, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
     KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_PROPOSALS,
     KIND_SHARED_MEMORY_REVISIONS, KIND_SHARED_MESSAGES, KIND_SHARED_ROOMS, SharedBot,
-    SharedBotMember, SharedBotMemberDevice, SharedMemberProfile, SharedMemberState,
+    SharedBotMember, SharedBotMemberDevice, SharedBotRelease, SharedMemberProfile, SharedMemberState,
     SharedMemoryEntry, SharedMemoryProposal, SharedMemoryRevision, SharedMessage, SharedOutboxState,
     SharedRoom,
 };
@@ -447,6 +447,99 @@ impl SharedBotSync {
         &self,
         membership: &LocalSharedMembership,
     ) -> Result<(), EngineError> {
+        let latest = self.shared_bots.latest_release(&membership.shared_bot_id)?;
+        let release_response = match self
+            .call_owner(
+                &membership.owner_device_id,
+                methods::PULL_SHARED_BOT_REPLICA,
+                serde_json::json!({
+                    "sharedBotId": membership.shared_bot_id,
+                    "memberId": membership.member_id,
+                    "haveEpoch": latest.as_ref().map(|release| release.epoch),
+                    "haveGeneration": latest.as_ref().map(|release| release.generation),
+                }),
+            )
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                if is_revoked_error(&error) {
+                    let _ = self.shared_bots.set_local_membership_state(
+                        &membership.shared_bot_id,
+                        SharedMemberState::Revoked,
+                        chrono::Utc::now(),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let status = release_response
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match status {
+            "available" | "changed" => {
+                let release_value = release_response
+                    .get("release")
+                    .cloned()
+                    .unwrap_or_else(|| release_response.clone());
+                let release: SharedBotRelease =
+                    serde_json::from_value(release_value).map_err(|error| {
+                        other(format!("owner release did not decode: {error}"))
+                    })?;
+                let changed = self.shared_bots.install_release_from_owner(&release)?;
+                let (snapshot, memory) =
+                    self.shared_bots.decode_release_snapshots(&release)?;
+                let mut doc = snapshot_to_document(&self.self_device, &snapshot)?;
+                doc.set_replica(true);
+                let doc_id = format!(
+                    "{SHARED_BOT_DOC_SNAPSHOT_PREFIX}{}",
+                    membership.shared_bot_id
+                );
+                let missing = self
+                    .docs
+                    .load_snapshot(&doc_id)
+                    .ok()
+                    .flatten()
+                    .is_none();
+                if changed || missing {
+                    let bytes = doc.to_bytes()?;
+                    self.docs.save_snapshot(&doc_id, &bytes)?;
+                    doc.mark_saved();
+                }
+                let mut memory_doc =
+                    memory_to_document(&self.self_device, &memory)?;
+                memory_doc.set_replica(true);
+                let memory_id = format!(
+                    "{SHARED_BOT_MEMORY_SNAPSHOT_PREFIX}{}",
+                    membership.shared_bot_id
+                );
+                let missing = self
+                    .docs
+                    .load_snapshot(&memory_id)
+                    .ok()
+                    .flatten()
+                    .is_none();
+                if changed || missing {
+                    let bytes = memory_doc.to_bytes()?;
+                    self.docs.save_snapshot(&memory_id, &bytes)?;
+                    memory_doc.mark_saved();
+                }
+                return Ok(());
+            }
+            "unchanged" => return Ok(()),
+            "unavailable" => {
+                // Legacy v1 Shared Bots have no signed release yet and stay on
+                // the owner-only pull path until migrated.
+            }
+            _ => {
+                return Err(other(format!(
+                    "owner returned an unsupported replica status {:?}",
+                    status
+                )));
+            }
+        }
+
         let params = serde_json::json!({
             "sharedBotId": membership.shared_bot_id,
             "memberId": membership.member_id,

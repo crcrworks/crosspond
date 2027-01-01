@@ -31,6 +31,61 @@ fn failed(error: impl std::fmt::Display) -> RpcError {
     RpcError::Failed(error.to_string())
 }
 
+fn owner_anchor_from_value(
+    value: &Value,
+    owner_device_id: &str,
+) -> Result<Option<(String, String, Option<DeviceGrant>)>, RpcError> {
+    let user_id = optional_str(value, &["ownerUserId", "userId", "ownerUser"])
+        .map(str::to_string);
+    let grant_value = value
+        .get("ownerDeviceGrant")
+        .or_else(|| value.get("ownerGrant"))
+        .or_else(|| value.get("deviceGrant"))
+        .filter(|value| !value.is_null());
+    let grant: Option<DeviceGrant> = match grant_value {
+        Some(value) => Some(parse_object(value, "ownerDeviceGrant")?),
+        None => None,
+    };
+    if let Some(grant) = grant.as_ref()
+        && grant.device_id != owner_device_id
+    {
+        return Err(RpcError::Failed(format!(
+            "shared bots: owner DeviceGrant is for device {:?}, not the authenticated owner device {owner_device_id:?}",
+            grant.device_id
+        )));
+    }
+    let user_id = user_id.or_else(|| grant.as_ref().map(|grant| grant.user_id.to_string()));
+    let public_key = optional_str(
+        value,
+        &["ownerDevicePublicKey", "ownerDeviceKey", "devicePublicKey"],
+    )
+    .map(str::to_string)
+    .or_else(|| {
+        grant
+            .as_ref()
+            .map(|grant| grant.device_public_key.clone())
+    });
+    match (user_id, public_key) {
+        (Some(user_id), Some(public_key)) => Ok(Some((user_id, public_key, grant))),
+        _ => Ok(None),
+    }
+}
+
+fn owner_anchor_from_response(
+    response: &Value,
+    owner_device_id: &str,
+) -> Result<Option<(String, String, Option<DeviceGrant>)>, RpcError> {
+    if let Some(anchor) = owner_anchor_from_value(response, owner_device_id)? {
+        return Ok(Some(anchor));
+    }
+    if let Some(release) = response.get("release")
+        && let Some(anchor) = owner_anchor_from_value(release, owner_device_id)?
+    {
+        return Ok(Some(anchor));
+    }
+    Ok(None)
+}
+
 fn require_local() -> Result<(), RpcError> {
     match zeron_rpc::caller() {
         Caller::Local => Ok(()),
@@ -1262,6 +1317,7 @@ impl EngineRpc {
             }
             methods::PULL_SHARED_BOT_DOCUMENT => self.pull_shared_bot_document(params),
             methods::PULL_SHARED_MEMORY_DOCUMENT => self.pull_shared_memory_document(params),
+            methods::PULL_SHARED_BOT_REPLICA => self.pull_shared_bot_replica(params),
             methods::CREATE_SHARED_ROOM => self.create_shared_room(params),
             methods::UPDATE_SHARED_ROOM => self.update_shared_room(params),
             methods::SET_SHARED_ROOM_ARCHIVED => self.set_shared_room_archived(params),
@@ -1356,11 +1412,22 @@ impl EngineRpc {
                 if !snapshot.bot.share_memory {
                     snapshot.memory_proposals.clear();
                 }
+                let owner_anchor = self
+                    .shared_bots
+                    .owner_device_grant(&shared_bot_id)
+                    .map_err(failed)?;
+                let (owner_user_id, owner_device_grant) = match owner_anchor {
+                    Some((user_id, grant)) => (Some(user_id.to_string()), Some(grant)),
+                    None => (None, None),
+                };
                 let invite = json!({
                     "sharedBotId": shared_bot_id,
                     "memberId": member.member_id,
                     "peerDeviceId": member.peer_device_id,
                     "ownerDeviceId": self.doc_host.device_id(),
+                    "ownerUserId": owner_user_id,
+                    "userId": owner_user_id,
+                    "ownerDeviceGrant": owner_device_grant,
                     "ownerMemberId": snapshot.bot.owner_member_id,
                     "bot": serde_json::to_value(&snapshot.bot).map_err(failed)?,
                     "members": serde_json::to_value(&snapshot.members).map_err(failed)?,
@@ -1548,6 +1615,7 @@ impl EngineRpc {
                         "shared bots: invited member {member_id:?} is not in the invited state"
                     )));
                 }
+                let owner_anchor = owner_anchor_from_value(&params, &owner_device)?;
                 self.shared_bots
                     .record_invite(
                         &shared_bot_id,
@@ -1556,6 +1624,18 @@ impl EngineRpc {
                         snapshot,
                     )
                     .map_err(failed)?;
+                if let Some((owner_user_id, owner_device_public_key, owner_device_grant)) =
+                    owner_anchor
+                {
+                    self.shared_bots
+                        .set_local_owner_trust_anchor(
+                            &shared_bot_id,
+                            &owner_user_id,
+                            &owner_device_public_key,
+                            owner_device_grant.as_ref(),
+                        )
+                        .map_err(failed)?;
+                }
                 RpcReply::value(&invited)
             }
             _ => Err(RpcError::Failed(
@@ -1613,6 +1693,18 @@ impl EngineRpc {
                         }),
                     )
                     .await?;
+                if let Some((owner_user_id, owner_device_public_key, owner_device_grant)) =
+                    owner_anchor_from_response(&response, &membership.owner_device_id)?
+                {
+                    self.shared_bots
+                        .set_local_owner_trust_anchor(
+                            &shared_bot_id,
+                            &owner_user_id,
+                            &owner_device_public_key,
+                            owner_device_grant.as_ref(),
+                        )
+                        .map_err(failed)?;
+                }
                 let updated = self
                     .shared_bots
                     .set_local_membership_state(
@@ -1663,7 +1755,25 @@ impl EngineRpc {
                 } else {
                     member
                 };
-                RpcReply::value(&accepted)
+                let mut accepted_value = serde_json::to_value(&accepted).map_err(failed)?;
+                if let Some(object) = accepted_value.as_object_mut()
+                    && let Some((user_id, grant)) = self
+                        .shared_bots
+                        .owner_device_grant(&shared_bot_id)
+                        .map_err(failed)?
+                {
+                    let user_id = user_id.to_string();
+                    object.insert(
+                        "ownerUserId".into(),
+                        Value::String(user_id.clone()),
+                    );
+                    object.insert("userId".into(), Value::String(user_id));
+                    object.insert(
+                        "ownerDeviceGrant".into(),
+                        serde_json::to_value(&grant).map_err(failed)?,
+                    );
+                }
+                RpcReply::value(&accepted_value)
             }
             _ => Err(RpcError::Failed(
                 "AcceptSharedBotInvite needs this device's own app or an authenticated member peer"
@@ -2585,5 +2695,140 @@ impl EngineRpc {
             "bytes": encoded,
             "revision": doc.generation(),
         }))
+    }
+
+    fn pull_shared_bot_replica(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let peer_device = match zeron_rpc::caller() {
+            Caller::Peer {
+                device: Some(peer_device),
+            } => peer_device,
+            Caller::Peer { device: None } => {
+                return Err(RpcError::Failed(
+                    "shared bot replica releases are only served to an authenticated paired member device"
+                        .into(),
+                ));
+            }
+            _ => {
+                return Err(RpcError::Failed(
+                    "shared bot replica releases are peer-served read-only and never answered as a local write"
+                        .into(),
+                ));
+            }
+        };
+        // Direct pairing is required; Shared Bot membership never substitutes
+        // for an existing pinned link/book entry.
+        let links = self.peer_links.as_ref().ok_or_else(|| {
+            RpcError::Failed(
+                "this engine has no paired direct peer link; pair the devices first".into(),
+            )
+        })?;
+        if !links.has_peer(&peer_device) {
+            return Err(RpcError::Failed(format!(
+                "{peer_device} is not a paired direct peer device in this engine's host book; Shared Bot membership does not create a pairing"
+            )));
+        }
+        let claimed = optional_str(&params, &["memberId"]).map(str::to_string);
+        let (member, device, subject) = self
+            .shared_bots
+            .subject_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
+            .map_err(failed)?;
+        require_active_member(&member)?;
+        require_active_member_device(&device)?;
+        if !check_shared_acl(
+            &subject,
+            SharedResourceKind::MemberManagement,
+            SharedAction::Read,
+        ) {
+            return Err(RpcError::Failed(format!(
+                "shared bots: subject {:?} may not read verified releases",
+                subject.member_id
+            )));
+        }
+        let Some(release) = self
+            .shared_bots
+            .verified_latest_release(&shared_bot_id)
+            .map_err(failed)?
+        else {
+            return RpcReply::value(&json!({
+                "status": "unavailable",
+                "sharedBotId": shared_bot_id,
+            }));
+        };
+        let (snapshot, _) = self
+            .shared_bots
+            .decode_release_snapshots(&release)
+            .map_err(failed)?;
+        let active_in_release = snapshot.devices.iter().any(|device| {
+            device.device_id == peer_device
+                && device.state == SharedMemberState::Active
+                && !device.legacy
+                && snapshot.members.iter().any(|member| {
+                    member.member_id == device.member_id
+                        && member.state == SharedMemberState::Active
+                })
+        });
+        if !active_in_release {
+            return Err(RpcError::Failed(format!(
+                "shared bots: peer device {peer_device:?} is not an active member device in the latest verified release"
+            )));
+        }
+        let have_epoch = params
+            .get("haveEpoch")
+            .and_then(Value::as_u64)
+            .or_else(|| params.get("epoch").and_then(Value::as_u64));
+        let have_generation = params
+            .get("haveGeneration")
+            .and_then(Value::as_u64)
+            .or_else(|| params.get("generation").and_then(Value::as_u64));
+        if have_epoch == Some(release.epoch)
+            && have_generation
+                .map(|generation| generation >= release.generation)
+                .unwrap_or(false)
+        {
+            return RpcReply::value(&json!({
+                "status": "unchanged",
+                "sharedBotId": shared_bot_id,
+                "epoch": release.epoch,
+                "generation": release.generation,
+            }));
+        }
+        let release_value = serde_json::to_value(&release).map_err(failed)?;
+        let mut response = json!({
+            "status": "available",
+            "sharedBotId": shared_bot_id,
+            "epoch": release.epoch,
+            "generation": release.generation,
+            "release": release_value,
+        });
+        if let Value::Object(release_object) = &release_value {
+            let fields = [
+                "sharedBotId",
+                "epoch",
+                "generation",
+                "ownerDeviceId",
+                "ownerUserId",
+                "issuedAt",
+                "botDigest",
+                "memoryDigest",
+                "botSnapshot",
+                "memorySnapshot",
+                "signature",
+            ];
+            let extra: Vec<(String, Value)> = fields
+                .into_iter()
+                .filter_map(|field| {
+                    release_object
+                        .get(field)
+                        .map(|value| (field.to_string(), value.clone()))
+                })
+                .collect();
+            if let Some(object) = response.as_object_mut() {
+                for (field, value) in extra {
+                    object.insert(field, value);
+                }
+            }
+        }
+        RpcReply::value(&response)
     }
 }

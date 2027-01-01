@@ -26,13 +26,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeron_doc::RegistryDoc;
 use zeron_proto::{
     DeviceGrant, SharedAction, SharedBot, SharedBotDeviceLinkRequest, SharedBotLink,
-    SharedBotMember, SharedBotMemberDevice, SharedBotRole, SharedBotStatus, SharedMemberProfile,
-    DEFAULT_SHARED_ROOM_ID, DEFAULT_SHARED_ROOM_TITLE,
+    SharedBotMember, SharedBotMemberDevice, SharedBotRelease, SharedBotRole, SharedBotStatus,
+    SharedMemberProfile, UserId, DEFAULT_SHARED_ROOM_ID, DEFAULT_SHARED_ROOM_TITLE,
     SharedMemberState, SharedMemoryEntry, SharedMemoryProposal, SharedMemoryProposalState,
     SharedMemoryRevision, SharedMessage, SharedMessageKind,
     SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedRoom, SharedSubject,
@@ -41,12 +45,14 @@ use zeron_proto::{
 };
 
 use crate::EngineError;
+use crate::user_identity::UserIdentityStore;
 
 const SHARED_DOC_FILE: &str = "shared-bot.json";
 const SHARED_MEMORY_FILE: &str = "shared-memory.json";
 const LINKS_FILE: &str = "links.json";
 const OUTBOX_FILE: &str = "outbox.json";
 const MEMBERSHIP_FILE: &str = "membership.json";
+const SHARED_BOT_RELEASE_FILE: &str = "shared-bot-release.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -164,6 +170,16 @@ pub struct LocalSharedMembership {
     /// The User ID verified for this device, when one was presented.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+    /// Trust anchor for the owner device (Shared Bot v2 §6.1): the owner's
+    /// User ID and device id are immutable; accepted releases must match both
+    /// and verify with the owner device public key saved here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_device_public_key: Option<String>,
+    /// The verified owner-device DeviceGrant observed at invite acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_device_grant: Option<DeviceGrant>,
 }
 
 /// The read-only Shared Bot projection the app subscribes to for the
@@ -204,11 +220,26 @@ pub struct SharedBotDocumentView {
     pub replica: bool,
 }
 
+struct ReleaseTrustAnchor {
+    owner_device_public_key: String,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 /// Persistence for Shared Bot documents rooted at `<data_dir>/shared-bots/`.
 #[derive(Clone)]
 pub struct SharedBotStore {
     root: PathBuf,
     lock: Arc<Mutex<()>>,
+    identity: UserIdentityStore,
 }
 
 impl SharedBotStore {
@@ -216,7 +247,12 @@ impl SharedBotStore {
         Self {
             root: data_dir.join("shared-bots"),
             lock: Arc::new(Mutex::new(())),
+            identity: UserIdentityStore::new(data_dir),
         }
+    }
+
+    pub fn identity(&self) -> &UserIdentityStore {
+        &self.identity
     }
 
     pub fn root(&self) -> &Path {
@@ -228,6 +264,10 @@ impl SharedBotStore {
             return Err(denied(format!("invalid shared bot id {shared_bot_id:?}")));
         }
         Ok(self.root.join(shared_bot_id))
+    }
+
+    fn release_path(&self, shared_bot_id: &str) -> Result<PathBuf, EngineError> {
+        Ok(self.bot_dir(shared_bot_id)?.join(SHARED_BOT_RELEASE_FILE))
     }
 
     fn doc_path(&self, shared_bot_id: &str) -> Result<PathBuf, EngineError> {
@@ -274,6 +314,586 @@ impl SharedBotStore {
         memory: &SharedMemoryDocFile,
     ) -> Result<(), EngineError> {
         write_json_atomic(&self.memory_path(shared_bot_id)?, memory)
+    }
+
+    fn owner_identity_ready(&self) -> Result<bool, EngineError> {
+        if self.identity.get_user_id()?.is_some() {
+            return Ok(true);
+        }
+        Ok(self.identity.device_public_key()?.is_some())
+    }
+
+    fn auto_publish_release_locked(&self, shared_bot_id: &str) -> Result<(), EngineError> {
+        if !self.owner_identity_ready()? {
+            return Ok(());
+        }
+        self.publish_release_locked(shared_bot_id)?;
+        Ok(())
+    }
+
+    fn save_doc_and_publish(
+        &self,
+        shared_bot_id: &str,
+        doc: &SharedBotDocFile,
+    ) -> Result<(), EngineError> {
+        self.save_doc(shared_bot_id, doc)?;
+        self.auto_publish_release_locked(shared_bot_id)?;
+        Ok(())
+    }
+
+    fn save_memory_and_publish(
+        &self,
+        shared_bot_id: &str,
+        memory: &SharedMemoryDocFile,
+    ) -> Result<(), EngineError> {
+        self.save_memory(shared_bot_id, memory)?;
+        self.auto_publish_release_locked(shared_bot_id)?;
+        Ok(())
+    }
+
+    fn load_release_locked(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Option<SharedBotRelease>, EngineError> {
+        let path = self.release_path(shared_bot_id)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+                EngineError::Other(format!(
+                    "shared bots: invalid release {}: {error}",
+                    path.display()
+                ))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn save_release_locked(
+        &self,
+        shared_bot_id: &str,
+        release: &SharedBotRelease,
+    ) -> Result<(), EngineError> {
+        write_json_atomic(&self.release_path(shared_bot_id)?, release)
+    }
+
+    fn build_release_locked(
+        &self,
+        shared_bot_id: &str,
+        epoch: u64,
+        generation: u64,
+    ) -> Result<SharedBotRelease, EngineError> {
+        let doc = self.load_doc(shared_bot_id)?;
+        if doc.replica {
+            return Err(denied(
+                "a member replica cannot publish a signed owner release",
+            ));
+        }
+        let bot = require_bot(&doc, shared_bot_id)?.clone();
+        let memory = self.load_memory(shared_bot_id)?;
+        let owner_device_id = if bot.owner_device_id.trim().is_empty() {
+            doc_owner_device_id(&doc, &bot)
+        } else {
+            bot.owner_device_id.clone()
+        };
+        if owner_device_id.trim().is_empty() {
+            return Err(denied("shared bot has no owner device id for its release"));
+        }
+        let mut snapshot = SharedBotSnapshot {
+            bot: bot.clone(),
+            members: doc.members,
+            devices: doc.devices,
+            profiles: doc.profiles,
+            rooms: doc.rooms,
+            messages: doc.messages,
+            memory_proposals: doc.memory_proposals,
+        };
+        snapshot.bot.owner_device_id = owner_device_id.clone();
+        let memory_snapshot = SharedBotMemorySnapshot {
+            entries: memory.entries,
+            revisions: memory.revisions,
+        };
+        let doc_bytes = crate::shared_bots_sync::snapshot_to_document(
+            &owner_device_id,
+            &snapshot,
+        )?
+        .to_bytes()?;
+        let memory_bytes = crate::shared_bots_sync::memory_to_document(
+            &owner_device_id,
+            &memory_snapshot,
+        )?
+        .to_bytes()?;
+        let owner_user_id = self
+            .identity
+            .get_user_id()?
+            .map(|view| view.user_id.to_string())
+            .unwrap_or_default();
+        let mut release = SharedBotRelease {
+            shared_bot_id: shared_bot_id.to_string(),
+            epoch,
+            generation,
+            owner_device_id,
+            owner_user_id,
+            issued_at: Utc::now(),
+            bot_digest: sha256_hex(&doc_bytes),
+            memory_digest: sha256_hex(&memory_bytes),
+            bot_snapshot: B64.encode(&doc_bytes),
+            memory_snapshot: B64.encode(&memory_bytes),
+            signature: String::new(),
+        };
+        self.identity.sign_shared_bot_release(&mut release)?;
+        crate::user_identity::verify_shared_bot_release_signature(
+            &release,
+            self.identity
+                .device_public_key()?
+                .as_deref()
+                .ok_or_else(|| denied("shared bot owner device key is missing"))?,
+        )?;
+        Ok(release)
+    }
+
+    fn publish_release_locked(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<SharedBotRelease, EngineError> {
+        let existing = self.load_release_locked(shared_bot_id)?;
+        let epoch = existing.as_ref().map(|release| release.epoch.max(1)).unwrap_or(1);
+        let generation = existing
+            .as_ref()
+            .map(|release| release.generation)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let release = self.build_release_locked(shared_bot_id, epoch, generation)?;
+        self.save_release_locked(shared_bot_id, &release)?;
+        Ok(release)
+    }
+
+    /// Build and save the next generation of the signed release from the
+    /// current both documents, keeping the same epoch. This is called after
+    /// every committed owner write.
+    pub fn publish_release(&self, shared_bot_id: &str) -> Result<SharedBotRelease, EngineError> {
+        let _guard = self.lock();
+        self.publish_release_locked(shared_bot_id)
+    }
+
+    /// Alias for [`SharedBotStore::publish_release`].
+    pub fn create_release(&self, shared_bot_id: &str) -> Result<SharedBotRelease, EngineError> {
+        self.publish_release(shared_bot_id)
+    }
+
+    /// Explicitly start a new authority epoch on the owner device (used when
+    /// resuming ownership from backup). The generation restarts at 1.
+    pub fn start_new_epoch(&self, shared_bot_id: &str) -> Result<SharedBotRelease, EngineError> {
+        let _guard = self.lock();
+        let epoch = self
+            .load_release_locked(shared_bot_id)?
+            .map(|release| release.epoch.max(1))
+            .unwrap_or(0)
+            .saturating_add(1);
+        let release = self.build_release_locked(shared_bot_id, epoch, 1)?;
+        self.save_release_locked(shared_bot_id, &release)?;
+        Ok(release)
+    }
+
+    /// Read the latest stored release without verifying it. Prefer
+    /// [`SharedBotStore::verified_latest_release`] before distributing it.
+    pub fn latest_release(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Option<SharedBotRelease>, EngineError> {
+        let _guard = self.lock();
+        self.load_release_locked(shared_bot_id)
+    }
+
+    fn trust_anchor_for_release(
+        &self,
+        release: &SharedBotRelease,
+    ) -> Result<ReleaseTrustAnchor, EngineError> {
+        if !valid_shared_bot_id(&release.shared_bot_id) {
+            return Err(denied(format!(
+                "invalid shared bot id {:?}",
+                release.shared_bot_id
+            )));
+        }
+        if let Some(membership) = self.local_membership(&release.shared_bot_id)? {
+            let owner_user_id = membership.owner_user_id.clone().ok_or_else(|| {
+                denied(
+                    "shared bot release cannot be verified: membership has no owner User ID trust anchor",
+                )
+            })?;
+            let owner_device_public_key = membership
+                .owner_device_public_key
+                .clone()
+                .ok_or_else(|| {
+                    denied(
+                        "shared bot release cannot be verified: membership has no owner device public key trust anchor",
+                    )
+                })?;
+            if membership.owner_device_id != release.owner_device_id {
+                return Err(denied(format!(
+                    "shared bot release owner device id {:?} does not match the membership trust anchor {:?}",
+                    release.owner_device_id, membership.owner_device_id
+                )));
+            }
+            if owner_user_id != release.owner_user_id {
+                return Err(denied(format!(
+                    "shared bot release owner User ID {:?} does not match the membership trust anchor {:?}",
+                    release.owner_user_id, owner_user_id
+                )));
+            }
+            if let Some(grant) = membership.owner_device_grant.as_ref() {
+                crate::user_identity::verify_device_grant(grant).map_err(|error| {
+                    denied(format!(
+                        "shared bot release owner DeviceGrant does not verify: {error}"
+                    ))
+                })?;
+                if grant.user_id != owner_user_id
+                    || grant.device_id != membership.owner_device_id
+                    || grant.device_public_key != owner_device_public_key
+                {
+                    return Err(denied(
+                        "shared bot release owner DeviceGrant does not match the membership trust anchor",
+                    ));
+                }
+            }
+            Ok(ReleaseTrustAnchor {
+                owner_device_public_key,
+            })
+        } else {
+            let doc = self.load_doc(&release.shared_bot_id)?;
+            if doc.replica || doc.bot.is_none() {
+                return Err(denied(
+                    "shared bot release cannot be verified: this device has no membership trust anchor",
+                ));
+            }
+            let bot = require_bot(&doc, &release.shared_bot_id)?;
+            let owner_device_id = if bot.owner_device_id.trim().is_empty() {
+                doc_owner_device_id(&doc, bot)
+            } else {
+                bot.owner_device_id.clone()
+            };
+            if owner_device_id != release.owner_device_id {
+                return Err(denied(format!(
+                    "shared bot release owner device id {:?} does not match the local owner document {:?}",
+                    release.owner_device_id, owner_device_id
+                )));
+            }
+            let local_user_id = self
+                .identity
+                .get_user_id()?
+                .map(|view| view.user_id.to_string());
+            if !release.owner_user_id.is_empty() {
+                match local_user_id.as_deref() {
+                    Some(current) if current == release.owner_user_id => {}
+                    Some(current) => {
+                        return Err(denied(format!(
+                            "shared bot release owner User ID {:?} does not match this device User ID {:?}",
+                            release.owner_user_id, current
+                        )));
+                    }
+                    None => {
+                        return Err(denied(
+                            "shared bot release has an owner User ID but this device has no User ID trust anchor",
+                        ));
+                    }
+                }
+            }
+            let owner_device_public_key = self
+                .identity
+                .device_public_key()?
+                .or_else(|| {
+                    doc.devices
+                        .iter()
+                        .find(|device| device.device_id == owner_device_id)
+                        .and_then(|device| device.device_public_key.clone())
+                })
+                .ok_or_else(|| {
+                    denied("shared bot release cannot be verified: owner device public key is missing")
+                })?;
+            Ok(ReleaseTrustAnchor {
+                owner_device_public_key,
+            })
+        }
+    }
+
+    /// Decode both snapshot bytes from a release and verify each digest,
+    /// shared bot id and owner device id. Does not verify the signature.
+    pub fn decode_release_snapshots(
+        &self,
+        release: &SharedBotRelease,
+    ) -> Result<(SharedBotSnapshot, SharedBotMemorySnapshot), EngineError> {
+        let bot_bytes = B64.decode(&release.bot_snapshot).map_err(|error| {
+            denied(format!(
+                "shared bot release bot snapshot is not valid base64: {error}"
+            ))
+        })?;
+        let memory_bytes = B64.decode(&release.memory_snapshot).map_err(|error| {
+            denied(format!(
+                "shared bot release memory snapshot is not valid base64: {error}"
+            ))
+        })?;
+        let actual_bot_digest = sha256_hex(&bot_bytes);
+        if release.bot_digest != actual_bot_digest {
+            return Err(denied(format!(
+                "shared bot release bot digest does not match its snapshot bytes (release {}, actual {})",
+                release.bot_digest, actual_bot_digest
+            )));
+        }
+        let actual_memory_digest = sha256_hex(&memory_bytes);
+        if release.memory_digest != actual_memory_digest {
+            return Err(denied(format!(
+                "shared bot release memory digest does not match its snapshot bytes (release {}, actual {})",
+                release.memory_digest, actual_memory_digest
+            )));
+        }
+        let bot_doc = RegistryDoc::from_bytes(&bot_bytes, &release.owner_device_id)?;
+        let snapshot = crate::shared_bots_sync::snapshot_from_document(&bot_doc)?;
+        if snapshot.bot.id != release.shared_bot_id {
+            return Err(denied(
+                "shared bot release bot snapshot is for another shared bot",
+            ));
+        }
+        if snapshot.bot.owner_device_id != release.owner_device_id {
+            return Err(denied(
+                "shared bot release bot snapshot owner device does not match the release header",
+            ));
+        }
+        let memory_doc = RegistryDoc::from_bytes(&memory_bytes, &release.owner_device_id)?;
+        let memory = crate::shared_bots_sync::memory_from_document(&memory_doc)?;
+        Ok((snapshot, memory))
+    }
+
+    fn verify_release_locked(&self, release: &SharedBotRelease) -> Result<(), EngineError> {
+        let anchor = self.trust_anchor_for_release(release)?;
+        crate::user_identity::verify_shared_bot_release_signature(
+            release,
+            &anchor.owner_device_public_key,
+        )
+        .map_err(|error| {
+            denied(format!(
+                "shared bot release signature does not verify with the trusted owner device key: {error}"
+            ))
+        })?;
+        self.decode_release_snapshots(release)?;
+        Ok(())
+    }
+
+    /// Verify a release's signature against this device's trust anchor
+    /// (owner document or member membership) and both snapshot digests.
+    pub fn verify_release(&self, release: &SharedBotRelease) -> Result<(), EngineError> {
+        let _guard = self.lock();
+        self.verify_release_locked(release)
+    }
+
+    fn install_release_with_source(
+        &self,
+        release: &SharedBotRelease,
+        from_peer: bool,
+    ) -> Result<bool, EngineError> {
+        let _guard = self.lock();
+        self.verify_release_locked(release)?;
+        let (snapshot, memory) = self.decode_release_snapshots(release)?;
+        if snapshot
+            .devices
+            .iter()
+            .any(|device| device.device_id == release.owner_device_id && device.legacy)
+        {
+            return Err(denied(
+                "legacy v1 Shared Bot releases stay on owner-only pull until migrated and are not adopted through peer release sync",
+            ));
+        }
+        let current = self.load_release_locked(&release.shared_bot_id)?;
+        if let Some(current) = current.as_ref() {
+            if release.epoch < current.epoch {
+                return Err(denied(format!(
+                    "shared bot release epoch {} is older than the current replica epoch {}",
+                    release.epoch, current.epoch
+                )));
+            }
+            if release.epoch == current.epoch {
+                if release.generation < current.generation {
+                    return Err(denied(format!(
+                        "shared bot release generation {} is older than the current replica generation {}",
+                        release.generation, current.generation
+                    )));
+                }
+                if release.generation == current.generation {
+                    if release.bot_digest == current.bot_digest
+                        && release.memory_digest == current.memory_digest
+                    {
+                        return Ok(false);
+                    }
+                    tracing::warn!(
+                        shared_bot = %release.shared_bot_id,
+                        epoch = release.epoch,
+                        generation = release.generation,
+                        "shared bots: owner double-signature detected for the same epoch and generation; refusing to overwrite the current replica"
+                    );
+                    return Err(denied(format!(
+                        "shared bot release double-signature (owner equivocation) at epoch {} generation {}: different digests are already adopted",
+                        release.epoch, release.generation
+                    )));
+                }
+            } else if from_peer {
+                tracing::warn!(
+                    shared_bot = %release.shared_bot_id,
+                    current_epoch = current.epoch,
+                    peer_epoch = release.epoch,
+                    "shared bots: refusing to auto-adopt a new epoch supplied by a peer"
+                );
+                return Err(denied(format!(
+                    "shared bot release from a peer cannot switch epoch from {} to {} without the owner",
+                    current.epoch, release.epoch
+                )));
+            }
+        }
+        let bot_changed = self.install_replica_snapshot_locked(&snapshot)?;
+        let memory_changed = self
+            .install_replica_memory_locked(&release.shared_bot_id, &memory)?;
+        self.save_release_locked(&release.shared_bot_id, release)?;
+        Ok(bot_changed || memory_changed)
+    }
+
+    /// Adopt a verified release received from a peer. A newer epoch from a
+    /// peer is refused; the owner or a directly received owner release must
+    /// introduce an epoch change.
+    pub fn install_release(&self, release: &SharedBotRelease) -> Result<bool, EngineError> {
+        self.install_release_with_source(release, true)
+    }
+
+    /// Alias for [`SharedBotStore::install_release`].
+    pub fn install_peer_release(
+        &self,
+        release: &SharedBotRelease,
+    ) -> Result<bool, EngineError> {
+        self.install_release(release)
+    }
+
+    /// Adopt a verified release received directly from the owner device. This
+    /// is the only path that may switch to a newer owner-started epoch.
+    pub fn install_release_from_owner(
+        &self,
+        release: &SharedBotRelease,
+    ) -> Result<bool, EngineError> {
+        self.install_release_with_source(release, false)
+    }
+
+    /// The latest stored release only when it verifies against this device's
+    /// trust anchor, both digests match, and it is not a legacy v1 release.
+    /// Used by peer serving so unsigned or mismatched documents are never
+    /// distributed.
+    pub fn verified_latest_release(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Option<SharedBotRelease>, EngineError> {
+        let _guard = self.lock();
+        let Some(release) = self.load_release_locked(shared_bot_id)? else {
+            return Ok(None);
+        };
+        if let Some(membership) = self.local_membership(shared_bot_id)?
+            && membership.state != SharedMemberState::Active
+        {
+            return Ok(None);
+        }
+        if let Err(error) = self.verify_release_locked(&release) {
+            tracing::warn!(
+                shared_bot = %shared_bot_id,
+                %error,
+                "shared bots: stored release did not verify and will not be served"
+            );
+            return Ok(None);
+        }
+        let (snapshot, _) = self.decode_release_snapshots(&release)?;
+        if snapshot.bot.owner_device_id.trim().is_empty()
+            || snapshot
+                .devices
+                .iter()
+                .any(|device| device.device_id == release.owner_device_id && device.legacy)
+        {
+            return Ok(None);
+        }
+        Ok(Some(release))
+    }
+
+    /// This device's owner User ID and owner-device DeviceGrant for a locally
+    /// owned Shared Bot, when identity material exists.
+    pub fn owner_device_grant(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Option<(UserId, DeviceGrant)>, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        if doc.replica {
+            return Ok(None);
+        }
+        let Some(bot) = doc.bot.as_ref() else {
+            return Ok(None);
+        };
+        let owner_device_id = if bot.owner_device_id.trim().is_empty() {
+            doc_owner_device_id(&doc, bot)
+        } else {
+            bot.owner_device_id.clone()
+        };
+        self.identity.local_device_grant(&owner_device_id)
+    }
+
+    /// Save the verified owner trust anchor on this member's membership.json.
+    pub fn set_local_owner_trust_anchor(
+        &self,
+        shared_bot_id: &str,
+        owner_user_id: &str,
+        owner_device_public_key: &str,
+        owner_device_grant: Option<&DeviceGrant>,
+    ) -> Result<LocalSharedMembership, EngineError> {
+        if !UserId::is_valid_str(owner_user_id) {
+            return Err(denied(
+                "owner trust anchor User ID must have the uid:<hex> shape",
+            ));
+        }
+        if owner_device_public_key.trim().is_empty() {
+            return Err(denied(
+                "owner trust anchor needs an owner device public key",
+            ));
+        }
+        let _guard = self.lock();
+        let mut membership = self
+            .local_membership(shared_bot_id)?
+            .ok_or_else(|| denied(format!("no local membership for shared bot {shared_bot_id:?}")))?;
+        if let Some(grant) = owner_device_grant {
+            crate::user_identity::verify_device_grant(grant).map_err(|error| {
+                denied(format!(
+                    "owner trust anchor DeviceGrant does not verify: {error}"
+                ))
+            })?;
+            if grant.user_id != owner_user_id
+                || grant.device_id != membership.owner_device_id
+                || grant.device_public_key != owner_device_public_key
+            {
+                return Err(denied(
+                    "owner trust anchor DeviceGrant does not match the membership owner User ID and device",
+                ));
+            }
+        }
+        membership.owner_user_id = Some(owner_user_id.to_string());
+        membership.owner_device_public_key = Some(owner_device_public_key.to_string());
+        membership.owner_device_grant = owner_device_grant.cloned();
+        self.save_membership(&membership)?;
+        Ok(membership)
+    }
+
+    /// Alias for [`SharedBotStore::set_local_owner_trust_anchor`].
+    pub fn set_local_membership_trust_anchor(
+        &self,
+        shared_bot_id: &str,
+        owner_user_id: &str,
+        owner_device_public_key: &str,
+        owner_device_grant: Option<&DeviceGrant>,
+    ) -> Result<LocalSharedMembership, EngineError> {
+        self.set_local_owner_trust_anchor(
+            shared_bot_id,
+            owner_user_id,
+            owner_device_public_key,
+            owner_device_grant,
+        )
     }
 
     fn save_links(&self, shared_bot_id: &str, links: &LocalLinksFile) -> Result<(), EngineError> {
@@ -348,6 +968,8 @@ impl SharedBotStore {
         ensure_default_room(&mut doc, now);
         self.save_doc(&bot.id, &doc)?;
         self.save_memory(&bot.id, &SharedMemoryDocFile::default())?;
+        self.auto_publish_release_locked(&bot.id)?;
+        
         Ok(bot)
     }
 
@@ -393,7 +1015,7 @@ impl SharedBotStore {
             archived_at: None,
         };
         doc.rooms.push(room.clone());
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(room)
     }
 
@@ -430,7 +1052,7 @@ impl SharedBotStore {
             room.updated_at = Utc::now();
         }
         let updated = room.clone();
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(updated)
     }
 
@@ -476,7 +1098,7 @@ impl SharedBotStore {
             room.updated_at = Utc::now();
         }
         let updated = room.clone();
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         if archived {
             self.block_pending_outbox_for_inactive_rooms(shared_bot_id)?;
         }
@@ -530,7 +1152,7 @@ impl SharedBotStore {
             return Err(denied("the owner device of a shared bot cannot be changed"));
         }
         doc.bot = Some(bot.clone());
-        self.save_doc(&bot.id, &doc)?;
+        self.save_doc_and_publish(&bot.id, &doc)?;
         Ok(bot)
     }
 
@@ -628,7 +1250,7 @@ impl SharedBotStore {
                     if let Some(existing) = doc.members.iter_mut().find(|m| m.member_id == member_id) {
                         existing.user_id = Some(grant.user_id.as_str().to_string());
                         let updated = existing.clone();
-                        self.save_doc(shared_bot_id, &doc)?;
+                        self.save_doc_and_publish(shared_bot_id, &doc)?;
                         return Ok(updated);
                     }
                 }
@@ -678,7 +1300,7 @@ impl SharedBotStore {
         };
         doc.members.push(member.clone());
         doc.devices.push(device);
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(member)
     }
 
@@ -746,7 +1368,7 @@ impl SharedBotStore {
                 SharedMemberState::Invited => {}
             }
         }
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(updated)
     }
 
@@ -793,7 +1415,7 @@ impl SharedBotStore {
         } else {
             doc.profiles.push(profile.clone());
         }
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(profile)
     }
 
@@ -839,7 +1461,7 @@ impl SharedBotStore {
             memory.entries.push(entry.clone());
         }
         record_revision(&mut memory.revisions, &entry);
-        self.save_memory(shared_bot_id, &memory)?;
+        self.save_memory_and_publish(shared_bot_id, &memory)?;
         Ok(entry)
     }
 
@@ -917,6 +1539,7 @@ impl SharedBotStore {
         let updated_proposal = proposal.clone();
         self.save_memory(shared_bot_id, &memory)?;
         self.save_doc(shared_bot_id, &doc)?;
+        self.auto_publish_release_locked(shared_bot_id)?;
         Ok((entry, updated_proposal))
     }
 
@@ -987,7 +1610,7 @@ impl SharedBotStore {
         if let Some(existing) = memory.entries.iter_mut().find(|e| e.key == key) {
             *existing = restored.clone();
         }
-        self.save_memory(shared_bot_id, &memory)?;
+        self.save_memory_and_publish(shared_bot_id, &memory)?;
         Ok(restored)
     }
 
@@ -1096,7 +1719,7 @@ impl SharedBotStore {
         doc.memory_proposals.push(proposal.clone());
         doc.accepted_proposals
             .insert(submission_key, proposal.id.clone());
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(proposal)
     }
 
@@ -1141,7 +1764,7 @@ impl SharedBotStore {
         proposal.resolved_at = Some(Utc::now());
         proposal.resolved_by_device_id = Some(subject.peer_device_id.clone());
         let updated = proposal.clone();
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(updated)
     }
 
@@ -1190,7 +1813,7 @@ impl SharedBotStore {
         proposal.resolved_at = Some(Utc::now());
         proposal.resolved_by_device_id = Some(subject.peer_device_id.clone());
         let updated = proposal.clone();
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(updated)
     }
 
@@ -1286,7 +1909,7 @@ impl SharedBotStore {
         doc.messages.push(message.clone());
         doc.accepted_submissions
             .insert(submission_key, message.id.clone());
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(message)
     }
 
@@ -1901,7 +2524,7 @@ impl SharedBotStore {
         }
         device.device_public_key = Some(device_public_key.to_string());
         let updated = device.clone();
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(updated)
     }
 
@@ -2084,7 +2707,7 @@ impl SharedBotStore {
         };
         doc.devices.push(device.clone());
         doc.used_device_nonces.push(request.nonce.clone());
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(device)
     }
 
@@ -2171,7 +2794,7 @@ impl SharedBotStore {
         if let Some(member) = doc.members.iter_mut().find(|m| m.member_id == member_id) {
             member.user_id = Some(grant.user_id.as_str().to_string());
         }
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(updated)
     }
 
@@ -2260,7 +2883,7 @@ impl SharedBotStore {
                 .transition_state(SharedMemberState::Revoked, now)
                 .map_err(|error| denied(error.to_string()))?;
         }
-        self.save_doc(shared_bot_id, &doc)?;
+        self.save_doc_and_publish(shared_bot_id, &doc)?;
         Ok(updated)
     }
 
@@ -2396,6 +3019,9 @@ impl SharedBotStore {
             state: member_state,
             device_id: local_device_id.map(str::to_string),
             user_id: member_user_id,
+            owner_user_id: None,
+            owner_device_public_key: None,
+            owner_device_grant: None,
         };
         self.save_membership(&membership)?;
         Ok(membership)
@@ -2656,11 +3282,18 @@ impl SharedBotStore {
         &self,
         snapshot: &SharedBotSnapshot,
     ) -> Result<bool, EngineError> {
+        let _guard = self.lock();
+        self.install_replica_snapshot_locked(snapshot)
+    }
+
+    fn install_replica_snapshot_locked(
+        &self,
+        snapshot: &SharedBotSnapshot,
+    ) -> Result<bool, EngineError> {
         let shared_bot_id = snapshot.bot.id.as_str();
         if !valid_shared_bot_id(shared_bot_id) {
             return Err(denied(format!("invalid shared bot id {shared_bot_id:?}")));
         }
-        let _guard = self.lock();
         let old = self.load_doc(shared_bot_id)?;
         if old.bot.is_some() && !old.replica {
             return Err(denied(format!(
@@ -2743,6 +3376,14 @@ impl SharedBotStore {
         snapshot: &SharedBotMemorySnapshot,
     ) -> Result<bool, EngineError> {
         let _guard = self.lock();
+        self.install_replica_memory_locked(shared_bot_id, snapshot)
+    }
+
+    fn install_replica_memory_locked(
+        &self,
+        shared_bot_id: &str,
+        snapshot: &SharedBotMemorySnapshot,
+    ) -> Result<bool, EngineError> {
         let doc = self.load_doc(shared_bot_id)?;
         if !doc.replica || doc.bot.is_none() {
             return Err(denied(format!(
@@ -2772,6 +3413,17 @@ fn record_revision(history: &mut Vec<SharedMemoryRevision>, entry: &SharedMemory
     } else {
         history.push(revision);
     }
+}
+
+fn doc_owner_device_id(doc: &SharedBotDocFile, bot: &SharedBot) -> String {
+    if !bot.owner_device_id.trim().is_empty() {
+        return bot.owner_device_id.clone();
+    }
+    doc.members
+        .iter()
+        .find(|member| member.role == SharedBotRole::Owner)
+        .map(|member| member.peer_device_id.clone())
+        .unwrap_or_default()
 }
 
 /// Read a v1 document (and any old snapshot) into the v2 device model without

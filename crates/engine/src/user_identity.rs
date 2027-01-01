@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use zeron_proto::{
     DEVICE_GRANT_VERSION, DEVICE_LINK_OFFER_VERSION, DeviceGrant, DeviceLinkAnswer,
-    DeviceLinkOffer, UserId,
+    DeviceLinkOffer, SharedBotRelease, UserId, shared_bot_release_signing_payload,
 };
 
 use crate::EngineError;
@@ -425,6 +425,120 @@ impl UserIdentityStore {
         let key = self.load_or_create_device_secret_locked()?;
         Ok(key.sign_b64(payload))
     }
+
+    /// The public key of this device's device key, when one has been made.
+    pub fn device_public_key(&self) -> Result<Option<String>, EngineError> {
+        let _guard = self.lock();
+        Ok(self
+            .load_device_secret_locked()?
+            .map(|key| key.public_b64()))
+    }
+
+    /// This device's User ID (when it has one) and a verified DeviceGrant for
+    /// `device_id` covering this device's current device key. The holding
+    /// device can self-issue its owner-device grant once its User ID exists;
+    /// a linked device returns the grant it already accepted. `None` before
+    /// the device has any identity material.
+    pub fn local_device_grant(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<(UserId, DeviceGrant)>, EngineError> {
+        if device_id.trim().is_empty() {
+            return Ok(None);
+        }
+        let _guard = self.lock();
+        let user_secret = self.load_user_secret_locked()?;
+        let user_view = if let Some(key) = user_secret.as_ref() {
+            let public = key.public_bytes();
+            Some((derive_user_id(&public), B64URL.encode(&public)))
+        } else {
+            let grants = self.load_grants_locked()?;
+            grants.last().map(|grant| {
+                (
+                    UserId(grant.user_id.to_string()),
+                    grant.user_public_key.clone(),
+                )
+            })
+        };
+        let Some((user_id, _user_public_key)) = user_view else {
+            return Ok(None);
+        };
+        let device_key = match self.load_device_secret_locked()? {
+            Some(key) => key,
+            None if user_secret.is_some() => self.load_or_create_device_secret_locked()?,
+            None => return Ok(None),
+        };
+        let device_public_key = device_key.public_b64();
+        let mut grants = self.load_grants_locked()?;
+        if let Some(existing) = grants.iter().find(|grant| {
+            grant.user_id == user_id.as_str()
+                && grant.device_id == device_id
+                && grant.device_public_key == device_public_key
+                && verify_device_grant(grant).is_ok()
+        }) {
+            return Ok(Some((user_id, existing.clone())));
+        }
+        let Some(user_key) = user_secret else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let mut grant = DeviceGrant {
+            version: DEVICE_GRANT_VERSION,
+            grant_id: format!("grant-{}", uuid::Uuid::new_v4().simple()),
+            user_id: user_id.clone(),
+            user_public_key: B64URL.encode(&user_key.public_bytes()),
+            device_id: device_id.to_string(),
+            device_public_key,
+            device_name: "Owner device".to_string(),
+            platform: std::env::consts::OS.to_string(),
+            issued_at: now,
+            signature: String::new(),
+        };
+        grant.signature = user_key.sign_b64(&grant_signing_payload(&grant));
+        verify_device_grant(&grant)?;
+        upsert_grant(&mut grants, grant.clone());
+        self.save_grants_locked(&grants)?;
+        Ok(Some((user_id, grant)))
+    }
+
+    /// Sign a Shared Bot release's canonical payload with this device's key.
+    pub fn sign_shared_bot_release(
+        &self,
+        release: &mut SharedBotRelease,
+    ) -> Result<(), EngineError> {
+        let payload = shared_bot_release_signing_payload(release);
+        release.signature = self.sign_device_payload(&payload)?;
+        Ok(())
+    }
+}
+
+/// Verify the owner-device Ed25519 signature over a Shared Bot release. The
+/// caller must already have selected the trusted owner device public key.
+pub fn verify_shared_bot_release_signature(
+    release: &SharedBotRelease,
+    owner_device_public_key: &str,
+) -> Result<(), EngineError> {
+    if release.signature.trim().is_empty() {
+        return Err(identity_error(
+            "shared bot release signature is missing",
+        ));
+    }
+    let payload = shared_bot_release_signing_payload(release);
+    verify_device_signature(owner_device_public_key, &payload, &release.signature).map_err(
+        |error| {
+            identity_error(format!(
+                "shared bot release signature does not verify: {error}"
+            ))
+        },
+    )
+}
+
+/// Alias for [`verify_shared_bot_release_signature`].
+pub fn verify_shared_bot_release(
+    release: &SharedBotRelease,
+    owner_device_public_key: &str,
+) -> Result<(), EngineError> {
+    verify_shared_bot_release_signature(release, owner_device_public_key)
 }
 
 /// Derive a User ID from raw Ed25519 user public key bytes.
@@ -934,6 +1048,80 @@ mod tests {
                 &serde_json::from_str::<serde_json::Value>(&serde_json::to_string(&value).unwrap())
                     .unwrap()
             )
+        );
+    }
+
+    #[test]
+    fn shared_bot_release_signature_covers_header_and_both_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UserIdentityStore::new(dir.path());
+        let mut release = SharedBotRelease {
+            shared_bot_id: "team".into(),
+            epoch: 1,
+            generation: 7,
+            owner_device_id: "device-owner".into(),
+            owner_user_id: format!("uid:{}", "a".repeat(64)),
+            issued_at: Utc::now(),
+            bot_digest: "b".repeat(64),
+            memory_digest: "c".repeat(64),
+            bot_snapshot: "Ym90".into(),
+            memory_snapshot: "bWVtb3J5".into(),
+            signature: String::new(),
+        };
+        store.sign_shared_bot_release(&mut release).unwrap();
+        let public_key = store.device_public_key().unwrap().expect("device key");
+        verify_shared_bot_release(&release, &public_key).unwrap();
+        let payload = shared_bot_release_signing_payload(&release);
+        assert!(payload.starts_with(zeron_proto::SHARED_BOT_RELEASE_DOMAIN.as_bytes()));
+
+        let mut missing = release.clone();
+        missing.signature.clear();
+        let error = verify_shared_bot_release(&missing, &public_key).unwrap_err();
+        assert!(error.to_string().contains("signature is missing"), "{error}");
+
+        for changed in [
+            {
+                let mut value = release.clone();
+                value.generation += 1;
+                value
+            },
+            {
+                let mut value = release.clone();
+                value.owner_user_id = format!("uid:{}", "d".repeat(64));
+                value
+            },
+            {
+                let mut value = release.clone();
+                value.bot_digest = "e".repeat(64);
+                value
+            },
+            {
+                let mut value = release.clone();
+                value.bot_snapshot.push('x');
+                value
+            },
+            {
+                let mut value = release.clone();
+                value.memory_snapshot.push('x');
+                value
+            },
+        ] {
+            assert!(
+                verify_shared_bot_release(&changed, &public_key).is_err(),
+                "every release field is signed"
+            );
+        }
+
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = UserIdentityStore::new(other_dir.path());
+        let other_public_key = {
+            let mut copy = release.clone();
+            other.sign_shared_bot_release(&mut copy).unwrap();
+            other.device_public_key().unwrap().unwrap()
+        };
+        assert!(
+            verify_shared_bot_release(&release, &other_public_key).is_err(),
+            "only the trusted owner device key verifies"
         );
     }
 

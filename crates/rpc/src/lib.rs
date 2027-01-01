@@ -553,6 +553,13 @@ pub mod methods {
     /// bytes, ...}`: the owner's Shared Memory document as encoded
     /// `RegistryDoc` bytes in base64 for a pull-only member replica.
     pub const PULL_SHARED_MEMORY_DOCUMENT: &str = "PullSharedMemoryDocument";
+    /// `PullSharedBotReplica {sharedBotId, memberId?, haveEpoch?,
+    /// haveGeneration?}` → a verified `SharedBotRelease` and its generation
+    /// when available, `{status: "unchanged"}` when the caller already has
+    /// that epoch/generation, or `{status: "unavailable"}` when this peer
+    /// holds no verified release. Read-only peer serving to a directly
+    /// paired active member device; never accepts writes.
+    pub const PULL_SHARED_BOT_REPLICA: &str = "PullSharedBotReplica";
     /// `WatchSharedBots {}` → `{sharedBots: [SharedBotDocumentView]}`: this
     /// device's local Shared Bot documents (owner copies and pull-only member
     /// replicas), current value first, then a frame whenever one changes. A
@@ -2314,6 +2321,7 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             | methods::WITHDRAW_SHARED_MEMORY_PROPOSAL
             | methods::PULL_SHARED_BOT_DOCUMENT
             | methods::PULL_SHARED_MEMORY_DOCUMENT
+            | methods::PULL_SHARED_BOT_REPLICA
             // Shared Bot v2 PR 2: add-device carries both device-key
             // signatures and a DeviceGrant; device revocation travels as the
             // owner's notice to the revoked device. The engine still checks
@@ -3883,10 +3891,20 @@ mod tests {
             methods::WITHDRAW_SHARED_MEMORY_PROPOSAL,
             methods::PULL_SHARED_BOT_DOCUMENT,
             methods::PULL_SHARED_MEMORY_DOCUMENT,
+            methods::PULL_SHARED_BOT_REPLICA,
         ] {
             assert!(peer_allowed(method, &serde_json::json!({})), "{method}");
             assert!(!local_only(method), "{method} crosses the peer seam");
         }
+    }
+
+    #[test]
+    fn shared_bot_v2_pr5_replica_pull_is_peer_allowed_and_never_local_only_or_agent_allowed() {
+        let method = methods::PULL_SHARED_BOT_REPLICA;
+        assert!(peer_allowed(method, &serde_json::json!({})), "{method}");
+        assert!(!peer_refused(method, &serde_json::json!({})), "{method}");
+        assert!(!local_only(method), "{method}");
+        assert!(!agent_allowed(method), "{method}");
     }
 
     #[test]
