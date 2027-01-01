@@ -131,6 +131,7 @@ mod unread;
 pub mod settings_bot;
 pub mod seeded;
 pub mod shared_bots;
+pub mod shared_redaction;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
@@ -177,6 +178,7 @@ pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
 pub use shared_bots::{SharedBotStore, SharedMessageDraft};
+pub use shared_redaction::SharedRedactionFilter;
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
@@ -211,6 +213,8 @@ pub enum EngineError {
     Harness(#[from] zeron_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("shared redaction blocked: {0}")]
+    SharedRedaction(#[from] zeron_proto::SharedRedactionBlocked),
     #[error("{0}")]
     Other(String),
 }
