@@ -38,6 +38,9 @@ pub const KIND_SHARED_ROOMS: &str = "sharedRooms";
 pub const KIND_SHARED_MESSAGES: &str = "sharedMessages";
 pub const KIND_SHARED_MEMORY_ENTRIES: &str = "sharedMemoryEntries";
 pub const KIND_SHARED_MEMORY_REVISIONS: &str = "sharedMemoryRevisions";
+/// Member edit proposals for shared memory (Shared Bot v2 §5). Owner document
+/// rows replicated read-only to member replicas.
+pub const KIND_SHARED_MEMORY_PROPOSALS: &str = "sharedMemoryProposals";
 pub const KIND_SHARED_BOT_LINKS: &str = "sharedBotLinks";
 
 pub const KIND_PREFERENCES: &str = "preferences";
@@ -150,6 +153,7 @@ mod tests {
             KIND_SHARED_MESSAGES,
             KIND_SHARED_MEMORY_ENTRIES,
             KIND_SHARED_MEMORY_REVISIONS,
+            KIND_SHARED_MEMORY_PROPOSALS,
             KIND_SHARED_BOT_LINKS,
         ] {
             assert!(!is_presentation(kind), "{kind}");

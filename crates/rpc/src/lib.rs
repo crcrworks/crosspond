@@ -530,6 +530,21 @@ pub mod methods {
     /// authenticated member/device, applies the shared redaction boundary, and
     /// deduplicates by `(memberId, idempotencyKey)`.
     pub const SUBMIT_SHARED_MESSAGE: &str = "SubmitSharedMessage";
+    /// `SubmitSharedMemoryProposal {sharedBotId, memberId?, idempotencyKey,
+    /// key, body, baseRevision?, note?, authorMemberId?, authorDeviceId?}` →
+    /// the stored `SharedMemoryProposal`. The sender and owner both run the
+    /// shared redaction boundary; the owner pins the author from the
+    /// authenticated peer and deduplicates by `(memberId, idempotencyKey)`.
+    /// App-only: never reachable by a model tool path.
+    pub const SUBMIT_SHARED_MEMORY_PROPOSAL: &str = "SubmitSharedMemoryProposal";
+    /// `DeclineSharedMemoryProposal {sharedBotId, proposalId}` → the updated
+    /// `SharedMemoryProposal` in the terminal `declined` state. Local owner
+    /// app only.
+    pub const DECLINE_SHARED_MEMORY_PROPOSAL: &str = "DeclineSharedMemoryProposal";
+    /// `WithdrawSharedMemoryProposal {sharedBotId, memberId?, proposalId}` →
+    /// the updated `SharedMemoryProposal` in the terminal `withdrawn` state.
+    /// Only the authoring member device may withdraw its own open proposal.
+    pub const WITHDRAW_SHARED_MEMORY_PROPOSAL: &str = "WithdrawSharedMemoryProposal";
     /// `PullSharedBotDocument {sharedBotId, memberId?}` → `{sharedBotId,
     /// bytes, ...}`: the owner's Shared Bot document as encoded
     /// `RegistryDoc` bytes in base64 for a pull-only member replica.
@@ -2217,6 +2232,10 @@ pub fn local_only(method: &str) -> bool {
             | methods::APPLY_SHARED_MEMORY_EDIT
             | methods::ROLLBACK_SHARED_MEMORY_ENTRY
             | methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT
+            // Shared Bot v2 PR 4: an owner declining a member's shared memory
+            // proposal is local owner app only. Submissions and withdrawals
+            // travel over the authenticated peer link below.
+            | methods::DECLINE_SHARED_MEMORY_PROPOSAL
             // Shared Bot v2 PR 1: user/device keys and device-link offers,
             // answers and grants are local identity material. Never peer-,
             // relay- or agent-reachable.
@@ -2291,6 +2310,8 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             | methods::REVOKE_SHARED_BOT_MEMBER
             | methods::UPDATE_MY_SHARED_MEMBER_PROFILE
             | methods::SUBMIT_SHARED_MESSAGE
+            | methods::SUBMIT_SHARED_MEMORY_PROPOSAL
+            | methods::WITHDRAW_SHARED_MEMORY_PROPOSAL
             | methods::PULL_SHARED_BOT_DOCUMENT
             | methods::PULL_SHARED_MEMORY_DOCUMENT
             // Shared Bot v2 PR 2: add-device carries both device-key
@@ -3858,6 +3879,8 @@ mod tests {
             methods::REVOKE_SHARED_BOT_MEMBER,
             methods::UPDATE_MY_SHARED_MEMBER_PROFILE,
             methods::SUBMIT_SHARED_MESSAGE,
+            methods::SUBMIT_SHARED_MEMORY_PROPOSAL,
+            methods::WITHDRAW_SHARED_MEMORY_PROPOSAL,
             methods::PULL_SHARED_BOT_DOCUMENT,
             methods::PULL_SHARED_MEMORY_DOCUMENT,
         ] {
@@ -3906,6 +3929,7 @@ mod tests {
             methods::APPLY_SHARED_MEMORY_EDIT,
             methods::ROLLBACK_SHARED_MEMORY_ENTRY,
             methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT,
+            methods::DECLINE_SHARED_MEMORY_PROPOSAL,
         ] {
             assert!(local_only(method), "{method}");
             assert!(

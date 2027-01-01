@@ -33,7 +33,8 @@ use zeron_proto::{
     DeviceGrant, SharedAction, SharedBot, SharedBotDeviceLinkRequest, SharedBotLink,
     SharedBotMember, SharedBotMemberDevice, SharedBotRole, SharedBotStatus, SharedMemberProfile,
     DEFAULT_SHARED_ROOM_ID, DEFAULT_SHARED_ROOM_TITLE,
-    SharedMemberState, SharedMemoryEntry, SharedMemoryRevision, SharedMessage, SharedMessageKind,
+    SharedMemberState, SharedMemoryEntry, SharedMemoryProposal, SharedMemoryProposalState,
+    SharedMemoryRevision, SharedMessage, SharedMessageKind,
     SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedRoom, SharedSubject,
     check_shared_acl, check_shared_profile_write, shared_bot_device_link_payload,
     shared_bot_device_nonce_payload, valid_shared_bot_id, valid_shared_room_id,
@@ -60,10 +61,16 @@ struct SharedBotDocFile {
     /// read as one default `shared` room.
     rooms: Vec<SharedRoom>,
     messages: Vec<SharedMessage>,
+    /// Member edit proposals for shared memory (Shared Bot v2 §5), kept in the
+    /// owner's shared document and replicated read-only to member replicas.
+    memory_proposals: Vec<SharedMemoryProposal>,
     /// Keyed by `member_id` and the request's idempotency key. Stored in the
     /// same atomic document as the message list so acceptance and dedupe move
     /// together.
     accepted_submissions: BTreeMap<String, String>,
+    /// Keyed like `accepted_submissions` but for shared memory proposals, so
+    /// proposal submission and dedupe move together with the proposal row.
+    accepted_proposals: BTreeMap<String, String>,
     /// One-time nonces already consumed by add-device requests.
     used_device_nonces: Vec<String>,
     /// A member's pull-only replica of an owner-hosted Shared Bot. Local shared
@@ -127,6 +134,8 @@ pub struct SharedBotSnapshot {
     pub rooms: Vec<SharedRoom>,
     #[serde(default)]
     pub messages: Vec<SharedMessage>,
+    #[serde(default)]
+    pub memory_proposals: Vec<SharedMemoryProposal>,
 }
 
 /// The owner-hosted Shared Memory document exported to a pull-only member replica.
@@ -187,6 +196,8 @@ pub struct SharedBotDocumentView {
     pub memory_entries: Vec<SharedMemoryEntry>,
     /// Retained revision history of shared memory entries, oldest first.
     pub memory_revisions: Vec<SharedMemoryRevision>,
+    /// Shared memory edit proposals, including resolved ones for history.
+    pub memory_proposals: Vec<SharedMemoryProposal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_membership: Option<LocalSharedMembership>,
     /// True on a member's pull-only replica; false on the owner's document.
@@ -832,6 +843,83 @@ impl SharedBotStore {
         Ok(entry)
     }
 
+    /// Commit one owner-approved shared memory entry and mark the referenced
+    /// open proposal accepted in the same owner-side operation. The proposal's
+    /// key must match the edited entry; a changed body records
+    /// `editedByOwner`.
+    pub fn apply_memory_proposal(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        entry: SharedMemoryEntry,
+        proposal_id: &str,
+    ) -> Result<(SharedMemoryEntry, SharedMemoryProposal), EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::SharedMemory,
+            SharedAction::Write,
+        )?;
+        if entry.key.trim().is_empty() {
+            return Err(denied("a shared memory entry needs a key"));
+        }
+        if entry.revision == 0 {
+            return Err(denied("a shared memory entry needs revision >= 1"));
+        }
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let proposal = doc
+            .memory_proposals
+            .iter_mut()
+            .find(|proposal| proposal.id == proposal_id)
+            .ok_or_else(|| {
+                denied(format!(
+                    "shared memory proposal {proposal_id:?} does not exist in {shared_bot_id:?}"
+                ))
+            })?;
+        if proposal.state != SharedMemoryProposalState::Open {
+            return Err(denied(format!(
+                "shared memory proposal {proposal_id:?} is not open (state {})",
+                proposal.state.as_str()
+            )));
+        }
+        if proposal.key != entry.key {
+            return Err(denied(format!(
+                "shared memory proposal {proposal_id:?} is for key {:?}, not {:?}",
+                proposal.key, entry.key
+            )));
+        }
+        let mut memory = self.load_memory(shared_bot_id)?;
+        if let Some(existing) = memory.entries.iter().find(|e| e.key == entry.key) {
+            if entry.revision <= existing.revision {
+                return Err(denied(format!(
+                    "shared memory revision for {:?} must increase",
+                    entry.key
+                )));
+            }
+            record_revision(&mut memory.revisions, existing);
+            if let Some(existing) = memory.entries.iter_mut().find(|e| e.key == entry.key) {
+                *existing = entry.clone();
+            }
+        } else {
+            memory.entries.push(entry.clone());
+        }
+        record_revision(&mut memory.revisions, &entry);
+        let edited_by_owner = proposal.body != entry.body;
+        proposal.state = SharedMemoryProposalState::Accepted;
+        proposal.resolved_at = Some(Utc::now());
+        proposal.resolved_by_device_id = Some(subject.peer_device_id.clone());
+        proposal.accepted_revision = Some(entry.revision);
+        proposal.edited_by_owner = edited_by_owner;
+        let updated_proposal = proposal.clone();
+        self.save_memory(shared_bot_id, &memory)?;
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok((entry, updated_proposal))
+    }
+
     /// Roll back one shared memory entry to a retained revision. The rollback
     /// itself is a new monotonic revision whose body is the chosen past body,
     /// so history stays append-only and a replica sees an ordinary update.
@@ -901,6 +989,209 @@ impl SharedBotStore {
         }
         self.save_memory(shared_bot_id, &memory)?;
         Ok(restored)
+    }
+
+    /// Submit one shared memory edit proposal. The owner pins the author to
+    /// the authenticated subject, runs the shared redaction boundary again,
+    /// and deduplicates by `(memberId, idempotencyKey)`. A failed redaction
+    /// stores nothing and consumes no idempotency key.
+    pub fn submit_memory_proposal(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        idempotency_key: &str,
+        key: &str,
+        body: &str,
+        base_revision: Option<u64>,
+        note: &str,
+    ) -> Result<SharedMemoryProposal, EngineError> {
+        self.submit_memory_proposal_with_filter(
+            subject,
+            shared_bot_id,
+            idempotency_key,
+            key,
+            body,
+            base_revision,
+            note,
+            &crate::shared_redaction::SharedRedactionFilter::global(),
+        )
+    }
+
+    /// Same as [`submit_memory_proposal`](Self::submit_memory_proposal), with
+    /// an explicit filter for deterministic tests.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_memory_proposal_with_filter(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        idempotency_key: &str,
+        key: &str,
+        body: &str,
+        base_revision: Option<u64>,
+        note: &str,
+        filter: &crate::shared_redaction::SharedRedactionFilter,
+    ) -> Result<SharedMemoryProposal, EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::SharedMemoryProposal,
+            SharedAction::Write,
+        )?;
+        if idempotency_key.trim().is_empty() {
+            return Err(denied("a shared memory proposal needs an idempotency key"));
+        }
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(denied("a shared memory entry needs a key"));
+        }
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        // Owner-side boundary: run redaction before checking or consuming the
+        // idempotency key, so a blocked attempt leaves no trace.
+        let body = filter
+            .filter_for_append(zeron_proto::SharedBoundaryInput::user(body))?
+            .payload
+            .text;
+        let note = filter
+            .filter_for_append(zeron_proto::SharedBoundaryInput::user(note))?
+            .payload
+            .text;
+        let submission_key = submission_key(&subject.member_id, idempotency_key.trim());
+        if let Some(existing_id) = doc.accepted_proposals.get(&submission_key) {
+            let existing = doc
+                .memory_proposals
+                .iter()
+                .find(|proposal| &proposal.id == existing_id)
+                .cloned()
+                .ok_or_else(|| denied("the previously accepted proposal row is missing"))?;
+            if existing.key == key
+                && existing.body == body
+                && existing.base_revision == base_revision
+                && existing.note == note
+            {
+                return Ok(existing);
+            }
+            return Err(denied(format!(
+                "idempotency key {idempotency_key:?} was already used for a different shared memory proposal"
+            )));
+        }
+        let proposal = SharedMemoryProposal {
+            id: format!("shared-proposal-{}", crate::new_id()),
+            key: key.to_string(),
+            body,
+            base_revision,
+            note,
+            author_member_id: subject.member_id.clone(),
+            author_device_id: subject.peer_device_id.clone(),
+            state: SharedMemoryProposalState::Open,
+            created_at: Utc::now(),
+            resolved_at: None,
+            resolved_by_device_id: None,
+            accepted_revision: None,
+            edited_by_owner: false,
+        };
+        doc.memory_proposals.push(proposal.clone());
+        doc.accepted_proposals
+            .insert(submission_key, proposal.id.clone());
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(proposal)
+    }
+
+    /// Owner-side decline of an open shared memory proposal. Any other state
+    /// is refused, so a resolved proposal cannot change twice.
+    pub fn decline_memory_proposal(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        proposal_id: &str,
+    ) -> Result<SharedMemoryProposal, EngineError> {
+        if subject.role != SharedBotRole::Owner {
+            return Err(denied("only the owner may decline a shared memory proposal"));
+        }
+        ensure_allowed(
+            subject,
+            SharedResourceKind::SharedMemoryProposal,
+            SharedAction::Write,
+        )?;
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let proposal = doc
+            .memory_proposals
+            .iter_mut()
+            .find(|proposal| proposal.id == proposal_id)
+            .ok_or_else(|| {
+                denied(format!(
+                    "shared memory proposal {proposal_id:?} does not exist in {shared_bot_id:?}"
+                ))
+            })?;
+        if proposal.state != SharedMemoryProposalState::Open {
+            return Err(denied(format!(
+                "shared memory proposal {proposal_id:?} is not open (state {})",
+                proposal.state.as_str()
+            )));
+        }
+        proposal.state = SharedMemoryProposalState::Declined;
+        proposal.resolved_at = Some(Utc::now());
+        proposal.resolved_by_device_id = Some(subject.peer_device_id.clone());
+        let updated = proposal.clone();
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(updated)
+    }
+
+    /// Withdraw an open shared memory proposal by its author. The member id
+    /// and author device must both match the authenticated subject.
+    pub fn withdraw_memory_proposal(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        proposal_id: &str,
+    ) -> Result<SharedMemoryProposal, EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::SharedMemoryProposal,
+            SharedAction::Write,
+        )?;
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let proposal = doc
+            .memory_proposals
+            .iter_mut()
+            .find(|proposal| proposal.id == proposal_id)
+            .ok_or_else(|| {
+                denied(format!(
+                    "shared memory proposal {proposal_id:?} does not exist in {shared_bot_id:?}"
+                ))
+            })?;
+        if proposal.author_member_id != subject.member_id
+            || proposal.author_device_id != subject.peer_device_id
+        {
+            return Err(denied(
+                "only the proposal's author device may withdraw it",
+            ));
+        }
+        if proposal.state != SharedMemoryProposalState::Open {
+            return Err(denied(format!(
+                "shared memory proposal {proposal_id:?} is not open (state {})",
+                proposal.state.as_str()
+            )));
+        }
+        proposal.state = SharedMemoryProposalState::Withdrawn;
+        proposal.resolved_at = Some(Utc::now());
+        proposal.resolved_by_device_id = Some(subject.peer_device_id.clone());
+        let updated = proposal.clone();
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(updated)
     }
 
     /// Accept an append-only shared message submission. The owner assigns a
@@ -1419,6 +1710,7 @@ impl SharedBotStore {
                 outbox,
                 memory_entries: memory.entries,
                 memory_revisions,
+                memory_proposals: doc.memory_proposals,
                 local_membership,
                 replica: doc.replica,
             });
@@ -1481,6 +1773,16 @@ impl SharedBotStore {
             .collect::<Vec<_>>();
         revisions.sort_by(|a, b| a.key.cmp(&b.key).then(a.revision.cmp(&b.revision)));
         Ok(revisions)
+    }
+
+    /// Shared memory edit proposals stored in the owner document (or its
+    /// read-only replica), in insertion order.
+    pub fn memory_proposals(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Vec<SharedMemoryProposal>, EngineError> {
+        let _guard = self.lock();
+        Ok(self.load_doc(shared_bot_id)?.memory_proposals)
     }
 
     pub fn links(&self, shared_bot_id: &str) -> Result<Vec<SharedBotLink>, EngineError> {
@@ -2082,6 +2384,9 @@ impl SharedBotStore {
         if !snapshot.messages.is_empty() {
             doc.messages = snapshot.messages;
         }
+        if !snapshot.memory_proposals.is_empty() {
+            doc.memory_proposals = snapshot.memory_proposals;
+        }
         doc.replica = true;
         self.save_doc(shared_bot_id, &doc)?;
         let membership = LocalSharedMembership {
@@ -2288,6 +2593,7 @@ impl SharedBotStore {
             profiles: doc.profiles,
             rooms: doc.rooms,
             messages: doc.messages,
+            memory_proposals: doc.memory_proposals,
         })
     }
 
@@ -2324,6 +2630,7 @@ impl SharedBotStore {
             profiles: doc.profiles,
             rooms: doc.rooms,
             messages: doc.messages,
+            memory_proposals: doc.memory_proposals,
         }))
     }
 
@@ -2367,8 +2674,14 @@ impl SharedBotStore {
             profiles: snapshot.profiles.clone(),
             rooms: snapshot.rooms.clone(),
             messages: snapshot.messages.clone(),
+            memory_proposals: snapshot.memory_proposals.clone(),
             accepted_submissions: if old.replica {
                 old.accepted_submissions.clone()
+            } else {
+                BTreeMap::new()
+            },
+            accepted_proposals: if old.replica {
+                old.accepted_proposals.clone()
             } else {
                 BTreeMap::new()
             },
@@ -3605,5 +3918,85 @@ mod tests {
         let doc = member_store.documents().unwrap().remove(0);
         assert_eq!(doc.memory_revisions.len(), 2);
         assert_eq!(doc.memory_entries[0].body, "v2");
+    }
+
+    #[test]
+    fn blocked_memory_proposal_redaction_stores_nothing_and_keeps_the_key() {
+        let (_dir, store, _owner, member) = setup_store();
+        let failing =
+            crate::shared_redaction::SharedRedactionFilter::failing_for_test("vault unavailable");
+        let error = store
+            .submit_memory_proposal_with_filter(
+                &member,
+                "shared-1",
+                "retry-key",
+                "notes",
+                "plain proposed body",
+                None,
+                "note",
+                &failing,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("vault unavailable"), "{error}");
+        assert!(store.memory_proposals("shared-1").unwrap().is_empty());
+
+        let bypass = crate::shared_redaction::SharedRedactionFilter::bypassing_for_test();
+        let error = store
+            .submit_memory_proposal_with_filter(
+                &member,
+                "shared-1",
+                "retry-key",
+                "notes",
+                "my secret is password: hunter2",
+                None,
+                "",
+                &bypass,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("secret"), "{error}");
+        assert!(store.memory_proposals("shared-1").unwrap().is_empty());
+
+        let first = store
+            .submit_memory_proposal(
+                &member,
+                "shared-1",
+                "retry-key",
+                "notes",
+                "plain proposed body",
+                None,
+                "note",
+            )
+            .expect("the blocked attempt did not consume the idempotency key");
+        assert_eq!(first.state, SharedMemoryProposalState::Open);
+        assert_eq!(first.author_member_id, "member-a");
+        assert_eq!(first.author_device_id, "device-a");
+
+        let resent = store
+            .submit_memory_proposal(
+                &member,
+                "shared-1",
+                "retry-key",
+                "notes",
+                "plain proposed body",
+                None,
+                "note",
+            )
+            .unwrap();
+        assert_eq!(resent.id, first.id);
+        assert_eq!(store.memory_proposals("shared-1").unwrap().len(), 1);
+
+        let conflict = store
+            .submit_memory_proposal(
+                &member,
+                "shared-1",
+                "retry-key",
+                "notes",
+                "different body",
+                None,
+                "note",
+            )
+            .unwrap_err();
+        assert!(conflict.to_string().contains("already used"), "{conflict}");
+        assert_eq!(store.memory_proposals("shared-1").unwrap().len(), 1);
     }
 }

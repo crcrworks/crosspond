@@ -3,7 +3,10 @@
 //! revocation, pull-only document/memory replica sync (PR 3), and the local
 //! read-only `GetSharedBots` / `WatchSharedBots` projection (PR 4), and the
 //! PR 5 pre-send preview, device-local outbox, local-bot links, and
-//! provenance-wrapped delivery to a local bot.
+//! provenance-wrapped delivery to a local bot. Shared Bot v2 PR 4 adds shared
+//! memory edit proposals (`SubmitSharedMemoryProposal`,
+//! `DeclineSharedMemoryProposal`, `WithdrawSharedMemoryProposal`) and
+//! proposal-bound approval on `ApplySharedMemoryEdit`.
 
 use std::time::Duration;
 
@@ -14,8 +17,8 @@ use serde_json::{Value, json};
 use zeron_proto::{
     DEFAULT_SHARED_ROOM_ID, DeviceGrant, SharedAction, SharedBot, SharedBotDeviceLinkRequest,
     SharedBotMember, SharedBotMemberDevice, SharedBotRole, SharedBotStatus, SharedMemberProfile,
-    SharedMemberState, SharedMemoryEntry, SharedMessageKind, SharedResourceKind, SharedRoom,
-    SharedSubject, check_shared_acl,
+    SharedBoundaryInput, SharedMemberState, SharedMemoryEntry, SharedMessageKind,
+    SharedResourceKind, SharedRoom, SharedSubject, check_shared_acl,
 };
 use zeron_rpc::{Caller, RpcError, RpcReply, methods};
 
@@ -406,6 +409,39 @@ fn memory_body(params: &Value) -> Result<String, RpcError> {
         return Ok(body.to_string());
     }
     Err(RpcError::BadParams("missing body".into()))
+}
+
+fn memory_proposal_fields(
+    params: &Value,
+) -> Result<(String, String, String, Option<u64>, String), RpcError> {
+    let idempotency_key = required_str(params, &["idempotencyKey"])?;
+    let key = required_str(params, &["key"])?;
+    let body = memory_body(params)?;
+    let base_revision = match params.get("baseRevision") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+                .ok_or_else(|| {
+                    RpcError::BadParams("baseRevision must be a non-negative integer".into())
+                })?,
+        ),
+    }
+    .filter(|revision| *revision > 0);
+    let note = match params.get("note") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(note)) => note.clone(),
+        Some(_) => return Err(RpcError::BadParams("note must be a string".into())),
+    };
+    Ok((key, body, idempotency_key, base_revision, note))
+}
+
+fn redact_memory_proposal_text(text: &str) -> Result<String, RpcError> {
+    crate::shared_redaction::SharedRedactionFilter::global()
+        .filter_for_send(SharedBoundaryInput::user(text))
+        .map(|redacted| redacted.payload.text)
+        .map_err(failed)
 }
 
 fn require_owner_approval(params: &Value) -> Result<(), RpcError> {
@@ -1015,10 +1051,20 @@ impl EngineRpc {
             revision,
             updated_at: Utc::now(),
         };
-        let entry = self
-            .shared_bots
-            .write_memory_entry(&owner, &shared_bot_id, entry)
-            .map_err(failed)?;
+        let proposal_id = optional_str(&params, &["proposalId"]).map(str::to_string);
+        let (entry, accepted_proposal) = if let Some(proposal_id) = proposal_id.as_deref() {
+            let (entry, proposal) = self
+                .shared_bots
+                .apply_memory_proposal(&owner, &shared_bot_id, entry, proposal_id)
+                .map_err(failed)?;
+            (entry, Some(proposal))
+        } else {
+            let entry = self
+                .shared_bots
+                .write_memory_entry(&owner, &shared_bot_id, entry)
+                .map_err(failed)?;
+            (entry, None)
+        };
         let changed = before.as_deref() != Some(entry.body.as_str());
         let changes = vec![json!({
             "item": "body",
@@ -1028,13 +1074,18 @@ impl EngineRpc {
             "after": entry.body,
         })];
         let diff = shared_memory_diff(before.as_deref().unwrap_or(""), &entry.body);
-        RpcReply::value(&json!({
+        let mut response = json!({
             "sharedBotId": shared_bot_id,
             "entry": entry,
             "changes": changes,
             "diff": diff,
             "approved": true,
-        }))
+        });
+        if let Some(proposal) = accepted_proposal {
+            response["proposal"] =
+                serde_json::to_value(proposal).map_err(failed)?;
+        }
+        RpcReply::value(&response)
     }
 
     /// `RollbackSharedMemoryEntry`: restore a retained revision as a new
@@ -1200,6 +1251,15 @@ impl EngineRpc {
                 self.update_my_shared_member_profile(params).await
             }
             methods::SUBMIT_SHARED_MESSAGE => self.submit_shared_message(params).await,
+            methods::SUBMIT_SHARED_MEMORY_PROPOSAL => {
+                self.submit_shared_memory_proposal(params).await
+            }
+            methods::DECLINE_SHARED_MEMORY_PROPOSAL => {
+                self.decline_shared_memory_proposal(params)
+            }
+            methods::WITHDRAW_SHARED_MEMORY_PROPOSAL => {
+                self.withdraw_shared_memory_proposal(params).await
+            }
             methods::PULL_SHARED_BOT_DOCUMENT => self.pull_shared_bot_document(params),
             methods::PULL_SHARED_MEMORY_DOCUMENT => self.pull_shared_memory_document(params),
             methods::CREATE_SHARED_ROOM => self.create_shared_room(params),
@@ -1289,10 +1349,13 @@ impl EngineRpc {
                         grant.as_ref(),
                     )
                     .map_err(failed)?;
-                let snapshot = self
+                let mut snapshot = self
                     .shared_bots
                     .export_snapshot(&shared_bot_id)
                     .map_err(failed)?;
+                if !snapshot.bot.share_memory {
+                    snapshot.memory_proposals.clear();
+                }
                 let invite = json!({
                     "sharedBotId": shared_bot_id,
                     "memberId": member.member_id,
@@ -1305,6 +1368,8 @@ impl EngineRpc {
                     "profiles": serde_json::to_value(&snapshot.profiles).map_err(failed)?,
                     "rooms": serde_json::to_value(&snapshot.rooms).map_err(failed)?,
                     "messages": serde_json::to_value(&snapshot.messages).map_err(failed)?,
+                    "memoryProposals": serde_json::to_value(&snapshot.memory_proposals)
+                        .map_err(failed)?,
                 });
                 self.call_shared_peer(
                     &peer_device_id,
@@ -1399,6 +1464,16 @@ impl EngineRpc {
                         Some(messages) => messages
                             .iter()
                             .map(|message| parse_object(message, "message"))
+                            .collect::<Result<Vec<_>, _>>()?,
+                        None => Vec::new(),
+                    },
+                    memory_proposals: match params
+                        .get("memoryProposals")
+                        .and_then(Value::as_array)
+                    {
+                        Some(proposals) => proposals
+                            .iter()
+                            .map(|proposal| parse_object(proposal, "memoryProposal"))
                             .collect::<Result<Vec<_>, _>>()?,
                         None => Vec::new(),
                     },
@@ -2065,6 +2140,214 @@ impl EngineRpc {
         }
     }
 
+    /// `SubmitSharedMemoryProposal`: a member device's app submits one proposed
+    /// edit, redacted at the sender and again on the owner. The owner pins the
+    /// author from the authenticated peer and deduplicates by member + key.
+    /// Local owner submissions go straight to the owner store.
+    async fn submit_shared_memory_proposal(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let (key, body, idempotency_key, base_revision, note) =
+            memory_proposal_fields(&params)?;
+        match zeron_rpc::caller() {
+            Caller::Local => {
+                require_local()?;
+                if let Some(membership) = self
+                    .shared_bots
+                    .local_membership(&shared_bot_id)
+                    .map_err(failed)?
+                {
+                    check_local_member_active(&membership)?;
+                    check_claimed_member(
+                        &params,
+                        None,
+                        &membership.member_id,
+                        &self.doc_host.device_id(),
+                    )?;
+                    let body = redact_memory_proposal_text(&body)?;
+                    let note = redact_memory_proposal_text(&note)?;
+                    let response = self
+                        .call_shared_peer(
+                            &membership.owner_device_id,
+                            methods::SUBMIT_SHARED_MEMORY_PROPOSAL,
+                            json!({
+                                "sharedBotId": shared_bot_id,
+                                "memberId": membership.member_id,
+                                "idempotencyKey": idempotency_key,
+                                "key": key,
+                                "body": body,
+                                "baseRevision": base_revision,
+                                "note": note,
+                            }),
+                        )
+                        .await?;
+                    if let Some(sync) = &self.shared_bot_sync {
+                        let _ = sync.pull_once(&membership).await;
+                    }
+                    return RpcReply::value(&response);
+                }
+                if self
+                    .shared_bots
+                    .is_local_owner(&shared_bot_id)
+                    .map_err(failed)?
+                {
+                    let owner = self
+                        .shared_bots
+                        .owner_subject(&shared_bot_id)
+                        .map_err(failed)?;
+                    check_claimed_member(
+                        &params,
+                        None,
+                        &owner.member_id,
+                        &owner.peer_device_id,
+                    )?;
+                    let proposal = self
+                        .shared_bots
+                        .submit_memory_proposal(
+                            &owner,
+                            &shared_bot_id,
+                            &idempotency_key,
+                            &key,
+                            &body,
+                            base_revision,
+                            &note,
+                        )
+                        .map_err(failed)?;
+                    return RpcReply::value(&proposal);
+                }
+                Err(RpcError::Failed(format!(
+                    "shared bots: no local membership for {shared_bot_id:?}"
+                )))
+            }
+            Caller::Peer {
+                device: Some(peer_device),
+            } => {
+                let claimed = optional_str(&params, &["memberId"]).map(str::to_string);
+                let (member, device, subject) = self
+                    .shared_bots
+                    .subject_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
+                    .map_err(failed)?;
+                require_active_member(&member)?;
+                require_active_member_device(&device)?;
+                check_claimed_member(&params, None, &member.member_id, &peer_device)?;
+                let proposal = self
+                    .shared_bots
+                    .submit_memory_proposal(
+                        &subject,
+                        &shared_bot_id,
+                        &idempotency_key,
+                        &key,
+                        &body,
+                        base_revision,
+                        &note,
+                    )
+                    .map_err(failed)?;
+                RpcReply::value(&proposal)
+            }
+            _ => Err(RpcError::Failed(
+                "SubmitSharedMemoryProposal needs this device's own app or an authenticated member peer"
+                    .into(),
+            )),
+        }
+    }
+
+    /// `DeclineSharedMemoryProposal`: the local owner declines an open proposal.
+    fn decline_shared_memory_proposal(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let proposal_id = required_str(&params, &["proposalId", "id"])?;
+        let owner = self.local_memory_owner_subject(&shared_bot_id)?;
+        let proposal = self
+            .shared_bots
+            .decline_memory_proposal(&owner, &shared_bot_id, &proposal_id)
+            .map_err(failed)?;
+        RpcReply::value(&proposal)
+    }
+
+    /// `WithdrawSharedMemoryProposal`: a member device's app withdraws an open
+    /// proposal authored by the same member device.
+    async fn withdraw_shared_memory_proposal(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let proposal_id = required_str(&params, &["proposalId", "id"])?;
+        match zeron_rpc::caller() {
+            Caller::Local => {
+                require_local()?;
+                if let Some(membership) = self
+                    .shared_bots
+                    .local_membership(&shared_bot_id)
+                    .map_err(failed)?
+                {
+                    check_local_member_active(&membership)?;
+                    check_claimed_member(
+                        &params,
+                        None,
+                        &membership.member_id,
+                        &self.doc_host.device_id(),
+                    )?;
+                    let response = self
+                        .call_shared_peer(
+                            &membership.owner_device_id,
+                            methods::WITHDRAW_SHARED_MEMORY_PROPOSAL,
+                            json!({
+                                "sharedBotId": shared_bot_id,
+                                "memberId": membership.member_id,
+                                "proposalId": proposal_id,
+                            }),
+                        )
+                        .await?;
+                    if let Some(sync) = &self.shared_bot_sync {
+                        let _ = sync.pull_once(&membership).await;
+                    }
+                    return RpcReply::value(&response);
+                }
+                if self
+                    .shared_bots
+                    .is_local_owner(&shared_bot_id)
+                    .map_err(failed)?
+                {
+                    let owner = self
+                        .shared_bots
+                        .owner_subject(&shared_bot_id)
+                        .map_err(failed)?;
+                    check_claimed_member(
+                        &params,
+                        None,
+                        &owner.member_id,
+                        &owner.peer_device_id,
+                    )?;
+                    let proposal = self
+                        .shared_bots
+                        .withdraw_memory_proposal(&owner, &shared_bot_id, &proposal_id)
+                        .map_err(failed)?;
+                    return RpcReply::value(&proposal);
+                }
+                Err(RpcError::Failed(format!(
+                    "shared bots: no local membership for {shared_bot_id:?}"
+                )))
+            }
+            Caller::Peer {
+                device: Some(peer_device),
+            } => {
+                let claimed = optional_str(&params, &["memberId"]).map(str::to_string);
+                let (member, device, subject) = self
+                    .shared_bots
+                    .subject_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
+                    .map_err(failed)?;
+                require_active_member(&member)?;
+                require_active_member_device(&device)?;
+                check_claimed_member(&params, None, &member.member_id, &peer_device)?;
+                let proposal = self
+                    .shared_bots
+                    .withdraw_memory_proposal(&subject, &shared_bot_id, &proposal_id)
+                    .map_err(failed)?;
+                RpcReply::value(&proposal)
+            }
+            _ => Err(RpcError::Failed(
+                "WithdrawSharedMemoryProposal needs this device's own app or an authenticated member peer"
+                    .into(),
+            )),
+        }
+    }
+
     async fn submit_shared_message(&self, params: Value) -> Result<RpcReply, RpcError> {
         let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
         let draft_value = params.get("draft").filter(|value| value.is_object());
@@ -2245,6 +2528,9 @@ impl EngineRpc {
             .map_err(failed)?;
         if !snapshot.bot.share_messages {
             snapshot.messages.clear();
+        }
+        if !snapshot.bot.share_memory {
+            snapshot.memory_proposals.clear();
         }
         let doc = crate::shared_bots_sync::snapshot_to_document(
             self.doc_host.device_id(),

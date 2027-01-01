@@ -147,7 +147,7 @@ end)
 
 test("Shared Bot room: the local bot link can be unlinked and linked again", function()
 	local app = open()
-	app:scroll("#bot-dashboard-widget-shared-members-scroll", 1200)
+	app:scroll("#bot-dashboard-widget-shared-members-scroll", 500)
 	app:frames(10)
 	expect(app:has("#shared-bot-link-umi")).to_be(true)
 	expect(app:tree("#shared-bot-link-umi"):find("Umi", 1, true) ~= nil).to_be(true)

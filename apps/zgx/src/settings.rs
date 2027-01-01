@@ -106,6 +106,10 @@ const ENGINE_METHODS: &[&str] = &[
     "FlushSharedOutbox",
     "DiscardSharedOutboxItem",
     "SubmitSharedMessage",
+    // Shared Bot v2 (PR 4): shared memory edit proposals.
+    "SubmitSharedMemoryProposal",
+    "DeclineSharedMemoryProposal",
+    "WithdrawSharedMemoryProposal",
     "LinkSharedBot",
     "UnlinkSharedBot",
     "SendSharedMessageToLocalBot",
