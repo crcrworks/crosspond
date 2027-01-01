@@ -140,6 +140,28 @@ local function box(app: any, target: string): { x: number, y: number, w: number,
 	return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
 end
 
+test("an automation card in a conversation says its trigger and keeps the cards' rhythm", function()
+	local app = mount("automation_card_conversation_fixture.luau")
+	app:resize(1000, 2000)
+	app:frames(30)
+	-- The trigger it was posted with, and the bot it wakes, not a warning
+	-- glyph where a computed text failed.
+	expect(app:has('.message-automation >> ~"once on 2027-01-01 13:45 (Asia/Tokyo) · wakes Ada"')).to_be(true)
+	expect(app:has('.message-automation >> ~"every day at 07:00 (Asia/Tokyo) · wakes Ada"')).to_be(true)
+	expect(app:has('.message-automation[3] >> ~"wakes Ada"')).to_be(true)
+	expect(app:tree()).never.to_contain("⚠")
+	-- 8 above a card that goes on in a turn already opened (and above the
+	-- reply after it), 16 above one that opens a turn.
+	local a1 = box(app, ".message-bot-speech[1]")
+	local au1 = box(app, ".message-automation[1]")
+	local a2 = box(app, ".message-bot-speech[2]")
+	local au2 = box(app, ".message-automation[2]")
+	expect(math.abs((au1.y - (a1.y + a1.h)) - 8) <= 1.5).to_be(true)
+	expect(math.abs((a2.y - (au1.y + au1.h)) - 8) <= 1.5).to_be(true)
+	expect(math.abs((au2.y - (a2.y + a2.h)) - 16) <= 1.5).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("an automation card is a padded card whose actions sit inside it and align", function()
 	local app = mount("automation_card_fixture.luau")
 	app:resize(1200, 800)
