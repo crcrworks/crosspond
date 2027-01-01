@@ -7,6 +7,20 @@
 -- engine's `ListAutomations` would list them
 -- (ui/panel_automations_fixture.luau).
 
+-- A node's identity in the tree, by a pattern on its line: `@id`.
+local function node(app: any, pattern: string): string?
+	for line in app:tree():gmatch("[^\n]+") do
+		if line:find(pattern, 1, true) then
+			return line:match("@(%d+)")
+		end
+	end
+	return nil
+end
+
+local function settle(app: any)
+	app:frames(30)
+end
+
 test("the section lists what will wake the bot, and how each stands", function()
 	local app = mount("panel_automations_fixture.luau")
 	app:resize(1200, 800)
@@ -228,5 +242,51 @@ test("the card's pause and delete act on the automation's own row", function()
 	-- A one-shot that ran is over: there is no row left to pause or delete.
 	expect(app:has("#automation-card-au3-pause")).to_be(false)
 	expect(app:has("#automation-card-au3-delete")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("an automation card in a conversation follows its row as the engine changes it", function()
+	local app = mount("automation_card_conversation_fixture.luau")
+	app:resize(1000, 2000)
+	settle(app)
+	local pause = node(app, "#automation-card-automation-1-pause")
+	expect(pause).never.to_be_nil()
+	expect(app:has('.message-automation[1] >> ~"Active"')).to_be(true)
+	-- The engine pauses the automation and patches the card's part: the card
+	-- already in the conversation updates in place, without rebuilding its row.
+	app:command("automation_card_paused")
+	settle(app)
+	expect(app:has('.message-automation[1] >> ~"Paused"')).to_be(true)
+	expect(app:has('#automation-card-automation-1-pause >> ~"Resume"')).to_be(true)
+	expect(`pause @{node(app, "#automation-card-automation-1-pause")}`).to_be(`pause @{pause}`)
+	-- Pressing Resume after the state moved asks the engine to resume, never
+	-- sends the stale action it first drew.
+	app:click("#automation-card-automation-1-pause")
+	settle(app)
+	expect(app:state("calls")).to_contain("pause:automation-1:off")
+	-- A deleted card says so and offers neither action, so a second press cannot
+	-- ask the engine about a row that is already gone.
+	app:command("automation_card_deleted")
+	settle(app)
+	expect(app:has('.message-automation[1] >> ~"Deleted"')).to_be(true)
+	expect(app:has("#automation-card-automation-1-pause")).to_be(false)
+	expect(app:has("#automation-card-automation-1-delete")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("an automation row in the sidebar follows the engine's answer", function()
+	local app = mount("panel_automations_fixture.luau")
+	app:resize(1200, 800)
+	settle(app)
+	expect(app:has('#automation-au1 >> ~"Active"')).to_be(true)
+	-- The engine pauses the row: the row says so and offers Resume.
+	app:command("engine_pauses_au1")
+	settle(app)
+	expect(app:has('#automation-au1 >> ~"Paused"')).to_be(true)
+	expect(app:has('#automation-au1-pause >> ~"Resume"')).to_be(true)
+	-- The engine's list no longer carries the row after a delete: it is gone.
+	app:command("engine_deletes_au1")
+	settle(app)
+	expect(app:has("#automation-au1")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)

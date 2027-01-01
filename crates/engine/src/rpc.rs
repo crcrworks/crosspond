@@ -79,6 +79,7 @@ mod input_requests;
 mod reply_expectations;
 mod rows;
 mod settings_bot;
+mod shared_bots;
 mod spawn;
 mod subbots;
 mod tasks;
@@ -1061,6 +1062,10 @@ pub struct EngineRpc {
     /// The durable workflow wait service (issue #845): status reads its
     /// cache, and event intake hands posted events to open waits.
     workflow_waits: Option<crate::WorkflowWaits>,
+    /// Owner/member Shared Bot persistence (Shared Bot v1, PR 3).
+    shared_bots: crate::shared_bots::SharedBotStore,
+    /// Member-side pull-only Shared Bot replica sync, when peer links exist.
+    shared_bot_sync: Option<std::sync::Arc<crate::shared_bots_sync::SharedBotSync>>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1145,6 +1150,7 @@ impl EngineRpc {
         let usage = sessions
             .usage_store()
             .unwrap_or_else(|| crate::usage::UsageStore::new(repos.data_dir()));
+        let shared_bots = crate::shared_bots::SharedBotStore::new(repos.data_dir());
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1169,6 +1175,8 @@ impl EngineRpc {
                 crate::workflow_publish::PublishRetryPolicy::default(),
             )),
             workflow_waits: None,
+            shared_bots,
+            shared_bot_sync: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1659,6 +1667,17 @@ impl EngineRpc {
     /// Attach the pinned peer dialer (ADR 0084 §1).
     pub fn with_peer_links(mut self, links: std::sync::Arc<crate::peer_links::PeerLinks>) -> Self {
         self.peer_links = Some(links);
+        self
+    }
+
+    /// Attach the engine's Shared Bot store and member sync loop.
+    pub fn with_shared_bots(
+        mut self,
+        shared_bots: crate::shared_bots::SharedBotStore,
+        shared_bot_sync: Option<std::sync::Arc<crate::shared_bots_sync::SharedBotSync>>,
+    ) -> Self {
+        self.shared_bots = shared_bots;
+        self.shared_bot_sync = shared_bot_sync;
         self
     }
 
@@ -4597,6 +4616,21 @@ impl RpcService for EngineRpc {
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
+        }
+        // Shared Bot v1 PR 3: invites, revocation, owner-verified profiles and
+        // idempotent submissions, and pull-only replica documents. These run
+        // only over local app IPC or authenticated pinned direct peer links.
+        if matches!(
+            method,
+            methods::SHARED_BOT_INVITE
+                | methods::ACCEPT_SHARED_BOT_INVITE
+                | methods::REVOKE_SHARED_BOT_MEMBER
+                | methods::UPDATE_MY_SHARED_MEMBER_PROFILE
+                | methods::SUBMIT_SHARED_MESSAGE
+                | methods::PULL_SHARED_BOT_DOCUMENT
+                | methods::PULL_SHARED_MEMORY_DOCUMENT
+        ) {
+            return self.handle_shared_bots(method, params).await;
         }
         // Discovery, a pasted string, and a host added from one (issue #436
         // §2 and §3): the client half of direct sync, answered here because

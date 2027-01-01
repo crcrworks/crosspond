@@ -844,7 +844,11 @@
       "message_actions": "Message actions",
       "unread_separator": "Unread",
       "fork": "Fork",
-      "forked": "Forked from {from}"
+      "forked": "Forked from {from}",
+      "rail_attached_image": "Attached image",
+      "rail_attached_file": "Attached file",
+      "rail_attached_images": "{n} attached images",
+      "rail_attached_files": "{n} attached files"
     },
     "user_message": {
       "open_named": "Open {name}",

@@ -11220,6 +11220,61 @@ mod tests {
         assert!(is(m.field("text"), "Morning report"), "{m:?}");
     }
 
+    /// An automation's card changes in place as the engine patches its part
+    /// (`set_automation_card`: paused, deleted, ran): the patch replaces the
+    /// part in the entry, and the row built from it says the new state — the
+    /// app-side half of the stale-card bug where a card kept its first state.
+    #[test]
+    fn an_automation_card_follows_its_part_patches() {
+        let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
+        let part = |card: &str| json!({
+            "id": "automation-card-automation-1",
+            "kind": "automation",
+            "automationId": "automation-1",
+            "botId": "ada",
+            "name": "Morning report",
+            "trigger": "once on 2027-01-01 13:45 (Asia/Tokyo)",
+            "card": card
+        });
+        let entry = json!({
+            "id": "automation-card-automation-1",
+            "role": "system",
+            "status": "complete",
+            "createdAt": 1_768_000_000_000.0,
+            "parts": [part("automation")]
+        });
+        let mut entries = vec![super::Entry::new(entry)];
+        // (Already built once: the patch marks the part as changed.)
+        entries[0].patched = Some(std::collections::HashSet::new());
+        for card in ["paused", "deleted"] {
+            let mut frame = json!({
+                "parts": [{
+                    "entry": "automation-card-automation-1",
+                    "at": 0,
+                    "part": part(card),
+                    "len": 1
+                }]
+            });
+            super::apply(&mut entries, &mut frame).expect("a part patch");
+            assert!(
+                entries[0].patched.as_ref().is_some_and(|p| p.contains("automation-card-automation-1")),
+                "the patched part is marked"
+            );
+            let m = message(
+                entries[0].json.as_ref().expect("the patched entry"),
+                None,
+                Some("ada"),
+            )
+            .expect("a row");
+            let automation = m.field("automation").expect("the card's fields");
+            assert!(is(automation.field("card"), card), "{automation:?}");
+            assert!(
+                is(automation.field("trigger"), "once on 2027-01-01 13:45 (Asia/Tokyo)"),
+                "{automation:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_message_from_another_chat_says_who_over_its_words() {
         let id = "cd27c5c2-0000-4000-8000-000000000000";

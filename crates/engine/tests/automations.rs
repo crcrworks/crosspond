@@ -492,6 +492,28 @@ async fn each_automation_keeps_one_card_and_each_change_moves_it() {
         ],
         "a delete says it in the row that was deleted"
     );
+    // A press on the already-deleted card is refused for the row that is gone,
+    // and leaves the card saying "deleted" rather than moving it again.
+    let refused = rig
+        .as_agent(
+            &chat_id,
+            methods::DELETE_AUTOMATION,
+            json!({ "automationId": second }),
+        )
+        .await
+        .expect_err("a second delete has no row left");
+    assert!(
+        refused.contains(&format!("no such automation: {second}")),
+        "{refused}"
+    );
+    assert_eq!(
+        rig.cards(&chat_id),
+        vec![
+            (first.clone(), "automation".to_string()),
+            (second.clone(), "deleted".to_string()),
+        ],
+        "a refused press leaves the card as it was"
+    );
 
     // One entry per automation: the transcript keeps one row each.
     let entries = rig

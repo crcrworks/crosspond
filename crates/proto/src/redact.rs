@@ -637,6 +637,12 @@ fn mask(value: &str) -> &'static str {
 /// secret; status codes stay readable because `status code` is not a label
 /// (see [`label_kind`]).
 fn redact_labeled_value(word: &str) -> String {
+    // An already-redacted marker is safe to print as-is. Without this, a
+    // second pass (sender then owner) would add another `]` to `[redacted]`
+    // or turn `[code]` into `[redacted]]`.
+    if contains_redaction_marker(word) {
+        return word.to_string();
+    }
     const EDGE: &[char] = &['"', '\'', '`', ',', ';', ')', '}', ']'];
     let start = word.len() - word.trim_start_matches(EDGE).len();
     let core = word[start..].trim_end_matches(EDGE);
@@ -645,6 +651,19 @@ fn redact_labeled_value(word: &str) -> String {
     }
     let end = start + core.len();
     format!("{}{}{}", &word[..start], mask(core), &word[end..])
+}
+
+/// Whether `text` carries one of the redaction markers this module emits (or
+/// the shared boundary adds). Redaction must be idempotent on them.
+pub(crate) fn contains_redaction_marker(text: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "[redacted]",
+        "[code]",
+        "[private key redacted]",
+        "[path]",
+        "[workspace path]",
+    ];
+    MARKERS.iter().any(|marker| text.contains(marker))
 }
 
 const REDACTED: &str = "[redacted]";
