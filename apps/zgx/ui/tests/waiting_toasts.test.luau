@@ -156,6 +156,38 @@ test("waiting: a template whose window opened as it came has no notice as well",
 	expect(shows(app, "Dusk is waiting for you to allow it")).to_be(false)
 end)
 
+test("waiting: a locally edited workflow with a newer bundled copy has a persistent Review notice that opens Workflow", function()
+	local app = open()
+	local title = "Development has a workflow update"
+	local body = "A locally edited workflow has a newer bundled version."
+	run(app, "settings_stub.workflow_updates")
+	run(app, "waiting.workflow_update")
+	expect(shows(app, title)).to_be(true)
+	expect(shows(app, body)).to_be(true)
+	expect(app:count(REVIEW)).to_be(1)
+	-- Review keeps the notice and opens Settings → Workflow (never overwrites).
+	press(app, in_card(app, title, "button", "Review"))
+	expect(calls(app)).to_be("")
+	expect(app:state("shell_route_path")).to_be("/settings/workflows")
+	expect(shows(app, title)).to_be(true)
+	-- Keep mine (reported by the store as kept) silences it.
+	run(app, "waiting.workflow_update_kept")
+	expect(shows(app, title)).to_be(false)
+end)
+
+test("waiting: a workflow update's × persists across the same hashes and a changed hash speaks again", function()
+	local app = open()
+	local title = "Development has a workflow update"
+	run(app, "waiting.workflow_update")
+	expect(shows(app, title)).to_be(true)
+	press(app, in_card(app, title, "button", "Dismiss"))
+	expect(shows(app, title)).to_be(false)
+	run(app, "waiting.workflow_update")
+	expect(shows(app, title)).to_be(false)
+	run(app, "waiting.workflow_update_changed")
+	expect(shows(app, title)).to_be(true)
+end)
+
 test("waiting: an action no module declared shows no toast; a function's button does what it says", function()
 	local app = open()
 	run(app, "waiting.unknown_action")

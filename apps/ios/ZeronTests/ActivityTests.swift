@@ -17,7 +17,7 @@ final class ActivityTests: XCTestCase {
     }
 
     private func row(_ id: String, _ status: SessionRowVM.Status = .idle, last: TimeInterval = 0, sleepUntil: Date? = nil, wokeAt: Date? = nil, waiting: Bool = false, pinned: Bool = false) -> SessionRowVM {
-        SessionRowVM(id: id, title: id, projectName: "p", hasProject: true, colorIndex: 0, harness: nil, branch: nil, pr: nil, prNumber: nil, status: status, timeLabel: "1h", unseen: false, pinned: pinned, sendFailed: false, waiting: waiting, sleepUntil: sleepUntil, wokeAt: wokeAt, lastActivity: Date(timeIntervalSince1970: last))
+        SessionRowVM(id: id, title: id, projectName: "p", hasProject: true, colorIndex: 0, harness: nil, branch: nil, pr: nil, prNumber: nil, status: status, unseen: false, pinned: pinned, sendFailed: false, waiting: waiting, sleepUntil: sleepUntil, wokeAt: wokeAt, lastActivity: Date(timeIntervalSince1970: last))
     }
 
     /// Formatters put a narrow no-break space before AM/PM.
@@ -46,7 +46,7 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(page.working.map(\.id), ["running", "waiting"])
         // Asleep by how soon it wakes; its corner says when.
         XCTAssertEqual(page.asleep.map(\.id), ["soon", "later"])
-        XCTAssertEqual(page.asleep.map(\.timeLabel), ["34m", "12h"])
+        XCTAssertEqual(page.asleep.map(\.wakeLabel), ["34m", "12h"])
     }
 
     func testWorkingShelfOffKeepsWorkInTheList() {

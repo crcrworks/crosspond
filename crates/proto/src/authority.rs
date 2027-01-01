@@ -24,6 +24,17 @@ pub const KIND_SESSIONS: &str = "sessions";
 /// its authority is `targetDevice`.
 pub const KIND_SPAWN_RECEIPTS: &str = "spawnReceipts";
 
+/// Shared Bot row kinds (design `shared-bot-v1.md`). These live in the
+/// owner-owned `shared-bots/<sharedBotId>/` documents, separate from the
+/// personal workspace registry. Their writes are guarded by the shared ACL
+/// (`shared_bot::check_shared_acl`), not by the per-device authority below.
+pub const KIND_SHARED_BOTS: &str = "sharedBots";
+pub const KIND_SHARED_BOT_MEMBERS: &str = "sharedBotMembers";
+pub const KIND_SHARED_MEMBER_PROFILES: &str = "sharedMemberProfiles";
+pub const KIND_SHARED_MESSAGES: &str = "sharedMessages";
+pub const KIND_SHARED_MEMORY_ENTRIES: &str = "sharedMemoryEntries";
+pub const KIND_SHARED_BOT_LINKS: &str = "sharedBotLinks";
+
 pub const KIND_PREFERENCES: &str = "preferences";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_SIDEBAR_SECTIONS: &str = "sidebarSections";
@@ -121,5 +132,24 @@ mod tests {
         );
         let fields = BTreeMap::from([("deviceId".to_string(), json!("d"))]);
         assert_eq!(fields_authority(KIND_BOTS, &fields), Some("d"));
+    }
+
+    #[test]
+    fn shared_bot_rows_are_not_personal_registry_facts() {
+        for kind in [
+            KIND_SHARED_BOTS,
+            KIND_SHARED_BOT_MEMBERS,
+            KIND_SHARED_MEMBER_PROFILES,
+            KIND_SHARED_MESSAGES,
+            KIND_SHARED_MEMORY_ENTRIES,
+            KIND_SHARED_BOT_LINKS,
+        ] {
+            assert!(!is_presentation(kind), "{kind}");
+            assert_eq!(
+                row_authority(kind, &json!({"ownerDeviceId": "owner-device"})),
+                None,
+                "{kind}"
+            );
+        }
     }
 }

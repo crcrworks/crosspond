@@ -497,3 +497,70 @@ fn forgetting_pending_prompt_also_clears_its_optimistic_switch() {
     CHATS.with(|c| assert!(!c.pending_switches.borrow().contains_key("switch-chat-3")));
 }
 
+#[test]
+fn pending_prompt_clears_when_moved_to_queue_after_stop() {
+    let (_app, view, mut sending) = pending_chat();
+    assert!(
+        sending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(messages(&view)[0]["waiting"], "sending");
+
+    view.follow_queue(vec![json!({
+        "id": "first-message",
+        "text": "Find the startup bug",
+        "issuedAt": now_seconds() * 1000,
+    })]);
+    assert!(
+        messages(&view).as_array().unwrap().is_empty(),
+        "prompt moved to paused queue after Stop must not stay as Sending"
+    );
+    assert!(view.pending.borrow().get("new-chat").is_none());
+}
+
+#[test]
+fn stopped_running_prompt_does_not_revert_to_sending() {
+    let (_app, view, _sending) = pending_chat();
+    let now_ms = now_seconds() * 1000;
+    view.heard_frame(json!({
+        "reset": [{
+            "id": "m1",
+            "role": "user",
+            "createdAt": now_ms,
+            "parts": [{ "id": "t1", "kind": "text", "text": "hello" }],
+        }]
+    }));
+    let working = json!({
+        "status": "working",
+        "startedAt": now_ms,
+        "updatedAt": now_ms,
+    });
+    CHATS.with(|chats| {
+        chats
+            .sessions
+            .borrow_mut()
+            .insert("new-chat".into(), working.clone());
+    });
+    view.follow_session(working);
+    assert_eq!(messages(&view)[0]["waiting"], "working");
+
+    let idle = json!({
+        "status": "idle",
+        "updatedAt": now_ms + 1000,
+    });
+    CHATS.with(|chats| {
+        chats
+            .sessions
+            .borrow_mut()
+            .insert("new-chat".into(), idle.clone());
+    });
+    view.follow_session(idle);
+    assert!(
+        messages(&view)[0]["waiting"].is_null(),
+        "stopping a running turn must not revert the prompt to Sending"
+    );
+}
+
+

@@ -37,8 +37,8 @@ the shipping app (screenshots in chat, 2026-11-30):
    still go on from each other at 0. So consecutive speaker cards always have a
    visible, deterministic separation, and the same turn reads as tighter than a
    new one. A `role = "automation"` row is a card of its own
-   (`ds/automation_card`) and is left as it was — this ADR is about the speech
-   of bots, and no bot conversation is known to carry one.
+   (`ds/automation_card`) and takes the same rhythm — a bot conversation does
+   carry one.
    The rule lives in `ui/ds/transcript.luau` (`pt()`), and only applies where
    rows carry `turn` — a bot's conversation.
 2. **The card's own row gap is the separation.** The bot-mail row no longer

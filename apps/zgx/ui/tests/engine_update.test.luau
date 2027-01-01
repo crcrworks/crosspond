@@ -1,6 +1,7 @@
 -- An engine older than the one on disk: started again at once when it's
 -- this app's and idle; offered ("Restart to update") when it's this app's
--- and busy; only noted when someone else started it. On the chip in
+-- and busy; someone else's is never restarted on its own, but its chip
+-- asks first and then restarts it. On the chip in
 -- ui/engine_update_fixture.luau.
 
 local function eventually(app: any, ok: () -> boolean, ms: number?): boolean
@@ -52,13 +53,48 @@ test("stale, this app's and busy: offered, restarted only when asked", function(
 	end)).to_be(true)
 end)
 
-test("stale, someone else's: noted, never restarted", function()
+test("stale, someone else's: asks first, then restarts on confirmation", function()
 	local app = open()
 	app:set_state("engine.update", { stale = true, ours = false })
 	expect(app:wait('"Engine out of date"', { timeout_ms = 15000 })).to_be(true)
+	-- Pressing the chip asks; nothing restarts yet.
 	app:click("#engine-update")
-	app:frames(10)
+	expect(app:wait('"Restart the engine?"', { timeout_ms = 15000 })).to_be(true)
+	app:frames(20)
 	expect(app:state("test_engine_restarts")).to_be(0)
+	-- Cancel leaves it running and the chip still there.
+	app:click('role:button "Cancel"')
+	app:frames(20)
+	expect(app:state("test_engine_restarts")).to_be(0)
+	expect(app:has("#engine-update")).to_be(true)
+	-- Press and confirm: the restart is asked.
+	app:click("#engine-update")
+	expect(app:wait('role:button "Restart engine"', { timeout_ms = 15000 })).to_be(true)
+	app:frames(20)
+	expect(app:state("test_engine_restarts")).to_be(0)
+	app:click('role:button "Restart engine"')
+	expect(eventually(app, function(): boolean
+		return app:state("test_engine_restarts") == 1
+	end)).to_be(true)
+end)
+
+test("stale, someone else's: a failed restart says why in the dialog", function()
+	local app = open()
+	app:set_state("test_engine_restart_error", "the binary is missing")
+	app:set_state("engine.update", { stale = true, ours = false })
+	expect(app:wait("#engine-update", { timeout_ms = 15000 })).to_be(true)
+	app:click("#engine-update")
+	expect(app:wait('role:button "Restart engine"', { timeout_ms = 15000 })).to_be(true)
+	app:frames(20)
+	app:click('role:button "Restart engine"')
+	expect(eventually(app, function(): boolean
+		return app:has('"the binary is missing"')
+	end)).to_be(true)
+	-- The dialog stays open for another try, and the chip is back after cancel.
+	expect(app:has('role:button "Restart engine"')).to_be(true)
+	app:click('role:button "Cancel"')
+	app:frames(20)
+	expect(app:has("#engine-update")).to_be(true)
 end)
 
 -- The beta's check: an engine that doesn't serve this interface (the stable

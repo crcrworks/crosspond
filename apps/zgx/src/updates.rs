@@ -364,12 +364,16 @@ impl Updates {
             Ok(answer) => answer,
             Err(error) => {
                 let error = error.to_string();
-                eprintln!("zeron-zgx: updates: Crosspond on {device}: {error}");
-                if let Some(d) = self.devices.borrow_mut().get_mut(&device) {
-                    d.updating_from = None;
-                    d.update_id = None;
-                    d.zeron_error = Some(error.clone());
+                let current = self
+                    .devices
+                    .borrow_mut()
+                    .get_mut(&device)
+                    .is_some_and(|d| d.refused_apply(&error));
+                if current {
+                    self.publish();
+                    return Ok(Value::Nil);
                 }
+                eprintln!("zeron-zgx: updates: Crosspond on {device}: {error}");
                 self.publish();
                 return Err(error);
             }
@@ -440,6 +444,23 @@ impl Updates {
 }
 
 impl Device {
+    /// The engine's refusal to apply an update: whether it was only saying
+    /// there was nothing newer to install, so nothing is wrong to show.
+    fn refused_apply(&mut self, error: &str) -> bool {
+        self.updating_from = None;
+        self.update_id = None;
+        if error.to_ascii_lowercase().contains("already up to date") {
+            self.zeron_error = None;
+            if let Some(zeron) = self.zeron.as_mut() {
+                zeron.available = false;
+            }
+            true
+        } else {
+            self.zeron_error = Some(error.to_owned());
+            false
+        }
+    }
+
     /// What's known now of the update its Crosspond was asked for. An engine that
     /// reports says how it went, as reconnecting doesn't; an older one is
     /// done once its version moves.
@@ -458,6 +479,8 @@ impl Device {
         let Some(id) = &self.update_id else {
             if self.updating_from.as_deref().is_some_and(|from| from != zeron.current) {
                 self.updating_from = None;
+                self.zeron_error = None;
+            } else if self.updating_from.is_none() && !zeron.available {
                 self.zeron_error = None;
             }
             return;
@@ -502,7 +525,7 @@ fn method_of(action: &str) -> Option<&'static str> {
 fn zeron_row(id: &str, d: &Device) -> Option<Value> {
     let zeron = d.zeron.as_ref()?;
     let updating = d.updating_from.is_some();
-    if !updating && !zeron.available && d.zeron_error.is_none() {
+    if !updating && !zeron.available {
         return None;
     }
     // As it says; an engine too old to say is tried where it can be (a Linux
@@ -601,6 +624,7 @@ fn agent_name(harness: &HarnessId) -> &str {
         HarnessId::Opencode => "OpenCode",
         HarnessId::Antigravity => "Antigravity",
         HarnessId::Muse => "Muse Code",
+        HarnessId::DecisionModel => "Decision Model",
         HarnessId::Mock => "Mock",
         HarnessId::Registry(agent) => agent.registry_id(),
     }
@@ -801,6 +825,7 @@ mod tests {
         }
         let mut devices = updates.devices.borrow_mut();
         let d = devices.get_mut("m").unwrap();
+        d.zeron.as_mut().unwrap().available = true;
         d.zeron.as_mut().unwrap().can_apply = Some(true);
         let row = zeron_row("m", d).unwrap();
         assert_eq!(row.field("phase").map(text).as_deref(), Some("failed"));
@@ -811,6 +836,82 @@ mod tests {
         let updates = asked("1");
         heard(&updates, "1", "u1", "failed", None);
         assert_eq!(updates.devices.borrow()["m"].zeron_error.as_deref(), Some(DIDNT_UPDATE));
+    }
+
+    #[test]
+    fn an_already_up_to_date_refusal_is_not_an_error() {
+        let mut d = Device {
+            name: "metal".into(),
+            online: true,
+            connected: true,
+            zeron: Some(Crosspond {
+                current: "0.3.32".into(),
+                latest: Some("0.3.32".into()),
+                available: true,
+                ..Crosspond::default()
+            }),
+            updating_from: Some("0.3.32".into()),
+            update_id: Some("u1".into()),
+            ..Device::default()
+        };
+        assert!(d.refused_apply("already up to date (0.3.32)"));
+        assert!(d.updating_from.is_none());
+        assert!(d.update_id.is_none());
+        assert!(d.zeron_error.is_none());
+        assert!(!d.zeron.as_ref().unwrap().available);
+        assert!(zeron_row("m", &d).is_none());
+
+        d.updating_from = Some("0.3.32".into());
+        assert!(!d.refused_apply("connection closed"));
+        assert!(d.updating_from.is_none());
+        assert_eq!(d.zeron_error.as_deref(), Some("connection closed"));
+    }
+
+    #[test]
+    fn an_already_current_crosspond_clears_a_stale_error_and_has_no_row() {
+        let updates = asked("1");
+        {
+            let mut devices = updates.devices.borrow_mut();
+            let d = devices.get_mut("m").unwrap();
+            d.zeron = Some(Crosspond {
+                current: "0.3.32".into(),
+                latest: Some("0.3.32".into()),
+                available: true,
+                ..Crosspond::default()
+            });
+            d.updating_from = None;
+            d.update_id = None;
+            d.zeron_error = Some("already up to date (0.3.32)".into());
+        }
+        // The next UpdateStatus says there is nothing newer to install.
+        updates.heard_zeron(
+            "m",
+            &json!({ "currentVersion": "0.3.32", "latestVersion": "0.3.32", "updateAvailable": false }),
+        );
+        let devices = updates.devices.borrow();
+        let d = &devices["m"];
+        assert_eq!(d.zeron_error, None, "nothing is wrong when already on the latest version");
+        assert!(zeron_row("m", d).is_none(), "nor is there a row to retry or skip");
+    }
+
+    #[test]
+    fn a_real_crosspond_failure_still_shows_and_offers_retry() {
+        let updates = asked("1");
+        updates.heard_zeron(
+            "m",
+            &json!({
+                "currentVersion": "0.3.32", "latestVersion": "0.3.33", "updateAvailable": true,
+                "canApplyRemotely": true,
+                "update": { "id": "u1", "fromVersion": "0.3.32", "targetVersion": "0.3.33", "state": "rolledBack", "reason": "The new version crashed" }
+            }),
+        );
+        let devices = updates.devices.borrow();
+        let d = &devices["m"];
+        assert_eq!(d.zeron_error.as_deref(), Some("The new version crashed"));
+        let row = zeron_row("m", d).unwrap();
+        assert_eq!(row.field("phase").map(text).as_deref(), Some("failed"));
+        assert_eq!(row.field("action").map(text).as_deref(), Some("retry"));
+        assert_eq!(row.field("message").map(text).as_deref(), Some("The new version crashed"));
     }
 
     #[test]

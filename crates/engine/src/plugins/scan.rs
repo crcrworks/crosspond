@@ -159,6 +159,10 @@ pub struct PluginItem {
     /// consent; a private one (`localhost:8080`) said as such.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub network_hosts: Vec<String>,
+    /// Its declared typed Vault host operations (`vault.services` and
+    /// `vault.actions`), shown on consent. No account is shared by install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault: Option<crate::plugins::manifest::VaultSpec>,
     /// Its service's file (`service.luau`), run headless by the engine
     /// (plugins/service) while it's on and allowed `service`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -288,6 +292,7 @@ pub fn entry(inspected: Inspected, author: Author, state: &State) -> Entry {
         tools: manifest.map(|m| m.tools.clone()).unwrap_or_default(),
         commands: manifest.map(|m| m.commands.clone()).unwrap_or_default(),
         network_hosts: manifest.map(|m| m.network_hosts.clone()).unwrap_or_default(),
+        vault: manifest.and_then(|m| m.vault.clone()),
         service: manifest.and_then(|m| m.service.clone()),
         mcp: manifest.is_some_and(|m| m.mcp.is_some()),
         error: inspected.error.clone(),

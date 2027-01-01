@@ -124,6 +124,42 @@ pub fn running_subagents(session: Option<&Session>, now: DateTime<Utc>) -> u32 {
         .map_or(0, |s| s.running_subagents)
 }
 
+/// How long the thread-count badge keeps the persisted last-known value after
+/// its session row stops being refreshed (an engine restart), before reading
+/// zero. Bounded so an ended or lost thread cannot stay counted forever; live
+/// status controls still expire at [`SESSION_STALE_MS`].
+pub const THREAD_COUNT_GRACE_MS: i64 = 5 * 60_000;
+
+/// Running subagents for the thread-count badge: live while the row is fresh
+/// ([`running_subagents`]), then the persisted last-known count for
+/// [`THREAD_COUNT_GRACE_MS`] after the heartbeat stops, then zero. Pure.
+pub fn last_known_running_subagents(session: Option<&Session>, now: DateTime<Utc>) -> u32 {
+    session
+        .filter(|s| {
+            now.signed_duration_since(s.updated_at).num_milliseconds() <= THREAD_COUNT_GRACE_MS
+        })
+        .map_or(0, |s| s.running_subagents)
+}
+
+/// Whether a chat counts as under way for the side-chat badge, with the same
+/// bounded last-known fallback as [`last_known_running_subagents`]: a row
+/// still inside the grace that says Working or waits on work that wakes it
+/// counts even after [`display_status`] has aged it out; past the grace it
+/// counts nothing. Pure.
+pub fn last_known_under_way(session: Option<&Session>, now: DateTime<Utc>) -> bool {
+    let Some(session) = session else {
+        return false;
+    };
+    if now.signed_duration_since(session.updated_at).num_milliseconds() > THREAD_COUNT_GRACE_MS {
+        return false;
+    }
+    match session.status {
+        SessionStatus::Working => true,
+        SessionStatus::Idle => session.waiting.is_some(),
+        _ => false,
+    }
+}
+
 /// Background processes of a chat, staleness-checked like
 /// [`running_subagents`]: engines heartbeat a live runtime's row, so a row
 /// past [`SESSION_STALE_MS`] belongs to an engine that took its processes
@@ -556,6 +592,45 @@ mod gate_tests {
         );
         assert_eq!(running_subagents(Some(&stale), now), 0);
         assert_eq!(running_subagents(None, now), 0);
+    }
+
+    #[test]
+    fn thread_counts_keep_their_last_known_value_only_within_the_bounded_grace() {
+        let now = Utc::now();
+        let fresh = running_session(3, now - chrono::Duration::seconds(10));
+        assert_eq!(last_known_running_subagents(Some(&fresh), now), 3);
+        // The live gate still drops at 45s; the display badge keeps the
+        // persisted count across an engine restart for the bounded grace.
+        let restarting = running_session(
+            3,
+            now - chrono::Duration::milliseconds(SESSION_STALE_MS + 1),
+        );
+        assert_eq!(running_subagents(Some(&restarting), now), 0);
+        assert_eq!(last_known_running_subagents(Some(&restarting), now), 3);
+        let expired = running_session(
+            3,
+            now - chrono::Duration::milliseconds(THREAD_COUNT_GRACE_MS + 1),
+        );
+        assert_eq!(last_known_running_subagents(Some(&expired), now), 0);
+        assert_eq!(last_known_running_subagents(None, now), 0);
+
+        let working = running_session(0, now - chrono::Duration::milliseconds(SESSION_STALE_MS + 1));
+        assert!(last_known_under_way(Some(&working), now));
+        let expired_working =
+            running_session(0, now - chrono::Duration::milliseconds(THREAD_COUNT_GRACE_MS + 1));
+        assert!(!last_known_under_way(Some(&expired_working), now));
+        let mut idle = running_session(0, now - chrono::Duration::seconds(10));
+        idle.status = SessionStatus::Idle;
+        assert!(!last_known_under_way(Some(&idle), now));
+        idle.waiting = Some(crate::SessionWaiting {
+            since: now,
+            on: Vec::new(),
+        });
+        assert!(last_known_under_way(Some(&idle), now));
+        let mut awaiting = running_session(0, now - chrono::Duration::seconds(10));
+        awaiting.status = SessionStatus::AwaitingInput;
+        assert!(!last_known_under_way(Some(&awaiting), now));
+        assert!(!last_known_under_way(None, now));
     }
 
     #[test]
@@ -1094,6 +1169,32 @@ pub fn input_outcome(
                 .find(|a| a.question_id == question.id)
                 .map(|a| a.labels.iter().filter(|l| !l.trim().is_empty()).collect())
                 .unwrap_or_default();
+            if question.kind == crate::UserInputKind::VaultSecret {
+                let skipped = given.is_empty();
+                return AnswerLine {
+                    label: answer_label(question, questions),
+                    answer: if skipped {
+                        "Skipped".to_owned()
+                    } else {
+                        "Saved in this device's Local Vault".to_owned()
+                    },
+                    typed: false,
+                    skipped,
+                };
+            }
+            if question.kind == crate::UserInputKind::PrivilegedCommand {
+                let skipped = given.is_empty();
+                return AnswerLine {
+                    label: answer_label(question, questions),
+                    answer: if skipped {
+                        "Skipped".to_owned()
+                    } else {
+                        "Ran with administrator privileges".to_owned()
+                    },
+                    typed: false,
+                    skipped,
+                };
+            }
             let typed = given.iter().any(|l| !question.options.contains(l));
             let answer = if given.is_empty() {
                 "Skipped".to_owned()
@@ -1445,6 +1546,44 @@ mod input_outcome_tests {
         };
         assert!(parsed[0].answer.ends_with("…”"), "{}", parsed[0].answer);
         assert!(parsed[0].answer.chars().count() <= ANSWER_DISPLAY_MAX + 3);
+    }
+
+    #[test]
+    fn a_vault_secret_answer_does_not_render_the_reference_as_typed_text() {
+        let mut vault = question(
+            "q-vault-secret",
+            "Vault secret",
+            "This value is saved straight into this device's Local Vault.",
+            &[],
+        );
+        vault.kind = crate::UserInputKind::VaultSecret;
+        let reference = "chat-input-req-123";
+        let InputOutcome::Answered(parsed) = input_outcome(
+            &[vault],
+            true,
+            Some(&[answer("q-vault-secret", &[reference])]),
+        ) else {
+            panic!("answered");
+        };
+        let line = &parsed[0];
+        assert_eq!(line.label, "Vault secret");
+        assert!(!line.typed, "the saved Vault reference is not typed input");
+        assert!(!line.skipped);
+        assert!(
+            !line.answer.contains(reference),
+            "the Vault reference must not render as an answer: {}",
+            line.answer
+        );
+        assert!(
+            !line.answer.starts_with('“'),
+            "the Vault answer must not be quoted as generic typed text: {}",
+            line.answer
+        );
+        assert!(
+            !line.answer.is_empty() && line.answer != "Skipped",
+            "an answered Vault secret still has a result line: {}",
+            line.answer
+        );
     }
 }
 

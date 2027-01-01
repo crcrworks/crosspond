@@ -219,16 +219,61 @@ impl ExternalMcpProxy for McpGateway {
                 }
             }
 
-            // Stream upstream bytes directly into ExternalProxyResponse with zero buffering.
-            let stream = resp.bytes_stream().filter_map(|chunk| async move {
-                match chunk {
-                    Ok(bytes) => Some(Ok::<Frame<Bytes>, Infallible>(Frame::data(bytes))),
-                    Err(err) => {
-                        tracing::debug!(error = %err, "mcp gateway: upstream stream closed with error");
-                        None
+            // Stream upstream bytes directly into ExternalProxyResponse with
+            // zero buffering. When the engine knows secret values, wrap the
+            // stream in the byte-preserving holdback redactor so a value split
+            // across upstream chunks is never forwarded to the model. With no
+            // registered secrets the original zero-buffering path is unchanged.
+            let stream: Pin<
+                Box<dyn futures::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send>,
+            > = if crate::secret_redaction::global_registry().is_empty() {
+                Box::pin(resp.bytes_stream().filter_map(|chunk| async move {
+                    match chunk {
+                        Ok(bytes) => Some(Ok::<Frame<Bytes>, Infallible>(Frame::data(bytes))),
+                        Err(err) => {
+                            tracing::debug!(error = %err, "mcp gateway: upstream stream closed with error");
+                            None
+                        }
                     }
-                }
-            });
+                }))
+            } else {
+                Box::pin(futures::stream::unfold(
+                    (
+                        resp.bytes_stream(),
+                        crate::secret_redaction::StreamingByteRedactor::global(),
+                    ),
+                    |(mut upstream, mut redactor)| async move {
+                        loop {
+                            match upstream.next().await {
+                                Some(Ok(bytes)) => {
+                                    let out = redactor.push(&bytes);
+                                    if out.is_empty() {
+                                        continue;
+                                    }
+                                    return Some((
+                                        Ok::<Frame<Bytes>, Infallible>(Frame::data(Bytes::from(out))),
+                                        (upstream, redactor),
+                                    ));
+                                }
+                                Some(Err(err)) => {
+                                    tracing::debug!(error = %err, "mcp gateway: upstream stream closed with error");
+                                    continue;
+                                }
+                                None => {
+                                    let out = redactor.finish();
+                                    if out.is_empty() {
+                                        return None;
+                                    }
+                                    return Some((
+                                        Ok::<Frame<Bytes>, Infallible>(Frame::data(Bytes::from(out))),
+                                        (upstream, redactor),
+                                    ));
+                                }
+                            }
+                        }
+                    },
+                ))
+            };
             let body = BodyExt::boxed_unsync(StreamBody::new(stream));
 
             Ok(ExternalProxyResponse {

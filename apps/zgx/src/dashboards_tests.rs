@@ -237,7 +237,7 @@ end
     // (The notice says what happened: the view it last drew, not "the default
     // one is shown" — which is the broken *file*'s notice.)
     assert!(
-        app.find("~\"threw, so the view it last drew\"").is_some(),
+        app.find("~\"script threw; showing its last view\"").is_some(),
         "{}",
         app.tree()
     );

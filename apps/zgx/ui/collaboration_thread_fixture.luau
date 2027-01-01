@@ -116,6 +116,11 @@ return ui.column {
 			speaker = function(): T.Speaker?
 				return { kind = "bot", id = "Ada", name = "Ada", handle = "ada" }
 			end,
+			-- (The chat's own host bot: a member's stamp is not the host, so it
+			-- stays the row's speaker — issue #159.)
+			host = function(): string?
+				return "Ada"
+			end,
 			-- (The rows name their own speaker: the screen names it from the
 			-- bot rows it holds, as screens/chat/session does.)
 			speaker_of = function(id: string): T.Speaker?

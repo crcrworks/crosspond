@@ -110,7 +110,9 @@ pub const BLOCKED: &[&str] = &[
     "settings.deactivate_direct_host",
     "settings.remove_direct_host",
     "settings.resolve_direct_device",
+    "settings.enroll_direct_peer",
     "projects.clone",
+    "projects.add_url",
     "projects.delete",
     "github.disconnect",
     "github.forget",
@@ -124,6 +126,22 @@ pub const BLOCKED: &[&str] = &[
     // (What a Cloud chat reaches: the person's own choice.)
     "cloud.set_reach",
     "cloud.set_session_reach",
+    // Local Vault: a preview must not reveal or change the vault, approve a
+    // browser fill, share a connection with a plugin, or confirm an external
+    // action on the person's behalf.
+    "vault.reveal",
+    "vault.delete",
+    "vault.delete_connection",
+    "vault.set_kill_switch",
+    "vault.approve_fill",
+    "vault.save_connection",
+    "vault.oauth_start",
+    "vault.oauth_complete",
+    "vault.plugin_allow",
+    "vault.plugin_revoke",
+    "vault.action_confirm",
+    "chat.cancel_vault",
+    "chat.cancel_privileged",
     // Managed MCP servers and their OAuth/credential flows.
     "mcp.upsert",
     "mcp.set_enabled",
@@ -132,6 +150,11 @@ pub const BLOCKED: &[&str] = &[
     "mcp.cancel_auth",
     "mcp.disconnect_auth",
     "mcp.resolve_request",
+    // (The local vault's secrets and kill switch: previews never reveal,
+    // delete, or switch them.)
+    "vault.reveal",
+    "vault.delete",
+    "vault.set_kill_switch",
 ];
 
 pub fn blocked(action: &str) -> bool {

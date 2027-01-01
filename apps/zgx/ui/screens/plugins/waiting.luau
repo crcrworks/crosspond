@@ -15,6 +15,7 @@ local toast = require("@ds/toast")
 local plugins = require("@app/screens/plugins/state")
 local templates = require("@app/screens/templates/state")
 local mcp = require("@account/mcp")
+local workflows = require("@account/workflows")
 
 -- What you put away, by the notice's key (a plugin's holds its hash, so a
 -- changed one speaks again).
@@ -31,6 +32,11 @@ end)
 toast.action("mcp.review", function(_id: string)
 	require("@app/screens/shell/route").settings("mcp")
 end)
+-- (A locally edited seeded workflow with a newer bundled version: reviewed in
+-- Settings → Workflow, where Update / Keep mine live — never overwritten here.)
+toast.action("workflows.review", function(_key: string)
+	require("@app/screens/shell/route").settings("workflows")
+end)
 
 type Kind = {
 	-- Which toasts are this kind's (`toast.sync`).
@@ -45,6 +51,8 @@ type Kind = {
 	body: Message?,
 	-- Its notice's title, when not "… is waiting for you".
 	title: ((it: any) -> Message)?,
+	-- Whether a remembered key belongs to this kind (defaults to its prefix).
+	owns: ((key: string) -> boolean)?,
 }
 
 local KINDS: { Kind } = {
@@ -85,6 +93,35 @@ local KINDS: { Kind } = {
 		body = ui.t("plugins.init.template_waiting_body"),
 	},
 	{
+		group = "workflow-updates",
+		prefix = "workflow:",
+		-- The key is `{botId}:{templateId}@{bundledHash}:{localHash}` (issue
+		-- #849): not one of the other kinds' prefixed keys.
+		owns = function(key: string): boolean
+			return string.sub(key, 1, 7) ~= "plugin:"
+				and string.sub(key, 1, 9) ~= "template:"
+				and string.sub(key, 1, 4) ~= "mcp:"
+		end,
+		ready = function(): boolean
+			return workflows.updates:get().state == "ready"
+		end,
+		waiting = function(): { any }
+			local out = {}
+			for _, u in workflows.updates:get().updates or {} do
+				if u.updateAvailable and u.locallyModified and not u.kept then
+					local key = workflows.update_key(u)
+					table.insert(out, { key = key, name = u.title, bot = u.botName, value = key })
+				end
+			end
+			return out
+		end,
+		review = "workflows.review",
+		body = ui.t("settings.workflows.updates.notice_body"),
+		title = function(it: any): Message
+			return ui.t("settings.workflows.updates.notice_title", { name = it.name, bot = it.bot })
+		end,
+	},
+	{
 		group = "mcp-requests",
 		prefix = "mcp:",
 		ready = function(): boolean
@@ -111,6 +148,10 @@ local KINDS: { Kind } = {
 		end,
 	},
 }
+
+-- The locally-modified seeded workflows, read at launch so their notice can
+-- show wherever the window starts (issue #849).
+pcall(workflows.load_updates)
 
 -- What each kind's notices are now, from what's waiting and not put away.
 local function notices(kind: Kind, left: { any }): { toast.Toast }
@@ -161,7 +202,8 @@ ui.effect(function()
 		else
 			-- (Its list not known yet: it keeps what it had.)
 			for key in before do
-				if string.sub(key, 1, #kind.prefix) == kind.prefix then
+				local mine = if kind.owns then kind.owns(key) else string.sub(key, 1, #kind.prefix) == kind.prefix
+				if mine then
 					after[key] = true
 				end
 			end

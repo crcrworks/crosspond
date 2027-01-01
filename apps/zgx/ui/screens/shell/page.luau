@@ -362,6 +362,15 @@ return function(props: Props): Node
 				return c
 			end
 		end
+		-- (A child chat — a fork, a side chat, a thread — is under its
+		-- parent in `children`, and is the open chat all the same.)
+		for _, list in sessions.now:get().children or {} do
+			for _, c in list do
+				if c.id == s.id then
+					return c
+				end
+			end
+		end
 		return nil
 	end)
 	local has_chat = ui.computed(function(): boolean
@@ -709,6 +718,28 @@ return function(props: Props): Node
 	-- (A plugin's page has a panel of its own too: its plugin's tabs.)
 	local shown = ui.computed(function(): boolean
 		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
+	end)
+	-- How far in from the window's right the right-hand controls begin (the
+	-- panel toggle, Expand while the panel is open, what there is to update,
+	-- and any of the bar's own actions): where the host's error indicator
+	-- (plugins/errors.rs) stands to their left, as its room.
+	local actions_w = ui.shared("zeron.titlebar_actions_w", 0)
+	local errors_cluster = ui.shared("zeron.titlebar_errors_cluster_left", 0)
+	ui.effect(function()
+		local actions_right = ds.TitleBar.actions_right()
+		local actions = actions_w:get() :: number
+		local left = if actions > 0 then actions_right + actions else 0
+		if shown:get() then
+			left = math.max(left, actions_right + 24 + 8 + EXPAND)
+		end
+		if updates.any_shown() then
+			local toggle = 24 + 8
+			local right = actions_right + toggle + (if shown:get() then EXPAND + 8 else 0) + updates.width()
+			left = math.max(left, right)
+		end
+		if math.abs((errors_cluster:peek() :: number) - left) >= 0.5 then
+			errors_cluster:set(left)
+		end
 	end)
 	-- Where the sidebar settles in the window's fit (its width, or none).
 	local function sidebar_settled(): number
@@ -2077,9 +2108,10 @@ return function(props: Props): Node
 				return if button > 0 then right + button + 8 else right
 			end,
 		},
-		-- What there is to update, beside the panel toggle (and Expand, with the
-		-- panel open): nothing with nothing to say.
-		ui.show(updates.shown, ui.div {
+		-- The development chip and what there is to update, beside the panel
+		-- toggle (and Expand, with the panel open): nothing with nothing to say
+		-- and the packaged app's build.
+		ui.show(updates.any_shown, ui.div {
 			absolute = true,
 			right = function(): number
 				local toggle = 24 + 8 + ds.TitleBar.actions_right()
@@ -2089,7 +2121,7 @@ return function(props: Props): Node
 				return ds.TitleBar.middle() - 14
 			end,
 			pointer_events = "auto",
-			updates.Button {},
+			updates.Bar {},
 		}),
 		-- Expand: the panel over the session's chat, and back, on the top bar beside
 		-- the panel toggle, as far off it as Back is off the sidebar's toggle.

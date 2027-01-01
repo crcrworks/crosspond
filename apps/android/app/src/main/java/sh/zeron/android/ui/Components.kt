@@ -154,12 +154,14 @@ fun StatusLabel(row: SessionRow) {
         ChatIndicator.WORKING, ChatIndicator.WAITING -> LoadingIndicator(Modifier.size(26.dp))
         ChatIndicator.AWAITING_INPUT -> label("Input", MaterialTheme.colorScheme.primary, dot = true)
         ChatIndicator.ERRORED -> label("Failed", MaterialTheme.colorScheme.error, dot = true)
-        ChatIndicator.COMPLETED, ChatIndicator.IDLE -> if (row.indicator == ChatIndicator.COMPLETED && row.unseen) label("Done", successColor(), dot = false) else Row(verticalAlignment = Alignment.CenterVertically) {
-            if (row.unseen) {
+        ChatIndicator.COMPLETED, ChatIndicator.IDLE -> {
+            if (row.indicator == ChatIndicator.COMPLETED && row.unseen) {
+                label("Done", successColor(), dot = false)
+            } else if (row.unseen) {
+                // No relative time at rest (issue #1019): an unseen idle row
+                // keeps only its unread dot.
                 Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
-                Spacer(Modifier.width(5.dp))
             }
-            Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline)
         }
     }
 }

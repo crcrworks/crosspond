@@ -131,7 +131,6 @@ enum ServerFrame {
     Ack {
         batch: String,
         seq: u64,
-        #[allow(dead_code)]
         applied: u64,
     },
     Presence {
@@ -711,70 +710,79 @@ impl Actor {
         use std::sync::atomic::Ordering::Relaxed;
 
         // ── hello / state handshake ─────────────────────────────────────────
-        let cursor = {
-            let doc = lock(&self.doc);
-            let cursor = doc.cursor();
-            if cursor == 0 && doc.pending_len() == 0 && doc.generation() == 0 {
-                None
-            } else {
-                Some(cursor)
+        // A cursor of 0 means no server sequence has been applied yet, so ask
+        // for full state. Sending cursor=0 would ask an empty restarted room
+        // (seq=0) for a delta and get `full=false, rows=[]`, leaving local
+        // rows unseeded (`drop_foreign_rows` resets the cursor to 0).
+        // A direct room names its boot instance. When it differs from the one
+        // the saved cursor belongs to, ask for full state again on the same
+        // socket: the old cursor cannot order rows across a restarted room,
+        // and re-requesting full state makes the main doc reseed its empty
+        // room too (not only pull-only replicas).
+        let (seq, full, gc_floor, rows, presence) = loop {
+            let cursor = {
+                let doc = lock(&self.doc);
+                let cursor = doc.cursor();
+                (cursor > 0).then_some(cursor)
+            };
+            let hello = serde_json::to_string(&ClientFrame::Hello {
+                cursor,
+                device: &self.device_id,
+            })
+            .expect("hello serializes");
+            if pipe.tx.send(hello).await.is_err() {
+                return SessionEnd::Reconnect;
             }
-        };
-        let hello = serde_json::to_string(&ClientFrame::Hello {
-            cursor,
-            device: &self.device_id,
-        })
-        .expect("hello serializes");
-        if pipe.tx.send(hello).await.is_err() {
-            return SessionEnd::Reconnect;
-        }
-        let state = tokio::time::timeout(HELLO_DEADLINE, async {
-            loop {
-                match pipe.rx.recv().await {
-                    Some(text) => match serde_json::from_str::<ServerFrame>(&text) {
-                        Ok(frame @ ServerFrame::State { .. }) => return Some(frame),
-                        Ok(_) => continue, // stale broadcast before our state
-                        Err(err) => {
-                            tracing::warn!(error = %err, "registry: bad frame during handshake");
-                            return None;
-                        }
-                    },
-                    None => None?,
+            let state = tokio::time::timeout(HELLO_DEADLINE, async {
+                loop {
+                    match pipe.rx.recv().await {
+                        Some(text) => match serde_json::from_str::<ServerFrame>(&text) {
+                            Ok(frame @ ServerFrame::State { .. }) => return Some(frame),
+                            Ok(_) => continue, // stale broadcast before our state
+                            Err(err) => {
+                                tracing::warn!(error = %err, "registry: bad frame during handshake");
+                                return None;
+                            }
+                        },
+                        None => None?,
+                    }
                 }
+            })
+            .await;
+            let Ok(Some(ServerFrame::State {
+                seq,
+                full,
+                gc_floor,
+                instance,
+                rows,
+                presence,
+            })) = state
+            else {
+                tracing::warn!("registry: no state frame within deadline");
+                return SessionEnd::Reconnect;
+            };
+            let restarted = {
+                let mut doc = lock(&self.doc);
+                if instance.is_some() && doc.server_instance() != instance.as_deref() {
+                    tracing::info!(
+                        previous = ?doc.server_instance(),
+                        instance = ?instance,
+                        replica = doc.is_replica(),
+                        "registry room restarted; asking for full state"
+                    );
+                    doc.note_server_instance(instance.as_deref());
+                    true
+                } else {
+                    false
+                }
+            };
+            if restarted {
+                continue;
             }
-        })
-        .await;
-        let Ok(Some(ServerFrame::State {
-            seq,
-            full,
-            gc_floor,
-            instance,
-            rows,
-            presence,
-        })) = state
-        else {
-            tracing::warn!("registry: no state frame within deadline");
-            return SessionEnd::Reconnect;
+            break (seq, full, gc_floor, rows, presence);
         };
         {
             let mut doc = lock(&self.doc);
-            // A pull-only peer replica follows a direct room whose sequence
-            // restarts with its engine. A new instance means the saved cursor
-            // cannot order the rows that room now holds (the receipt written
-            // after a target restart can sit below it), so ask again from
-            // full state instead of applying a delta the cursor misplaces.
-            if doc.is_replica()
-                && instance.is_some()
-                && doc.server_instance() != instance.as_deref()
-            {
-                tracing::info!(
-                    peer = ?doc.server_instance(),
-                    instance = ?instance,
-                    "peer registry restarted; asking for full state"
-                );
-                doc.note_server_instance(instance.as_deref());
-                return SessionEnd::Reconnect;
-            }
             let outcome = doc.apply_state(seq, full, gc_floor, rows);
             if full {
                 self.stats.full_resyncs.fetch_add(1, Relaxed);
@@ -837,6 +845,13 @@ impl Actor {
                     last_frame = tokio::time::Instant::now();
                     probe_deadline = None;
                     if !self.handle_frame(&text) {
+                        return SessionEnd::Reconnect;
+                    }
+                    // An under-applied Update ack queues a full-row reseed;
+                    // push it now instead of waiting for another nudge.
+                    if lock(&self.doc).has_pushable()
+                        && !self.push_pending(&mut pipe).await
+                    {
                         return SessionEnd::Reconnect;
                     }
                 }
@@ -931,42 +946,57 @@ impl Actor {
         let stats = self.stats.clone();
         let busy = self.sync_busy.clone();
         tokio::spawn(async move {
-            let batches: Vec<PendingBatch> = lock(&doc).take_pushable();
             let mut push_failed = false;
-            for batch in &batches {
-                let body =
-                    serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
-                match transport.push(body).await {
-                    Ok(ack) => {
-                        let parsed = serde_json::from_str::<serde_json::Value>(&ack)
-                            .ok()
-                            .and_then(|v| {
-                                Some((v["batch"].as_str()?.to_owned(), v["seq"].as_u64()?))
-                            });
-                        match parsed {
-                            Some((b, seq)) => {
-                                lock(&doc).ack_batch(&b, seq);
-                                stats.last_ack_ms.store(epoch_ms(), Relaxed);
-                                let _ = events.send(RegistryEvent::Applied);
-                            }
-                            None => {
-                                // An unreadable ack must count as a FAILED
-                                // push: swallowing it left the batch marked
-                                // in-flight, and on a pure-HTTPS device no
-                                // socket disconnect ever comes along to
-                                // un-mark it — the write was stranded until
-                                // process restart.
-                                tracing::warn!("registry: http push ack unreadable; will retry");
-                                push_failed = true;
-                                break;
+            // An under-applied Update ack re-queues a full-row seed; keep
+            // draining pushable batches in this cycle so the repair lands
+            // without waiting for the next backoff tick.
+            loop {
+                let batches: Vec<PendingBatch> = lock(&doc).take_pushable();
+                if batches.is_empty() {
+                    break;
+                }
+                for batch in &batches {
+                    let body =
+                        serde_json::json!({ "batch": batch.batch, "ops": batch.ops }).to_string();
+                    match transport.push(body).await {
+                        Ok(ack) => {
+                            let parsed = serde_json::from_str::<serde_json::Value>(&ack)
+                                .ok()
+                                .and_then(|v| {
+                                    Some((
+                                        v["batch"].as_str()?.to_owned(),
+                                        v["seq"].as_u64()?,
+                                        v["applied"].as_u64()?,
+                                    ))
+                                });
+                            match parsed {
+                                Some((b, seq, applied)) => {
+                                    lock(&doc).ack_batch(&b, seq, applied);
+                                    stats.last_ack_ms.store(epoch_ms(), Relaxed);
+                                    let _ = events.send(RegistryEvent::Applied);
+                                }
+                                None => {
+                                    // An unreadable ack must count as a FAILED
+                                    // push: swallowing it left the batch marked
+                                    // in-flight, and on a pure-HTTPS device no
+                                    // socket disconnect ever comes along to
+                                    // un-mark it — the write was stranded until
+                                    // process restart.
+                                    tracing::warn!("registry: http push ack unreadable; will retry");
+                                    push_failed = true;
+                                    break;
+                                }
                             }
                         }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "registry: http push failed; will retry");
+                            push_failed = true;
+                            break;
+                        }
                     }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "registry: http push failed; will retry");
-                        push_failed = true;
-                        break;
-                    }
+                }
+                if push_failed {
+                    break;
                 }
             }
             if push_failed {
@@ -1054,8 +1084,12 @@ impl Actor {
                     return false;
                 }
             }
-            ServerFrame::Ack { batch, seq, .. } => {
-                lock(&self.doc).ack_batch(&batch, seq);
+            ServerFrame::Ack {
+                batch,
+                seq,
+                applied,
+            } => {
+                lock(&self.doc).ack_batch(&batch, seq, applied);
                 self.stats.last_ack_ms.store(epoch_ms(), Relaxed);
                 let _ = self.events.send(RegistryEvent::Applied);
             }

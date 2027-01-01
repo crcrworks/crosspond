@@ -1322,6 +1322,7 @@ local function form_dialog(): Node
 				w_full = true,
 			},
 			label_text(ui.t("settings.mcp.form.local_note")),
+			label_text(ui.t("settings.mcp.form.stdio_disclosure")),
 		}),
 		-- Where it's kept (signing in, more accounts and removing are the
 		-- server's card's, on the page).
@@ -1558,9 +1559,6 @@ local function describe(s: mcp.Server): string
 	else
 		line = ui.t("settings.mcp.row.off_short"):get()
 	end
-	if s.storage == "local" and snapshot().vaultAvailable then
-		line = ui.t("settings.mcp.row.this_device", { line = line }):get()
-	end
 	return line
 end
 
@@ -1668,6 +1666,10 @@ local AccountRow = ui.component(function(props: { now: State<mcp.Server> }): Nod
 				local st = state_of(now:get())
 				return st == "error" or st == "client"
 			end, ds.Badge { ui.t("settings.mcp.row.needs_attention"), tone = "danger" }),
+			ui.show(function(): boolean
+				local s = now:get()
+				return s.storage == "local" and snapshot().vaultAvailable
+			end, ds.Badge { ui.t("settings.mcp.row.this_device"), tone = "neutral", class = "mcp-local-badge" }),
 		},
 		truncate = true,
 		control = ui.row {
@@ -1794,6 +1796,10 @@ local ServiceCard = ui.component(function(props: { now: State<Service> }): Node
 					else where_of(s)
 			end,
 			lead = server_logo(first, 32),
+			badge = ui.show(function(): boolean
+				local s = head()
+				return s ~= nil and s.storage == "local" and snapshot().vaultAvailable
+			end, ds.Badge { ui.t("settings.mcp.row.this_device"), tone = "neutral", class = "mcp-local-badge" }),
 			truncate = true,
 			control = ui.row {
 				gap = "$space.2",
@@ -1936,8 +1942,14 @@ local function request_detail(r: mcp.Request): string?
 	end
 	if r.command then
 		return ui.t("settings.mcp.requests.runs", { command = `{r.command} {format_args(r.args)}` }):get()
+			.. "\n"
+			.. ui.t("settings.mcp.requests.secret_exposure"):get()
 	elseif r.url then
-		return r.url
+		local lines = { r.url }
+		if r.vaultSecretRef and r.vaultSecretRef ~= "" then
+			table.insert(lines, ui.t("settings.mcp.requests.uses_vault_secret", { reference = r.vaultSecretRef }):get())
+		end
+		return table.concat(lines, "\n")
 	end
 	return nil
 end
@@ -2160,11 +2172,7 @@ function M.view(): Node
 
 	return ds.Settings.Page {
 		title = ui.t("settings.mcp.title"),
-		description = function(): string
-			return if snapshot().vaultAvailable
-				then ui.t("settings.mcp.description_synced"):get()
-				else ui.t("settings.mcp.description_local"):get()
-		end,
+		description = ui.t("settings.mcp.description"),
 		waiting,
 		yours,
 		add,

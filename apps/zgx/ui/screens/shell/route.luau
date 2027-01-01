@@ -294,6 +294,16 @@ local function chat_of(id: string?): sessions.Chat?
 			return c
 		end
 	end
+	-- A child chat (a fork, a side chat, a thread) lives under its parent in
+	-- `children`, not among the top-level chats: it is still the session
+	-- open, not a missing one the launch settles away from.
+	for _, list in now.children or {} do
+		for _, c in list do
+			if c.id == id then
+				return c :: any
+			end
+		end
+	end
 	return nil
 end
 local function project_of(id: string?): sessions.Project?
@@ -399,7 +409,7 @@ M.device = steady(function(): string?
 	if p and p.device then
 		return p.device
 	end
-	return sessions.here:get()
+	return sessions.default_device()
 end)
 
 -- A new chat with nowhere to work yet (Crosspond's first launch): no project,
@@ -504,6 +514,17 @@ ui.effect(function()
 			if c.id == id then
 				M.launched:set(true)
 				return
+			end
+		end
+		-- (A child chat — a fork, a side chat, a thread — is listed under its
+		-- parent in `children`: it is there too. An archived one is not:
+		-- it still falls back to the most recent below.)
+		for _, list in now.children or {} do
+			for _, c in list do
+				if c.id == id then
+					M.launched:set(true)
+					return
+				end
 			end
 		end
 		local archived = false

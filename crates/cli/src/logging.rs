@@ -146,7 +146,7 @@ fn previous_log(path: &std::path::Path, generation: usize) -> std::path::PathBuf
 /// Move the earlier logs back one place, dropping the oldest, then `path` to
 /// `.old`. Renames and removals only: nothing is read, so a disk restoring itself
 /// lazily (a woken Cloud machine) fetches none of it. `Err` when `path` couldn't
-/// move (Windows, while it's open).
+/// move (for example, a Windows handle still open without delete sharing).
 fn shift_logs(path: &std::path::Path, keep: usize, limit: u64) -> std::io::Result<()> {
     let _ = std::fs::remove_file(previous_log(path, keep));
     for generation in (1..keep).rev() {
@@ -191,15 +191,42 @@ pub struct RotatingLog {
 }
 
 struct LogState {
-    file: std::fs::File,
+    /// Taken out while rotating so no handle is held open across the rename
+    /// on Windows; always restored when rotation fails.
+    file: Option<std::fs::File>,
     written: u64,
+}
+
+/// Lock a log file as this process's on Unix, matching `open_log_file_in`.
+fn lock_log_file(file: &std::fs::File) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+}
+
+/// Open `path` for appending without truncating, creating it if needed, and
+/// take the process's lock on it. Used to restore the log after a failed shift.
+fn reopen_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)?;
+    lock_log_file(&file);
+    Ok(file)
 }
 
 impl RotatingLog {
     pub fn new(file: std::fs::File, path: std::path::PathBuf, limit: u64) -> Self {
         let written = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         Self {
-            state: std::sync::Mutex::new(LogState { file, written }),
+            state: std::sync::Mutex::new(LogState {
+                file: Some(file),
+                written,
+            }),
             path,
             limit,
         }
@@ -207,21 +234,31 @@ impl RotatingLog {
 
     fn rotate(&self, state: &mut LogState) {
         use std::io::Write as _;
-        let _ = state.file.flush();
-        // Whatever happens, count afresh: a failed rotation is retried only
-        // after another `limit` of writes, never on every line.
-        state.written = 0;
-        // Windows can't rename a file it holds open: keep writing to it then.
+        // Windows refuses to rename a file whose handle is still open (unless
+        // the handle was opened with FILE_SHARE_DELETE): close ours first and
+        // reopen it whichever way the shift goes.
+        let Some(mut file) = state.file.take() else {
+            return;
+        };
+        let _ = file.flush();
+        drop(file);
         if shift_logs(&self.path, KEEP_PREVIOUS, HISTORY_LIMIT).is_err() {
+            // Keep the existing log usable and keep its byte count, so the
+            // next write retries rotation instead of letting the counter lie
+            // and the file grow past the limit unnoticed.
+            state.file = reopen_log_file(&self.path).ok();
             return;
         }
-        if let Ok(file) = std::fs::File::create(&self.path) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::io::AsRawFd;
-                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            }
-            state.file = file;
+        // Only a completed rotation starts the byte count over.
+        let opened = std::fs::File::create(&self.path)
+            .map(|file| {
+                lock_log_file(&file);
+                file
+            })
+            .or_else(|_| reopen_log_file(&self.path));
+        if let Ok(file) = opened {
+            state.file = Some(file);
+            state.written = 0;
         }
     }
 }
@@ -235,16 +272,24 @@ impl std::io::Write for &RotatingLog {
         if state.written >= self.limit {
             self.rotate(&mut state);
         }
-        let written = state.file.write(buf)?;
+        let file = state
+            .file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("log file is closed"))?;
+        let written = file.write(buf)?;
         state.written += written as u64;
         Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.state
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
             .file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("log file is closed"))?
             .flush()
     }
 }
@@ -297,7 +342,7 @@ fn open_log_file_in(
 
 #[cfg(test)]
 mod rotating_log_tests {
-    use super::RotatingLog;
+    use super::{KEEP_PREVIOUS, RotatingLog, previous_log};
     use std::io::Write as _;
 
     #[test]
@@ -331,6 +376,46 @@ mod rotating_log_tests {
         assert_eq!(read("zeron-headless.log"), "third\n");
         assert_eq!(read("zeron-headless.log.old"), "second----\n");
         assert_eq!(read("zeron-headless.log.old.2"), "first-----\n");
+    }
+
+    #[test]
+    fn failed_rotation_keeps_the_written_count_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zeron-engine.log");
+        let file = std::fs::File::create(&path).unwrap();
+        let log = RotatingLog::new(file, path.clone(), 100);
+        let mut writer = &log;
+        writer.write_all(&[b'a'; 120]).unwrap();
+        // Obstruct the shift: fill every history slot with a non-empty
+        // directory, so each rename has an existing directory as its target
+        // and fails on every platform.
+        for generation in 1..=KEEP_PREVIOUS {
+            std::fs::create_dir_all(previous_log(&path, generation).join("blocker")).unwrap();
+        }
+        // The next write triggers a failing rotation, then still reaches the
+        // reopened log. The count must stay at 120, not restart at zero.
+        writer.write_all(b"still here\n").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 131);
+        {
+            let state = log.state.lock().unwrap();
+            assert_eq!(
+                state.written, 131,
+                "failed rotation must not reset the count"
+            );
+            assert!(state.file.is_some(), "failed rotation must reopen the log");
+        }
+        // Once the obstruction is gone, the very next write retries at once
+        // because the count is still past the limit.
+        for generation in 1..=KEEP_PREVIOUS {
+            std::fs::remove_dir_all(previous_log(&path, generation)).unwrap();
+        }
+        writer.write_all(b"fresh\n").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\n");
+        assert_eq!(
+            std::fs::metadata(previous_log(&path, 1)).unwrap().len(),
+            131
+        );
     }
 }
 

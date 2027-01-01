@@ -28,7 +28,9 @@ struct SessionRowVM: Hashable {
     var pr: PR?
     var prNumber: UInt64?
     var status: Status
-    var timeLabel: String
+    /// Asleep rows carry their wake countdown here (`ActivityList.decorate`);
+    /// an ordinary idle row has none, and shows no time (issue #1019).
+    var wakeLabel: String? = nil
     var unseen: Bool
     /// How many of its messages are unread (`SessionRow.unreadCount`).
     var unreadCount = 0
@@ -123,7 +125,9 @@ final class SessionCell: UICollectionViewListCell {
     }
 
     /// Desktop precedence: a failed send beats everything; then the live
-    /// state; unseen-and-finished reads "Done"; otherwise the time.
+    /// state; unseen-and-finished reads "Done". An idle row has no corner
+    /// word: its relative time is gone (issue #1019), while an asleep chat's
+    /// wake countdown stands in `configure`.
     static func corner(_ vm: SessionRowVM) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind)? {
         if vm.sendFailed { return ("Failed", Palette.danger, .dot(Palette.danger)) }
         switch vm.status {
@@ -190,12 +194,21 @@ final class SessionCell: UICollectionViewListCell {
             time.text = corner.word
             time.textColor = corner.color
             time.font = Fonts.ui(.sansMedium, TypeScale.size(13))
+            time.isHidden = false
             status.kind = corner.glyph
             status.isHidden = false
-        } else {
-            time.text = vm.timeLabel
+        } else if let wake = vm.wakeLabel, !wake.isEmpty {
+            // An asleep chat's corner is its wake countdown, a status rather
+            // than the relative age idle rows no longer show (issue #1019).
+            time.text = wake
             time.textColor = StatusTone.time
             time.font = Fonts.ui(.sansMedium, TypeScale.size(13))
+            time.isHidden = false
+            status.kind = .none
+            status.isHidden = true
+        } else {
+            time.text = nil
+            time.isHidden = true
             status.kind = .none
             status.isHidden = true
         }
@@ -230,9 +243,14 @@ final class SessionCell: UICollectionViewListCell {
         let baseline = titleY + (titleH - titleFont.lineHeight) / 2 + titleFont.ascender
         harness.frame = CGRect(x: left, y: (baseline - titleFont.xHeight / 2 - mark / 2).rounded(), width: mark, height: mark)
         let textX = left + mark + 14
-        let tw = ceil(time.sizeThatFits(CGSize(width: 140, height: 40)).width)
-        time.frame = CGRect(x: b.width - right - tw, y: titleY, width: tw, height: titleH)
-        var trailing = time.frame.minX - 10
+        var trailing = b.width - right
+        if !time.isHidden {
+            let tw = ceil(time.sizeThatFits(CGSize(width: 140, height: 40)).width)
+            time.frame = CGRect(x: b.width - right - tw, y: titleY, width: tw, height: titleH)
+            trailing = time.frame.minX - 10
+        } else {
+            time.frame = .zero
+        }
         if !status.isHidden {
             status.frame = CGRect(x: time.frame.minX - 5 - 12, y: titleY + titleH / 2 - 6, width: 12, height: 12)
             trailing = status.frame.minX - 10

@@ -754,6 +754,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 id: "chat-legacy".into(),
                 device_id: "dev-a".into(),
                 title: Some("Migrated chat".into()),
+                summary: None,
                 archived: false,
                 cwd: Some("/tmp/legacy".into()),
                 branch: Some("main".into()),

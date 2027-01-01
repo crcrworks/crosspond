@@ -56,6 +56,14 @@ query($q: String!, $after: String) {
   }
 }]]
 
+-- A GitHub issue's state, for a task's linked issue (issue #861).
+local ISSUE = [[
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { number title url state }
+  }
+}]]
+
 local FILE_STATUS: { [string]: string } = { ADDED = "added", DELETED = "deleted", RENAMED = "renamed", COPIED = "added" }
 
 -- Where checks stand, in one word (the board's and the badge's).
@@ -78,6 +86,12 @@ end
 -- A pull request's owner, repository and number, from its address.
 local function parse(url: string): (string?, string?, number?)
 	local owner, name, number = string.match(url or "", "^https://github%.com/([%w%-%._]+)/([%w%-%._]+)/pull/(%d+)")
+	return owner, name, tonumber(number)
+end
+
+-- An issue's owner, repository and number, from its address.
+local function parse_issue(url: string): (string?, string?, number?)
+	local owner, name, number = string.match(url or "", "^https://github%.com/([%w%-%._]+)/([%w%-%._]+)/issues/(%d+)")
 	return owner, name, tonumber(number)
 end
 
@@ -285,6 +299,51 @@ return function(zeron: any)
 			-- What was kept shows at once; GitHub is asked again only once
 			-- it's five minutes old (its rate limits are tight: opening the
 			-- same pull request again and again asks nothing).
+			gh.cached(key, function(value: any?, at: number?)
+				if value then
+					(kept :: (d: any) -> ())(value)
+					if at and os.time() - at < FRESH_SECONDS then
+						resolve(value)
+						return
+					end
+				end
+				ask()
+			end)
+		end)
+	end
+
+	-- The issue at `url`, as GitHub has it now: `{ number, title, url, state }`
+	-- with state `open` or `closed`. Kept like a pull request, shown at once
+	-- from what was kept and refreshed behind it (issue #861).
+	function M.issue(url: string, refresh: boolean?, kept: ((d: any) -> ())?): Gh.Task
+		local owner, name, number = parse_issue(url)
+		if not owner or number == nil then
+			return failed(zeron.s("pulls.not_pr"))
+		end
+		local key = `issue:{owner}/{name}#{number}`
+		return gh.task(function(resolve, reject)
+			local function ask()
+				gh.graphql(ISSUE, { owner = owner, name = name, number = number }):after(function(data: any)
+					local issue = data.repository and data.repository.issue
+					if not issue then
+						reject(zeron.s("pulls.not_found"))
+						return
+					end
+					local state = string.lower(issue.state or "OPEN")
+					local d = {
+						number = issue.number or number,
+						title = issue.title or "",
+						url = issue.url or url,
+						state = if state == "closed" then "closed" else "open",
+					}
+					gh.keep(key, d)
+					resolve(d)
+				end, reject)
+			end
+			if refresh or not kept then
+				ask()
+				return
+			end
 			gh.cached(key, function(value: any?, at: number?)
 				if value then
 					(kept :: (d: any) -> ())(value)

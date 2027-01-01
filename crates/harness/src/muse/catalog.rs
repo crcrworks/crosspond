@@ -62,6 +62,7 @@ pub(super) fn models(result: &Value) -> Vec<Model> {
             Some((
                 row["isDefault"] == true,
                 Model {
+                    kind: Default::default(),
                     default: false,
                     id: id.into(),
                     label,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apnsPayload, chatForNotification, notificationFor, parsePrefs, SESSION_STALE_MS } from "./push-notify";
+import { apnsPayload, chatForNotification, fcmPayload, notificationFor, parsePrefs, SESSION_STALE_MS } from "./push-notify";
 import type { Row } from "./registry-core";
 
 const NOW = 1_800_000_000_000;
@@ -86,5 +86,21 @@ describe("prefs and payload", () => {
     expect(p.aps.alert).toEqual({ title: "Fix login", body: "Waiting on your input" });
     expect(p.chatId).toBe("c1");
     expect(p.aps["thread-id"]).toBe("c1");
+  });
+  it("sends FCM the same words, a tap payload, and one tag per chat", () => {
+    const p = fcmPayload("c1", "Fix login", "input");
+    expect(p.notification).toEqual({ title: "Fix login", body: "Waiting on your input" });
+    expect(p.data).toEqual({
+      chatId: "c1",
+      category: "input",
+      title: "Fix login",
+      body: "Waiting on your input"
+    });
+    expect(p.android.priority).toBe("HIGH");
+    expect(p.android.notification).toEqual({
+      channel_id: "session_notifications",
+      tag: "c1",
+      sound: "default"
+    });
   });
 });

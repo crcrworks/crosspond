@@ -126,9 +126,11 @@ pub(super) const PI_DIRECT_TOOLS: &[&str] = &[
     "workflow_skill",
     "workflow_templates",
     "workflow_artifact",
+    "workflow_merge",
     "workflow_review",
     "workflow_verdict",
     "workflow_fanout",
+    "workflow_wait",
     "workflow_child_report",
 ];
 
@@ -359,28 +361,32 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              name `chatId` only for a retry. Say which chat you opened and why."
         }
         super::CREATE_THREAD => {
-            "Start a thread of your own for work rather than conversation: the default place for \
-             work — code or file changes, investigation and diagnosis even when brief, running \
-             commands and tests, creating an artifact, research beyond a quick lookup, anything \
-             long-running. Keep quick answers, decisions, coordination and auditing here. One \
-             thread per independent task, never one per step. Put the whole task in `brief` (what \
-             to achieve and how you will know it is done; link state instead of copying it). \
-             Start it first: a line with no call behind it starts nothing. Then end your turn; \
-             its result comes back as a `[result for …]` turn. Name a `project` when the work \
-             belongs to a repository. What it runs is the `subbot` it runs as (leave it out for \
-             your `worker`, which is you): a subbot carries its own model configuration, so \
-             name the subbot rather than a model."
+            "Start a thread of your own only when the work is heavy enough to warrant one: code \
+             or file changes, multi-file investigation and diagnosis, running commands and \
+             tests, creating an artifact, long-running research beyond a quick lookup, anything \
+             long-running. \
+             Keep light questions, consultation, clarifying questions, quick answers, decisions, \
+             coordination and auditing in the conversation. Ask in the conversation first when \
+             the request is ambiguous. One thread per independent task, never one per step. Put \
+             the whole task in `brief` (what to achieve and how you will know it is done; link \
+             state instead of copying it). Start it first: a line with no call behind it starts \
+             nothing. Then end your turn; its result comes back as a `[result for …]` turn. Name \
+             a `project` when the work belongs to a repository. What it runs is the `subbot` it \
+             runs as (leave it out for your `worker`, which is you): a subbot carries its own \
+             model configuration, so name the subbot rather than a model."
         }
         super::START_TASK => {
-            "Start one unit of work: a task — the container the person sees, which holds the thread \
-             that does the work. Use it when the work is one thing they asked for and will want to \
-             see settled. Name it in `title`, put the whole task in `brief` (link state instead of \
-             copying it), and name a `project` when it belongs to a repository. With \
+            "Start one unit of work: a task — the container the person sees, holding the thread \
+             that does it. Use it for one thing they asked for and will want to see settled. \
+             Name it in `title`, put the whole task in `brief` (link state instead of \
+             copying it), name `start` for the stage to begin in, and name a `project` for a \
+             repository. With \
              `workflow: \"development\"` the engine freezes your `criteria` and walks implement → \
-             review → fix loop (three rounds at most) → merge-proposal → done; omit it for a plain \
-             one-off. The thread runs in the background and its result comes back as a \
-             `[result for …]` turn: end your turn rather than polling, and close the task with \
-             `update_task`."
+             review → fix loop (three rounds at most) → merge-proposal → merge → done; omit it for a plain \
+             one-off. Confirm ambiguous criteria in the conversation first when they cannot be \
+             restated without guessing; do not start a workflow then. The thread runs and its \
+             result comes back as a `[result for …]` turn: end your turn \
+             rather than polling, and close the task with `update_task`."
         }
         "create_chat" => {
             "Create a child chat to delegate work to: `prompt` holds the whole task, `kind` is \
@@ -398,39 +404,39 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         }
         super::commands::RUN_COMMAND => {
             "Run a shell command here or on any other online device of the person's \
-             (`list_devices`; a Cloud machine must be awake), like your own shell tool: builds, \
-             tests, git, package managers, scripts, servers. It runs in their shell (PowerShell on \
+             (`list_devices`; a Cloud machine must be awake): builds, tests, git, package \
+             managers, scripts, servers. It runs in their shell (PowerShell on \
              Windows) with the PATH their login shell sets, and no input. The working directory \
-             carries over between commands on a device (`cd` sticks; variables don't); it starts \
-             in `cwd`, or your chat's folder, or home. Returns `output` (stdout and stderr; long \
-             output keeps its start and end), `exitCode` and `timedOut`: what still runs at \
-             `timeout_secs` (default 120, at most 600) is killed with everything it started, and \
-             anything it left running ends with it. For something that keeps running — a dev \
-             server, a watcher, a long build — pass `background: true`: it returns an `id` at once; \
-             read its output with command_output and stop it with stop_command, and it stops when \
-             this chat is archived or deleted. Only a chat with full access may use this."
+             carries over between commands (`cd` sticks; variables don't); it starts in `cwd`, \
+             your chat's folder, or home. Returns `output` (stdout and stderr; long output keeps \
+             its start and end), `exitCode` and `timedOut`: what still runs at `timeout_secs` \
+             (default 30 in main chat, 600 in a thread, 120 outside; max 600) is killed with \
+             everything it started, and anything it left running ends with it. For \
+             something that keeps running — a dev server, a watcher, a long build — pass \
+             `background: true`: it returns an `id` at once; read its output with command_output and \
+             stop it with stop_command, and it stops when this chat is archived or deleted. Only a \
+             chat with full access may use this; move long or periodic work to a thread or an \
+             existing automation (`thread: child`)."
         }
         super::browser::BROWSER => {
-            "Crosspond's own browser tabs, for work a shell cannot do: a page that needs a click, a form, \
-             or reading. `list` shows this chat's tabs; `open` makes one at a `url`; `snapshot` reads a tab \
-             as a bounded tree of nodes with refs (`e12@3`); `click`, `fill`, `press`, `scroll` act on a ref; \
-             `navigate`, `back`, `forward`, `reload` move it; `wait` waits for text, a ref, or the page to \
-             settle. Take a new snapshot after the page moves: an old ref is refused as stale. A password, \
-             a payment or a confirmation is the person's. No JavaScript."
+            "Crosspond's own browser tabs (not external). `list` every tab in the window (the person's \
+             and other chats'); `open` at `url`; `snapshot` a tab's bounded ref tree (`e12@3`) + \
+             `text` (narrow with `scope`/`role`/`nameContains`); `click`/`fill`/`press`/`scroll`, \
+             `navigate`/`back`/`forward`/`reload`/`wait`/`close`/`status`. Name another chat's tab by \
+             its `tab` id. `goal` runs the opt-in Decision Model click/scroll/wait loop and escalates \
+             with snapshot and `trace`. `screenshot` is refused. Stale refs need a new snapshot. \
+             Passwords/payments/confirmations and taken-over tabs are the person's. No JavaScript."
         }
         // Shorter than the text it replaces, and naming `recipe`/`mounts`,
         // because those fields (issue #572) left the compact declaration at
         // 1724 bytes over the 1536 budget (issue #754): the schema skeleton
         // alone is 989 bytes, so the words have ~547 to spend.
         super::desktop::DESKTOP => {
-            "Linux GUI machine for this task/thread: browser login, installer, layout \
-             check. `start` boots it (a `recipe`; named `mounts`, `worktree`=/workspace \
-             rw - only host folders it sees) and keeps it for the task; `status`/`stop`; \
-             idle stops itself. Use the a11y tree, not pixels: `tree` lists \
-             roles/names/values/bounds/states, `find` gets one by `role`/`nameContains`; \
-             `activate`/`set_text`/`set_value`/`focus`/`scroll` act on `id`, return it. \
-             `run`: shell **inside**. `key`: key/chord. `click` x/y: last resort. \
-             `screenshot` only for looks."
+            "Linux VM: `start` `isolation` bot (persistent default) or isolated; \
+             `profile` headless/desktop. GUI via a11y `tree`/`find`/`activate`/`set_text`/\
+             `set_value`/`focus`/`scroll`, `key`, `click`, `screenshot`; headless refuses \
+             them. `exec`/`run` shell (`cwd`, `stdin`), `reset` deletes disk; `start` takes \
+             `recipe`/`mounts`/`worktree`."
         }
         super::SHOW_VISUAL => {
             "Show an interactive visual (chart, table, dashboard, diagram, simulation, 3D view) \
@@ -470,7 +476,7 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              themes are read-only: copy one with `create_theme`."
         }
         super::bots_admin::CONFIGURE_BOT_CAPABILITIES => {
-            "Read or change a bot's `skills`, `mcpServers`, and optional zeron tool categories \
+            "Read or change a bot's `skills`, `mcpServers`, and optional Crosspond tool categories \
              (`toolProfile`: `default`, `full`, or `{profile?, categories?}`; `toolCategories`: \
              `plugins`, `templates`, `themes`). Each set is whole: pass everything to keep; omit to \
              leave it. The 21 plugin/template/theme authoring tools are off by default except on \
@@ -481,8 +487,25 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
             "Where this task stands in its workflow: the stage, its history, loop counts and the \
              frozen criteria. `action` `get` (default) reads it; `start` opens a run — `workflow` \
              (default `development`), the person's `criteria`, a `task` (default this chat) and a \
-             `note`. A chat that holds no task is told where one is walked, and `start` there is \
-             refused."
+             `note`; confirm ambiguous criteria with the person in the conversation first. A chat \
+             that holds no task is told where one is walked, and `start` there is refused."
+        }
+        super::WORKFLOW_WAIT => {
+            "A durable wait on an external fact: `start` declares (`kind`, `reason`, `expect`, \
+             and `branch`/`headOid` for CI, `at`, or `source`+`filters` for an event; optional \
+             `expiresInSecs`, default 2h), `status` reads the open waits and the watcher's last \
+             observation without a fresh forge call, `cancel` records a `reason` and disarms. \
+             The engine watches it and wakes this run's chat once when it resolves, fails, is \
+             superseded or times out — end your turn after start, do not poll."
+        }
+        super::WORKFLOW_MERGE => {
+            "Record the engine-verified merge receipt in the `merge` stage after merging with \
+             the checkout remote's forge CLI: `url` (https, in this run's repository), optional \
+             `headOid` (must match checkout HEAD) and `method` (the CLI used). With \
+             `integration: local-ff`, omit `url` and pass `method: \"local-ff\"`: the engine \
+             rebases and fast-forward pushes locally. Refused by name with nothing written \
+             unless the approval, stage and repository checks hold; recording it hands over \
+             `merge-receipt` and moves the run to `done`."
         }
         super::WORKFLOW_FANOUT => {
             "Fan this stage out into independent children, then join them. `action` is `start`, \
@@ -513,14 +536,22 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              thread; one from the working chat is refused by name."
         }
         super::mcp_servers::REQUEST_MCP_CHANGE => {
-            "Ask to change the person's MCP servers: `add` one (a `preset` by id, a remote server \
-             by https `url`, or a `command` run on this device), `remove`, `enable` or `disable` \
-             one (by id or agentName). Nothing changes until the person allows it in Crosspond's \
-             window, which shows what you asked and why: you cannot allow it for them, and a server \
-             that signs in opens its sign-in in their browser. A server that takes an API key \
-             cannot be asked for (it would carry the key): ask the person to add it in Settings → \
-             MCP. With `wait_secs` it waits for their answer, otherwise it returns the \
-             request's `id`."
+            "Ask to change the person's MCP servers: `add` (a `preset` by id, remote https `url`, \
+             or `command` here), `remove`, `enable`, `disable` (by id or agentName). Keyed servers \
+             take `vault_secret_ref` (an existing Vault secret's id, never its value; the host \
+             resolves it). Nothing changes until the person allows it in Crosspond's window; a \
+             sign-in opens in their browser. `wait_secs` waits for the answer; otherwise returns \
+             the request `id`."
+        }
+        super::privileged_command::RUN_PRIVILEGED_COMMAND => {
+            "Ask the person, in a masked card in this chat, to run one command with administrator privileges (`command`, optional `cwd`, `reason`, `timeout_secs`). The host runs it once with sudo and clears sudo's timestamp; the password is never stored, logged, or visible to you, and only the person can answer. With `wait_secs`, waits for the exit status and output; otherwise returns the request `id`."
+        }
+        super::vault_secret::REQUEST_VAULT_SECRET => {
+            "Ask the person, in a masked Vault card in this chat, for a secret (`service`, \
+             optional `label`, `kind`, `reason`). The host writes the value straight into this \
+             device's Local Vault; it never enters the chat, the model's context or any log. \
+             Returns the request `id` immediately, or with `wait_secs` waits for the answer and \
+             returns `vaultSecretRef` — the id of the created Vault secret, never its value."
         }
         _ => return None,
     })
@@ -559,6 +590,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::WORKFLOW_VERDICT, "outcome") => Some("A name the stage declares."),
         (super::bots_admin::CREATE_BOT, "purpose") => Some("What the bot looks after."),
         (super::bots_admin::CREATE_BOT, "projects") => Some("The projects it works in."),
+        (super::bots_admin::CREATE_BOT, "deviceId") => Some("Omit: MCP creation is local-only."),
         (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "bot") => Some("Its id, prefix, or name."),
         (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "toolProfile" | "toolCategories") => None,
         // Fields carried by thread/task creation whose long prose is in the
@@ -576,7 +608,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::commands::RUN_COMMAND, "command") => Some("The shell command."),
         (super::commands::RUN_COMMAND, "background") => Some("Keep it running; returns an id."),
         (super::commands::RUN_COMMAND, "cwd") => None,
-        (super::commands::RUN_COMMAND, "timeout_secs") => Some("Seconds before it is killed."),
+        (super::commands::RUN_COMMAND, "timeout_secs") => Some("Kill after this many seconds."),
         (super::commands::COMMAND_OUTPUT, "wait_secs") => {
             Some("Seconds to wait for it to end (0-600).")
         }
@@ -610,7 +642,14 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::browser::BROWSER, _) => None,
         (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
         (super::WORKFLOW_FANOUT, _) => None,
-        (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
+        (super::WORKFLOW_WAIT, _) => None,
+        (super::WORKFLOW_MERGE, _) => None,
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => {
+            Some("`oauth` (default), `none`, or `bearer`/`headers`.")
+        }
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "vault_secret_ref") => {
+            Some("An existing Vault secret's id.")
+        }
         (super::mcp_servers::REQUEST_MCP_CHANGE, "wait_secs") => {
             Some("Seconds to wait (default 0).")
         }
@@ -622,6 +661,8 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::mcp_servers::REQUEST_MCP_CHANGE, "url") => Some("An https URL."),
         (super::mcp_servers::REQUEST_MCP_CHANGE, "command") => Some("A stdio server command."),
         (super::mcp_servers::REQUEST_MCP_CHANGE, "args") => Some("Its arguments."),
+        (super::vault_secret::REQUEST_VAULT_SECRET, "service" | "label" | "kind" | "reason" | "wait_secs") => None,
+        (super::privileged_command::RUN_PRIVILEGED_COMMAND, "command" | "cwd" | "reason" | "timeout_secs" | "wait_secs") => None,
         _ => match property {
             "action" => Some("What to do."),
             "name" => Some("What it is called."),
@@ -629,6 +670,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "label" => Some("A unique label."),
             "brief" => Some("The whole task."),
             "criteria" => Some("The person's acceptance criteria."),
+            "issue" => Some("A GitHub issue: URL or owner/repo#N."),
             "workflow" => Some("`development`, or omit for a plain task."),
             "project" => Some("A linked project."),
             "device" => Some("Run it on that device."),
@@ -1194,9 +1236,11 @@ mod tests {
             "workflow_skill",
             "workflow_templates",
             "workflow_artifact",
+            "workflow_merge",
             "workflow_review",
             "workflow_verdict",
             "workflow_fanout",
+            "workflow_wait",
             "workflow_child_report",
         ] {
             assert!(

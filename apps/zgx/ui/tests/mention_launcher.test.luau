@@ -1,8 +1,8 @@
 -- The composer's `@` list as a launcher (ds/mention_launcher,
 -- screens/chat/completions): the bots a message can name, the chat's files,
--- its other chats and what the draft carries, in sections under scopes (All,
--- Bots, Files, Chats, Attachments) that Tab and Shift+Tab go through; what's
--- typed narrows every section;
+-- its open browser tabs, its other chats and what the draft carries, in
+-- sections under scopes (All, Bots, Files, Tabs, Chats, Attachments) that Tab
+-- and Shift+Tab go through; what's typed narrows every section;
 -- each scope says when it has nothing. A pick inserts a file's mention, a
 -- chat's, or a reference to what's attached, which goes out as
 -- "(attachment: <its name>)" (its name alone once it's no longer attached).
@@ -62,7 +62,7 @@ test("`@` opens the launcher: what's typed and how many match, the scopes, the s
 	settle(app)
 	local tree = app:tree("#mention-launcher")
 	-- (The bots first: a message that names one reaches it, ADR 0007.)
-	for _, tab in { "All", "Bots", "Files", "Chats", "Attachments" } do
+	for _, tab in { "All", "Bots", "Files", "Tabs", "Chats", "Attachments" } do
 		expect(tree).to_contain(`tab "{tab}"`)
 	end
 	local shown = rows(app)
@@ -96,6 +96,10 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	expect(files).to_contain("chat.rs")
 	expect(files).never.to_contain("Long chat")
 	expect(files).never.to_contain("# Files")
+	app:key("Tab")
+	settle(app)
+	expect(app:tree("#mention-launcher")).to_contain("No browser tabs open")
+	expect(rows(app)).never.to_contain("chat.rs")
 	app:key("Tab")
 	settle(app)
 	local chats = rows(app)
@@ -158,7 +162,7 @@ test("each scope says when it has nothing, and when nothing matches", function()
 	local app = chat()
 	app:type(BOX, "@")
 	settle(app)
-	for _ = 1, 4 do
+	for _ = 1, 5 do
 		app:key("Tab")
 	end
 	settle(app)
@@ -169,6 +173,9 @@ test("each scope says when it has nothing, and when nothing matches", function()
 	app:key("shift+Tab")
 	settle(app)
 	expect(app:tree("#mention-launcher")).to_contain("No chats match “zzzz”")
+	app:key("shift+Tab")
+	settle(app)
+	expect(app:tree("#mention-launcher")).to_contain("No browser tabs match “zzzz”")
 end)
 
 test("a file picked goes as its mention, a chat as Crosspond's chat link", function()
@@ -370,4 +377,28 @@ test("every row is one line, what's at its end ending at the same place on each,
 	local key = tree:match(`img "{key_label(tree, "↵", "Enter")}" (%-?%d+,%-?%d+ %d+x%d+)`)
 	local x, w = (key or ""):match("^(%-?%d+),%-?%d+ (%d+)x")
 	expect(`↵ ends at {(tonumber(x) or 0) + (tonumber(w) or 0)}`).to_be(`↵ ends at {edge}`)
+end)
+
+test("`@` offers a chat's own bot's subbot by its own name, and inserts its mention", function()
+	-- (An ordinary chat has no bot: no subbot is offered there.)
+	local app = chat()
+	app:type(BOX, "@")
+	settle(app)
+	expect(rows(app)).never.to_contain("@Ada's reviewer")
+	-- (Ada's own conversation offers Ada's subbot by its own name, not its
+	-- parent's handle in front.)
+	app:fill(BOX, "")
+	app:command("go_z1")
+	settle(app)
+	app:type(BOX, "@")
+	settle(app)
+	local shown = rows(app)
+	expect(shown).to_contain("@Ada's reviewer")
+	expect(shown).never.to_contain("@ada:ada-s-reviewer")
+	-- (Picked, it goes in as the handle the engine resolves.)
+	app:fill(BOX, "@reviewer")
+	settle(app)
+	app:key("Enter")
+	settle(app)
+	expect(app:text(BOX)).to_contain("ada:ada-s-reviewer")
 end)

@@ -524,37 +524,50 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 	return promise
 end
 
--- Forks under way or failed, by the new chat's id: { source, state =
--- "forking" | "failed", error? }. Its tab says so meanwhile.
+-- Forks under way or failed, by the new chat's id: { source, boundary?,
+-- state = "forking" | "failed", error? }. Its tab says so meanwhile.
 M.forks = ui.state("chat_lanes_forks", {} :: { [string]: any })
 
-local function start_fork(id: string, source: string)
-	set_in(M.forks, id, { source = source, state = "forking" })
-	sessions.fork(source, nil, id):after(function()
+-- Forks known in this window, by the new chat's id: { source, boundary?,
+-- title? }. The chat view reads the fork point from here before (or when)
+-- the child chat's own seam arrives.
+M.branches = ui.shared("chat_lanes_branches", {} :: { [string]: any })
+
+local function start_fork(id: string, source: string, boundary: string?)
+	set_in(M.forks, id, { source = source, boundary = boundary, state = "forking" })
+	sessions.fork(source, nil, id, boundary):after(function()
+		local branches = table.clone(M.branches:peek())
+		branches[id] = { source = source, boundary = boundary }
+		M.branches:set(branches)
 		set_in(M.forks, id, nil)
 	end, function(err: any)
 		local why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
-		set_in(M.forks, id, { source = source, state = "failed", error = why })
+		set_in(M.forks, id, { source = source, boundary = boundary, state = "failed", error = why })
 	end)
 end
 
 -- The shipping app's "Fork chat": a side chat that starts as this one up
--- to its last finished reply, its tab open at once ("Forking…"), with the
--- engine's words for why not and Retry, the same fork again.
-function M.fork(session: string?)
+-- to its last finished reply (or the message at `boundary`), its tab open
+-- at once ("Forking…"), with the engine's words for why not and Retry, the
+-- same fork again. Forking from a message leaves the conversation on its
+-- page, where the new branch appears as a horizontal lane and chip.
+function M.fork(session: string?, boundary: string?)
 	if not session then
 		ds.toast.show { title = locale.s("chat.lanes.need_conversation"), tone = "warning" }
 		return
 	end
 	local id = M.new_id()
-	M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.side_chat") })
-	start_fork(id, session)
+	local at_message = boundary ~= nil and boundary ~= ""
+	if not at_message then
+		M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.side_chat") })
+	end
+	start_fork(id, session, if at_message then boundary else nil)
 end
 
 function M.retry_fork(id: string)
 	local f = M.forks:peek()[id]
 	if f then
-		start_fork(id, f.source)
+		start_fork(id, f.source, f.boundary)
 	end
 end
 

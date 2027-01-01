@@ -30,7 +30,8 @@
 //!                                 or the bot's (issue #428)
 //!   chat.interrupt(id)
 //!   chat.respond({ id, request, decision = "once" | "always" | "deny" |
-//!                  "answer", values?, text? })
+//!                  "answer" | "secret", values?, text? })
+//!   chat.cancel_vault({ id, request })
 //!   chat.configure({ id, model?, effort?, fast?, access?, plan? })
 //!   chat.queue({ id, op = "remove" | "send" | "move", item, to? })
 //!
@@ -100,6 +101,10 @@ struct Chats {
     /// rather than vanishing as if it were never set up.
     model_notes: RefCell<HashMap<String, String>>,
     catalog: RefCell<Vec<Shared>>,
+    /// Every looked-at device's catalog by key: empty for this device, or
+    /// the device's id (Cloud's machines under `cloud`). Settings pages list
+    /// rows for several devices at once, and each row's picker reads its own.
+    catalogs: RefCell<Vec<Shared>>,
     catalog_state: Cell<CatalogState>,
     /// A catalog asked for again while it was being listed (`harnesses_changed`:
     /// a provider switched on meanwhile): looked at once more as this one lands.
@@ -139,6 +144,10 @@ struct Chats {
     /// and the requests answered from here.
     ask_tries: RefCell<HashMap<String, u32>>,
     answered: RefCell<std::collections::HashSet<String>>,
+    /// Chats whose `markChatSeen` is in flight (#846): both watch listeners
+    /// can converge on the same watched badge in the same breath, and only
+    /// the first tells the engine.
+    seen_inflight: RefCell<std::collections::HashSet<String>>,
     ask_parts_shared: RefCell<Vec<Shared>>,
     /// Every pending request per chat from the durable ledger (issue #745):
     /// multiple cards in one chat / descendants are all kept, not just the
@@ -1284,6 +1293,9 @@ struct Open {
     /// The session as last published, to republish the transcript when its
     /// turn starts or ends (the prompt's working line follows it).
     session_seen: Json,
+    /// The last user prompt id when its running turn ended or was interrupted,
+    /// so `SEND_GRACE_SECONDS` does not revert it to "sending".
+    stopped_prompt: Option<String>,
     /// A question's answers so far, page by page, for the request asked.
     answers: Vec<(String, Vec<String>)>,
     answering: Option<String>,
@@ -1322,6 +1334,7 @@ struct Open {
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let chats = CHATS.with(Rc::clone);
     chats.catalog.borrow_mut().push(host.shared("chat.catalog", chats.catalog_value()));
+    chats.catalogs.borrow_mut().push(host.shared("chat.catalogs", chats.catalogs_value()));
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     chats.pending_shared.borrow_mut().push(host.shared("chat.pending_asks", chats.pending_asks_value()));
@@ -1484,6 +1497,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let device = arg.field("device").map(crate::auth::text).unwrap_or_default();
         c.catalog_on(&device);
     });
+    // A device's catalog looked at for a picker on a row that isn't the
+    // composer's own device (Settings → Bot lists bots from several devices).
+    let c = chats.clone();
+    host.action("chat.catalog_for", move |arg| {
+        let device = arg.field("device").map(crate::auth::text).unwrap_or_default();
+        c.catalog_for_device(&device);
+    });
     let pick = which.clone();
     host.async_action("chat.send", move |req| {
         let v = pick(&req);
@@ -1508,9 +1528,15 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             sent.map(|_| Value::Nil).map_err(String::from)
         } }
     });
-    host.async_action("chat.interrupt", move |id| async move {
-        command(&text(&id), json!({ "kind": "interrupt" })).await?;
-        Ok(Value::Nil)
+    let pick = which.clone();
+    host.async_action("chat.interrupt", move |id| {
+        let v = pick(&id);
+        let chat_id = text(&id);
+        async move {
+            command(&chat_id, json!({ "kind": "interrupt" })).await?;
+            v.mark_stopped(&chat_id);
+            Ok(Value::Nil)
+        }
     });
     // A background process of the chat's stopped, on its host (the shipping
     // app's `stop_background_task`): whether it's stopping.
@@ -1534,6 +1560,20 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             let chats = CHATS.with(Rc::clone);
             chats.respond_child(args).await.map(|_| Value::Nil).map_err(String::from)
         }
+    });
+    // A Vault secret card cancelled by the person: the card closes with no
+    // reference, and nothing is written to the Local Vault.
+    let pick = which.clone();
+    host.async_action("chat.cancel_vault", move |args| {
+        let v = pick(&args);
+        { let allowed = crate::plugins::preview::refuse("chat.cancel_vault"); async move { allowed?; v.cancel_vault_card(args).await.map(|_| Value::Nil).map_err(String::from) } }
+    });
+    // An administrator-command card cancelled by the person: nothing runs,
+    // and no password was given to the host.
+    let pick = which.clone();
+    host.async_action("chat.cancel_privileged", move |args| {
+        let v = pick(&args);
+        { let allowed = crate::plugins::preview::refuse("chat.cancel_privileged"); async move { allowed?; v.cancel_vault_card(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     // A question's Back: its page before again, with what was picked there.
     let back = which.clone();
@@ -1687,17 +1727,22 @@ impl Chats {
             me.publish_views();
             // A turn starting or ending: the newest prompt's line follows.
             for view in me.views() {
-                let changed = {
-                    let mut slot = view.open.borrow_mut();
-                    let Some(open) = slot.as_mut() else { continue };
-                    let now = me.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
-                    let changed = now["status"] != open.session_seen["status"]
-                        || now["startedAt"] != open.session_seen["startedAt"];
-                    open.session_seen = now;
-                    changed
+                let now = {
+                    let slot = view.open.borrow();
+                    let Some(open) = slot.as_ref() else { continue };
+                    me.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null)
                 };
-                if changed {
-                    view.publish_messages();
+                view.follow_session(now);
+            }
+            // The settle this listener exists for (#846): the engine writes
+            // the unread recount before the session goes idle, so the
+            // `WatchChats` frame carrying the badge landed while this one
+            // still said working, and nothing re-asked. Now settled, the
+            // watched chat's badge is told seen — convergence from either
+            // frame's arrival order.
+            for view in me.views() {
+                if let Some(id) = view.open_id_unread() {
+                    tell_seen(&id);
                 }
             }
         }));
@@ -1738,6 +1783,18 @@ impl Chats {
             }
             me.chats_heard.set(true);
             me.publish_views();
+            // A reply that landed in a chat a view is watching recounted
+            // that chat's unread badge on the host, badge now showing on
+            // the very chat being read (issue #846): tell it seen again,
+            // or the numeral sits on the open chat until it is left and
+            // reopened — and re-clicking its row opens nothing new. (A
+            // manual Mark unread is never auto-cleared here, and while the
+            // turn still runs the `WatchSessions` settle re-asks.)
+            for view in me.views() {
+                if let Some(id) = view.open_id_unread() {
+                    tell_seen(&id);
+                }
+            }
         }));
         *self.listening.borrow_mut() = listening;
         let weak = Rc::downgrade(self);
@@ -1847,9 +1904,36 @@ impl Chats {
                         .is_some_and(|qs| is_approval(qs))
                 })
                 .count();
+            let vaults = parts
+                .iter()
+                .filter(|p| {
+                    p["questions"]
+                        .as_array()
+                        .is_some_and(|qs| is_vault_secret(qs))
+                })
+                .count();
+            let privileged = parts
+                .iter()
+                .filter(|p| {
+                    p["questions"]
+                        .as_array()
+                        .is_some_and(|qs| is_privileged_command(qs))
+                })
+                .count();
             let total = parts.len();
-            let questions = total.saturating_sub(approvals);
-            let kind: &'static str = if approvals > 0 { "approval" } else { "question" };
+            let questions = total
+                .saturating_sub(approvals)
+                .saturating_sub(vaults)
+                .saturating_sub(privileged);
+            let kind: &'static str = if approvals > 0 {
+                "approval"
+            } else if vaults > 0 {
+                "vault"
+            } else if privileged > 0 {
+                "privileged"
+            } else {
+                "question"
+            };
             asks.insert(id.clone(), kind);
             ask_parts.insert(id.clone(), first.clone());
             counts.insert(
@@ -1858,6 +1942,8 @@ impl Chats {
                     "total": total,
                     "approvals": approvals,
                     "questions": questions,
+                    "vaults": vaults,
+                    "privileged": privileged,
                 }),
             );
         }
@@ -2021,7 +2107,18 @@ impl Chats {
             let words = questions.first().and_then(|q| q["question"].as_str()).unwrap_or_default();
             let approval = is_approval(questions);
             let meta = &questions.first().map(|q| &q["metadata"]).unwrap_or(&Json::Null);
-            let (command, detail) = if approval {
+            let vault = is_vault_secret(questions);
+            let privileged = is_privileged_command(questions);
+            let (command, detail) = if privileged {
+                (
+                    meta["command"].as_str().map(str::to_owned),
+                    meta["reason"]
+                        .as_str()
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| Some(words.to_owned())),
+                )
+            } else if approval {
                 (
                     meta["command"].as_str().map(str::to_owned),
                     meta["reason"]
@@ -2029,15 +2126,31 @@ impl Chats {
                         .map(str::to_owned)
                         .or_else(|| Some(words.to_owned())),
                 )
+            } else if vault {
+                (
+                    None,
+                    meta["reason"]
+                        .as_str()
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| Some(words.to_owned())),
+                )
             } else {
                 (None, Some(words.to_owned()))
             };
             let options = pickable(questions).into_iter().map(Value::from).collect::<Vec<_>>();
+            let kind = if approval {
+                "approval"
+            } else if vault {
+                "vault"
+            } else {
+                "question"
+            };
             (
                 id.as_str(),
                 Value::record([
                     ("request", opt(part["requestId"].as_str())),
-                    ("kind", Value::from(if approval { "approval" } else { "question" })),
+                    ("kind", Value::from(kind)),
                     ("command", opt(command.as_deref())),
                     ("detail", opt(detail.as_deref())),
                     ("options", Value::List(options.into())),
@@ -2348,7 +2461,35 @@ impl Chats {
         for shared in self.catalog.borrow().iter() {
             shared.set(value.clone());
         }
+        let catalogs = self.catalogs_value();
+        for shared in self.catalogs.borrow().iter() {
+            shared.set(catalogs.clone());
+        }
         self.publish_views();
+    }
+
+    /// Make sure `device`'s catalog is looked at (or looked at again): this
+    /// device's through `load_catalog`, another through the engine's
+    /// `targetDeviceId` route. Published in `chat.catalogs` for a picker
+    /// whose row runs on that device.
+    fn catalog_for_device(self: &Rc<Self>, device: &str) {
+        let here = self.here.borrow().clone();
+        if device.is_empty() || here.as_deref() == Some(device) {
+            if self.catalog_state.get() != CatalogState::Ready {
+                let me = self.clone();
+                engine::get().spawn(async move { me.load_catalog(true).await });
+            }
+            return;
+        }
+        if self.known_remotes.borrow().get(known_key(device)).is_some_and(|r| r.ready) {
+            return;
+        }
+        let (me, device) = (self.clone(), device.to_owned());
+        engine::get().spawn(async move {
+            if me.load_device_catalog(&device).await {
+                me.publish_catalog();
+            }
+        });
     }
 
     /// `harness`'s logins on `device` ("" or this one: here) changed: its
@@ -2612,34 +2753,64 @@ impl Chats {
             if self.known_remotes.borrow().get(known_key(&device)).is_some_and(|r| r.ready) {
                 continue;
             }
-            let params = json!({ "targetDeviceId": device, "includeRegistry": true });
-            let Ok(list) = engine::get().call("ListHarnesses", params).await else { continue };
-            let harnesses: Vec<Json> = list.as_array().into_iter().flatten().filter(|h| offered(h, &device)).cloned().collect();
-            let mut models = HashMap::new();
-            let mut notes = HashMap::new();
-            let mut whole = true;
-            for id in harnesses.iter().filter_map(|h| h["id"].as_str()) {
-                let params = json!({ "harness": id, "targetDeviceId": device });
-                match engine::get().call("ListModels", params).await {
-                    Ok(list) => {
-                        models.insert(id.to_owned(), list.as_array().cloned().unwrap_or_default());
-                    }
-                    Err(error) => {
-                        whole = false;
-                        notes.insert(id.to_owned(), models_note(&error).to_owned());
-                    }
+            if self.load_device_catalog(&device).await {
+                self.publish_catalog();
+            }
+        }
+    }
+
+    /// `device`'s agents and every one's models, read from the engine with
+    /// `targetDeviceId`, kept in `known_remotes` (and published by the caller).
+    async fn load_device_catalog(&self, device: &str) -> bool {
+        let params = json!({ "targetDeviceId": device, "includeRegistry": true });
+        let Ok(list) = engine::get().call("ListHarnesses", params).await else {
+            return false;
+        };
+        let harnesses: Vec<Json> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|h| offered(h, device))
+            .cloned()
+            .collect();
+        let mut models = HashMap::new();
+        let mut notes = HashMap::new();
+        let mut whole = true;
+        for id in harnesses.iter().filter_map(|h| h["id"].as_str()) {
+            let params = json!({ "harness": id, "targetDeviceId": device });
+            match engine::get().call("ListModels", params).await {
+                Ok(list) => {
+                    models.insert(id.to_owned(), list.as_array().cloned().unwrap_or_default());
+                }
+                Err(error) => {
+                    whole = false;
+                    notes.insert(id.to_owned(), models_note(&error).to_owned());
                 }
             }
-            crate::agents::remember_icons(&harnesses);
-            // (One opened meanwhile has its own, as new.)
-            keep_known(&mut self.known_remotes.borrow_mut(), Remote { device, harnesses, models, notes, ready: whole });
         }
+        crate::agents::remember_icons(&harnesses);
+        // (One opened meanwhile has its own, as new.)
+        keep_known(
+            &mut self.known_remotes.borrow_mut(),
+            Remote {
+                device: device.to_owned(),
+                harnesses,
+                models,
+                notes,
+                ready: whole,
+            },
+        );
+        true
     }
 
     fn catalog_value(&self) -> Value {
         if let Some(r) = self.remote.borrow().as_ref() {
             return catalog_of(&r.harnesses, &r.models, &r.notes, r.ready, Some(&r.device));
         }
+        self.local_catalog_value()
+    }
+
+    fn local_catalog_value(&self) -> Value {
         catalog_of(
             &self.harnesses.borrow(),
             &self.models.borrow(),
@@ -2647,6 +2818,32 @@ impl Chats {
             self.catalog_state.get() == CatalogState::Ready,
             None,
         )
+    }
+
+    /// Every device's catalog the window knows: this one under `""`, each
+    /// other under its `known_key` (`cloud` for every Cloud machine), the
+    /// composer's current remote winning over its kept copy.
+    fn catalogs_value(&self) -> Value {
+        let mut entries: Vec<(String, Value)> = vec![(String::new(), self.local_catalog_value())];
+        let remote = self.remote.borrow();
+        let remote_key = remote.as_ref().map(|r| known_key(&r.device).to_owned());
+        for r in self.known_remotes.borrow().values() {
+            let key = known_key(&r.device).to_owned();
+            if remote_key.as_deref() == Some(key.as_str()) {
+                continue;
+            }
+            entries.push((
+                key,
+                catalog_of(&r.harnesses, &r.models, &r.notes, r.ready, Some(&r.device)),
+            ));
+        }
+        if let Some(r) = remote.as_ref() {
+            entries.push((
+                known_key(&r.device).to_owned(),
+                catalog_of(&r.harnesses, &r.models, &r.notes, r.ready, Some(&r.device)),
+            ));
+        }
+        Value::record(entries)
     }
 
     fn chat(&self, id: &str) -> Option<Json> {
@@ -2669,6 +2866,19 @@ impl Chats {
         if config["harness"].is_string() {
             self.starting.borrow_mut().insert(id.to_owned(), config);
         }
+    }
+
+    /// Claim the one in-flight `markChatSeen` for `chat_id`: `false` when
+    /// one is already on its way, so settling frames in a burst tell the
+    /// engine once, not per frame (#846).
+    fn claim_seen(&self, chat_id: &str) -> bool {
+        self.seen_inflight.borrow_mut().insert(chat_id.to_owned())
+    }
+
+    /// The in-flight `markChatSeen` for `chat_id` landed: the next badge
+    /// that settles may tell again.
+    fn release_seen(&self, chat_id: &str) {
+        self.seen_inflight.borrow_mut().remove(chat_id);
     }
 
     /// Whether opening chat `id` marks it seen: when that changes what it
@@ -2695,9 +2905,7 @@ impl Chats {
     /// heard from lately.
     fn running(&self, id: &str) -> bool {
         let sessions = self.sessions.borrow();
-        let Some(s) = sessions.get(id) else { return false };
-        let live = matches!(s["status"].as_str(), Some("working" | "awaitingInput"));
-        live && !stale(&s["updatedAt"])
+        sessions.get(id).is_some_and(|s| turn_running(s, now_seconds()))
     }
 
     /// `model`'s name in `harness`'s catalog; with none, its first model's
@@ -2711,6 +2919,20 @@ impl Chats {
         };
         // (This device's, else the composer's other device's, else any other
         // device's looked at.)
+        find(&self.models.borrow())
+            .or_else(|| self.remote.borrow().as_ref().and_then(|r| find(&r.models)))
+            .or_else(|| self.known_remotes.borrow().values().find_map(|r| find(&r.models)))
+    }
+
+    /// The catalog entry for a model as any looked-at device lists it: this
+    /// device's, the composer's other device's, else any other device's.
+    fn model_info(&self, harness: &str, model: &str) -> Option<Json> {
+        let find = |by: &HashMap<String, Vec<Json>>| {
+            by.get(harness)?
+                .iter()
+                .find(|m| m["id"].as_str() == Some(model))
+                .cloned()
+        };
         find(&self.models.borrow())
             .or_else(|| self.remote.borrow().as_ref().and_then(|r| find(&r.models)))
             .or_else(|| self.known_remotes.borrow().values().find_map(|r| find(&r.models)))
@@ -2894,6 +3116,9 @@ fn model_value(harness: &str, m: &Json) -> Value {
         ("value", Value::from(format!("{harness}/{id}").as_str())),
         ("label", Value::from(m["label"].as_str().unwrap_or(id))),
         ("harness", Value::from(harness)),
+        // What the picker may offer it for: standard conversation models vs
+        // a typed Decision model (Gemini Decision 2, Jev).
+        ("kind", Value::from(m["kind"].as_str().unwrap_or("standard"))),
         ("fast", Value::Bool(fast.is_some())),
     ];
     if !efforts.is_empty() {
@@ -3025,9 +3250,7 @@ impl View {
         // there's something to see (opening a chat looked at already writes
         // nothing, so it doesn't send every window the chat list again).
         if let Some(id) = self.open_id().filter(|id| chats.marks_seen(id)) {
-            engine::get().spawn(async move {
-                let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": id })).await;
-            });
+            tell_seen(&id);
         }
     }
 
@@ -3045,6 +3268,17 @@ impl View {
         self.subagents.set(Value::List(Rc::from([])));
         self.draft.set(draft_value("", ""));
         self.publish_session();
+        // A finished subagent read here is read, as in `open_chat`: its
+        // finished state seen (issue #846 — this path never told it, so a
+        // thread read in its pane kept its unread badge). This is the
+        // explicit-open path, so `marks_seen` applies in full, manual
+        // boundary included (issue #709): the person navigated here to
+        // read it. (An `id` with no chat row asks anyway; the engine
+        // no-ops it.) Unrelated is the automatic watched re-tell, which
+        // must never clear a manual Mark unread under the watcher.
+        if CHATS.with(|c| c.marks_seen(&id)) {
+            tell_seen(&id);
+        }
         let generation = self.generation.get();
         let weak = Rc::downgrade(self);
         let blob = blob_ref(chat.as_deref(), &id);
@@ -3067,6 +3301,15 @@ impl View {
 
     fn open_id(&self) -> Option<String> {
         self.open.borrow().as_ref().map(|o| o.id.clone())
+    }
+
+    /// The chat this view watches, when a reply landed in it while open and
+    /// its row now carries an unread badge ([`watched_needs_seen`]).
+    fn open_id_unread(&self) -> Option<String> {
+        let id = self.open_id()?;
+        let chat = CHATS.with(|c| c.chats.borrow().get(&id).cloned())?;
+        let session = CHATS.with(|c| c.sessions.borrow().get(&id).cloned()).unwrap_or(Json::Null);
+        watched_needs_seen(&chat, &session, now_seconds()).then_some(id)
     }
 
     /// The open chat's watches, on the connection there is (again on each
@@ -3112,10 +3355,7 @@ impl View {
             if let Some(view) = weak.upgrade()
                 && view.generation.get() == generation
             {
-                if let Some(open) = view.open.borrow_mut().as_mut() {
-                    open.queue = item["items"].as_array().cloned().unwrap_or_default();
-                }
-                view.publish_session();
+                view.follow_queue(item["items"].as_array().cloned().unwrap_or_default());
             }
         });
         // (An engine from before it ends the watch at once: nothing waits, as before.)
@@ -3127,6 +3367,7 @@ impl View {
                 if let Some(open) = view.open.borrow_mut().as_mut() {
                     open.waiting = item["items"].as_array().cloned().unwrap_or_default();
                 }
+                view.publish_messages();
                 view.publish_session();
             }
         });
@@ -3282,17 +3523,88 @@ impl View {
         }
     }
 
-    /// Prompts sent from here that the transcript now has: the engine's copy
-    /// shows from now on, so this device's own goes (both would be two rows
-    /// with one id, which the transcript's list can't show).
-    fn drop_arrived_prompts(&self, open: &Open) {
-        let ids: std::collections::HashSet<&str> = open.entries.iter().map(|e| &*e.id).collect();
+    /// Prompts sent from here that the transcript or paused queue now has:
+    /// the engine's copy shows from now on, so this device's own goes (both
+    /// would be two rows with one id, which the transcript's list can't show,
+    /// and a message cancelled by Stop into the queue is no longer sending).
+    fn drop_arrived_prompts(&self, open: &Open) -> bool {
+        let ids: std::collections::HashSet<&str> = open
+            .entries
+            .iter()
+            .map(|e| &*e.id)
+            .chain(open.queue.iter().filter_map(|q| q["id"].as_str()))
+            .collect();
         let mut pending = self.pending.borrow_mut();
-        if let Some(prompts) = pending.get_mut(&open.id) {
-            prompts.retain(|p| !ids.contains(p.id.as_str()));
-            if prompts.is_empty() {
-                pending.remove(&open.id);
+        let Some(prompts) = pending.get_mut(&open.id) else {
+            return false;
+        };
+        let before = prompts.len();
+        prompts.retain(|p| !ids.contains(p.id.as_str()));
+        let changed = prompts.len() != before;
+        if prompts.is_empty() {
+            pending.remove(&open.id);
+        }
+        changed
+    }
+
+    fn follow_queue(&self, items: Vec<Json>) {
+        let dropped = {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut() else { return };
+            open.queue = items;
+            self.drop_arrived_prompts(open)
+        };
+        if dropped {
+            self.publish_messages();
+        }
+        self.publish_session();
+    }
+
+    fn follow_session(&self, now: Json) {
+        let changed = {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut() else { return };
+            let was_live = matches!(
+                open.session_seen["status"].as_str(),
+                Some("working" | "awaitingInput")
+            );
+            let now_live = matches!(
+                now["status"].as_str(),
+                Some("working" | "awaitingInput")
+            );
+            if was_live
+                && !now_live
+                && let Some(last) = open.entries.last()
+                && last["role"].as_str() == Some("user")
+            {
+                open.stopped_prompt = last["id"].as_str().map(str::to_owned);
+            } else if now_live {
+                open.stopped_prompt = None;
             }
+            let changed = now["status"] != open.session_seen["status"]
+                || now["startedAt"] != open.session_seen["startedAt"];
+            open.session_seen = now;
+            changed
+        };
+        if changed {
+            self.publish_messages();
+        }
+    }
+
+    fn mark_stopped(&self, chat_id: &str) {
+        let marked = {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut().filter(|o| o.id == chat_id) else {
+                return;
+            };
+            let Some(last) = open.entries.last().filter(|e| e["role"].as_str() == Some("user")) else {
+                return;
+            };
+            open.stopped_prompt = last["id"].as_str().map(str::to_owned);
+            open.stopped_prompt.is_some()
+        };
+        if marked {
+            self.publish_messages();
         }
     }
 
@@ -3527,7 +3839,8 @@ impl View {
                 let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
                 let turn = seconds(&session["startedAt"]).map(|t| t as f64);
                 let running = chats.running(&open.id);
-                let fresh = now_seconds() as f64 - sent < SEND_GRACE_SECONDS;
+                let stopped = open.stopped_prompt.as_deref() == last["id"].as_str();
+                let fresh = !stopped && now_seconds() as f64 - sent < SEND_GRACE_SECONDS;
                 // Still on its way as the engine says (a Cloud machine coming
                 // up for it can take longer than the grace).
                 let awaited = open.waiting.iter().any(|w| {
@@ -3696,7 +4009,7 @@ impl View {
         // (Asked once, when there's a file to send: `store_takes_files`.)
         let mut through_store = None;
         let mut transfers: Vec<Json> = Vec::new();
-        for a in req.field("attachments").map(Value::list).unwrap_or_default() {
+        for a in req.field("attachments").map(|v| v.list()).unwrap_or_default() {
             let path = a.field("path").map(text).unwrap_or_default();
             let name = a.field("name").map(text).unwrap_or_else(|| path.clone());
             if path.is_empty() {
@@ -3752,7 +4065,7 @@ impl View {
         // the words (src/appshots, the shipping app's `with_appshots`).
         let shots: Vec<crate::appshots::Context> = req
             .field("appshots")
-            .map(Value::list)
+            .map(|v| v.list())
             .unwrap_or_default()
             .iter()
             .map(|s| {
@@ -4149,6 +4462,54 @@ impl View {
                 .map(|p| p["questions"].as_array().cloned().unwrap_or_default())
                 .ok_or("missing")?
         };
+        if decision == "privileged" || is_privileged_command(&questions) {
+            let secret = args.field("text").map(text).unwrap_or_default();
+            let result = if secret.is_empty() {
+                Err("the password is empty".to_string())
+            } else {
+                engine::get()
+                    .call(
+                        "RespondPrivilegedCommand",
+                        json!({ "requestId": request, "secret": secret }),
+                    )
+                    .await
+                    .map(|_| ())
+            };
+            if let Some(open) = self.open.borrow_mut().as_mut() {
+                open.answers.clear();
+                open.answering = None;
+            }
+            if result.is_ok() {
+                self.mark_answered(&id, &request);
+            } else {
+                self.publish_session();
+            }
+            return result.map_err(|error| crate::engine::outcome(&error));
+        }
+        if decision == "secret" || is_vault_secret(&questions) {
+            let secret = args.field("text").map(text).unwrap_or_default();
+            let result = if secret.is_empty() {
+                Err("the secret value is empty".to_string())
+            } else {
+                engine::get()
+                    .call(
+                        "RespondVaultSecret",
+                        json!({ "requestId": request, "secret": secret }),
+                    )
+                    .await
+                    .map(|_| ())
+            };
+            if let Some(open) = self.open.borrow_mut().as_mut() {
+                open.answers.clear();
+                open.answering = None;
+            }
+            if result.is_ok() {
+                self.mark_answered(&id, &request);
+            } else {
+                self.publish_session();
+            }
+            return result.map_err(|error| crate::engine::outcome(&error));
+        }
         let grant = (decision == "always").then(|| json!({ "scope": "always" }));
         let answers: Vec<Json> = match decision.as_str() {
             // The engine allows once: Yes is all it takes.
@@ -4158,7 +4519,7 @@ impl View {
             _ => {
                 let mut labels: Vec<String> = args
                     .field("values")
-                    .map(Value::list)
+                    .map(|v| v.list())
                     .unwrap_or_default()
                     .iter()
                     .map(text)
@@ -4205,23 +4566,42 @@ impl View {
             open.answering = None;
         }
         if result.is_ok() {
-            let chats = CHATS.with(Rc::clone);
-            chats.answered.borrow_mut().insert(request.clone());
-            {
-                let mut pending = chats.pending_parts.borrow_mut();
-                if let Some(parts) = pending.get_mut(&id) {
-                    parts.retain(|p| p["requestId"].as_str() != Some(request.as_str()));
-                    if parts.is_empty() {
-                        pending.remove(&id);
-                    }
-                }
-            }
-            let snapshot = chats.pending_parts.borrow().clone();
-            chats.apply_pending_asks(snapshot);
+            self.mark_answered(&id, &request);
         } else {
             self.publish_session();
         }
         result
+    }
+
+    /// Forget an answered card locally so the composer leaves it at once; the
+    /// ledger's next snapshot catches up.
+    fn mark_answered(&self, id: &str, request: &str) {
+        let chats = CHATS.with(Rc::clone);
+        chats.answered.borrow_mut().insert(request.to_owned());
+        {
+            let mut pending = chats.pending_parts.borrow_mut();
+            if let Some(parts) = pending.get_mut(id) {
+                parts.retain(|p| p["requestId"].as_str() != Some(request));
+                if parts.is_empty() {
+                    pending.remove(id);
+                }
+            }
+        }
+        let snapshot = chats.pending_parts.borrow().clone();
+        chats.apply_pending_asks(snapshot);
+    }
+
+    async fn cancel_vault_card(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+        let id = args.field("id").map(text).unwrap_or_default();
+        let request = args.field("request").map(text).unwrap_or_default();
+        let result = engine::get()
+            .call("CancelInputRequest", json!({ "requestId": request }))
+            .await
+            .map(|_| ());
+        if result.is_ok() {
+            self.mark_answered(&id, &request);
+        }
+        result.map_err(|error| crate::engine::outcome(&error))
     }
 
     /// Back a page in the question being answered (the shipping app's
@@ -4958,15 +5338,11 @@ fn merged_config(config: &Json, args: &Value) -> Json {
     // The model's Fast option, as the catalog lists it (nil: it has none,
     // or the catalog isn't in yet).
     let fast_of_model = {
-        let chats = CHATS.with(Rc::clone);
-        let harness = c["harness"].as_str().unwrap_or_default().to_owned();
-        let model = c["model"].as_str().unwrap_or_default().to_owned();
-        let found = chats
-            .models
-            .borrow()
-            .get(&harness)
-            .and_then(|l| l.iter().find(|m| m["id"].as_str() == Some(&model)).cloned());
-        found.and_then(|m| fast_option(&m))
+        let harness = c["harness"].as_str().unwrap_or_default();
+        let model = c["model"].as_str().unwrap_or_default();
+        CHATS
+            .with(|chats| chats.model_info(harness, model))
+            .and_then(|m| fast_option(&m))
     };
     // The model's other options, picked whole: each option's choice by id
     // (one at its default is left out, as the shipping app leaves it);
@@ -5039,7 +5415,7 @@ fn split_attachments(prompt: &str) -> (String, Vec<String>) {
 /// The paths a request's attachments have on this device.
 fn local_paths(req: &Value) -> Vec<String> {
     req.field("attachments")
-        .map(Value::list)
+        .map(|v| v.list())
         .unwrap_or_default()
         .iter()
         .filter_map(|a| a.field("path").map(text))
@@ -6871,14 +7247,42 @@ fn message_in_with(
                             ("id", Value::from(part["automationId"].as_str().unwrap_or_default())),
                             ("bot", Value::from(part["botId"].as_str().unwrap_or_default())),
                             ("name", Value::from(part["name"].as_str().unwrap_or_default())),
-                            (
-                                "trigger",
-                                Value::from(part["automationTrigger"].as_str().unwrap_or_default()),
-                            ),
-                            ("card", Value::from(part["automationCard"].as_str().unwrap_or_default())),
+                            ("trigger", Value::from(part["trigger"].as_str().unwrap_or_default())),
+                            ("card", Value::from(part["card"].as_str().unwrap_or_default())),
                         ]),
                     ),
                     ("bot_name", Value::from(part["botName"].as_str().unwrap_or_default())),
+                    ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+                ]));
+            }
+            // The fork seam: where this conversation was copied from another's
+            // prefix. The transcript draws a quiet divider, and the lane view
+            // reads the fork point to branch from the source message.
+            if let Some(part) = entry["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["kind"].as_str() == Some("fork"))
+            {
+                let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+                let chat = part["sourceChatId"].as_str().unwrap_or_default();
+                let title = part["sourceTitle"].as_str().unwrap_or_default();
+                let point = part["forkPointEntryId"].as_str().unwrap_or_default();
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("fork")),
+                    ("text", Value::from("")),
+                    ("source_chat_id", Value::from(chat)),
+                    ("source_title", Value::from(title)),
+                    ("fork_point_entry_id", Value::from(point)),
+                    (
+                        "fork",
+                        Value::record([
+                            ("chat", Value::from(chat)),
+                            ("title", Value::from(title)),
+                            ("entry", Value::from(point)),
+                        ]),
+                    ),
                     ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ]));
             }
@@ -7904,9 +8308,23 @@ fn asked<'a>(mut newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a Jso
 /// question (also when the ask isn't among them).
 fn ask_kind<'a>(newest_first: impl Iterator<Item = &'a Json>) -> &'static str {
     match asked(newest_first).and_then(|p| p["questions"].as_array()) {
+        Some(questions) if is_vault_secret(questions) => "vault",
+        Some(questions) if is_privileged_command(questions) => "privileged",
         Some(questions) if is_approval(questions) => "approval",
         _ => "question",
     }
+}
+
+fn is_vault_secret(questions: &[Json]) -> bool {
+    // Structured kind only: a Vault card is the host's masked secret entry,
+    // always answered by the person in the app, never by a bot.
+    questions.iter().any(|q| q["kind"].as_str() == Some("vault_secret"))
+}
+
+fn is_privileged_command(questions: &[Json]) -> bool {
+    questions
+        .iter()
+        .any(|q| q["kind"].as_str() == Some("privileged_command"))
 }
 
 fn is_approval(questions: &[Json]) -> bool {
@@ -7925,7 +8343,11 @@ fn is_approval(questions: &[Json]) -> bool {
 /// answers are its own) or anything longer, answered in its chat.
 fn pickable(questions: &[Json]) -> Vec<&str> {
     let [q] = questions else { return Vec::new() };
-    if is_approval(questions) || q["multiSelect"].as_bool() == Some(true) {
+    if is_vault_secret(questions)
+        || is_privileged_command(questions)
+        || is_approval(questions)
+        || q["multiSelect"].as_bool() == Some(true)
+    {
         return Vec::new();
     }
     let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
@@ -7947,6 +8369,68 @@ fn single(questions: &[Json], label: &str) -> Vec<Json> {
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
+    if is_privileged_command(questions) {
+        let q = &questions[0];
+        let meta = &q["metadata"];
+        let title = meta["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Run with administrator privileges");
+        let command = meta["command"].as_str().unwrap_or_default();
+        let cwd = meta["cwd"].as_str().unwrap_or_default();
+        let detail = meta["reason"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .or_else(|| q["note"].as_str().filter(|n| !n.is_empty()));
+        let mut fields = vec![
+            ("title", Value::from(title)),
+            ("command", Value::from(command)),
+        ];
+        if !cwd.is_empty() {
+            fields.push(("cwd", Value::from(cwd)));
+        }
+        if let Some(detail) = detail {
+            fields.push(("detail", Value::from(detail)));
+        }
+        fields.push(("text", Value::from(q["question"].as_str().unwrap_or_default())));
+        return Some(Value::record([
+            ("request", Value::from(request)),
+            ("kind", Value::from("privileged")),
+            ("privileged", Value::record(fields)),
+        ]));
+    }
+    if is_vault_secret(questions) {
+        let q = &questions[0];
+        let meta = &q["metadata"];
+        let title = meta["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Enter a secret");
+        let service = meta["vaultService"].as_str().unwrap_or_default();
+        let secret_kind = meta["vaultKind"].as_str().unwrap_or("api_key");
+        let label = meta["vaultLabel"].as_str().filter(|l| !l.is_empty());
+        let detail = meta["reason"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .or_else(|| q["note"].as_str().filter(|n| !n.is_empty()));
+        let mut fields = vec![
+            ("title", Value::from(title)),
+            ("service", Value::from(service)),
+            ("secret_kind", Value::from(secret_kind)),
+        ];
+        if let Some(label) = label {
+            fields.push(("label", Value::from(label)));
+        }
+        if let Some(detail) = detail {
+            fields.push(("detail", Value::from(detail)));
+        }
+        fields.push(("text", Value::from(q["question"].as_str().unwrap_or_default())));
+        return Some(Value::record([
+            ("request", Value::from(request)),
+            ("kind", Value::from("vault")),
+            ("vault", Value::record(fields)),
+        ]));
+    }
     if is_approval(questions) {
         let q = &questions[0];
         let meta = &q["metadata"];
@@ -8101,8 +8585,17 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
                     )
                 })
                 .count();
+            let vaults = open_asks
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a.field("kind"),
+                        Some(Value::Str(kind)) if kind.as_ref() == "vault"
+                    )
+                })
+                .count();
             let total = open_asks.len();
-            json!({ "total": total, "approvals": approvals, "questions": total.saturating_sub(approvals) })
+            json!({ "total": total, "approvals": approvals, "questions": total.saturating_sub(approvals).saturating_sub(vaults), "vaults": vaults })
         });
     let ask_counts = json_value(ask_counts_json);
     let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
@@ -8497,7 +8990,12 @@ fn models_note(error: &str) -> &'static str {
 }
 
 fn stale(updated: &Json) -> bool {
-    seconds(updated).is_some_and(|at| now_seconds() - at > STALE_SECONDS)
+    stale_at(updated, now_seconds())
+}
+
+/// [`stale`] at `now_secs`, for a caller holding its own clock.
+fn stale_at(updated: &Json, now_secs: i64) -> bool {
+    seconds(updated).is_some_and(|at| now_secs - at > STALE_SECONDS)
 }
 
 /// Whether marking `chat` seen at `now` changes anything a viewport reads
@@ -8522,7 +9020,7 @@ fn seen_would_change(chat: &Json, session: &Json, now: chrono::DateTime<chrono::
     }
     // A manual unread boundary (or the count it set) is cleared by marking
     // seen even when `lastSeenAt` itself has nowhere to move.
-    if chat["unreadFrom"].is_string() || chat["unreadCount"].as_u64().unwrap_or(0) > 0 {
+    if unread_badge(chat) {
         return true;
     }
     let Some(Some(seen)) = at(&chat["lastSeenAt"]) else { return true };
@@ -8539,6 +9037,57 @@ fn seen_would_change(chat: &Json, session: &Json, now: chrono::DateTime<chrono::
         None => true,
         Some(stamp) => stamp.is_some_and(|stamp| stamp >= seen),
     })
+}
+
+/// Whether `chat`'s row carries the sidebar's unread badge now: the host
+/// engine's count (issue #811), or a manual unread boundary (issue #709).
+fn unread_badge(chat: &Json) -> bool {
+    chat["unreadFrom"].is_string() || chat["unreadCount"].as_u64().unwrap_or(0) > 0
+}
+
+/// Whether `chat` carries a manual Mark unread boundary (issue #709): a
+/// non-empty `unreadFrom`. The person put that badge there on purpose, so
+/// no automatic path may clear it under them.
+fn manual_unread(chat: &Json) -> bool {
+    chat["unreadFrom"].as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Whether `session`'s turn is still running (`Json::Null` when its live
+/// state is unknown): working, or waiting on an answer mid-turn, and heard
+/// from lately — a stale "working" is a host that went away, not a turn
+/// anyone is watching settle (as [`Chats::running`]).
+fn turn_running(session: &Json, now_secs: i64) -> bool {
+    matches!(session["status"].as_str(), Some("working" | "awaitingInput"))
+        && !stale_at(&session["updatedAt"], now_secs)
+}
+
+/// Whether a chat being watched needs telling seen again: a reply landed in
+/// it while it was open, so the host recounted its unread badge (issue
+/// #846) — the badge the watcher is looking at. Only that badge: a manual
+/// Mark unread (`manual_unread`) is the person's own mark and is never
+/// auto-cleared, or right-clicking Mark unread in the open chat would undo
+/// itself on the next frame. Mid-turn it waits: the count settles with the
+/// turn, and telling seen under a streaming reply would chase every
+/// persisted chunk.
+fn watched_needs_seen(chat: &Json, session: &Json, now_secs: i64) -> bool {
+    chat["unreadCount"].as_u64().unwrap_or(0) > 0
+        && !manual_unread(chat)
+        && !turn_running(session, now_secs)
+}
+
+/// Tell the engine `chat_id` was read (`markChatSeen`): its finished state
+/// seen, on every device. Fire and forget, as at [`View::open_chat`], but
+/// one in flight per chat: the watch listeners converge on a settling
+/// badge together and must not each send it (#846).
+fn tell_seen(chat_id: &str) {
+    if !CHATS.with(|c| c.claim_seen(chat_id)) {
+        return;
+    }
+    let chat_id = chat_id.to_owned();
+    engine::get().spawn(async move {
+        let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": chat_id })).await;
+        CHATS.with(|c| c.release_seen(&chat_id));
+    });
 }
 
 /// "Jul 1, 4:12 PM": a local time's month (0-based), day, hour and minute,
@@ -8866,6 +9415,109 @@ mod tests {
         // Milliseconds, as the doc keeps them.
         let ms = json!({ "lastMessageAt": 1_794_000_000_500_i64, "lastSeenAt": 1_794_000_000_400_i64 });
         assert!(would(&ms, &none, now));
+    }
+
+    /// A reply landing in the chat being watched recounts its unread badge
+    /// on the host (issue #846): watched, settled and badged needs telling
+    /// seen again; streaming waits for the settle, and a cleared badge asks
+    /// nothing. A manual Mark unread is never auto-cleared (below).
+    #[test]
+    fn a_watched_chat_with_a_badge_is_told_seen_once_its_turn_settles() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::{Value as Json, json};
+        let now = seconds(&json!("2026-11-07T04:30:00Z")).unwrap();
+        let badged = json!({ "lastSeenAt": "2026-11-07T04:30:00Z", "unreadCount": 1 });
+        let idle = json!({ "status": "idle" });
+        // The reply landed while watched and the turn settled: told seen.
+        assert!(needs(&badged, &idle, now));
+        // Unknown live state (a thread between runs): still told.
+        assert!(needs(&badged, &Json::Null, now));
+        // Mid-turn: not yet — the count is still settling.
+        assert!(!needs(&badged, &json!({ "status": "working" }), now));
+        assert!(!needs(&badged, &json!({ "status": "awaitingInput" }), now));
+        // Cleared (or never badged): nothing to tell.
+        assert!(!needs(&json!({ "unreadCount": 0, "unreadFrom": null }), &idle, now));
+        assert!(!needs(&json!({}), &idle, now));
+        // An empty boundary is no boundary: a landed reply's count tells.
+        assert!(needs(&json!({ "unreadCount": 1, "unreadFrom": "" }), &idle, now));
+        assert!(needs(&json!({ "unreadCount": 1, "unreadFrom": null }), &idle, now));
+    }
+
+    /// Mark unread is the person's own mark (#709): the automatic watched
+    /// re-tell must never undo it in the open chat, boundary or no (#846
+    /// review) — only the explicit open (`marks_seen`) clears it.
+    #[test]
+    fn a_manual_mark_unread_is_never_auto_cleared_from_the_watched_chat() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::{Value as Json, json};
+        let now = seconds(&json!("2026-11-07T04:30:00Z")).unwrap();
+        let idle = json!({ "status": "idle" });
+        // Boundary alone, and boundary with its counted badge: both stay.
+        assert!(!needs(&json!({ "unreadFrom": "m2" }), &idle, now));
+        assert!(!needs(&json!({ "unreadFrom": "m2", "unreadCount": 2 }), &idle, now));
+        assert!(!needs(&json!({ "unreadFrom": "  m2  " }), &Json::Null, now));
+    }
+
+    /// The engine recounts before the session goes idle, so the two watch
+    /// frames race (#846 review): whichever lands last converges the badge
+    /// — the chats frame while still working waits for the sessions
+    /// settle, and a settle before the badge arrives waits for the chats.
+    #[test]
+    fn a_watched_badge_converges_whichever_watch_frame_lands_last() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::{Value as Json, json};
+        let now = seconds(&json!("2026-11-07T04:30:00Z")).unwrap();
+        let badged = json!({ "unreadCount": 1 });
+        let clear = json!({ "unreadCount": 0 });
+        let working = json!({ "status": "working" });
+        let idle = json!({ "status": "idle" });
+        // WatchChats first: badged but still working — not yet; the
+        // WatchSessions settle (idle) is what tells.
+        assert!(!needs(&badged, &working, now));
+        assert!(needs(&badged, &idle, now));
+        // WatchSessions first: settled but the badge has not landed — not
+        // yet; the WatchChats badge is what tells.
+        assert!(!needs(&clear, &idle, now));
+        assert!(needs(&badged, &idle, now));
+        // Either way, once cleared nothing asks again.
+        assert!(!needs(&clear, &idle, now));
+    }
+
+    /// A "working" nobody has heard from lately is a host that went away,
+    /// not a turn settling (as `Chats::running`): stale waits no longer,
+    /// fresh still does (#846 review).
+    #[test]
+    fn a_stale_working_session_no_longer_holds_the_watched_badge() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::json;
+        let heard = "2026-11-07T04:00:00Z";
+        let working = json!({ "status": "working", "updatedAt": heard });
+        let badged = json!({ "unreadCount": 1 });
+        let fresh = seconds(&json!("2026-11-07T04:00:30Z")).unwrap();
+        let stale = seconds(&json!("2026-11-07T04:02:00Z")).unwrap();
+        assert!(!needs(&badged, &working, fresh));
+        assert!(needs(&badged, &working, stale));
+    }
+
+    /// Both watch listeners converge on a settling badge in the same
+    /// breath (#846 review): only the first tell is in flight per chat.
+    #[test]
+    fn only_one_seen_tell_is_in_flight_per_chat() {
+        let chats = Chats::default();
+        assert!(chats.claim_seen("c1"));
+        assert!(!chats.claim_seen("c1"));
+        assert!(chats.claim_seen("c2"));
+        chats.release_seen("c1");
+        assert!(chats.claim_seen("c1"));
+        assert!(!chats.claim_seen("c1"));
+        chats.release_seen("c1");
+        chats.release_seen("c2");
+        assert!(chats.claim_seen("c1"));
+        assert!(chats.claim_seen("c2"));
     }
 
     /// A queued message's files come back to an edit as chips named as they
@@ -9351,6 +10003,29 @@ mod tests {
         assert_eq!(*sent.borrow(), vec!["config", "message"]);
     }
 
+    /// A chat's desktop calls go to the device that hosts its machine: its
+    /// row's `deviceId` when that is not this one, so the viewer names the
+    /// host in `targetDeviceId` (issue #819).
+    #[test]
+    fn a_remote_chats_desktop_calls_name_its_host_device() {
+        use super::{CHATS, host_of};
+        CHATS.with(|chats| {
+            *chats.here.borrow_mut() = Some("here".into());
+            chats.chats.borrow_mut().insert(
+                "remote".into(),
+                json!({ "id": "remote", "deviceId": "studio" }),
+            );
+            chats.chats.borrow_mut().insert(
+                "local".into(),
+                json!({ "id": "local", "deviceId": "here" }),
+            );
+        });
+        assert_eq!(host_of("remote").as_deref(), Some("studio"));
+        assert_eq!(host_of("remote--sub--agent").as_deref(), Some("studio"));
+        assert_eq!(host_of("local"), None);
+        assert_eq!(host_of("not-here-yet"), None);
+    }
+
     /// 2026-11-11, work-laptop: a queued message on the Mac hosting it said
     /// "being edited on another device" while the app didn't know yet which
     /// device it was on. Only a known, different owner is another device.
@@ -9395,6 +10070,81 @@ mod tests {
         chats.catalog_on("mac");
         assert!(chats.remote.borrow().is_none());
         assert!(chats.catalog_value().field("device").is_none());
+    }
+
+    /// Every looked-at device's catalog is published together (the local
+    /// one under "", each other under its id), so a picker on a remote row
+    /// reads its own device's list while the composer's selection is
+    /// elsewhere.
+    #[test]
+    fn every_looked_at_devices_catalog_is_published_together() {
+        use super::text;
+        let chats = Rc::new(Chats::default());
+        *chats.here.borrow_mut() = Some("mac".into());
+        *chats.harnesses.borrow_mut() = vec![json!({ "id": "codex", "name": "Codex" })];
+        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })]);
+        chats.catalog_state.set(super::CatalogState::Ready);
+        chats.known_remotes.borrow_mut().insert(
+            "mini".into(),
+            Remote {
+                device: "mini".into(),
+                harnesses: vec![json!({ "id": "claude-code", "name": "Claude Code" })],
+                models: HashMap::from([("claude-code".into(), vec![json!({ "id": "mini-opus", "label": "Mini Opus" })])]),
+                notes: HashMap::new(),
+                ready: true,
+            },
+        );
+        *chats.remote.borrow_mut() = Some(Remote {
+            device: "box".into(),
+            harnesses: vec![json!({ "id": "claude-code", "name": "Claude Code" })],
+            models: HashMap::from([("claude-code".into(), vec![json!({ "id": "box-opus", "label": "Box Opus" })])]),
+            notes: HashMap::new(),
+            ready: true,
+        });
+        let all = chats.catalogs_value();
+        let local = all.field("").expect("the local device's catalog");
+        assert!(local.field("device").is_none(), "the local catalog names no device");
+        let local_models = local.field("models").map(|v| v.list()).unwrap_or_default();
+        assert!(local_models.iter().any(|m| m.field("value").map(text).as_deref() == Some("codex/gpt")));
+        let mini = all.field("mini").expect("mini's own catalog");
+        assert_eq!(mini.field("device").map(text).as_deref(), Some("mini"));
+        let mini_models = mini.field("models").map(|v| v.list()).unwrap_or_default();
+        assert!(mini_models.iter().any(|m| m.field("value").map(text).as_deref() == Some("claude-code/mini-opus")));
+        assert!(!mini_models.iter().any(|m| m.field("value").map(text).as_deref() == Some("codex/gpt")));
+        let box_cat = all.field("box").expect("box's current catalog");
+        assert_eq!(box_cat.field("device").map(text).as_deref(), Some("box"));
+        // The composer's own selected catalog is still the box's.
+        assert_eq!(chats.catalog_value().field("device").map(text).as_deref(), Some("box"));
+    }
+
+    /// A remote model's Fast option is read from its own catalog, not only
+    /// this device's models.
+    #[test]
+    fn a_remote_models_option_is_known_to_configuration() {
+        let chats = Rc::new(Chats::default());
+        *chats.here.borrow_mut() = Some("mac".into());
+        chats.models.borrow_mut().insert("codex".into(), vec![json!({ "id": "gpt", "label": "GPT" })]);
+        *chats.remote.borrow_mut() = Some(Remote {
+            device: "box".into(),
+            harnesses: vec![json!({ "id": "claude-code", "name": "Claude Code" })],
+            models: HashMap::from([(
+                "claude-code".into(),
+                vec![json!({
+                    "id": "opus",
+                    "label": "Opus",
+                    "options": [{
+                        "id": "fastMode",
+                        "label": "Fast Mode",
+                        "defaultChoice": "off",
+                        "choices": [{ "id": "off", "label": "Off" }, { "id": "on", "label": "On" }],
+                    }],
+                })],
+            )]),
+            notes: HashMap::new(),
+            ready: true,
+        });
+        let found = chats.model_info("claude-code", "opus").expect("remote model found");
+        assert_eq!(super::fast_option(&found), Some(("fastMode".into(), "on".into(), "off".into())));
     }
 
     /// An agent configured here whose models didn't list stays a tab, saying
@@ -10440,6 +11190,36 @@ mod tests {
         assert!(message(&blank, None, Some("ada")).is_some(), "building still makes the card");
     }
 
+    /// An automation's card, as the transcript watch sends it (the app-layer
+    /// `MessagePart::Automation`): its trigger and card are `trigger`/`card`,
+    /// not the session doc's `automationTrigger`/`automationCard`, so the card
+    /// can say what fires when and how it stands.
+    #[test]
+    fn an_automation_card_keeps_the_trigger_it_was_posted_with() {
+        let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
+        let entry = json!({
+            "id": "automation-card-automation-1",
+            "role": "system",
+            "status": "complete",
+            "createdAt": 1_768_000_000_000.0,
+            "parts": [{
+                "id": "automation-card-automation-1",
+                "kind": "automation",
+                "automationId": "automation-1",
+                "botId": "ada",
+                "name": "Morning report",
+                "trigger": "once on 2027-01-01 13:45 (Asia/Tokyo)",
+                "card": "automation"
+            }]
+        });
+        let m = message(&entry, None, Some("ada")).expect("a row");
+        assert!(is(m.field("role"), "automation"), "{m:?}");
+        let automation = m.field("automation").expect("the card's fields");
+        assert!(is(automation.field("trigger"), "once on 2027-01-01 13:45 (Asia/Tokyo)"), "{automation:?}");
+        assert!(is(automation.field("card"), "automation"), "{automation:?}");
+        assert!(is(m.field("text"), "Morning report"), "{m:?}");
+    }
+
     #[test]
     fn a_message_from_another_chat_says_who_over_its_words() {
         let id = "cd27c5c2-0000-4000-8000-000000000000";
@@ -11160,11 +11940,11 @@ mod tests {
         assert_eq!(fast_option(&m), Some(("speed".into(), "fast".into(), "standard".into())));
         let v = model_value("devin", &m);
         assert!(matches!(v.field("fast"), Some(Value::Bool(true))));
-        let options = v.field("options").map(Value::list).unwrap_or_default();
+        let options = v.field("options").map(|v| v.list()).unwrap_or_default();
         assert_eq!(options.len(), 1);
         assert_eq!(options[0].field("id").map(text).as_deref(), Some("lead"));
         assert_eq!(options[0].field("default").map(text).as_deref(), Some("a"));
-        assert_eq!(options[0].field("choices").map(Value::list).map(<[Value]>::len), Some(2));
+        assert_eq!(options[0].field("choices").map(|v| v.list()).map(<[Value]>::len), Some(2));
         // A chat's picks: Fast read as Fast, the rest as they are.
         let config = json!({ "speed": "fast", "lead": "b", "n": 3 });
         assert!(fast_in(&config));

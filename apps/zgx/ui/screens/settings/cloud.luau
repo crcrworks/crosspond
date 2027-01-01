@@ -417,7 +417,6 @@ local function default_reach(): Node
 		return st ~= nil and st.reach ~= nil
 	end, ds.Settings.Section {
 		title = ui.t("settings.cloud.reach.title"),
-		description = ui.t("settings.cloud.reach.description"),
 		row(
 			"reach",
 			ds.Settings.Group {
@@ -541,7 +540,7 @@ local function github_accounts(): Node
 			title = function(): string
 				return ui.t("settings.cloud.github.already_title", { login = github_now().already or "" }):get()
 			end,
-			body = ui.t("settings.cloud.github.already_body"),
+			body = ui.t("settings.cloud.github.switch_accounts"),
 		}),
 		ui.show(function(): boolean
 			return some() and not github.connecting(github_now()) and github_now().phase ~= "failed"
@@ -634,7 +633,6 @@ local function github_section(): Node
 	end
 	return ds.Settings.Section {
 		title = "GitHub",
-		description = ui.t("settings.cloud.github.description"),
 		row(
 			"github",
 			ui.column {
@@ -644,7 +642,7 @@ local function github_section(): Node
 				ui.show(function(): boolean
 					return #github.accounts(github_now()) > 0 and github.connecting(github_now())
 				end, ui.text {
-					ui.t("settings.cloud.github.another_hint"),
+					ui.t("settings.cloud.github.switch_accounts"),
 					wrap = true,
 					text_size = "$font.size.sm",
 					line_height = "$font.line.sm",
@@ -737,7 +735,6 @@ local function repositories(): Node
 									then ui.t("settings.cloud.repos.checking"):get()
 									else ui.t("settings.cloud.repos.none"):get()
 							end,
-							description = ui.t("settings.cloud.repos.none_description"),
 							icon = "git-branch",
 							control = ds.Button {
 								ui.t("settings.cloud.repos.choose"),

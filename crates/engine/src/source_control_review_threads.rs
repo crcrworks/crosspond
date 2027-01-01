@@ -10,8 +10,7 @@ const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
 impl GitHubCli {
     async fn review_query(&self, query: String, variables: Value, budget: &mut usize) -> PrResult {
         let output = self
-            .runner
-            .run(ProcessRequest {
+            .execute(ProcessRequest {
                 args: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()],
                 stdin: Some(
                     serde_json::to_vec(&json!({"query": query, "variables": variables}))
@@ -20,7 +19,7 @@ impl GitHubCli {
                 ..github_request()
             })
             .await
-            .map_err(classify_run_error)?;
+            .map_err(super::GitHubRunError::into_change_request)?;
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }

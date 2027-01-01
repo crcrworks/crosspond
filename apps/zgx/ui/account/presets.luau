@@ -4,6 +4,10 @@
 -- synced registry row; applying it copies the items it declares onto a bot,
 -- never a live link.
 --
+-- The engine seeds the **Default** preset (issue #1081): it is the recipe every
+-- new bot is born from unless a caller names another one, it is edited in place
+-- (not duplicated first), and it cannot be deleted. `DEFAULT_ID` is its id.
+--
 --   presets.now:get()              { state = "looking" | "ready" | "failed", rows }
 --   presets.load()                 read them (the page's first look, after a write)
 --   presets.update(id, changes)    a promise of the preset as saved
@@ -13,15 +17,18 @@
 --   presets.apply(id, bot)         a promise of `{ bot, presetId, changes, hasChanges }`
 --
 -- The engine validates models, enforces preview-before-apply semantics and
--- refuses changes to a bundled preset; this store only reads and writes the
+-- refuses deleting the Default preset; this store only reads and writes the
 -- shapes the page draws.
 
 local host = require("@app/screens/settings/host")
 
 local M = {}
 
+-- The id of the engine-seeded Default preset (issue #1081).
+M.DEFAULT_ID = "default"
+
 export type Binding = { harness: string, model: string?, reasoning: string? }
-export type Threads = { model: Binding?, readOnly: boolean? }
+export type Threads = { model: Binding? }
 export type RoleBinding = { role: string, subbotId: string?, model: Binding? }
 export type Preset = {
 	id: string,
@@ -69,7 +76,6 @@ local function threads(raw: any): Threads?
 	end
 	return {
 		model = binding(raw.model),
-		readOnly = if type(raw.read_only) == "boolean" then raw.read_only elseif type(raw.readOnly) == "boolean" then raw.readOnly else nil,
 	}
 end
 
@@ -167,7 +173,6 @@ local function encoded(input: any): { [string]: any }
 	if input.threads ~= nil then
 		out.threads = {
 			model = raw_binding(input.threads.model),
-			readOnly = input.threads.readOnly == true or input.threads.read_only == true,
 		}
 	end
 	if input.roles ~= nil then
@@ -189,9 +194,12 @@ local function encoded(input: any): { [string]: any }
 	return out
 end
 
-function M.update(id: string, changes: UpdateInput): any
+function M.update(id: string, changes: UpdateInput, device: string?): any
 	local request = encoded(changes)
 	request.preset = id
+	if device ~= nil and device ~= "" then
+		request.targetDeviceId = device
+	end
 	return host.call("presets.update", request)
 end
 
@@ -203,12 +211,20 @@ function M.delete(id: string): any
 	return host.call("presets.delete", { preset = id })
 end
 
-function M.preview_apply(id: string, bot: string): any
-	return host.call("presets.preview_apply", { preset = id, bot = bot })
+function M.preview_apply(id: string, bot: string, device: string?): any
+	return host.call("presets.preview_apply", {
+		preset = id,
+		bot = bot,
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
+	})
 end
 
-function M.apply(id: string, bot: string): any
-	return host.call("presets.apply", { preset = id, bot = bot })
+function M.apply(id: string, bot: string, device: string?): any
+	return host.call("presets.apply", {
+		preset = id,
+		bot = bot,
+		targetDeviceId = if device ~= nil and device ~= "" then device else nil,
+	})
 end
 
 -- A binding as a line a person reads (`claude-code/opus-4.5`, or the agent

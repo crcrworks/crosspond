@@ -15,6 +15,10 @@
 //!   projects.release_home { device, remote }     its home search let go
 //!   projects.clone { device, remote, url, parent } the repository's `{ path,
 //!                                                name }`, cloned under `parent`
+//!   projects.add_url { device, remote, url }     clone/reuse a GitHub
+//!                                                repository and register it:
+//!                                                `{ project, alreadyRegistered,
+//!                                                cloned }`
 //!   projects.create { device, path, git, repo? } the new project's id
 //!   projects.delete id                           gone, its sessions with it
 //!
@@ -70,6 +74,20 @@ pub fn install(host: &ScriptHost) {
         let parent = field(&arg, "parent").ok_or("Choose where to clone it")?;
         let repo = call("CloneRepo", json!({ "url": url, "parent": parent }), &arg).await?;
         Ok(value(&json!({ "path": repo["path"], "name": repo["name"] })))
+    } });
+    host.async_action("projects.add_url", |arg| { let allowed = crate::plugins::preview::refuse("projects.add_url"); async move { allowed?;
+        let url = field(&arg, "url").ok_or("Type the repository's address")?;
+        let mut params = json!({ "url": url });
+        if let Some(bot) = field(&arg, "bot") {
+            params["bot"] = Json::from(bot);
+        }
+        let added = call("RegisterProject", params, &arg).await?;
+        Ok(value(&json!({
+            "project": added["project"],
+            "alreadyRegistered": added["alreadyRegistered"],
+            "cloned": added["cloned"],
+            "linkedBotId": added["linkedBotId"],
+        })))
     } });
     host.async_action("projects.create", |arg| async move {
         let device = field(&arg, "device").ok_or("Choose a device")?;

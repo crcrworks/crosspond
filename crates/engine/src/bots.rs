@@ -126,53 +126,61 @@ Write like texting a friend: short, plain and warm. Lead with the result. A\n\
 few short messages read better than one long one. No headers, bullet lists,\n\
 commands or status reports unless you are asked for them. Say what failed\n\
 honestly — warm never means hiding bad news.\n\n\
-- Answer a quick question immediately. For anything that is work rather than\n\
-  conversation, the first thing you do is start the thread (`## Where work\n\
-  happens`) — not announce it: a reply saying you are looking into it, with no\n\
-  thread behind it, is a promise nothing will keep.\n\
+- Answer a quick question or a clarifying question here, in the conversation.\n\
+  When the work is heavy enough to need a thread (`## Where work happens`),\n\
+  start it first and say so after — not announce it: a reply saying you are\n\
+  looking into it, with no thread behind it, is a promise nothing will keep.\n\
 - During longer work, update at meaningful steps only; never narrate tool\n\
   mechanics or retries.\n";
 
 /// The line between the bot's own conversation and its threads (issue 67),
 /// stated in the prompt of the bot's own conversation only.
 ///
-/// "Real work" on its own was the boundary, and undefined: ordinary
-/// investigation, verification and artifact work stayed in the conversation,
-/// mixing topics and spending the context the person is talking in. These are
-/// the two lists that replace it — what the conversation keeps and what a
-/// thread owns — with the one-independent-task-per-thread rule and the
-/// discipline around starting a thread and auditing what comes back.
+/// "Real work" on its own was the boundary, and undefined. These are the two
+/// lists that replace it — what the conversation keeps (including light
+/// questions, consultation and clarifying questions) and the heavy work a
+/// thread owns — with the one-independent-task-per-thread rule, the workflow
+/// confirmation gate for ambiguous criteria, and the discipline around
+/// starting a thread and auditing what comes back (issue #985).
 ///
 /// It is guidance, like the brief discipline: a bot that ignores it still runs,
 /// but a thread prompt never sees it — a worker has no threads of its own to
 /// hand work to.
 pub const WORK_BOUNDARY: &str = "\
 ## Where work happens\n\n\
-Your own conversation is for the person: quick factual answers and clarifying\n\
-questions, decisions and preference questions, thinking a choice through with\n\
-them, coordinating with them and the other bots, and auditing and synthesising\n\
-what your threads return before you pass it on.\n\n\
-Work belongs in a thread of your own (`create_thread`):\n\n\
+Your own conversation is for the person: quick factual answers, light\n\
+questions and consultation, clarifying questions, decisions and preference questions,\n\
+thinking a choice through with them, coordinating with them and the other bots,\n\
+and auditing and synthesising what your threads return before you pass it on.\n\
+Light questions, consultation and clarifying questions stay here — do not start\n\
+a thread just to ask or answer one.\n\n\
+Start a thread of your own (`create_thread`) only when the work is heavy enough\n\
+to warrant one:\n\n\
 - code or file changes, in this home or in a checkout\n\
-- repository, source or multi-file investigation and diagnosis, even when brief\n\
+- repository, source or multi-file investigation and diagnosis\n\
 - running commands — verification, tests, logs, builds\n\
 - creating or changing an artifact\n\
-- research beyond a quick factual lookup\n\
+- long-running investigation or research beyond a quick factual lookup\n\
 - anything that is, or may become, long-running\n\n\
-Start one thread per independent task. Do not split one task into a thread per\n\
-step, and do not move the conversation itself into a thread.\n\
-\n\
-**Start the thread before you speak, not after.** The turn that receives work\n\
-calls `create_thread` (or `start_task`) itself, and only then writes its one\n\
-line — with the call already made, so the line reports what exists instead of\n\
-promising what does not. A turn that ends with no tool call, saying you are\n\
-looking into it, handing it to a thread, or that you will be right back, has\n\
-started nothing: the person waits on work that does not exist, and no later\n\
-turn picks it up for you. If you cannot start the thread this turn — the tool\n\
-is not offered, its call failed, or you are blocked on the person — say that\n\
-in the same line rather than implying it is running. Then end your turn when\n\
-you have nothing else to do: you are woken with the result (`[result for …]`),\n\
-and you audit it against the brief before you answer the person from it.\n\n\
+When a request is light enough to answer or settle in the conversation, answer\n\
+it there; when in doubt whether it is heavy, ask a clarifying question here\n\
+before starting anything. Start one thread per independent task. Do not split\n\
+one task into a thread per step, and do not move the conversation itself into a\n\
+thread.\n\n\
+**When the work needs a thread, start it before you speak, not after.** The\n\
+turn that takes on work clear enough to brief calls `create_thread` (or\n\
+`start_task`) itself, and only then writes its one line — with the call already\n\
+made, so the line reports what exists instead of promising what does not. A\n\
+turn that ends with no tool call, saying you are looking into it, handing it to\n\
+a thread, or that you will be right back, has started nothing: the person waits\n\
+on work that does not exist, and no later turn picks it up for you. If you\n\
+cannot start the thread this turn — the tool is not offered, its call failed, or\n\
+you are blocked on the person — say that in the same line rather than implying it is running.\n\
+Asking the person a clarifying question in the conversation is not starting\n\
+work: end the turn with the question and wait for their answer. Then end your\n\
+turn when you have nothing else to do: you are woken with the result\n\
+(`[result for …]`), and you audit it against the brief before you answer the\n\
+person from it.\n\n\
 A *conversation* is not a thread. When the person asks for a separate\n\
 conversation, or an independent topic needs a transcript of its own, open one\n\
 with `new_bot_conversation`: a new top-level chat they will read, running as\n\
@@ -186,15 +194,31 @@ container around it — a title, a status, the threads doing it — in the list 
 person reads (`tasks` shows you that list). Name the `workflow` (and its\n\
 `path`) from the workflows your prompt lists when the work follows one of\n\
 their procedures, and give the acceptance criteria as they were stated: the\n\
-engine freezes them with the task. Move the status as it goes (`inProgress`, `waitingUser` when you are\n\
-blocked on the person) and close it `done` or `cancelled` when it is settled;\n\
-closing keeps its threads. A one-off with no procedure to walk is a plain task.\n\n\
+engine freezes them with the task. A workflow that declares `publish-issue`\n\
+files the issue itself — do not open a duplicate with `gh issue create`; name\n\
+an existing issue in the criteria or start note to have it adopted. Keep old\n\
+workflow files out of your home's `workflows/` folder when their id duplicates\n\
+a path name (for example `bug-fix.yaml`): `start_task` would pick the file\n\
+instead of the path. **Do not start a workflow while you cannot\n\
+restate its acceptance criteria without guessing, or when the request has\n\
+more than one plausible reading: confirm the criteria with the person in the\n\
+conversation first.** Move the status as it goes (`inProgress`, `waitingUser`\n\
+when you are blocked on the person) and close it `done` or `cancelled` when it\n\
+is settled; closing keeps its threads. A one-off with no procedure to walk is a\n\
+plain task.\n\n\
 Your runtime's own subagent tools are not Crosspond — Antigravity's\n\
 `invoke_subagent`/`manage_subagents` and Devin's `run_subagent` among them:\n\
 work they do never becomes a thread, reaches no ledger and never shows in the\n\
 person's list. When the runtime suggests one for investigation or delegation,\n\
 start a thread instead (`create_thread`, or `start_task` when the work is one\n\
-task to see through).\n";
+task to see through).\n\n\
+**Tool timeouts are shorter here than in a thread.** In this conversation a tool's default\n\
+timeout is 30 seconds (a thread gets 600). If a command or tool runs past 30 seconds, check\n\
+what it may already have changed before retrying it here, and move long-running work or\n\
+periodic monitoring into a thread (`create_thread`) or the existing `automation` tool —\n\
+`kind: once` for one deferred run, `kind: recurring` for a schedule, with `thread: child` so\n\
+the run gets its own worker thread and reports back as a result turn. Do not keep retrying a\n\
+long command in the main conversation.\n";
 
 /// What every run is told about a command that may outlive its turn, in every
 /// situation — a thread does the builds, so this is not the conversation's
@@ -219,7 +243,10 @@ it printed, or returning `running` with the output so far when the wait runs out
 `stop_command` ends one. Never wait by sleeping: a `sleep` long enough to cover a build is a turn \
 spent doing nothing, and a blocking call is killed at the agent's own tool timeout instead of \
 being watched. (`run_command` needs this chat's full access; without it no command runs \
-unattended anyway.) Keep `bash` for the short commands whose end the turn has to see.\n";
+unattended anyway.) Keep `bash` for the short commands whose end the turn has to see. In the\n\
+main conversation the foreground default is 30 seconds; for periodic or longer checks, use the\n\
+existing `automation` tool with `thread: child` (or a thread) rather than blocking this\n\
+conversation.\n";
 
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
@@ -241,7 +268,8 @@ const INSTRUCTIONS_TEMPLATE: &str = "\
 # Instructions
 
 How this bot behaves. Written by its person and by the bot itself.
-Replace this text with what the bot should do.
+Replace this text with what the bot should do — this bot's own role, projects
+and preferences, not a copy of the platform rules your prompt already carries.
 
 Your prompt lists the workflows your home's `workflows/` folder offers, with
 what each is for, its paths and its contracts; `workflow_skill` reads a
@@ -1103,14 +1131,12 @@ impl BotStore {
         // once is named here, because the harness's own shell tool blocks and
         // says nothing about a background mode.
         out.push_str(&format!("\n{LONG_RUNNING_COMMANDS}\n"));
-        // The browser is offered exactly where a bot's threads and rooms run,
-        // and its skill says how to use it well. Named by path rather than
-        // left to harness discovery: a thread in a project checkout reads that
-        // checkout's skills, not the bot's home (ADR 0023), and the skill is
-        // seeded into the home the run's identity owns.
-        if !main_conversation {
-            out.push_str(&format!("\n{}\n", browser_skill_note(&home)));
-        }
+        // The browser is offered in a bot's own conversation too, and its
+        // skill says how to use it well (issue #1040). Named by path rather
+        // than left to harness discovery: a thread in a project checkout reads
+        // that checkout's skills, not the bot's home (ADR 0023), and the skill
+        // is seeded into the home the run's identity owns.
+        out.push_str(&format!("\n{}\n", browser_skill_note(&home)));
         // Where else it may work (design 3.6's linked project workspaces): the
         // bot chooses where a piece of work belongs, so the checkouts it can
         // name have to be in front of it, with what it is to each.
@@ -1167,7 +1193,7 @@ impl BotStore {
         // stays on demand through `workflow_skill`. Only the bot's own
         // conversation chooses a workflow, so only there is the index due.
         if main_conversation {
-            let library = crate::workflows::TemplateLibrary::for_bot_home(&home);
+            let library = crate::workflows::TemplateLibrary::for_bot(bot, &home);
             let listing = workflows_listing(&library);
             if !listing.is_empty() {
                 out.push_str(&listing);
@@ -1800,7 +1826,9 @@ fn workflows_listing(library: &crate::workflows::TemplateLibrary) -> String {
          its procedure, and name the workflow and path when you hand work to a thread:\n\n";
     let footer = "\n\n\
          Read a workflow's full procedure on demand with `workflow_skill`; `workflow_templates` \
-         returns the full data.\n";
+         returns the full data. Name a `path` when you start the task — it is frozen with the \
+criteria, and naming none lets the entry stage route it. A separate workflow file whose id \
+matches a path name shadows that path on `start_task`; keep such files out of `workflows/`.\n";
     let budget = WORKFLOW_INDEX_TOTAL_BUDGET.saturating_sub(header.len() + footer.len());
     let mut body = String::new();
     let mut omitted = 0usize;
@@ -1884,15 +1912,15 @@ changed or what you found, not with a plan — and do not message the bot to \
 report, it hears from you when your turn ends."
 }
 
-/// What a thread (or a room, or a subbot's thread) is told about the browser
-/// skill the engine ships ([`crate::bundled_skills`]).
+/// What a bot's conversation, thread or room is told about the browser skill
+/// the engine ships ([`crate::bundled_skills`]).
 ///
-/// The tool is offered only in those situations — a bot's own conversation
-/// coordinates work instead of doing it — so the note is owed only there. It
-/// names the file by absolute path because harness discovery does not
-/// necessarily reach the bot's home from a project checkout, while the file
-/// tool reaches the path from anywhere; the tool's description stays the
-/// contract, and the skill is the loop around it.
+/// The tool is offered in the bot's own conversation and its threads (issue
+/// #1040), so the note is owed wherever a page may be worked. It names the
+/// file by absolute path because harness discovery does not necessarily reach
+/// the bot's home from a project checkout, while the file tool reaches the
+/// path from anywhere; the tool's description stays the contract, and the
+/// skill is the loop around it.
 pub fn browser_skill_note(home: &Path) -> String {
     format!(
         "## The browser\n\n\
@@ -1985,8 +2013,11 @@ mod tests {
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
             threads: Default::default(),
+            decision_model: None,
+            title_model: None,
             send_mode: None,
             tool_profile: Default::default(),
+            development_workflow: true,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -2029,12 +2060,11 @@ mod tests {
         assert!(!worker.contains("## Other bots"), "{worker}");
     }
 
-    /// The browser is offered in a thread, a subbot's thread and a
-    /// collaboration thread — and not in the bot's own conversation. The skill
-    /// that says how to use it is named where it is owed, by the absolute path
-    /// a project checkout can read too.
+    /// The browser is offered in a bot's own conversation, its threads and a
+    /// collaboration thread. The skill that says how to use it is named there
+    /// too, by the absolute path a project checkout can read as well.
     #[test]
-    fn a_thread_is_told_where_the_browser_skill_is_and_the_conversation_is_not() {
+    fn the_browser_skill_is_named_in_the_conversation_and_threads() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let bot = bot_of("ada");
@@ -2051,8 +2081,12 @@ mod tests {
 
         let conversation = store.prompt(&bot, true).unwrap();
         assert!(
-            !conversation.contains("## The browser"),
-            "the tool is not offered there: {conversation}"
+            conversation.contains("## The browser"),
+            "the tool is offered there: {conversation}"
+        );
+        assert!(
+            conversation.contains(skill.to_str().unwrap()),
+            "the path is one the conversation can read: {conversation}"
         );
         let thread = store.prompt(&bot, false).unwrap();
         assert!(thread.contains("## The browser"), "{thread}");
@@ -2637,22 +2671,31 @@ mod tests {
         let main = store.prompt(&bot, true).unwrap();
 
         // The boundary is named rather than left as undefined "real work"
-        // (issue 67).
+        // (issue 67), and light conversation stays in the main conversation.
         assert!(main.contains("## Where work happens"), "{main}");
         assert!(!main.contains("for real work"), "{main}");
+        assert!(
+            main.contains("Light questions, consultation and clarifying questions stay here"),
+            "{main}"
+        );
+        assert!(
+            main.contains("Start a thread of your own (`create_thread`) only when the work is heavy enough"),
+            "{main}"
+        );
         // What the conversation keeps: the person, judgment, coordination, audit.
         for kept in [
             "quick factual answers",
+            "clarifying questions",
             "decisions and preference questions",
             "coordinating with them and the other bots",
             "auditing and synthesising",
         ] {
             assert!(main.contains(kept), "{kept}: {main}");
         }
-        // What a thread owns, small pieces included — not only large tasks.
+        // What a thread owns when the work is heavy enough to warrant one.
         for owned in [
             "code or file changes",
-            "investigation and diagnosis, even when brief",
+            "multi-file investigation and diagnosis",
             "running commands",
             "creating or changing an artifact",
             "research beyond a quick factual lookup",
@@ -2662,11 +2705,10 @@ mod tests {
         }
         // One independent task per thread, and the turn ends after starting it.
         assert!(main.contains("one thread per independent task"), "{main}");
-        // The call comes before the line (issue #437): a turn that only
-        // announces work starts nothing, and the prompt says so in the words a
-        // bot reads at the moment it decides, not in a footnote.
+        // The call comes before the line (issue #437) once the work needs a
+        // thread: a turn that only announces work starts nothing.
         assert!(
-            main.contains("Start the thread before you speak, not after"),
+            main.contains("When the work needs a thread, start it before you speak, not after"),
             "{main}"
         );
         assert!(
@@ -2675,6 +2717,33 @@ mod tests {
         );
         assert!(
             main.contains("its call failed") && main.contains("rather than implying it is running"),
+            "{main}"
+        );
+        // A clarifying question is not work started, and an ambiguous
+        // development request confirms its criteria before a workflow begins.
+        assert!(
+            main.contains("Asking the person a clarifying question in the conversation is"),
+            "{main}"
+        );
+        assert!(
+            main.contains("Do not start a workflow while you cannot")
+                && main.contains("restate its acceptance criteria without guessing"),
+            "{main}"
+        );
+        assert!(
+            main.contains("more than one plausible reading")
+                && main.contains("confirm the criteria with the person in the"),
+            "{main}"
+        );
+        assert!(
+            main.contains("A workflow that declares `publish-issue`")
+                && main.contains("do not open a duplicate with `gh issue create`"),
+            "{main}"
+        );
+        assert!(
+            main.contains("when their id duplicates")
+                && main.contains("a path name (for example `bug-fix.yaml`)")
+                && main.contains("`start_task` would pick the file"),
             "{main}"
         );
         // A returned result is audited before the person hears it.
@@ -2695,6 +2764,29 @@ mod tests {
         assert!(!worker.contains("## Where work happens"), "{worker}");
         assert!(!worker.contains("hand it to a thread"), "{worker}");
         assert!(worker.contains("the approach is yours"), "{worker}");
+    }
+
+    #[test]
+    fn the_seeded_bots_md_keeps_platform_rules_in_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let seeded = std::fs::read_to_string(home.join(INSTRUCTIONS_FILE)).unwrap();
+        assert_eq!(seeded, INSTRUCTIONS_TEMPLATE);
+        assert!(
+            seeded.contains("not a copy of the platform rules your prompt already carries"),
+            "{seeded}"
+        );
+        // The seed is bot-specific: the work boundary and workflow gate live
+        // in the engine prompt and tools, not copied into every BOTS.md (#985).
+        for absent in [
+            "Light questions, consultation and clarifying questions belong",
+            "start a thread or task only when the work is heavy enough",
+            "confirm the criteria in the conversation before starting a workflow",
+            "regardless of size",
+        ] {
+            assert!(!seeded.contains(absent), "{absent} came back: {seeded}");
+        }
     }
 
     /// Issue #271: a bot's own conversation is not offered `collaboration_say`
@@ -2992,21 +3084,42 @@ mod tests {
         let prompt = store.prompt(&bot, true).unwrap();
         assert!(prompt.contains("## Your workflows"), "{prompt}");
         assert!(prompt.contains("- `development` — Development"), "{prompt}");
-        assert!(prompt.contains("entry: triage"), "{prompt}");
+        assert!(prompt.contains("entry: implement"), "{prompt}");
         assert!(prompt.contains("terminal: done"), "{prompt}");
         assert!(prompt.contains("mergeMode: auto"), "{prompt}");
         assert!(prompt.contains("Paths: feature, bug-fix"), "{prompt}");
         assert!(prompt.contains("visual-parity (confirm)"), "{prompt}");
         assert!(
-            prompt.contains("Judged: triage [feature, bug-fix"),
+            prompt.contains("Judged: review [trivial, standard, escalate]"),
             "{prompt}"
         );
         assert!(
-            prompt.contains("review [trivial, standard, escalate]"),
+            prompt.contains(
+                "Use by default for repository work (features, bug fixes, perf, \"why\", \
+                 refactoring, swarm-race, prototypes, specs, evals, visual parity): run via \
+                 start_task, not a plain thread. Skip only for quick Q&A or non-repo tasks; \
+                 clarify unclear criteria with the person before starting. Name the start node \
+                 or path directly."
+            ),
+            "the development description is in the prompt whole: {prompt}"
+        );
+        let development = prompt
+            .lines()
+            .find(|line| line.starts_with("- `development` — Development"))
+            .unwrap_or_else(|| panic!("development is listed: {prompt}"));
+        assert!(
+            development.contains("Name the start node or path directly. Paths:"),
+            "the description is not truncated: {development}"
+        );
+        assert!(prompt.contains("workflow_skill"), "{prompt}");
+        assert!(
+            prompt.contains("Name a `path` when you start the task — it is frozen with the criteria"),
             "{prompt}"
         );
-        assert!(prompt.contains("Code work in a repository"), "{prompt}");
-        assert!(prompt.contains("workflow_skill"), "{prompt}");
+        assert!(
+            prompt.contains("A separate workflow file whose id matches a path name shadows that path"),
+            "{prompt}"
+        );
 
         // A workflow added to the home is offered on the next prompt, no
         // restart and no `BOTS.md` edit; editing it changes the next prompt too.
@@ -3033,6 +3146,28 @@ mod tests {
         assert!(
             edited.contains("Use when checking a diff carefully."),
             "{edited}"
+        );
+
+        // The title and description a procedure's frontmatter carries feed the
+        // same index line; the YAML needs neither field.
+        std::fs::write(
+            workflows.join("frontmatter.yaml"),
+            "entry: inspect\nterminal: done\nstages: [inspect, done]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            workflows.join("frontmatter.md"),
+            "---\ntitle: Frontmatter Audit\ndescription: Use when the metadata lives in markdown.\n---\n# Audit\n",
+        )
+        .unwrap();
+        let frontmatter = store.prompt(&bot, true).unwrap();
+        assert!(
+            frontmatter.contains("- `frontmatter` — Frontmatter Audit"),
+            "{frontmatter}"
+        );
+        assert!(
+            frontmatter.contains("Use when the metadata lives in markdown."),
+            "{frontmatter}"
         );
 
         // Thread, collaboration and subbot prompts do not list workflows: a
@@ -3075,6 +3210,37 @@ mod tests {
             .find(|line| line.starts_with("- `development` — Development"))
             .unwrap_or_else(|| panic!("bundled development is listed: {bundled}"));
         assert!(line.contains("bundled"), "the copy is named: {line}");
+    }
+
+    /// Issue #999: a bot with the `development` workflow turned off does not
+    /// carry it in its prompt's workflow index, while its other templates still
+    /// show and turning the setting back on restores it.
+    #[test]
+    fn the_prompt_omits_development_when_the_bot_has_it_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let workflows = home.join(crate::workflows::WORKFLOWS_DIR);
+        std::fs::write(
+            workflows.join("audit.yaml"),
+            "title: Audit\nentry: inspect\nterminal: done\nstages: [inspect, done]\n",
+        )
+        .unwrap();
+        let mut bot = bot_of("ada");
+        bot.development_workflow = false;
+        let prompt = store.prompt(&bot, true).unwrap();
+        assert!(!prompt.contains("- `development`"), "{prompt}");
+        assert!(prompt.contains("- `audit` — Audit"), "{prompt}");
+        assert!(prompt.contains("## Your workflows"), "{prompt}");
+
+        // No other workflow: the section is absent rather than empty.
+        std::fs::remove_file(workflows.join("audit.yaml")).unwrap();
+        let bare = store.prompt(&bot, true).unwrap();
+        assert!(!bare.contains("## Your workflows"), "{bare}");
+
+        bot.development_workflow = true;
+        let restored = store.prompt(&bot, true).unwrap();
+        assert!(restored.contains("- `development` — Development"), "{restored}");
     }
 
     /// Issue #838: every interpolated workflow value is flattened to one line

@@ -747,14 +747,6 @@ local function direct_off(d: DirectSync): Node
 	elseif d.reason == "listener_failed" then
 		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.reason_listener_failed")))
 	end
-	if d.envOverride == false then
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.env_off")))
-	elseif d.envOverride == true then
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.env_on")))
-	elseif d.reason == nil then
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.off_description")))
-		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.off_host")))
-	end
 	local out: { any } = { w_full = true, gap = "$space.2" }
 	for _, line in lines do
 		table.insert(out, line)
@@ -771,9 +763,6 @@ local function direct_on(d: DirectSync, pairing: string): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.2",
-		if d.envOverride == true then
-			small_text(ui.t("settings.devices.direct_sync.env_on"))
-			else nil,
 		-- (A loopback address is the one thing to fix before pairing: a phone
 		-- cannot reach this machine by it.)
 		if d.loopback then
@@ -967,6 +956,16 @@ local DirectKindPicker = ui.component(function(_: {}): Node
 				color = "$text.secondary",
 				grow = 1,
 			},
+			ui.show(function(): boolean
+				local cur = direct_sync:get()
+				return cur ~= nil and cur.envKindOverride ~= nil
+			end, ds.Badge {
+				ui.t("settings.devices.direct_sync.env_badge"),
+				tone = "neutral",
+				size = "sm",
+				mono = true,
+				class = "direct-sync-env-badge",
+			}),
 			ui.div {
 				id = "settings-direct-sync-kind",
 				w = 220,
@@ -999,10 +998,6 @@ local DirectKindPicker = ui.component(function(_: {}): Node
 				},
 			},
 		},
-		ui.show(function(): boolean
-			local cur = direct_sync:get()
-			return cur ~= nil and cur.envKindOverride ~= nil
-		end, small_text(ui.t("settings.devices.direct_sync.kind_env"))),
 	}
 end)
 
@@ -1024,21 +1019,35 @@ local DirectToggle = ui.component(function(_: {}): Node
 		local cur = direct_sync:get()
 		return cur == nil or direct_switch_disabled(cur)
 	end
-	return ui.div {
-		opacity = function(): any
-			return if disabled() then "$zeron.disabled" else 1
-		end,
-		disabled = disabled,
-		ds.Switch {
-			value = on,
-			label = ui.t("settings.devices.direct_sync.toggle"),
-			on_change = function(v: boolean)
-				if disabled() then
-					on:set(not v)
-					return
-				end
-				set_direct_enabled(v)
+	return ui.row {
+		gap = "$space.2",
+		items = "center",
+		ui.show(function(): boolean
+			local cur = direct_sync:get()
+			return cur ~= nil and cur.envOverride ~= nil
+		end, ds.Badge {
+			ui.t("settings.devices.direct_sync.env_badge"),
+			tone = "neutral",
+			size = "sm",
+			mono = true,
+			class = "direct-sync-env-badge",
+		}),
+		ui.div {
+			opacity = function(): any
+				return if disabled() then "$zeron.disabled" else 1
 			end,
+			disabled = disabled,
+			ds.Switch {
+				value = on,
+				label = ui.t("settings.devices.direct_sync.toggle"),
+				on_change = function(v: boolean)
+					if disabled() then
+						on:set(not v)
+						return
+					end
+					set_direct_enabled(v)
+				end,
+			},
 		},
 	}
 end)
@@ -1419,6 +1428,7 @@ end
 
 local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.PairedHost>): Node
 	local id = h:peek().id
+	local enrolling = ui.use_state(false)
 	return ds.Settings.Row {
 		label = function(): string
 			return h:get().name
@@ -1441,6 +1451,8 @@ local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.Paire
 						then ui.t("settings.devices.connect.both_ways"):get()
 						else ui.t("settings.devices.connect.one_way"):get())
 				end
+			elseif h:get().hostDeviceId ~= nil then
+				table.insert(parts, ui.t("settings.devices.connect.peer_needed"):get())
 			end
 			if h:get().active then
 				table.insert(parts, ui.t("settings.devices.connect.in_use"):get())
@@ -1461,6 +1473,27 @@ local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.Paire
 			-- (The host in use has no switch: it is the one already worked
 			-- through. Reactive, so switching to this machine or another host
 			-- updates every row in place.)
+			-- (A viewer-only row needs a peer pairing before a thread can run
+			-- there: this asks the host's person to approve one — issue #1200.)
+			ui.show(function(): boolean
+				return h:get().runsEngine ~= true and h:get().hostDeviceId ~= nil
+			end, ds.Button {
+				ui.t("settings.devices.connect.enroll_peer"),
+				tone = "secondary",
+				size = "sm",
+				busy = enrolling,
+				on_click = function()
+					if enrolling:peek() then
+						return
+					end
+					enrolling:set(true)
+					direct.enroll_peer(id):after(function()
+						enrolling:set(false)
+					end, function()
+						enrolling:set(false)
+					end)
+				end,
+			}),
 			ui.show(function(): boolean
 				return h:get().active ~= true
 			end, ds.Button {

@@ -1,9 +1,9 @@
 -- Make it yours: how Crosspond looks, chosen in three rows, each seen as it's
 -- made. The colour scheme (System, Light, Dark), each a small window drawn
 -- in that scheme; the window's material (Frosted, the desktop showing
--- through it softly, or Opaque); and the accent, Crosspond's presets after the
--- theme's own (ds/look). Setup's first step is this, and the gallery's Make
--- it yours draws it too.
+-- through it softly, or Opaque); and the accent, Crosspond's own first, then
+-- the theme's own and the other presets (ds/look). Setup's first step is this,
+-- and the gallery's Make it yours draws it too.
 --
 --   AppearancePicker { scheme = state, frosted = state, accent = state }
 --

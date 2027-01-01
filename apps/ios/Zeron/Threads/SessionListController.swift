@@ -13,6 +13,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         case botChild(String)
         /// "＋ N more" under a bot whose chats do not all fit (issue #227).
         case botMore(String)
+        /// "Show less" at the foot of a bot branch opened whole: folds it
+        /// back to the first five (issue #835; Desktop's pager).
+        case botLess(String)
         case header(String)
         /// "Show N more" at a section's foot (Activity's Archived).
         case more(String)
@@ -32,6 +35,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     /// How many chats a bot's branch folds, and the first of them named
     /// quietly at the "N more" row's right.
     private var botMore: [String: (count: Int, detail: String)] = [:]
+    /// The bots whose opened branch draws its "Show less" foot row.
+    private var botLess = Set<String>()
     /// The bots whose whole branch is open (a tap on "N more"). Held for the
     /// process, as the mock decides: a restart shows the first five again.
     private var expandedBots = Set<String>()
@@ -126,6 +131,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             guard let self, let more = self.botMore[id] else { return }
             cell.configure(count: more.count, detail: more.detail, botId: id)
         }
+        let botLessReg = UICollectionView.CellRegistration<BotMoreCell, String> { cell, _, id in
+            cell.configureShowLess(botId: id)
+        }
         let noteReg = UICollectionView.CellRegistration<ListNoteCell, String> { [weak self] cell, _, id in
             guard let note = self?.notes[id] else { return }
             cell.configure(note.title, detail: note.detail)
@@ -168,6 +176,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             case let .bot(id): cv.dequeueConfiguredReusableCell(using: botReg, for: path, item: id)
             case let .botChild(id): cv.dequeueConfiguredReusableCell(using: botChildReg, for: path, item: id)
             case let .botMore(id): cv.dequeueConfiguredReusableCell(using: botMoreReg, for: path, item: id)
+            case let .botLess(id): cv.dequeueConfiguredReusableCell(using: botLessReg, for: path, item: id)
             case let .note(id): cv.dequeueConfiguredReusableCell(using: noteReg, for: path, item: id)
             case let .folder(id): cv.dequeueConfiguredReusableCell(using: folderReg, for: path, item: id)
             case let .header(id) where self?.collapsible == true: cv.dequeueConfiguredReusableCell(using: sectionReg, for: path, item: id)
@@ -222,6 +231,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         var nextBotChildren: [String: BotChildRowVM] = [:]
         var nextBotLast = Set<String>()
         var nextBotMore: [String: (count: Int, detail: String)] = [:]
+        var nextBotLess = Set<String>()
         var nextNotes: [String: (title: String, detail: String)] = [:]
         var changed: [Item] = []
         for s in sections {
@@ -258,15 +268,18 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 items.append(.bot(b.id))
                 // Its additional chats, indented under it (issue #227): the
                 // first five, or the whole branch once it was opened.
-                let collapsed = b.children.count > BotChildRowVM.shownWhenCollapsed && !expandedBots.contains(b.id)
+                let pager = BotChildRowVM.pager(childCount: b.children.count, expanded: expandedBots.contains(b.id))
+                let collapsed = if case .more = pager { true } else { false }
                 let shown = collapsed ? Array(b.children.prefix(BotChildRowVM.shownWhenCollapsed)) : b.children
-                let rest = b.children.count - shown.count
+                // The pager's row is the branch's last leaf, folded or open
+                // (issue #835): the branch closes there, not on a chat.
+                let pagerLast = pager != .none
                 for (i, child) in shown.enumerated() {
                     // The branch closes on the last row drawn under the bot. A
                     // child that starts or stops being last is redrawn even
                     // when its own row did not change, or the hairline would
                     // keep closing in the old place (issue #227).
-                    let last = rest == 0 && i == shown.count - 1
+                    let last = !pagerLast && i == shown.count - 1
                     if let old = botChildren[child.id], old != child || botChildLast.contains(child.id) != last {
                         changed.append(.botChild(child.id))
                     }
@@ -274,11 +287,15 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                     if last { nextBotLast.insert(child.id) }
                     items.append(.botChild(child.id))
                 }
-                if rest > 0 {
+                if case .more(let rest) = pager {
                     let detail = b.children.dropFirst(shown.count).prefix(2).map(\.title).joined(separator: " · ")
                     if botMore[b.id]?.count != rest || botMore[b.id]?.detail != detail { changed.append(.botMore(b.id)) }
                     nextBotMore[b.id] = (count: rest, detail: detail)
                     items.append(.botMore(b.id))
+                } else if pager == .less {
+                    if !botLess.contains(b.id) { changed.append(.botLess(b.id)) }
+                    nextBotLess.insert(b.id)
+                    items.append(.botLess(b.id))
                 }
             }
             for f in s.folders {
@@ -310,6 +327,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         botChildren = nextBotChildren
         botChildLast = nextBotLast
         botMore = nextBotMore
+        botLess = nextBotLess
         notes = nextNotes
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
@@ -343,6 +361,11 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         case let .botMore(id):
             // Opens that bot's branch only; the row itself is not a place.
             expandedBots.insert(id)
+            UISelectionFeedbackGenerator().selectionChanged()
+            reload(animated: true)
+        case let .botLess(id):
+            // Folds that bot's branch back to the first five (issue #835).
+            expandedBots.remove(id)
             UISelectionFeedbackGenerator().selectionChanged()
             reload(animated: true)
         case let .folder(id):
@@ -534,6 +557,21 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         if let path = indexPaths.first, case let .header(id) = dataSource.itemIdentifier(for: path), let menu = headerMenu(id) {
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
         }
+        // A bot's chats hang under its row rather than in `sessions`: give
+        // them the same long-press menu (archive, rename, delete) on the
+        // thread they long-pressed.
+        if let path = indexPaths.first, case let .botChild(id) = dataSource.itemIdentifier(for: path) {
+            return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+                guard let self else { return nil }
+                let pinned = self.app.row(id)?.pinned ?? false
+                return UIMenu(children: [
+                    UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(id, !pinned) },
+                    UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in self.rename(id) },
+                    UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self.app.archive(id) },
+                    self.deleteAction(id),
+                ])
+            }
+        }
         guard let path = indexPaths.first, let id = sessionId(path), let vm = sessions[id] else { return nil }
         let archivedRow = isArchivedRow(path)
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
@@ -651,7 +689,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
     private func rename(_ id: String) {
         let alert = UIAlertController(title: "Rename Session", message: nil, preferredStyle: .alert)
-        alert.addTextField { [weak self] in $0.text = self?.sessions[id]?.title }
+        alert.addTextField { [weak self] in
+            guard let self else { return }
+            $0.text = self.sessions[id]?.title ?? self.botChildren[id]?.title
+        }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Rename", style: .default) { [weak self] _ in
             let title = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""

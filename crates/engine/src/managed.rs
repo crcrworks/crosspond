@@ -384,6 +384,7 @@ fn relaunch_self() -> anyhow::Result<()> {
     let exe = installed_executable(&std::env::current_exe()?, &zeron_update::detect_install());
     let mut command = Command::new(exe);
     command.args(std::env::args_os().skip(1));
+    zeron_launch::sanitize_command_temp_env(&mut command);
     let child = spawn_detached(&mut command)?;
     reap(child);
     Ok(())

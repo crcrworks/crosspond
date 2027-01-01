@@ -76,6 +76,7 @@ export type Name =
 	| "document-add"
 	| "global"
 	| "checklist"
+	| "issue"
 	| "chat-round-line"
 	| "side-chat"
 	| "folder-with-files"
@@ -144,6 +145,13 @@ export type Name =
 	| "paperclip"
 	| "restart"
 	| "scissors"
+	-- The composer sketch pad's tools and history.
+	| "sketch-hand"
+	| "sketch-line"
+	| "sketch-rect"
+	| "sketch-ellipse"
+	| "sketch-undo"
+	| "sketch-redo"
 
 -- `name` may be a function: the icon follows it (a checkout's folder or
 -- worktree).

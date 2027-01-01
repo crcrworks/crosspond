@@ -416,6 +416,28 @@ impl InputLedger {
         Ok(record)
     }
 
+    /// Update the recorded answer of a row already answered for a
+    /// privileged command (e.g. from "running" to its exit status/output).
+    /// Keeps the row answered and never accepts a non-answered row.
+    pub fn update_answered(
+        &self,
+        id: &str,
+        answers: Vec<UserInputAnswer>,
+        now_ms: i64,
+    ) -> Result<InputRequestRecord, LedgerError> {
+        self.update(now_ms, |state| {
+            let Some(row) = state.requests.iter_mut().find(|r| r.id == id) else {
+                return Err(LedgerError::NotFound);
+            };
+            if row.status != InputRequestStatus::Answered {
+                return Err(LedgerError::AlreadyResolved(row.status));
+            }
+            row.answers = Some(answers);
+            row.answered_at = Some(now_ms);
+            Ok(row.clone())
+        })
+    }
+
     /// Cancel a still-pending request (run ended, chat archived, user closed).
     pub fn cancel(
         &self,
@@ -920,6 +942,63 @@ mod tests {
         assert!(matches!(
             ledger.resolve("r1", vec![], InputActor::human(None, "app"), None, 30),
             Err(LedgerError::AlreadyResolved(InputRequestStatus::Denied))
+        ));
+    }
+
+    #[test]
+    fn cancelling_a_human_workflow_card_closes_it_and_refuses_late_answers() {
+        let ledger = InputLedger::memory();
+        let mut q = UserInputQuestion {
+            id: "q1".into(),
+            header: "Approve workflow completion".into(),
+            question: "Approve finishing this workflow?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            kind: UserInputKind::WorkflowConfirm,
+            ..Default::default()
+        };
+        q.metadata = Some(InputRequestMetadata {
+            requires_human: true,
+            ..Default::default()
+        });
+        let row = record_from_questions(
+            "wf-card".into(),
+            "child".into(),
+            Some("run-9".into()),
+            Some("parent".into()),
+            Some("bot-1".into()),
+            vec![q],
+            1,
+        );
+        ledger.register(row, 10).unwrap();
+        assert_eq!(
+            ledger.resolve(
+                "wf-card",
+                vec![UserInputAnswer {
+                    question_id: "q1".into(),
+                    labels: vec!["Yes".into()]
+                }],
+                InputActor::agent(Some("agent-chat".into())),
+                None,
+                20
+            ),
+            Err(LedgerError::RequiresHuman),
+            "the guard still refuses an agent before cancellation"
+        );
+        let cancelled = ledger.cancel("wf-card", InputActor::system(), 20).unwrap();
+        assert_eq!(cancelled.status, InputRequestStatus::Cancelled);
+        assert!(cancelled.requires_human, "the row keeps its guard");
+        assert!(matches!(
+            ledger.resolve(
+                "wf-card",
+                vec![UserInputAnswer {
+                    question_id: "q1".into(),
+                    labels: vec!["Yes".into()]
+                }],
+                InputActor::human(Some("dev".into()), "app"),
+                None,
+                30
+            ),
+            Err(LedgerError::AlreadyResolved(InputRequestStatus::Cancelled))
         ));
     }
 

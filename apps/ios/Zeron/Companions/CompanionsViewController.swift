@@ -402,7 +402,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             guard let row = agents[id], let doc = row.docId else { return }
             open?(SubagentViewController(app: app, parentId: chatId, docId: doc, title: row.title, running: row.state == .running))
         case let .delegated(id):
-            // A normal chat: it opens as one (its header says Subagent).
+            // A normal chat: it opens as one (its header says Thread).
             openSideChat?(id)
         case let .sideChat(id):
             openSideChat?(id)
@@ -442,7 +442,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     static func forkError(_ error: Error) -> String {
         if case CoreError.HostUnavailable = error { return "Its computer isn't reachable right now" }
-        if case CoreError.Unsupported = error { return "Its computer needs a newer Zeron to fork" }
+        if case CoreError.Unsupported = error { return "Its computer needs a newer Crosspond to fork" }
         return "Couldn't fork this chat"
     }
 

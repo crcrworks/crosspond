@@ -230,6 +230,7 @@ struct Inner {
     scans: std::sync::atomic::AtomicUsize,
     account: Mutex<Option<AccountFn>>,
     links: Mutex<Option<Arc<zeron_rpc::LinkCache>>>,
+    peer_links: Mutex<Option<Arc<crate::peer_links::PeerLinks>>>,
     state: Mutex<State>,
     cache: Mutex<KeyCache>,
     lookup_failed: Mutex<HashMap<String, Instant>>,
@@ -262,6 +263,9 @@ struct Inner {
     /// The agents' usage, accounts and models, as plugins reach them
     /// (plugins/agents), and their events.
     agents: agents::Agents,
+    /// The typed Vault host boundary (vault_host): per-connection plugin
+    /// grants and the Mail/Google/Apple adapters. Plugins never see grants.
+    vault: Arc<crate::vault_host::VaultHost>,
     /// Devices whose windows watch this device's service events, by plugin:
     /// each until it renews.
     watchers: Mutex<HashMap<String, HashMap<String, Instant>>>,
@@ -516,6 +520,7 @@ impl Plugins {
                 scans: Default::default(),
                 account: Mutex::new(None),
                 links: Mutex::new(None),
+                peer_links: Mutex::new(None),
                 state: Mutex::new(state),
                 cache: Mutex::new(cache),
                 lookup_failed: Mutex::new(HashMap::new()),
@@ -541,6 +546,7 @@ impl Plugins {
                 builtin_watch: Mutex::new(None),
                 services: Services::new(&storage, config),
                 agents: agents::Agents::default(),
+                vault: Arc::new(crate::vault_host::VaultHost::new(data_dir)),
                 watchers: Mutex::new(HashMap::new()),
                 watching: Mutex::new(HashSet::new()),
                 notifier: Mutex::new(None),
@@ -572,6 +578,11 @@ impl Plugins {
     /// `zeron.folders()` (the engine's workspace; a test's own).
     pub fn set_folders(&self, folders: impl Fn() -> Vec<String> + Send + Sync + 'static) {
         *lock(&self.inner.folders) = Some(Arc::new(folders));
+    }
+
+    /// The typed Vault host: per-connection plugin grants and host adapters.
+    pub fn vault_host(&self) -> Arc<crate::vault_host::VaultHost> {
+        self.inner.vault.clone()
     }
 
     /// Plugins' agent ops and events (the engine sets their host and feeds).
@@ -613,6 +624,60 @@ impl Plugins {
 
     pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
         *lock(&self.inner.links) = Some(links);
+    }
+
+    pub fn set_peer_links(&self, links: Arc<crate::peer_links::PeerLinks>) {
+        *lock(&self.inner.peer_links) = Some(links);
+    }
+
+    /// A client to another device through the shared transport resolver:
+    /// exact peer, configured cache for its own target, then unlearnt peer
+    /// rows as a last resort.
+    async fn remote_client(
+        &self,
+        target: &str,
+    ) -> Result<
+        crate::remote_transport::RemoteClient,
+        crate::remote_transport::RemoteClientError,
+    > {
+        let links = lock(&self.inner.links).clone();
+        let peer_links = lock(&self.inner.peer_links).clone();
+        crate::remote_transport::resolve_remote_client(target, links, peer_links).await
+    }
+
+    /// Resolve a remote client and call `method` once; a transport failure
+    /// drops that transport's cached link so the next call redials.
+    async fn remote_call(
+        &self,
+        target: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        let resolved = self
+            .remote_client(target)
+            .await
+            .map_err(|error| error.into_rpc_error())?;
+        let transport = resolved.transport;
+        match resolved.client.call(method, params).await {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if matches!(error, RpcError::Closed | RpcError::Transport(_)) {
+                    transport.invalidate(target);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// A timed-out request no longer has the resolved transport in hand; drop
+    /// any cached link for the target so the next attempt dials fresh.
+    fn invalidate_remote(&self, target: &str) {
+        if let Some(links) = lock(&self.inner.links).clone() {
+            links.invalidate(target);
+        }
+        if let Some(links) = lock(&self.inner.peer_links).clone() {
+            links.invalidate(target);
+        }
     }
 
     /// Follow `auth`: a Cloud runner is the only signed-in identity left
@@ -1095,13 +1160,15 @@ impl Plugins {
     /// Tell `device` a key was revoked, so it checks its own now rather
     /// than at its next regular check (best effort: offline, it checks then).
     fn tell_key_revoked(&self, device: String) {
-        let (Some(links), Ok(runtime)) = (lock(&self.inner.links).clone(), tokio::runtime::Handle::try_current()) else {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let this = self.clone();
         runtime.spawn(async move {
-            let told = tokio::time::timeout(DELIVER_TIMEOUT, async {
-                links.client(&device).await?.call(methods::CHECK_PLUGIN_KEY, serde_json::json!({})).await
-            })
+            let told = tokio::time::timeout(
+                DELIVER_TIMEOUT,
+                this.remote_call(&device, methods::CHECK_PLUGIN_KEY, serde_json::json!({})),
+            )
             .await;
             if !matches!(told, Ok(Ok(_))) {
                 tracing::info!(%device, "plugins: couldn't tell the device its key was revoked; it checks on its own");
@@ -1819,6 +1886,8 @@ impl Plugins {
                 // be deleted yet goes when the engine next starts).
                 let plugins_dir = self.inner.plugins_dir.clone();
                 let _ = tokio::task::spawn_blocking(move || sweep_removed(&plugins_dir)).await;
+                // Its Vault connection grants become invalid on removal.
+                self.inner.vault.revoke_plugin(&p.id);
                 if builtin {
                     self.rescan().await;
                     return RpcReply::value(&serde_json::json!({}));
@@ -2555,22 +2624,19 @@ impl Plugins {
             "author_key": author_identity(&entry),
             "data": p.data,
         });
-        let links = lock(&self.inner.links).clone();
+        let this = self.clone();
         let results = futures::future::join_all(targets.into_iter().map(|target| {
             let deliver = deliver.clone();
-            let links = links.clone();
+            let this = this.clone();
             async move {
-                if target == self.inner.device_id {
+                if target == this.inner.device_id {
                     let p: DeliverParams = serde_json::from_value(deliver).expect("built above");
-                    return (target, self.deliver(p).await.to_owned());
+                    return (target, this.deliver(p).await.to_owned());
                 }
-                let Some(links) = links else {
-                    return (target, outcome::OFFLINE.to_owned());
-                };
-                let reply = tokio::time::timeout(DELIVER_TIMEOUT, async {
-                    let client = links.client(&target).await?;
-                    client.call(methods::PLUGIN_DELIVER, deliver).await
-                })
+                let reply = tokio::time::timeout(
+                    DELIVER_TIMEOUT,
+                    this.remote_call(&target, methods::PLUGIN_DELIVER, deliver),
+                )
                 .await;
                 let outcome = match reply {
                     Ok(Ok(reply)) => reply
@@ -2580,10 +2646,9 @@ impl Plugins {
                         .to_owned(),
                     // An engine from before plugins.
                     Ok(Err(RpcError::UnknownMethod(_))) => outcome::NOT_INSTALLED.to_owned(),
-                    Ok(Err(_)) | Err(_) => {
-                        if reply.is_err() {
-                            links.invalidate(&target);
-                        }
+                    Ok(Err(_)) => outcome::OFFLINE.to_owned(),
+                    Err(_) => {
+                        this.invalidate_remote(&target);
                         outcome::OFFLINE.to_owned()
                     }
                 };
@@ -2679,6 +2744,7 @@ fn service_plan(entry: &Entry) -> Option<Plan> {
         allowed: item.allowed.clone(),
         commands: item.commands.clone(),
         hosts: item.network_hosts.clone(),
+        vault: item.vault.clone(),
     })
 }
 
@@ -2731,6 +2797,35 @@ impl service::Hooks for ServiceHooks {
         }
     }
 
+    fn vault(&self, plugin: &str, args: serde_json::Value, done: service::vm::Done) {
+        let Some(inner) = self.inner.upgrade() else {
+            return done(Err("Crosspond is stopping".into()));
+        };
+        let (vault, plugin) = (inner.vault.clone(), plugin.to_owned());
+        let Some(runtime) = tokio::runtime::Handle::try_current().ok() else {
+            return done(Err("Crosspond is stopping".into()));
+        };
+        drop(inner);
+        runtime.spawn_blocking(move || {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let result = if action == "connections" {
+                Ok(serde_json::json!({
+                    "connections": vault.connections_for_plugin(&plugin)
+                }))
+            } else {
+                vault.host_op(&plugin, action, &args).and_then(|result| {
+                    // The plugin gets normalized data only: never a grant,
+                    // token, header or credential.
+                    Ok(redact_host_result(result))
+                })
+            };
+            done(result);
+        });
+    }
+
     /// R11: the snapshot a service loads from is the version allowed, or it
     /// isn't loaded: it's removed, and a rescan makes it again from the
     /// plugin's (checked) folder.
@@ -2745,6 +2840,29 @@ impl service::Hooks for ServiceHooks {
         }
         Err(format!("its files changed since you allowed it ({why}); Crosspond is checking it again"))
     }
+}
+
+/// Normalized host data passes through one more redaction gate before it
+/// reaches a plugin VM (defense in depth; adapters never put credentials in).
+fn redact_host_result(value: serde_json::Value) -> serde_json::Value {
+    fn walk(registry: &crate::secret_redaction::KnownSecretRegistry, value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(text) => {
+                serde_json::Value::String(registry.redact(&text))
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(
+                items.into_iter().map(|item| walk(registry, item)).collect(),
+            ),
+            serde_json::Value::Object(map) => serde_json::Value::Object(
+                map.into_iter()
+                    .map(|(key, item)| (key, walk(registry, item)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+    let registry = crate::secret_redaction::KnownSecretRegistry::global();
+    walk(registry, value)
 }
 
 /// Where plugins' agent events go, and what each plugin was allowed here.
@@ -2892,13 +3010,11 @@ impl Plugins {
             unverified_from: false,
         };
         let name = self.device_name(&target);
-        let Some(links) = lock(&self.inner.links).clone() else {
-            return Refusal::new(reason::OFFLINE, format!("{name} can't be reached: this device isn't connected")).to_json();
-        };
         let params = serde_json::to_value(&call).unwrap_or_default();
-        let reply = tokio::time::timeout(service::DEFAULT_TIMEOUT + LINK_SLACK, async {
-            links.client(&target).await?.call(methods::SERVE_PLUGIN_AGENTS, params).await
-        })
+        let reply = tokio::time::timeout(
+            service::DEFAULT_TIMEOUT + LINK_SLACK,
+            self.remote_call(&target, methods::SERVE_PLUGIN_AGENTS, params),
+        )
         .await;
         match reply {
             Ok(Ok(value)) => value,
@@ -2908,13 +3024,10 @@ impl Plugins {
             )
             .to_json(),
             Ok(Err(error)) => {
-                if matches!(error, RpcError::Closed | RpcError::Transport(_)) {
-                    links.invalidate(&target);
-                }
                 Refusal::new(reason::OFFLINE, format!("{name} can't be reached right now ({error})")).to_json()
             }
             Err(_) => {
-                links.invalidate(&target);
+                self.invalidate_remote(&target);
                 Refusal::new(reason::TIMEOUT, format!("{name} didn't answer in time")).to_json()
             }
         }
@@ -3009,10 +3122,14 @@ impl Plugins {
             devices.retain(|_, until| *until > now);
             devices.keys().cloned().collect()
         };
-        let (Some(links), Ok(runtime)) = (lock(&self.inner.links).clone(), tokio::runtime::Handle::try_current())
-        else {
+        let has_route =
+            lock(&self.inner.links).is_some() || lock(&self.inner.peer_links).is_some();
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        if !has_route {
+            return;
+        }
         let deliver = serde_json::json!({
             "plugin": plugin,
             "from": self.inner.device_id,
@@ -3021,11 +3138,12 @@ impl Plugins {
             "data": data,
         });
         for target in targets {
-            let (links, deliver, this, plugin) = (links.clone(), deliver.clone(), self.clone(), plugin.to_owned());
+            let (deliver, this, plugin) = (deliver.clone(), self.clone(), plugin.to_owned());
             runtime.spawn(async move {
-                let reply = tokio::time::timeout(DELIVER_TIMEOUT, async {
-                    links.client(&target).await?.call(methods::PLUGIN_DELIVER, deliver).await
-                })
+                let reply = tokio::time::timeout(
+                    DELIVER_TIMEOUT,
+                    this.remote_call(&target, methods::PLUGIN_DELIVER, deliver),
+                )
                 .await;
                 let gone = match &reply {
                     Ok(Ok(reply)) => matches!(
@@ -3076,14 +3194,12 @@ impl Plugins {
     /// One call to another device's service, over the device link.
     async fn forward_call(&self, target: &str, call: ServeParams) -> serde_json::Value {
         let name = self.device_name(target);
-        let Some(links) = lock(&self.inner.links).clone() else {
-            return Refusal::new(reason::OFFLINE, format!("{name} can't be reached: this device isn't connected")).to_json();
-        };
         let wait = clamp_timeout(call.timeout) + LINK_SLACK;
         let params = serde_json::to_value(&call).unwrap_or_default();
-        let reply = tokio::time::timeout(wait, async {
-            links.client(target).await?.call(methods::SERVE_PLUGIN_CALL, params).await
-        })
+        let reply = tokio::time::timeout(
+            wait,
+            self.remote_call(target, methods::SERVE_PLUGIN_CALL, params),
+        )
         .await;
         match reply {
             Ok(Ok(value)) => value,
@@ -3094,14 +3210,11 @@ impl Plugins {
             .to_json(),
             Ok(Err(RpcError::BadParams(why))) => Refusal::new(reason::BAD_CALL, why).to_json(),
             Ok(Err(error)) => {
-                if matches!(error, RpcError::Closed | RpcError::Transport(_)) {
-                    links.invalidate(target);
-                }
                 Refusal::new(reason::OFFLINE, format!("{name} can't be reached right now ({error})")).to_json()
             }
             Err(_) => {
                 // Perhaps a dead link: the next call dials again.
-                links.invalidate(target);
+                self.invalidate_remote(target);
                 Refusal::new(reason::TIMEOUT, format!("{name} didn't answer within {} s", wait.as_secs())).to_json()
             }
         }

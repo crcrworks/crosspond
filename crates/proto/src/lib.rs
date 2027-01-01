@@ -19,6 +19,7 @@ pub mod chat_mentions;
 pub mod cloud;
 pub mod collaboration;
 pub mod commitment;
+pub mod decision;
 pub mod delegation;
 pub mod device_paths;
 pub mod entities;
@@ -37,12 +38,17 @@ pub mod relay_gen;
 pub mod reply_expectation;
 pub mod run_errors;
 pub mod send_mode;
+pub mod shared_bot;
+pub mod shared_redaction;
 pub mod sidebar_pins;
 pub mod skill;
 pub mod spawn;
 pub mod subbot;
+pub mod tab_mentions;
 pub mod task;
+pub mod tool_output;
 pub mod usage;
+pub mod vault;
 pub mod view;
 pub mod voice;
 pub mod workflow;
@@ -72,6 +78,8 @@ pub use preset::*;
 pub use preview::*;
 pub use program_status::*;
 pub use send_mode::{SendMode, SendModeStatus};
+pub use shared_bot::*;
+pub use shared_redaction::*;
 pub use sidebar_pins::*;
 pub use skill::{MAX_SHARED_SKILL_ID, SharedSkill, valid_shared_skill_id};
 pub use spawn::*;
@@ -79,8 +87,9 @@ pub use subbot::{
     MAX_DESCRIPTION_BYTES, MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel,
     SubbotScope, WORKER_ID_SEPARATOR, WORKER_NAME,
 };
-pub use task::{Task, TaskStatus, TaskThread};
+pub use task::{Task, TaskIssue, TaskStatus, TaskThread};
 pub use usage::*;
+pub use vault::*;
 pub use workflow::{
     ChildStatus, IMPLEMENTER_ROLE, MergeMode, REVIEWER_ROLE, Verdict, WorkflowArtifact,
     WorkflowRun, WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,

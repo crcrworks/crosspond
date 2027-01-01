@@ -115,6 +115,31 @@ impl Config {
     pub fn follows_bundle(&self) -> bool {
         self.managed
     }
+
+    /// Why there is no engine for this app to start.
+    fn no_engine_message(&self) -> &'static str {
+        if !self.spawn {
+            "starting its engine is turned off (ZERON_ZGX_ENGINE_SPAWN=0)"
+        } else if self.managed {
+            "this app has no Crosspond Engine beside it"
+        } else {
+            "build one (`cargo build -p zeron --bin zeron-engine` at the repository's root) \
+             or set ZERON_ZGX_ENGINE_BIN"
+        }
+    }
+
+    /// The binary a restart would launch: the one on disk now, whether or not
+    /// this app started the engine running before it. An explicit restart
+    /// doesn't depend on the running engine being this app's.
+    pub fn restart_target(&self) -> Result<PathBuf, String> {
+        let Some(bin) = self.startable() else {
+            return Err(format!("there's no engine to start: {}", self.no_engine_message()));
+        };
+        if !bin.is_file() {
+            return Err(format!("the engine on disk wasn't found at {}", bin.display()));
+        }
+        Ok(bin.to_path_buf())
+    }
 }
 
 /// Which build `bin` is (`zeron-engine --build-id`), if it says; an engine
@@ -273,6 +298,14 @@ impl Spawner {
         self.last.is_some_and(|at| at.elapsed() < SPAWN_SPACING)
     }
 
+    /// Notes that an engine was started outside [`Spawner::start_if_due`]
+    /// (an explicit restart, which doesn't wait for the spacing): it counts
+    /// as coming up just the same, so the supervisor doesn't start another.
+    pub fn note_started(&mut self) {
+        self.said_held = false;
+        self.last = Some(Instant::now());
+    }
+
     /// Nothing answers on the port: start an engine, if this app may and
     /// it's been long enough since the last. Whether one was started. An
     /// engine that holds the data dir without serving yet is on its way in or
@@ -287,12 +320,7 @@ impl Spawner {
                 eprintln!(
                     "zeron-zgx: engine: nothing answers on {} and there's no engine to start: {}",
                     config.describe(),
-                    if config.managed {
-                        "this app has no Crosspond Engine beside it"
-                    } else {
-                        "build one (`cargo build -p zeron --bin zeron-engine` at the repository's root) \
-                         or set ZERON_ZGX_ENGINE_BIN"
-                    }
+                    config.no_engine_message()
                 );
             }
             return false;
@@ -304,8 +332,7 @@ impl Spawner {
             }
             return false;
         }
-        self.said_held = false;
-        self.last = Some(Instant::now());
+        self.note_started();
         // Started on a thread of its own: creating the process waits for the
         // system to map (and Windows' antivirus to scan) the engine's
         // executable, a few hundred milliseconds the first time a new
@@ -325,6 +352,31 @@ impl Spawner {
         }
         true
     }
+}
+
+/// Starts `config`'s engine on disk now, without waiting for the spawn
+/// spacing, and returns once the process has been made or why it couldn't
+/// be. The caller waits for the previous engine to let go first; an explicit
+/// restart decides whether the new engine answers by its handshake.
+pub async fn start_now(config: &Config) -> Result<(), String> {
+    let bin = config.restart_target()?;
+    let config = config.clone();
+    let (tx, mut rx) = zgx::task::latest::<Result<(), String>>();
+    let spawned = std::thread::Builder::new().name("engine-start".into()).spawn(move || {
+        let started = if config.managed { launch(&config) } else { spawn(&config, &bin) };
+        let result = started.map_err(|error| format!("{} didn't start: {error}", bin.display()));
+        match &result {
+            Ok(()) => eprintln!("zeron-zgx: engine: started {} ({})", bin.display(), config.describe()),
+            Err(error) => eprintln!("zeron-zgx: engine: {error}"),
+        }
+        tx.send(result);
+    });
+    if let Err(error) = spawned {
+        return Err(format!("couldn't start a thread to start the engine: {error}"));
+    }
+    rx.recv()
+        .await
+        .ok_or_else(|| "the engine start didn't report back".to_string())?
 }
 
 /// Crosspond.app's engine, started as Crosspond.app starts it (crates/launch).
@@ -368,7 +420,9 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         .env_remove("ZERON_ORIGIN")
         .env_remove("ZERON_EDGE_TOKEN")
         .env_remove("ZERON_IPC_TOKEN")
-        .env_remove("ZERON_IPC_TOKEN_FILE")
+        .env_remove("ZERON_IPC_TOKEN_FILE");
+    zeron_launch::sanitize_command_temp_env(&mut command);
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -528,5 +582,84 @@ mod tests {
         let home = Path::new("/Users/someone");
         assert_eq!(expand("~/.zeron-staging", home), home.join(".zeron-staging"));
         assert_eq!(expand("/tmp/x", home), PathBuf::from("/tmp/x"));
+    }
+
+    /// An explicit restart launches the binary on disk whatever started the
+    /// engine running before (no build check), and says why when there is
+    /// none to start before anyone stops the running one.
+    #[test]
+    fn an_explicit_restart_takes_the_binary_on_disk_and_says_why_when_there_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("zeron-engine");
+        std::fs::write(&bin, b"").unwrap();
+        let config = Config {
+            port: 1,
+            data_dir: dir.path().join("data"),
+            bin: Some(bin.clone()),
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            managed: false,
+        };
+        assert_eq!(config.restart_target().unwrap(), bin);
+        let missing = Config { bin: Some(dir.path().join("gone")), ..config.clone() };
+        let error = missing.restart_target().unwrap_err();
+        assert!(error.contains("wasn't found"), "{error}");
+        assert!(error.contains("gone"), "{error}");
+        let off = Config { spawn: false, ..config.clone() };
+        let error = off.restart_target().unwrap_err();
+        assert!(error.contains("turned off"), "{error}");
+        let none = Config { bin: None, ..config.clone() };
+        let error = none.restart_target().unwrap_err();
+        assert!(error.contains("ZERON_ZGX_ENGINE_BIN"), "{error}");
+    }
+
+    /// An explicit start launches the new binary right away (not waiting for
+    /// the supervisor's spacing), and reports a start that couldn't happen.
+    #[cfg(unix)]
+    #[test]
+    fn an_explicit_start_runs_the_binary_on_disk_now() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let bin = dir.path().join("engine");
+        std::fs::write(
+            &bin,
+            format!("#!/bin/sh\nprintf started > '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = Config {
+            port: 1,
+            data_dir: dir.path().join("data"),
+            bin: Some(bin),
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            managed: false,
+        };
+        let mut future = std::pin::pin!(start_now(&config));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let started = loop {
+            if let std::task::Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+                break result;
+            }
+            std::thread::yield_now();
+        };
+        assert_eq!(started, Ok(()));
+        let until = Instant::now() + Duration::from_secs(3);
+        while !marker.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "started");
+        let missing = Config { bin: Some(dir.path().join("gone")), ..config.clone() };
+        let mut future = std::pin::pin!(start_now(&missing));
+        let result = loop {
+            if let std::task::Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+                break result;
+            }
+            std::thread::yield_now();
+        };
+        assert!(result.unwrap_err().contains("wasn't found"));
     }
 }
