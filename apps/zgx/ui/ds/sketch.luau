@@ -307,11 +307,6 @@ function M.Sketch(props: Props): Node
 		view:set({ x = sx - wx * zoom, y = sy - wy * zoom, zoom = zoom })
 	end
 
-	local function zoom_center(factor: number)
-		local b = board:peek()
-		zoom_about(factor, b.w / 2, b.h / 2)
-	end
-
 	local function press(e: PointerEvent)
 		local v = view:peek()
 		local current = tool:peek()
@@ -791,32 +786,11 @@ function M.Sketch(props: Props): Node
 			},
 			ui.div { grow = 1, min_w = 0 },
 			IconButton {
-				icon = "minus",
-				label = locale.t("ds.composer.sketch.zoom_out"),
-				size = "sm",
+				icon = "close",
+				label = locale.t("common.close"),
+				size = "md",
 				tone = "quiet",
-				on_click = function()
-					zoom_center(1 / 1.25)
-				end,
-			},
-			ui.text {
-				function(): string
-					return `{math.floor(view:get().zoom * 100 + 0.5)}%`
-				end,
-				min_w = 40,
-				text_size = "$font.size.sm",
-				font = "$font.mono",
-				color = "$text.secondary",
-				align = "center",
-			},
-			IconButton {
-				icon = "plus",
-				label = locale.t("ds.composer.sketch.zoom_in"),
-				size = "sm",
-				tone = "quiet",
-				on_click = function()
-					zoom_center(1.25)
-				end,
+				on_click = props.on_close,
 			},
 		},
 		board_node,
