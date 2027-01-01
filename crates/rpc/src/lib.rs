@@ -579,6 +579,32 @@ pub mod methods {
     /// entry into system/developer prompts and never writes shared memory.
     pub const SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT: &str =
         "SendSharedMemoryEntryToLocalBot";
+    /// `CreateUserId {}` → `{userId, userPublicKey}`: create (or load) the
+    /// holding device's Ed25519 user key under `<dataDir>/identity/user-key`
+    /// and return the derived `uid:<hex>` User ID and public key. Local-only
+    /// and never agent-reachable; no private key is returned.
+    pub const CREATE_USER_ID: &str = "CreateUserId";
+    /// `GetUserId {}` → `{userId, userPublicKey}` or `{userId: null,
+    /// userPublicKey: null}`: this device's User ID from its user key, or from
+    /// its latest accepted DeviceGrant. Local-only.
+    pub const GET_USER_ID: &str = "GetUserId";
+    /// `CreateDeviceLinkOffer {deviceName?, platform?}` → `DeviceLinkOffer`:
+    /// make a short-lived, one-time-nonce offer carrying this device's id,
+    /// device public key, and name. Local-only.
+    pub const CREATE_DEVICE_LINK_OFFER: &str = "CreateDeviceLinkOffer";
+    /// `ApproveDeviceLinkOffer {offer}` → `DeviceLinkAnswer`: on the holding
+    /// device, verify the offer and sign a DeviceGrant containing the offer's
+    /// nonce and device public key. Refused when this device has no user key.
+    /// Local-only.
+    pub const APPROVE_DEVICE_LINK_OFFER: &str = "ApproveDeviceLinkOffer";
+    /// `AcceptDeviceLinkAnswer {answer, offer?}` → `DeviceGrant`: on the new
+    /// device, verify the nonce, device id, device public key, User ID
+    /// derivation, and user-key signature against its pending offer (or the
+    /// supplied offer) before saving the grant. Local-only.
+    pub const ACCEPT_DEVICE_LINK_ANSWER: &str = "AcceptDeviceLinkAnswer";
+    /// `ListDeviceGrants {}` → `{grants: [DeviceGrant]}`: every grant recorded
+    /// in `<dataDir>/identity/grants.json`. Local-only.
+    pub const LIST_DEVICE_GRANTS: &str = "ListDeviceGrants";
     /// `SetBotSkills {botId, skills: [libraryId]}` → the bot row: the shared
     /// skills this bot may use, **written whole** (last writer wins, like the
     /// linked projects). An empty list is a bot with no shared skill — never
@@ -2156,6 +2182,15 @@ pub fn local_only(method: &str) -> bool {
             | methods::APPLY_SHARED_MEMORY_EDIT
             | methods::ROLLBACK_SHARED_MEMORY_ENTRY
             | methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT
+            // Shared Bot v2 PR 1: user/device keys and device-link offers,
+            // answers and grants are local identity material. Never peer-,
+            // relay- or agent-reachable.
+            | methods::CREATE_USER_ID
+            | methods::GET_USER_ID
+            | methods::CREATE_DEVICE_LINK_OFFER
+            | methods::APPROVE_DEVICE_LINK_OFFER
+            | methods::ACCEPT_DEVICE_LINK_ANSWER
+            | methods::LIST_DEVICE_GRANTS
     )
 }
 
@@ -3832,6 +3867,22 @@ mod tests {
                 "{method}: never relayed to a peer"
             );
             assert!(!agent_allowed(method), "{method}: never a model tool path");
+        }
+    }
+
+    #[test]
+    fn shared_bot_v2_pr1_identity_methods_are_local_only() {
+        for method in [
+            methods::CREATE_USER_ID,
+            methods::GET_USER_ID,
+            methods::CREATE_DEVICE_LINK_OFFER,
+            methods::APPROVE_DEVICE_LINK_OFFER,
+            methods::ACCEPT_DEVICE_LINK_ANSWER,
+            methods::LIST_DEVICE_GRANTS,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(!peer_allowed(method, &serde_json::Value::Null), "{method}");
         }
     }
 
