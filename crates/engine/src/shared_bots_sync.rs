@@ -22,11 +22,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
-    DEFAULT_SHARED_ROOM_ID, KIND_SHARED_BOT_MEMBER_DEVICES, KIND_SHARED_BOT_MEMBERS,
-    KIND_SHARED_BOTS, KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES,
-    KIND_SHARED_MEMORY_REVISIONS, KIND_SHARED_MESSAGES, SharedBot, SharedBotMember,
-    SharedBotMemberDevice, SharedMemberProfile, SharedMemberState,
-    SharedMemoryEntry, SharedMemoryRevision, SharedMessage, SharedOutboxState,
+    KIND_SHARED_BOT_MEMBER_DEVICES, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
+    KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_REVISIONS,
+    KIND_SHARED_MESSAGES, KIND_SHARED_ROOMS, SharedBot, SharedBotMember, SharedBotMemberDevice,
+    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMemoryRevision, SharedMessage,
+    SharedOutboxState, SharedRoom,
 };
 use zeron_rpc::methods;
 use zeron_sync::DocsStore;
@@ -109,6 +109,9 @@ pub fn snapshot_to_document(
             profile,
         )?;
     }
+    for room in &snapshot.rooms {
+        put_row(&mut doc, KIND_SHARED_ROOMS, &room.id, room)?;
+    }
     for message in &snapshot.messages {
         put_row(&mut doc, KIND_SHARED_MESSAGES, &message.id, message)?;
     }
@@ -137,6 +140,11 @@ pub fn snapshot_from_document(doc: &RegistryDoc) -> Result<SharedBotSnapshot, En
         .into_iter()
         .map(|(_, fields)| row_entity::<SharedMemberProfile>(fields))
         .collect::<Result<Vec<_>, _>>()?;
+    let rooms = doc
+        .rows_of_kind(KIND_SHARED_ROOMS)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedRoom>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
     let messages = doc
         .rows_of_kind(KIND_SHARED_MESSAGES)
         .into_iter()
@@ -147,6 +155,7 @@ pub fn snapshot_from_document(doc: &RegistryDoc) -> Result<SharedBotSnapshot, En
         members,
         devices,
         profiles,
+        rooms,
         messages,
     })
 }
@@ -205,6 +214,15 @@ fn decode_document_bytes(response: &Value) -> Result<Vec<u8>, EngineError> {
 
 fn is_revoked_error(error: &EngineError) -> bool {
     error.to_string().to_ascii_lowercase().contains("revoked")
+}
+
+fn is_room_unavailable_error(error: &EngineError) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("room")
+        && (text.contains("archived")
+            || text.contains("does not exist")
+            || text.contains("not found")
+            || text.contains("invalid shared room"))
 }
 
 /// The member-side pull loop for Shared Bot replicas.
@@ -338,10 +356,21 @@ impl SharedBotSync {
             .into_iter()
             .filter(|item| item.state == SharedOutboxState::Pending)
             .collect::<Vec<_>>();
+        let rooms = self.shared_bots.rooms(&membership.shared_bot_id)?;
         let mut accepted = 0usize;
         for item in pending {
+            let room_active = rooms
+                .iter()
+                .any(|room| room.id == item.room_id && !room.is_archived());
+            if !room_active {
+                self.shared_bots.mark_outbox_blocked(
+                    &membership.shared_bot_id,
+                    &item.idempotency_key,
+                )?;
+                continue;
+            }
             let mut draft = SharedMessageDraft {
-                room_id: DEFAULT_SHARED_ROOM_ID.to_string(),
+                room_id: item.room_id.clone(),
                 author_member_id: membership.member_id.clone(),
                 author_device_id: self.self_device.clone(),
                 kind: item.kind,
@@ -376,6 +405,14 @@ impl SharedBotSync {
                             SharedMemberState::Revoked,
                             chrono::Utc::now(),
                         );
+                        return Err(error);
+                    }
+                    if is_room_unavailable_error(&error) {
+                        self.shared_bots.mark_outbox_blocked(
+                            &membership.shared_bot_id,
+                            &item.idempotency_key,
+                        )?;
+                        continue;
                     }
                     return Err(error);
                 }

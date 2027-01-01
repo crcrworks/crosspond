@@ -94,6 +94,10 @@ type Outcome = &'static str;
 
 /// The engine's methods Settings may call: this Mac's own settings.
 const ENGINE_METHODS: &[&str] = &[
+    // Shared Bot v2 (PR 3): owner-only room management.
+    "CreateSharedRoom",
+    "UpdateSharedRoom",
+    "SetSharedRoomArchived",
     // Shared Bot v1 (PR 5): explicit post/confirm, the device-local outbox,
     // and linking a local bot. The engine owns redaction and provenance.
     "PreviewSharedMessage",

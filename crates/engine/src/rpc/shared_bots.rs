@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use zeron_proto::{
     DEFAULT_SHARED_ROOM_ID, DeviceGrant, SharedAction, SharedBot, SharedBotDeviceLinkRequest,
     SharedBotMember, SharedBotMemberDevice, SharedBotRole, SharedBotStatus, SharedMemberProfile,
-    SharedMemberState, SharedMemoryEntry, SharedMessageKind, SharedResourceKind, SharedSubject,
-    check_shared_acl,
+    SharedMemberState, SharedMemoryEntry, SharedMessageKind, SharedResourceKind, SharedRoom,
+    SharedSubject, check_shared_acl,
 };
 use zeron_rpc::{Caller, RpcError, RpcReply, methods};
 
@@ -175,9 +175,8 @@ fn parse_draft(
     })
 }
 
-/// Parse a member's outbox draft. Outbox payloads carry only kind, text and
-/// reply target (v1 has one default shared room), but a supplied `roomId` is
-/// still accepted on the way in.
+/// Parse a member's outbox draft. The target room is supplied as `roomId`;
+/// v1 peers that omit it fall back to the default `shared` room.
 fn parse_outbox_draft(
     params: &Value,
     expected_member: &str,
@@ -448,6 +447,86 @@ impl EngineRpc {
         Err(RpcError::Failed(format!(
             "shared bots: shared bot {shared_bot_id:?} does not exist or is not owned by this device"
         )))
+    }
+
+    /// Resolve the local owner subject for owner-only room management, with
+    /// explicit errors for a pull-only member replica or missing bot.
+    fn shared_room_owner_subject(&self, shared_bot_id: &str) -> Result<SharedSubject, RpcError> {
+        if self
+            .shared_bots
+            .is_local_owner(shared_bot_id)
+            .map_err(failed)?
+        {
+            return self
+                .shared_bots
+                .owner_subject(shared_bot_id)
+                .map_err(failed);
+        }
+        let replica = self
+            .shared_bots
+            .documents()
+            .map_err(failed)?
+            .into_iter()
+            .find(|doc| doc.id == shared_bot_id)
+            .is_some_and(|doc| doc.replica);
+        if replica {
+            return Err(RpcError::Failed(format!(
+                "shared bots: shared bot {shared_bot_id:?} is a pull-only replica on this device; only its owner device may manage shared rooms"
+            )));
+        }
+        Err(RpcError::Failed(format!(
+            "shared bots: shared bot {shared_bot_id:?} does not exist or is not owned by this device"
+        )))
+    }
+
+    /// `CreateSharedRoom {sharedBotId, roomId, title}` → the created
+    /// `SharedRoom`. Local owner only.
+    fn create_shared_room(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let room_id = required_str(&params, &["roomId", "id"])?;
+        let title = optional_str(&params, &["title", "name"])
+            .map(str::to_string)
+            .unwrap_or_else(|| room_id.clone());
+        let owner = self.shared_room_owner_subject(&shared_bot_id)?;
+        let room = self
+            .shared_bots
+            .create_room(&owner, &shared_bot_id, &room_id, &title)
+            .map_err(failed)?;
+        RpcReply::value(&room)
+    }
+
+    /// `UpdateSharedRoom {sharedBotId, roomId, title}` → the renamed
+    /// `SharedRoom`. Local owner only.
+    fn update_shared_room(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let room_id = required_str(&params, &["roomId", "id"])?;
+        let title = required_str(&params, &["title", "name"])?;
+        let owner = self.shared_room_owner_subject(&shared_bot_id)?;
+        let room = self
+            .shared_bots
+            .update_room(&owner, &shared_bot_id, &room_id, &title)
+            .map_err(failed)?;
+        RpcReply::value(&room)
+    }
+
+    /// `SetSharedRoomArchived {sharedBotId, roomId, archived?}` → the updated
+    /// `SharedRoom`. Local owner only; `archived` defaults to true.
+    fn set_shared_room_archived(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let room_id = required_str(&params, &["roomId", "id"])?;
+        let archived = params
+            .get("archived")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let owner = self.shared_room_owner_subject(&shared_bot_id)?;
+        let room = self
+            .shared_bots
+            .set_room_archived(&owner, &shared_bot_id, &room_id, archived)
+            .map_err(failed)?;
+        RpcReply::value(&room)
     }
 
     /// `GetSharedBots {}`: this device's local Shared Bot documents, read once.
@@ -1123,6 +1202,9 @@ impl EngineRpc {
             methods::SUBMIT_SHARED_MESSAGE => self.submit_shared_message(params).await,
             methods::PULL_SHARED_BOT_DOCUMENT => self.pull_shared_bot_document(params),
             methods::PULL_SHARED_MEMORY_DOCUMENT => self.pull_shared_memory_document(params),
+            methods::CREATE_SHARED_ROOM => self.create_shared_room(params),
+            methods::UPDATE_SHARED_ROOM => self.update_shared_room(params),
+            methods::SET_SHARED_ROOM_ARCHIVED => self.set_shared_room_archived(params),
             methods::GET_SHARED_BOTS => self.get_shared_bots(),
             methods::WATCH_SHARED_BOTS => self.watch_shared_bots(),
             methods::PREVIEW_SHARED_MESSAGE => self.preview_shared_message(params),
@@ -1221,6 +1303,7 @@ impl EngineRpc {
                     "members": serde_json::to_value(&snapshot.members).map_err(failed)?,
                     "devices": serde_json::to_value(&snapshot.devices).map_err(failed)?,
                     "profiles": serde_json::to_value(&snapshot.profiles).map_err(failed)?,
+                    "rooms": serde_json::to_value(&snapshot.rooms).map_err(failed)?,
                     "messages": serde_json::to_value(&snapshot.messages).map_err(failed)?,
                 });
                 self.call_shared_peer(
@@ -1303,6 +1386,13 @@ impl EngineRpc {
                             .iter()
                             .map(|profile| parse_object(profile, "profile"))
                             .collect::<Result<Vec<SharedMemberProfile>, _>>()?,
+                        None => Vec::new(),
+                    },
+                    rooms: match params.get("rooms").and_then(Value::as_array) {
+                        Some(rooms) => rooms
+                            .iter()
+                            .map(|room| parse_object::<SharedRoom>(room, "room"))
+                            .collect::<Result<Vec<_>, _>>()?,
                         None => Vec::new(),
                     },
                     messages: match params.get("messages").and_then(Value::as_array) {

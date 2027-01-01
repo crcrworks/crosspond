@@ -880,11 +880,33 @@ local SharedMembersWidget = ui.component(function(props: {
 	local revoked = ui.computed(function(): { SharedBotsStore.Row }
 		return SharedBotsStore.rows(doc:get(), "revoked")
 	end)
+	local rooms = ui.computed(function(): { SharedBotsStore.SharedRoom }
+		return SharedBotsStore.rooms(doc:get())
+	end)
+	local selected_room = ui.use_state("")
+	local current_room_id = ui.computed(function(): string
+		local list = rooms:get()
+		local chosen = selected_room:get()
+		for _, room in list do
+			if room.id == chosen then
+				return room.id
+			end
+		end
+		for _, room in list do
+			if room.archivedAt == nil then
+				return room.id
+			end
+		end
+		return if list[1] then list[1].id else "shared"
+	end)
 	local log = ui.computed(function(): { SharedBotsStore.Message }
-		return SharedBotsStore.messages(doc:get())
+		return SharedBotsStore.room_messages(doc:get(), current_room_id:get())
 	end)
 	local pending = ui.computed(function(): { SharedBotsStore.OutboxItem }
 		return SharedBotsStore.outbox_items(doc:get(), "pending")
+	end)
+	local blocked = ui.computed(function(): { SharedBotsStore.OutboxItem }
+		return SharedBotsStore.outbox_items(doc:get(), "blocked")
 	end)
 	local links = ui.computed(function(): { SharedBotsStore.Link }
 		local out: { SharedBotsStore.Link } = {}
@@ -897,6 +919,10 @@ local SharedMembersWidget = ui.component(function(props: {
 	local show_revoked = ui.use_state(false)
 	local draft = ui.use_state("")
 	local room_error = ui.use_state("")
+	local new_room_id = ui.use_state("")
+	local new_room_title = ui.use_state("")
+	local rename_room_title = ui.use_state("")
+	local room_busy = ui.use_state(false)
 	local device_error = ui.use_state("")
 	local device_busy = ui.use_state("")
 	-- Explicit post/confirm: the engine's redaction preview, then the person's
@@ -1208,6 +1234,100 @@ local SharedMembersWidget = ui.component(function(props: {
 		}
 	end
 
+	local function trimmed_text(value: string): string
+		return string.match(value, "^%s*(.-)%s*$") or ""
+	end
+
+	local function select_room(room: SharedBotsStore.SharedRoom)
+		selected_room:set(room.id)
+		rename_room_title:set(room.title or room.id)
+		room_error:set("")
+	end
+
+	local function create_room()
+		local d = doc:peek()
+		if d == nil or room_busy:peek() then
+			return
+		end
+		local room_id = trimmed_text(new_room_id:peek())
+		local title = trimmed_text(new_room_title:peek())
+		if room_id == "" then
+			room_error:set(locale.s("bot_dashboard.widgets.shared_room.room_id_required"))
+			return
+		end
+		if title == "" then
+			title = room_id
+		end
+		room_busy:set(true)
+		room_error:set("")
+		local ok, promise = pcall(SharedBotsStore.create_room, d.id, room_id, title)
+		if not ok then
+			room_busy:set(false)
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function(res)
+			room_busy:set(false)
+			new_room_id:set("")
+			new_room_title:set("")
+			if type(res) == "table" and res.id then
+				selected_room:set(res.id)
+				rename_room_title:set(res.title or res.id)
+			end
+		end, function(err)
+			room_busy:set(false)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function rename_selected_room()
+		local d = doc:peek()
+		if d == nil or room_busy:peek() then
+			return
+		end
+		local room_id = current_room_id:peek()
+		local title = trimmed_text(rename_room_title:peek())
+		if title == "" then
+			room_error:set(locale.s("bot_dashboard.widgets.shared_room.room_title_required"))
+			return
+		end
+		room_busy:set(true)
+		room_error:set("")
+		local ok, promise = pcall(SharedBotsStore.rename_room, d.id, room_id, title)
+		if not ok then
+			room_busy:set(false)
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			room_busy:set(false)
+		end, function(err)
+			room_busy:set(false)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function set_selected_room_archived(archived: boolean)
+		local d = doc:peek()
+		if d == nil or room_busy:peek() then
+			return
+		end
+		room_busy:set(true)
+		room_error:set("")
+		local ok, promise = pcall(SharedBotsStore.set_room_archived, d.id, current_room_id:peek(), archived)
+		if not ok then
+			room_busy:set(false)
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			room_busy:set(false)
+		end, function(err)
+			room_busy:set(false)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
 	local function open_preview()
 		local d = doc:peek()
 		if d == nil then
@@ -1225,7 +1345,7 @@ local SharedMembersWidget = ui.component(function(props: {
 		preview_result:set(nil)
 		preview_loading:set(true)
 		preview_open:set(true)
-		local ok, promise = pcall(SharedBotsStore.preview, d.id, text)
+		local ok, promise = pcall(SharedBotsStore.preview, d.id, text, nil, nil, current_room_id:peek())
 		if not ok then
 			preview_loading:set(false)
 			room_error:set(shared_error_text(promise))
@@ -1256,13 +1376,14 @@ local SharedMembersWidget = ui.component(function(props: {
 		local payload = result.payload or {}
 		local text = payload.text or result.preview or preview_text:peek()
 		local kind = payload.kind or "user"
+		local room_id = payload.roomId or current_room_id:peek()
 		local key = preview_key:peek()
 		local is_member = d.localMembership ~= nil
 		local ok, promise
 		if is_member then
-			ok, promise = pcall(SharedBotsStore.enqueue, d.id, key, text, kind)
+			ok, promise = pcall(SharedBotsStore.enqueue, d.id, key, text, kind, nil, room_id)
 		else
-			ok, promise = pcall(SharedBotsStore.post_owner, d.id, key, text, kind)
+			ok, promise = pcall(SharedBotsStore.post_owner, d.id, key, text, kind, nil, room_id)
 		end
 		if not ok then
 			posting:set(false)
@@ -2049,6 +2170,160 @@ local SharedMembersWidget = ui.component(function(props: {
 				gap = "$space.2",
 				px = "$space.2",
 				py = "$space.1",
+				-- Room switcher: each room shows its own messages from the
+				-- shared log, while seq stays monotonic across the Shared Bot.
+				ui.column {
+					id = "shared-bot-rooms",
+					class = "shared-bot-rooms",
+					w_full = true,
+					gap = "$space.1",
+					ui.text {
+						locale.t("bot_dashboard.widgets.shared_room.rooms_heading"),
+						text_size = SUB,
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+					ui.row {
+						id = "shared-bot-room-switcher",
+						class = "shared-bot-room-switcher",
+						w_full = true,
+						items = "center",
+						gap = "$space.1",
+						ui.each(rooms, function(room: SharedBotsStore.SharedRoom): Node
+							local room_id = room.id
+							return ds.Button {
+								id = `shared-bot-room-tab-{room_id}`,
+								class = "shared-bot-room-tab",
+								tone = function(): string
+									return if current_room_id:get() == room_id then "secondary" else "ghost"
+								end,
+								size = "xs",
+								on_click = function()
+									select_room(room)
+								end,
+								ui.text {
+									function(): string
+										local live = SharedBotsStore.room(doc:get(), room_id)
+										local title = if live and live.title then live.title else room_id
+										if live and live.archivedAt ~= nil then
+											return locale.s("bot_dashboard.widgets.shared_room.room_archived_label", { title = title })
+										end
+										return title
+									end,
+									text_size = SUB,
+								},
+							}
+						end, {
+							key = function(room: SharedBotsStore.SharedRoom): string
+								return room.id
+							end,
+							w_full = false,
+						}),
+					},
+					-- Owner-only room management: members read every room but
+					-- hold no SharedRoom Write.
+					ui.show(function(): boolean
+						return SharedBotsStore.is_owner(doc:get())
+					end, ui.column {
+						id = "shared-bot-room-management",
+						class = "shared-bot-room-management",
+						w_full = true,
+						gap = "$space.1",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_room.manage_heading"),
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+						ui.row {
+							w_full = true,
+							items = "end",
+							gap = "$space.1",
+							ds.TextField {
+								id = "shared-bot-room-new-id",
+								value = new_room_id,
+								label = locale.t("bot_dashboard.widgets.shared_room.new_room_id_label"),
+								placeholder = locale.t("bot_dashboard.widgets.shared_room.new_room_id_placeholder"),
+								grow = 1,
+							},
+							ds.TextField {
+								id = "shared-bot-room-new-title",
+								value = new_room_title,
+								label = locale.t("bot_dashboard.widgets.shared_room.new_room_title_label"),
+								placeholder = locale.t("bot_dashboard.widgets.shared_room.new_room_title_placeholder"),
+								grow = 1,
+							},
+							ds.Button {
+								locale.t("bot_dashboard.widgets.shared_room.create_room"),
+								id = "shared-bot-room-create",
+								tone = "secondary",
+								size = "xs",
+								busy = function(): boolean
+									return room_busy:get()
+								end,
+								on_click = create_room,
+							},
+						},
+						ui.row {
+							w_full = true,
+							items = "end",
+							gap = "$space.1",
+							ds.TextField {
+								id = "shared-bot-room-rename-title",
+								value = rename_room_title,
+								label = locale.t("bot_dashboard.widgets.shared_room.rename_label"),
+								grow = 1,
+							},
+							ds.Button {
+								locale.t("bot_dashboard.widgets.shared_room.rename_room"),
+								id = "shared-bot-room-rename",
+								tone = "ghost",
+								size = "xs",
+								busy = function(): boolean
+									return room_busy:get()
+								end,
+								on_click = rename_selected_room,
+							},
+							ui.show(function(): boolean
+								return not SharedBotsStore.is_room_archived(doc:get(), current_room_id:get())
+							end, ds.Button {
+								locale.t("bot_dashboard.widgets.shared_room.archive_room"),
+								id = "shared-bot-room-archive",
+								tone = "ghost",
+								size = "xs",
+								busy = function(): boolean
+									return room_busy:get()
+								end,
+								on_click = function()
+									set_selected_room_archived(true)
+								end,
+							}),
+							ui.show(function(): boolean
+								return SharedBotsStore.is_room_archived(doc:get(), current_room_id:get())
+							end, ds.Button {
+								locale.t("bot_dashboard.widgets.shared_room.restore_room"),
+								id = "shared-bot-room-restore",
+								tone = "ghost",
+								size = "xs",
+								busy = function(): boolean
+									return room_busy:get()
+								end,
+								on_click = function()
+									set_selected_room_archived(false)
+								end,
+							}),
+						},
+					}),
+					ui.show(function(): boolean
+						return SharedBotsStore.is_room_archived(doc:get(), current_room_id:get())
+					end, ui.text {
+						id = "shared-bot-room-archived-note",
+						class = "shared-bot-room-archived-note",
+						locale.t("bot_dashboard.widgets.shared_room.archived_composer_note"),
+						wrap = true,
+						text_size = SUB,
+						color = "$text.tertiary",
+					}),
+				},
 				-- Append-only shared log, read from the local replica.
 				ui.column {
 					id = "shared-bot-log",
@@ -2103,6 +2378,7 @@ local SharedMembersWidget = ui.component(function(props: {
 							size = "sm",
 							disabled = function(): boolean
 								return (string.match(draft:get(), "^%s*(.-)%s*$") or "") == ""
+									or SharedBotsStore.is_room_archived(doc:get(), current_room_id:get())
 							end,
 							on_click = open_preview,
 						},
@@ -2111,7 +2387,7 @@ local SharedMembersWidget = ui.component(function(props: {
 				-- The device-local outbox: pending rows survive an offline
 				-- owner and are flushed once with the same idempotency key.
 				ui.show(function(): boolean
-					return #pending:get() > 0
+					return #pending:get() + #blocked:get() > 0
 				end, ui.column {
 					id = "shared-bot-outbox",
 					class = "shared-bot-outbox",
@@ -2153,6 +2429,46 @@ local SharedMembersWidget = ui.component(function(props: {
 									locale.t("bot_dashboard.widgets.shared_room.outbox_pending"),
 									text_size = SUB,
 									color = "$text.tertiary",
+								},
+								ui.text {
+									item.payload.text,
+									literal = true,
+									wrap = true,
+									text_size = SUB,
+									color = "$text.primary",
+								},
+							},
+							ds.Button {
+								locale.t("bot_dashboard.widgets.shared_room.outbox_discard"),
+								id = `shared-bot-outbox-discard-{item.idempotencyKey}`,
+								tone = "ghost",
+								size = "xs",
+								on_click = function()
+									discard_outbox(item)
+								end,
+							},
+						}
+					end, {
+						key = function(item: SharedBotsStore.OutboxItem): string
+							return item.idempotencyKey
+						end,
+						w_full = true,
+					}),
+					ui.each(blocked, function(item: SharedBotsStore.OutboxItem): Node
+						return ui.row {
+							id = `shared-bot-outbox-{item.idempotencyKey}`,
+							class = "shared-bot-outbox-row shared-bot-outbox-row-blocked",
+							w_full = true,
+							items = "center",
+							gap = "$space.2",
+							ui.column {
+								grow = 1,
+								min_w = 0,
+								gap = "$zeron.space.hair",
+								ui.text {
+									locale.t("bot_dashboard.widgets.shared_room.outbox_blocked"),
+									text_size = SUB,
+									color = "$danger",
 								},
 								ui.text {
 									item.payload.text,

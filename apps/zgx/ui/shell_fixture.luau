@@ -1219,6 +1219,9 @@ ui.command {
 					{ sharedBotId = "team-notes", memberId = "newbie", deviceId = "pending", state = "invited", legacy = true },
 					{ sharedBotId = "team-notes", memberId = "old", deviceId = "old-box", state = "revoked", linkedAt = stamp(at - 20 * 24 * HOUR), revokedAt = stamp(at - 2 * 24 * HOUR), legacy = true },
 				},
+				rooms = {
+					{ id = "shared", sharedBotId = "team-notes", title = "Shared", createdAt = stamp(at - 30 * 24 * HOUR), updatedAt = stamp(at - 30 * 24 * HOUR) },
+				},
 				profiles = {
 					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
 					{ memberId = "mei", displayName = "Mei", model = "gpt-5.1", harness = "codex", updatedAt = stamp(at - 2 * HOUR) },
@@ -1328,6 +1331,10 @@ ui.command {
 				links = {
 					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
 				},
+				rooms = {
+					{ id = "shared", sharedBotId = "team-notes", title = "Shared", createdAt = stamp(at - 30 * 24 * HOUR), updatedAt = stamp(at - 30 * 24 * HOUR) },
+					{ id = "design", sharedBotId = "team-notes", title = "Design", createdAt = stamp(at - 10 * 24 * HOUR), updatedAt = stamp(at - 10 * 24 * HOUR) },
+				},
 				messages = {
 					{
 						id = "shared-message-1",
@@ -1349,11 +1356,22 @@ ui.command {
 						text = "Here is the plan: check https://example.com and run ls.",
 						createdAt = stamp(at - 2 * HOUR),
 					},
+					{
+						id = "shared-message-3",
+						seq = 3,
+						roomId = "design",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "user",
+						text = "Design room note.",
+						createdAt = stamp(at - HOUR),
+					},
 				},
 				outbox = {
 					{
 						idempotencyKey = "key-pending-1",
 						sharedBotId = "team-notes",
+						roomId = "shared",
 						kind = "user",
 						payload = { roomId = "shared", kind = "user", text = "Still waiting to send this note." },
 						state = "pending",

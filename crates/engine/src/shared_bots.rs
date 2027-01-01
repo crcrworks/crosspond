@@ -32,10 +32,11 @@ use serde::{Deserialize, Serialize};
 use zeron_proto::{
     DeviceGrant, SharedAction, SharedBot, SharedBotDeviceLinkRequest, SharedBotLink,
     SharedBotMember, SharedBotMemberDevice, SharedBotRole, SharedBotStatus, SharedMemberProfile,
+    DEFAULT_SHARED_ROOM_ID, DEFAULT_SHARED_ROOM_TITLE,
     SharedMemberState, SharedMemoryEntry, SharedMemoryRevision, SharedMessage, SharedMessageKind,
-    SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedSubject, check_shared_acl,
-    check_shared_profile_write, shared_bot_device_link_payload, shared_bot_device_nonce_payload,
-    valid_shared_bot_id,
+    SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedRoom, SharedSubject,
+    check_shared_acl, check_shared_profile_write, shared_bot_device_link_payload,
+    shared_bot_device_nonce_payload, valid_shared_bot_id, valid_shared_room_id,
 };
 
 use crate::EngineError;
@@ -55,6 +56,9 @@ struct SharedBotDocFile {
     /// as every member having one legacy device row from `peerDeviceId`.
     devices: Vec<SharedBotMemberDevice>,
     profiles: Vec<SharedMemberProfile>,
+    /// Owner-managed rooms of this Shared Bot. v1 documents have none and are
+    /// read as one default `shared` room.
+    rooms: Vec<SharedRoom>,
     messages: Vec<SharedMessage>,
     /// Keyed by `member_id` and the request's idempotency key. Stored in the
     /// same atomic document as the message list so acceptance and dedupe move
@@ -120,6 +124,8 @@ pub struct SharedBotSnapshot {
     #[serde(default)]
     pub profiles: Vec<SharedMemberProfile>,
     #[serde(default)]
+    pub rooms: Vec<SharedRoom>,
+    #[serde(default)]
     pub messages: Vec<SharedMessage>,
 }
 
@@ -170,6 +176,9 @@ pub struct SharedBotDocumentView {
     pub devices: Vec<SharedBotMemberDevice>,
     pub profiles: Vec<SharedMemberProfile>,
     pub links: Vec<SharedBotLink>,
+    /// Active and archived rooms, in creation order (the default `shared`
+    /// room first on v1 documents).
+    pub rooms: Vec<SharedRoom>,
     /// The append-only shared room log, ordered by owner-assigned `seq`.
     pub messages: Vec<SharedMessage>,
     /// This device's local outbox rows (pending and accepted).
@@ -325,9 +334,152 @@ impl SharedBotStore {
             approved_by_device_id: None,
             legacy: false,
         }];
+        ensure_default_room(&mut doc, now);
         self.save_doc(&bot.id, &doc)?;
         self.save_memory(&bot.id, &SharedMemoryDocFile::default())?;
         Ok(bot)
+    }
+
+    /// Every room of a Shared Bot, including archived rooms, in creation order.
+    pub fn rooms(&self, shared_bot_id: &str) -> Result<Vec<SharedRoom>, EngineError> {
+        let _guard = self.lock();
+        Ok(self.load_doc(shared_bot_id)?.rooms)
+    }
+
+    /// Create a new owner-managed room. Only the authoritative owner device
+    /// may write rooms; members hold no `SharedRoom` `Write`.
+    pub fn create_room(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        room_id: &str,
+        title: &str,
+    ) -> Result<SharedRoom, EngineError> {
+        ensure_allowed(subject, SharedResourceKind::SharedRoom, SharedAction::Write)?;
+        if !valid_shared_room_id(room_id) {
+            return Err(denied(format!("invalid shared room id {room_id:?}")));
+        }
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(denied("a shared room needs a title"));
+        }
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        if doc.rooms.iter().any(|room| room.id == room_id) {
+            return Err(denied(format!("shared room {room_id:?} already exists")));
+        }
+        let now = Utc::now();
+        let room = SharedRoom {
+            id: room_id.to_string(),
+            shared_bot_id: shared_bot_id.to_string(),
+            title: title.to_string(),
+            created_at: now,
+            updated_at: now,
+            archived_at: None,
+        };
+        doc.rooms.push(room.clone());
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(room)
+    }
+
+    /// Rename an active room. Archived rooms are retained read-only until
+    /// explicitly unarchived by its owner.
+    pub fn update_room(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        room_id: &str,
+        title: &str,
+    ) -> Result<SharedRoom, EngineError> {
+        ensure_allowed(subject, SharedResourceKind::SharedRoom, SharedAction::Write)?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(denied("a shared room needs a title"));
+        }
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let room = doc
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == room_id)
+            .ok_or_else(|| denied(format!("shared room {room_id:?} does not exist")))?;
+        if room.is_archived() {
+            return Err(denied(format!("shared room {room_id:?} is archived")));
+        }
+        if room.title != title {
+            room.title = title.to_string();
+            room.updated_at = Utc::now();
+        }
+        let updated = room.clone();
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(updated)
+    }
+
+    /// Alias named after the rename operation.
+    pub fn rename_room(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        room_id: &str,
+        title: &str,
+    ) -> Result<SharedRoom, EngineError> {
+        self.update_room(subject, shared_bot_id, room_id, title)
+    }
+
+    /// Archive or restore a room. Archiving keeps its history readable, rejects
+    /// new posts to it, and moves pending local outbox rows targeting it to
+    /// `blocked` so they are not retried automatically.
+    pub fn set_room_archived(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        room_id: &str,
+        archived: bool,
+    ) -> Result<SharedRoom, EngineError> {
+        ensure_allowed(subject, SharedResourceKind::SharedRoom, SharedAction::Write)?;
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let room = doc
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == room_id)
+            .ok_or_else(|| denied(format!("shared room {room_id:?} does not exist")))?;
+        if archived && !room.is_archived() {
+            let now = Utc::now();
+            room.archived_at = Some(now);
+            room.updated_at = now;
+        } else if !archived && room.is_archived() {
+            room.archived_at = None;
+            room.updated_at = Utc::now();
+        }
+        let updated = room.clone();
+        self.save_doc(shared_bot_id, &doc)?;
+        if archived {
+            self.block_pending_outbox_for_inactive_rooms(shared_bot_id)?;
+        }
+        Ok(updated)
+    }
+
+    /// Alias named after the archive operation.
+    pub fn archive_room(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        room_id: &str,
+    ) -> Result<SharedRoom, EngineError> {
+        self.set_room_archived(subject, shared_bot_id, room_id, true)
     }
 
     /// Update the owner-authored Shared Bot settings. The owner member cannot
@@ -815,6 +967,9 @@ impl SharedBotStore {
                 return Ok(existing.clone());
             }
         }
+        // A room must exist and still be active before an idempotency key or
+        // seq is consumed. `replyTo` must point at a message in the same room.
+        validate_message_target(&doc, &draft.room_id, draft.reply_to.as_deref())?;
         // Owner-side boundary: re-run redaction even if the sender already did.
         // Failures return before seq/state/doc mutation, so a blocked attempt
         // does not consume its idempotency key or append anything.
@@ -943,10 +1098,14 @@ impl SharedBotStore {
         if item.idempotency_key.trim().is_empty() {
             return Err(denied("an outbox item needs an idempotency key"));
         }
+        if item.room_id.trim().is_empty() {
+            return Err(denied("an outbox item needs a room id"));
+        }
         item.kind = item.payload.kind;
         let _guard = self.lock();
         let doc = self.load_doc(shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
+        validate_message_target(&doc, &item.room_id, item.payload.reply_to.as_deref())?;
         let Some(membership) = self.local_membership(shared_bot_id)? else {
             return Err(denied(format!(
                 "no local membership for {shared_bot_id:?}"
@@ -1022,24 +1181,26 @@ impl SharedBotStore {
             }
             SharedMemberState::Active => {}
         }
+        let mut outbox = self.load_outbox(shared_bot_id)?;
+        if let Some(existing) = outbox
+            .items
+            .iter()
+            .find(|row| row.idempotency_key == idempotency_key.trim())
+        {
+            return Ok(existing.clone());
+        }
+        validate_message_target(&doc, &draft.room_id, draft.reply_to.as_deref())?;
         let filtered = filter
             .filter_draft_for_send(draft)
             .map_err(|blocked| EngineError::Other(format!("shared bots: {blocked}")))?;
         let item = SharedOutboxItem {
             idempotency_key: idempotency_key.trim().to_string(),
             shared_bot_id: shared_bot_id.to_string(),
+            room_id: draft.room_id.clone(),
             kind: filtered.payload.kind,
             payload: filtered.payload,
             state: SharedOutboxState::Pending,
         };
-        let mut outbox = self.load_outbox(shared_bot_id)?;
-        if let Some(existing) = outbox
-            .items
-            .iter()
-            .find(|row| row.idempotency_key == item.idempotency_key)
-        {
-            return Ok(existing.clone());
-        }
         outbox.items.push(item.clone());
         self.save_outbox(shared_bot_id, &outbox)?;
         Ok(item)
@@ -1080,6 +1241,61 @@ impl SharedBotStore {
         let updated = existing.clone();
         self.save_outbox(shared_bot_id, &outbox)?;
         Ok(updated)
+    }
+
+    /// Stop automatic retries for one outbox row after the owner rejected its
+    /// target room (archived or deleted). The row keeps its payload so the
+    /// person can move it to another room or discard it.
+    pub fn mark_outbox_blocked(
+        &self,
+        shared_bot_id: &str,
+        idempotency_key: &str,
+    ) -> Result<SharedOutboxItem, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        let mut outbox = self.load_outbox(shared_bot_id)?;
+        let Some(existing) = outbox
+            .items
+            .iter_mut()
+            .find(|row| row.idempotency_key == idempotency_key)
+        else {
+            return Err(denied(format!(
+                "no outbox item for idempotency key {idempotency_key:?}"
+            )));
+        };
+        if existing.state == SharedOutboxState::Pending {
+            existing.state = SharedOutboxState::Blocked;
+        }
+        let updated = existing.clone();
+        self.save_outbox(shared_bot_id, &outbox)?;
+        Ok(updated)
+    }
+
+    fn block_pending_outbox_for_inactive_rooms(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<(), EngineError> {
+        let rooms = self.load_doc(shared_bot_id)?.rooms;
+        let active: std::collections::BTreeSet<&str> = rooms
+            .iter()
+            .filter(|room| !room.is_archived())
+            .map(|room| room.id.as_str())
+            .collect();
+        let mut outbox = self.load_outbox(shared_bot_id)?;
+        let mut changed = false;
+        for item in &mut outbox.items {
+            if item.state == SharedOutboxState::Pending
+                && !active.contains(item.room_id.as_str())
+            {
+                item.state = SharedOutboxState::Blocked;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_outbox(shared_bot_id, &outbox)?;
+        }
+        Ok(())
     }
 
     /// Remove one device-local outbox row (for example a pending item the
@@ -1198,6 +1414,7 @@ impl SharedBotStore {
                 devices: doc.devices,
                 profiles: doc.profiles,
                 links,
+                rooms: doc.rooms,
                 messages,
                 outbox,
                 memory_entries: memory.entries,
@@ -1857,6 +2074,11 @@ impl SharedBotStore {
         if !snapshot.profiles.is_empty() {
             doc.profiles = snapshot.profiles;
         }
+        if !snapshot.rooms.is_empty() {
+            doc.rooms = snapshot.rooms;
+        } else {
+            ensure_default_room(&mut doc, Utc::now());
+        }
         if !snapshot.messages.is_empty() {
             doc.messages = snapshot.messages;
         }
@@ -2064,6 +2286,7 @@ impl SharedBotStore {
             members: doc.members,
             devices: doc.devices,
             profiles: doc.profiles,
+            rooms: doc.rooms,
             messages: doc.messages,
         })
     }
@@ -2099,6 +2322,7 @@ impl SharedBotStore {
             members: doc.members,
             devices: doc.devices,
             profiles: doc.profiles,
+            rooms: doc.rooms,
             messages: doc.messages,
         }))
     }
@@ -2136,11 +2360,12 @@ impl SharedBotStore {
                 "shared bot {shared_bot_id:?} is owned by this device and cannot be replaced by a replica"
             )));
         }
-        let new = SharedBotDocFile {
+        let mut new = SharedBotDocFile {
             bot: Some(snapshot.bot.clone()),
             members: snapshot.members.clone(),
             devices: snapshot.devices.clone(),
             profiles: snapshot.profiles.clone(),
+            rooms: snapshot.rooms.clone(),
             messages: snapshot.messages.clone(),
             accepted_submissions: if old.replica {
                 old.accepted_submissions.clone()
@@ -2154,10 +2379,14 @@ impl SharedBotStore {
             },
             replica: true,
         };
+        ensure_default_room(&mut new, Utc::now());
         let changed = !(old.replica && old == new);
         if changed {
             self.save_doc(shared_bot_id, &new)?;
         }
+        // A pending row whose room was archived or removed by the owner is
+        // no longer retried automatically.
+        self.block_pending_outbox_for_inactive_rooms(shared_bot_id)?;
         // Keep the local binding's state in step with the owner's membership row.
         let path = self.membership_path(shared_bot_id)?;
         if let Ok(bytes) = std::fs::read(&path)
@@ -2300,6 +2529,67 @@ fn normalize_doc(doc: &mut SharedBotDocFile) {
             member.user_id = device.user_id.clone();
         }
     }
+    // A synthetic v1 default room is normalized on every read without
+    // rewriting the file, so its timestamps stay stable across reads.
+    ensure_default_room(doc, DateTime::<Utc>::UNIX_EPOCH);
+}
+
+/// Backfill the single v1 default room on documents that carry no rooms yet.
+/// Newly created bots call this at creation time and keep their own rooms.
+fn ensure_default_room(doc: &mut SharedBotDocFile, now: DateTime<Utc>) {
+    let Some(bot) = doc.bot.as_ref() else {
+        return;
+    };
+    if !doc.rooms.is_empty() {
+        return;
+    }
+    doc.rooms.push(SharedRoom {
+        id: DEFAULT_SHARED_ROOM_ID.to_string(),
+        shared_bot_id: bot.id.clone(),
+        title: DEFAULT_SHARED_ROOM_TITLE.to_string(),
+        created_at: now,
+        updated_at: now,
+        archived_at: None,
+    });
+}
+
+/// A post must target an existing active room. A reply must point at a
+/// message accepted in that same room, so rooms never cross-reference each
+/// other's history.
+fn validate_message_target(
+    doc: &SharedBotDocFile,
+    room_id: &str,
+    reply_to: Option<&str>,
+) -> Result<(), EngineError> {
+    if !valid_shared_room_id(room_id) {
+        return Err(denied(format!("invalid shared room id {room_id:?}")));
+    }
+    let room = doc
+        .rooms
+        .iter()
+        .find(|room| room.id == room_id)
+        .ok_or_else(|| denied(format!("shared room {room_id:?} does not exist")))?;
+    if room.is_archived() {
+        return Err(denied(format!("shared room {room_id:?} is archived")));
+    }
+    if let Some(reply_to) = reply_to {
+        let target = doc
+            .messages
+            .iter()
+            .find(|message| message.id == reply_to)
+            .ok_or_else(|| {
+                denied(format!(
+                    "reply target {reply_to:?} does not exist in shared room {room_id:?}"
+                ))
+            })?;
+        if target.room_id != room_id {
+            return Err(denied(format!(
+                "reply target {reply_to:?} belongs to shared room {:?}, not {room_id:?}",
+                target.room_id
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Owner-role writes are allowed by the pure ACL, but only the one
@@ -2483,7 +2773,7 @@ mod tests {
 
     fn draft(subject: &SharedSubject, text: &str) -> SharedMessageDraft {
         SharedMessageDraft {
-            room_id: "room-1".into(),
+            room_id: DEFAULT_SHARED_ROOM_ID.into(),
             author_member_id: subject.member_id.clone(),
             author_device_id: subject.peer_device_id.clone(),
             kind: SharedMessageKind::User,
@@ -3153,7 +3443,7 @@ mod tests {
         let accepted = SharedMessage {
             id: "shared-message-1".into(),
             seq: 1,
-            room_id: "room-1".into(),
+            room_id: DEFAULT_SHARED_ROOM_ID.into(),
             author_member_id: "member-a".into(),
             author_device_id: "device-a".into(),
             kind: SharedMessageKind::User,
