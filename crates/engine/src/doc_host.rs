@@ -6674,7 +6674,9 @@ impl DocHost {
         }
     }
 
-    /// A send revives an archived chat on every device (best-effort).
+    /// A send revives an archived chat on every device (best-effort), and an
+    /// archived bot when the chat is its own user-facing conversation: sending
+    /// in it puts the bot back in the Bots list with the chat.
     fn unarchive_on_send(&self, chat_id: &str) {
         let Some(workspace) = self.workspace() else {
             return;
@@ -6686,6 +6688,12 @@ impl DocHost {
                 }
             }
             _ => {}
+        }
+        if let Some(bot) = crate::bots::user_chat_bot(workspace, chat_id)
+            && bot.is_archived()
+            && let Err(err) = workspace.set_bot_archived(&bot.id, false)
+        {
+            tracing::warn!(chat = %chat_id, bot = %bot.id, error = %err, "unarchive bot on send failed");
         }
     }
 
