@@ -68,15 +68,17 @@ test("sketch: + offers Sketch, opening it grows the pill and keeps a roomy new c
 	local after = box(app, "#chat-composer")
 	expect(after[4] >= 440).to_be(true)
 	expect(math.abs(after[2] - before[2]) <= 1).to_be(true)
-	-- Its confirm waits for a mark, and zoom steps about the middle.
+	-- Its confirm waits for a mark; the toolbar has no zoom controls, and its
+	-- top-right corner is the close button instead.
 	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
-	expect(app:tree("#composer-sketch-toolbar")).to_contain("100%")
-	app:click('role:button "Zoom in"')
-	app:frames(10)
-	expect(app:tree("#composer-sketch-toolbar")).to_contain("125%")
-	app:click('role:button "Zoom out"')
-	app:frames(10)
-	expect(app:tree("#composer-sketch-toolbar")).to_contain("100%")
+	local toolbar = app:tree("#composer-sketch-toolbar")
+	expect(toolbar).never.to_contain("100%")
+	expect(app:has('role:button "Zoom in"')).to_be(false)
+	expect(app:has('role:button "Zoom out"')).to_be(false)
+	expect(app:has('#composer-sketch-toolbar >> role:button "Close"')).to_be(true)
+	local bar_box = box(app, "#composer-sketch-toolbar")
+	local close_box = box(app, '#composer-sketch-toolbar >> role:button "Close"')
+	expect(close_box[1] + close_box[3] > bar_box[1] + bar_box[3] / 2).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -122,6 +124,29 @@ test("sketch: Escape cancels without attaching, and the draft takes focus again"
 	app:drag("#composer-sketch-board", "#composer-sketch-actions")
 	app:frames(20)
 	app:key("Escape")
+	app:frames(40)
+	expect(app:has("#composer-sketch")).to_be(false)
+	expect(app:has('#chat-composer >> "Sketch.png"')).to_be(false)
+	local focused = nil
+	for _, line in string.split(app:tree(), "\n") do
+		if string.find(line, " focused", 1, true) then
+			focused = line
+			break
+		end
+	end
+	expect(focused).never.to_be_nil()
+	expect(focused).to_contain('textbox "Message"')
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: the close button cancels without attaching, and the draft takes focus again", function()
+	local app = chat(1000, 900)
+	open_sketch(app)
+	app:click('role:button "Line"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	app:click('#composer-sketch-toolbar >> role:button "Close"')
 	app:frames(40)
 	expect(app:has("#composer-sketch")).to_be(false)
 	expect(app:has('#chat-composer >> "Sketch.png"')).to_be(false)
@@ -276,7 +301,7 @@ test("sketch: Select moves the chosen stroke, and Undo/Redo restore the drawing"
 	expect(attach_and_len(redone)).to_be(after)
 end)
 
-test("sketch: the selection box stays on the selected shape across pan and zoom", function()
+test("sketch: the selection box stays on the selected shape across pan", function()
 	local app = chat(1000, 900)
 	open_sketch(app)
 	app:click('role:button "Rectangle"')
@@ -289,7 +314,6 @@ test("sketch: the selection box stays on the selected shape across pan and zoom"
 	app:drag("#composer-sketch-board", "#composer-sketch-actions")
 	app:frames(20)
 	expect(app:has("#composer-sketch-selection")).to_be(true)
-	local board = box(app, "#composer-sketch-board")
 	local initial = box(app, "#composer-sketch-selection")
 	expect(initial[3] > 0 and initial[4] > 0).to_be(true)
 
@@ -302,15 +326,13 @@ test("sketch: the selection box stays on the selected shape across pan and zoom"
 	expect(math.abs(panned[3] - initial[3]) <= 1.5).to_be(true)
 	expect(math.abs(panned[4] - initial[4]) <= 1.5).to_be(true)
 
-	-- Zooming about the board's middle scales the outline about that same point.
-	app:click('role:button "Zoom in"')
+	-- Moving the wheel again pans the view and moves the outline with it.
+	app:wheel("#composer-sketch-board", { dx = -12, dy = -15 })
 	app:frames(20)
-	expect(app:tree("#composer-sketch-toolbar")).to_contain("125%")
-	local zoomed = box(app, "#composer-sketch-selection")
-	local cx, cy = board[1] + board[3] / 2, board[2] + board[4] / 2
-	expect(math.abs(zoomed[1] - (cx + (panned[1] - cx) * 1.25)) <= 2.5).to_be(true)
-	expect(math.abs(zoomed[2] - (cy + (panned[2] - cy) * 1.25)) <= 2.5).to_be(true)
-	expect(math.abs(zoomed[3] - panned[3] * 1.25) <= 2).to_be(true)
-	expect(math.abs(zoomed[4] - panned[4] * 1.25) <= 2).to_be(true)
+	local moved = box(app, "#composer-sketch-selection")
+	expect(math.abs(moved[1] - (panned[1] + 12)) <= 1.5).to_be(true)
+	expect(math.abs(moved[2] - (panned[2] + 15)) <= 1.5).to_be(true)
+	expect(math.abs(moved[3] - panned[3]) <= 1.5).to_be(true)
+	expect(math.abs(moved[4] - panned[4]) <= 1.5).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
