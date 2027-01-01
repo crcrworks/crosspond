@@ -4665,6 +4665,7 @@ impl RpcService for EngineRpc {
                 | methods::WITHDRAW_SHARED_MEMORY_PROPOSAL
                 | methods::PULL_SHARED_BOT_DOCUMENT
                 | methods::PULL_SHARED_MEMORY_DOCUMENT
+                | methods::PULL_SHARED_BOT_REPLICA
                 | methods::CREATE_SHARED_ROOM
                 | methods::UPDATE_SHARED_ROOM
                 | methods::SET_SHARED_ROOM_ARCHIVED

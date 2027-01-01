@@ -715,6 +715,101 @@ pub fn shared_bot_device_nonce_payload(nonce: &str) -> Vec<u8> {
     out
 }
 
+/// The signing domain for a signed Shared Bot release (Shared Bot v2 §6.1).
+/// The owner device signs both document snapshots and their header with its
+/// device key; no other signing domain is accepted for a release.
+pub const SHARED_BOT_RELEASE_DOMAIN: &str = "crosspond-shared-bot-release-v1\n";
+
+/// One signed generation of both owner-hosted Shared Bot documents.
+///
+/// `bot_snapshot` and `memory_snapshot` are the base64-encoded registry
+/// document bytes; `bot_digest` and `memory_digest` are the lowercase hex
+/// SHA-256 digests of those exact bytes. A member adopts the two snapshots
+/// together or not at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SharedBotRelease {
+    #[serde(default)]
+    pub shared_bot_id: String,
+    #[serde(default = "default_release_epoch")]
+    pub epoch: u64,
+    #[serde(default = "default_release_generation")]
+    pub generation: u64,
+    #[serde(default)]
+    pub owner_device_id: String,
+    #[serde(default)]
+    pub owner_user_id: String,
+    #[serde(default = "default_release_issued_at")]
+    pub issued_at: DateTime<Utc>,
+    #[serde(default)]
+    pub bot_digest: String,
+    #[serde(default)]
+    pub memory_digest: String,
+    #[serde(default, alias = "botSnapshotBytes", alias = "botBytes")]
+    pub bot_snapshot: String,
+    #[serde(default, alias = "memorySnapshotBytes", alias = "memoryBytes")]
+    pub memory_snapshot: String,
+    #[serde(default)]
+    pub signature: String,
+}
+
+fn default_release_epoch() -> u64 {
+    1
+}
+
+fn default_release_generation() -> u64 {
+    1
+}
+
+fn default_release_issued_at() -> DateTime<Utc> {
+    DateTime::<Utc>::UNIX_EPOCH
+}
+
+impl Default for SharedBotRelease {
+    fn default() -> Self {
+        Self {
+            shared_bot_id: String::new(),
+            epoch: default_release_epoch(),
+            generation: default_release_generation(),
+            owner_device_id: String::new(),
+            owner_user_id: String::new(),
+            issued_at: default_release_issued_at(),
+            bot_digest: String::new(),
+            memory_digest: String::new(),
+            bot_snapshot: String::new(),
+            memory_snapshot: String::new(),
+            signature: String::new(),
+        }
+    }
+}
+
+/// The canonical bytes the owner device signs for one release. It covers the
+/// header (id, epoch, generation, owner ids, issued time), both snapshot
+/// digests, and both snapshot encodings; never the signature itself.
+pub fn shared_bot_release_signing_payload(release: &SharedBotRelease) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(SHARED_BOT_RELEASE_DOMAIN.as_bytes());
+    let epoch = release.epoch.to_string();
+    let generation = release.generation.to_string();
+    let issued_at = release.issued_at.to_rfc3339();
+    for value in [
+        &release.shared_bot_id,
+        &epoch,
+        &generation,
+        &release.owner_device_id,
+        &release.owner_user_id,
+        &issued_at,
+        &release.bot_digest,
+        &release.memory_digest,
+        &release.bot_snapshot,
+        &release.memory_snapshot,
+    ] {
+        out.extend_from_slice(value.as_bytes());
+        out.push(b'\n');
+    }
+    out
+}
+
 /// The pure `(subject, resource_kind, action)` ACL decision for v1.
 ///
 /// Invited and revoked members are denied every action. The active owner is

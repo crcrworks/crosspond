@@ -2757,6 +2757,17 @@ impl Engine {
         if !runner::is_cloud_platform() {
             core.start_desktops(config.data_dir.clone());
         }
+        // A hosting engine reads the host book too: peers are additional
+        // links beside its edge, not a re-pointing of it (ADR 0084 §1).
+        // Installed before the direct peer handler's RPC service is built so
+        // that peer-facing RPCs served over the direct connection can check
+        // the same pinned host book.
+        let book_path = direct_hosts_book::HostBook::path_for(
+            &config.data_dir,
+            config.direct_hosts_file.as_deref(),
+        );
+        let peer_links = peer_links::PeerLinks::new(book_path.clone(), core.device_id.clone());
+        core.set_peer_links(peer_links.clone());
         // A hosting engine serves peer RPC over its own listener, through the
         // same RelayGuard the edge relay uses (ADR 0084 §1). Installed after
         // the core exists because the service does; until then the route
@@ -2804,14 +2815,6 @@ impl Engine {
                 }
             }));
         }
-        // A hosting engine reads the host book too: peers are additional
-        // links beside its edge, not a re-pointing of it (ADR 0084 §1).
-        let book_path = direct_hosts_book::HostBook::path_for(
-            &config.data_dir,
-            config.direct_hosts_file.as_deref(),
-        );
-        let peer_links = peer_links::PeerLinks::new(book_path.clone(), core.device_id.clone());
-        core.set_peer_links(peer_links.clone());
         // Each paired peer's registry is read-only here (ADR 0084 §2). The
         // replicas persist beside the local registry and keep their cursors,
         // so a peer that is offline reads as stale, never as an error.
