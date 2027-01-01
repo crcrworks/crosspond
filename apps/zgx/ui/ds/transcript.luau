@@ -67,6 +67,7 @@ local ThreadChip = require("@self/thread_chip")
 local SelectionMenu = require("@self/selection_menu")
 local MenuAt = require("@self/menu_at")
 local Rail = require("@self/rail")
+local MessageRail = require("@self/message_rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
 local Dialog = require("@self/dialog").Dialog
@@ -2951,6 +2952,9 @@ local function Transcript(props: Props): Node
 		local row_w: number? = nil
 		-- (`state`: the message as it is now; `m`, as the row was made.)
 		rows[m.id] = { outer = outer, inner = inner, index = index, m = m, state = state }
+		ui.on_mount(function()
+			sized:set(sized:peek() + 1)
+		end)
 		ui.on_cleanup(function()
 			rows[m.id] = nil
 		end)
@@ -3423,6 +3427,9 @@ local function Transcript(props: Props): Node
 					elseif m.role == "notice" then Backstage { m = m, open_thread = open_thread }
 					elseif m.role == "automation" then AutomationCard {
 						m = m,
+						now = function(): any
+							return state:get()
+						end,
 						time = when,
 						hovered = hovered,
 					}
@@ -3747,6 +3754,52 @@ local function Transcript(props: Props): Node
 		placed:set(placed:peek() + 1)
 	end
 
+	local function rail_view(): { y: number?, w: number?, h: number? }
+		local el = list:get()
+		return { y = if el then el.y else nil, w = list.width, h = list.height }
+	end
+	local function rail_row_span(id: string): (number?, number?)
+		local r = rows[id]
+		if not r then
+			return nil, nil
+		end
+		local outer = r.outer:get()
+		if not outer or not outer.y or not outer.height then
+			return nil, nil
+		end
+		return outer.y, outer.y + outer.height
+	end
+	-- The row crossing the reading line (the top of the list under its fade):
+	-- the tick for the turn it belongs to is the active one.
+	local function rail_top_row(): number
+		local el = list:get()
+		local y = if el then el.y else nil
+		local h = list.height
+		if not y or not h or h <= 0 then
+			return 1
+		end
+		local read_top = y + 24 + 0.5
+		local best = 1
+		for _, r in rows do
+			local outer = r.outer:get()
+			local ry = outer and outer.y
+			if ry and ry <= read_top then
+				local i = r.index:get()
+				if i > best then
+					best = i
+				end
+			end
+		end
+		return best
+	end
+	local function rail_jump(id: string)
+		local i = messages:index_of("id", id)
+		local el = list:peek()
+		if i and el then
+			el:scroll_to_row(i, { align = "start" })
+		end
+	end
+
 	return ui.overlay {
 		w_full = true,
 		h_full = true,
@@ -3782,6 +3835,26 @@ local function Transcript(props: Props): Node
 					end, { w_full = true, h_full = true })
 					else List(),
 			},
+		},
+		-- The prompts' minimap, at the trailing edge just inboard of the
+		-- scrollbar.
+		MessageRail {
+			messages = messages,
+			offset = offset,
+			sized = function(): number
+				return sized:get()
+			end,
+			view = rail_view,
+			band_top = function(): number
+				return 24
+			end,
+			band_bottom = function(): number
+				return math.max(24, foot_target())
+			end,
+			row_span = rail_row_span,
+			top_row = rail_top_row,
+			chat_of = props.chat_of,
+			jump = rail_jump,
 		},
 		-- The scrollbar, over the list and never faded, running its whole
 		-- height: at the window's edge, beside the composer rather than

@@ -613,36 +613,55 @@ function M.Sketch(props: Props): Node
 		draw_item = draw_stroke,
 	}
 
-	-- What keeps its size on screen as the view zooms: the selection's
-	-- outline, drawn on its own canvas over the strokes.
-	local marks = ui.canvas {
-		id = "composer-sketch-marks",
-		w_full = true,
-		h_full = true,
-		view = view,
+	-- The selection's outline, in screen coordinates over the transformed
+	-- strokes: it stays a constant size on screen as the view pans and zooms.
+	local function selection_rect(): { x: number, y: number, w: number, h: number }?
+		if tool:get() ~= "select" then
+			return nil
+		end
+		local id = selected:get()
+		if id == 0 then
+			return nil
+		end
+		local v = view:get()
+		local zoom = math.max(v.zoom, 0.01)
+		for _, s in items:get() do
+			if s.id == id then
+				local b = bounds_of({ s })
+				local pad = 4 / zoom
+				local x, y = to_screen(v, b.x - pad, b.y - pad)
+				return { x = x, y = y, w = (b.w + pad * 2) * zoom, h = (b.h + pad * 2) * zoom }
+			end
+		end
+		return nil
+	end
+	local selection = ui.computed(selection_rect)
+	local marks = ui.div {
+		id = "composer-sketch-selection",
+		absolute = true,
 		pointer_events = "none",
-		draw = function(c: Canvas, _w: number, _h: number)
-			if tool:get() ~= "select" then
-				return
-			end
-			local id = selected:get()
-			if id == 0 then
-				return
-			end
-			local v = view:get()
-			local zoom = math.max(v.zoom, 0.01)
-			for _, s in items:get() do
-				if s.id == id then
-					local b = bounds_of({ s })
-					local pad = 4 / zoom
-					local x, y = to_screen(v, b.x - pad, b.y - pad)
-					local w, h = (b.w + pad * 2) * zoom, (b.h + pad * 2) * zoom
-					local radius = math.min(4, w / 2, h / 2)
-					c:stroke(ui.path():rect(x, y, math.max(w, 0.01), math.max(h, 0.01), radius), "$accent", 1.5)
-					break
-				end
-			end
+		hidden = function(): boolean
+			return selection:get() == nil
 		end,
+		left = function(): number?
+			local r = selection:get()
+			return if r then r.x else nil
+		end,
+		top = function(): number?
+			local r = selection:get()
+			return if r then r.y else nil
+		end,
+		w = function(): number?
+			local r = selection:get()
+			return if r then r.w else nil
+		end,
+		h = function(): number?
+			local r = selection:get()
+			return if r then r.h else nil
+		end,
+		border = 1.5,
+		border_color = "$accent",
+		rounded = "$radius.sm",
 	}
 
 	local board_node = ui.overlay {

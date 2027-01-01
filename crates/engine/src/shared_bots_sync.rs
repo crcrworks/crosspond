@@ -1,0 +1,359 @@
+//! Pull-only sync of owner-hosted Shared Bot documents to member replicas
+//! (Shared Bot v1, PR 3).
+//!
+//! Reuses the existing pinned peer links (`PeerLinks`), the `DocsStore`
+//! snapshot IDs, and the `RegistryDoc` row/document format. A member never
+//! originates shared rows for an owner-hosted bot: the background pull loop
+//! asks the owner for its current Shared Bot document and Shared Memory
+//! document over the paired direct `/device/ws` link, stores each as a
+//! pull-only `RegistryDoc` snapshot in this device's `DocsStore`, and installs
+//! the extracted rows into the local replica (where local shared writes are
+//! refused). A revocation refusal from the owner stops the loop for that
+//! membership and records `revoked` locally.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use zeron_doc::RegistryDoc;
+use zeron_proto::{
+    KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS, KIND_SHARED_MEMBER_PROFILES,
+    KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MESSAGES, SharedBot, SharedBotMember,
+    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMessage,
+};
+use zeron_rpc::methods;
+use zeron_sync::DocsStore;
+
+use crate::peer_links::PeerLinks;
+use crate::shared_bots::{
+    LocalSharedMembership, SharedBotMemorySnapshot, SharedBotSnapshot, SharedBotStore,
+};
+use crate::EngineError;
+
+/// `DocsStore` snapshot ids used for a member's pull-only Shared Bot and
+/// Shared Memory checkpoints.
+pub const SHARED_BOT_DOC_SNAPSHOT_PREFIX: &str = "shared-bot-doc-";
+pub const SHARED_BOT_MEMORY_SNAPSHOT_PREFIX: &str = "shared-bot-memory-";
+
+const POLL_INTERVAL: Duration = Duration::from_millis(150);
+
+fn other(message: impl Into<String>) -> EngineError {
+    EngineError::Other(format!("shared bots sync: {}", message.into()))
+}
+
+fn entity_fields<T: Serialize>(value: &T) -> Result<BTreeMap<String, Value>, EngineError> {
+    match serde_json::to_value(value).map_err(|error| other(format!("encode failed: {error}")))? {
+        Value::Object(map) => Ok(map.into_iter().collect()),
+        _ => Err(other("shared row did not encode as an object")),
+    }
+}
+
+fn row_entity<T: DeserializeOwned>(
+    fields: BTreeMap<String, Value>,
+) -> Result<T, EngineError> {
+    serde_json::from_value(Value::Object(fields.into_iter().collect()))
+        .map_err(|error| other(format!("decode failed: {error}")))
+}
+
+fn put_row<T: Serialize>(
+    doc: &mut RegistryDoc,
+    kind: &str,
+    id: &str,
+    value: &T,
+) -> Result<(), EngineError> {
+    let fields = entity_fields(value)?;
+    doc.apply_peer_write(kind, id, fields, false)?;
+    Ok(())
+}
+
+/// Encode a Shared Bot snapshot as the rows of a dedicated `RegistryDoc`.
+/// This is the document carried by `PullSharedBotDocument` and written to the
+/// member's checkpoint.
+pub fn snapshot_to_document(
+    owner_device: &str,
+    snapshot: &SharedBotSnapshot,
+) -> Result<RegistryDoc, EngineError> {
+    let mut doc = RegistryDoc::new(owner_device);
+    doc.set_local_only(true);
+    put_row(&mut doc, KIND_SHARED_BOTS, &snapshot.bot.id, &snapshot.bot)?;
+    for member in &snapshot.members {
+        put_row(
+            &mut doc,
+            KIND_SHARED_BOT_MEMBERS,
+            &member.member_id,
+            member,
+        )?;
+    }
+    for profile in &snapshot.profiles {
+        put_row(
+            &mut doc,
+            KIND_SHARED_MEMBER_PROFILES,
+            &profile.member_id,
+            profile,
+        )?;
+    }
+    for message in &snapshot.messages {
+        put_row(&mut doc, KIND_SHARED_MESSAGES, &message.id, message)?;
+    }
+    Ok(doc)
+}
+
+/// Read a Shared Bot snapshot back from its dedicated `RegistryDoc`.
+pub fn snapshot_from_document(doc: &RegistryDoc) -> Result<SharedBotSnapshot, EngineError> {
+    let bot: SharedBot = doc
+        .rows_of_kind(KIND_SHARED_BOTS)
+        .into_iter()
+        .find_map(|(_, fields)| row_entity::<SharedBot>(fields).ok())
+        .ok_or_else(|| other("shared bot document has no bot row"))?;
+    let members = doc
+        .rows_of_kind(KIND_SHARED_BOT_MEMBERS)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedBotMember>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
+    let profiles = doc
+        .rows_of_kind(KIND_SHARED_MEMBER_PROFILES)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedMemberProfile>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
+    let messages = doc
+        .rows_of_kind(KIND_SHARED_MESSAGES)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedMessage>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SharedBotSnapshot {
+        bot,
+        members,
+        profiles,
+        messages,
+    })
+}
+
+/// Encode the Shared Memory snapshot as the rows of its own `RegistryDoc`.
+pub fn memory_to_document(
+    owner_device: &str,
+    snapshot: &SharedBotMemorySnapshot,
+) -> Result<RegistryDoc, EngineError> {
+    let mut doc = RegistryDoc::new(owner_device);
+    doc.set_local_only(true);
+    for entry in &snapshot.entries {
+        put_row(&mut doc, KIND_SHARED_MEMORY_ENTRIES, &entry.key, entry)?;
+    }
+    Ok(doc)
+}
+
+/// Read the Shared Memory snapshot back from its dedicated `RegistryDoc`.
+pub fn memory_from_document(
+    doc: &RegistryDoc,
+) -> Result<SharedBotMemorySnapshot, EngineError> {
+    let entries = doc
+        .rows_of_kind(KIND_SHARED_MEMORY_ENTRIES)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedMemoryEntry>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SharedBotMemorySnapshot { entries })
+}
+
+fn decode_document_bytes(response: &Value) -> Result<Vec<u8>, EngineError> {
+    let encoded = response
+        .get("bytes")
+        .and_then(Value::as_str)
+        .ok_or_else(|| other("pull response did not carry document bytes"))?;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| other(format!("invalid document bytes: {error}")))
+}
+
+fn is_revoked_error(error: &EngineError) -> bool {
+    error.to_string().to_ascii_lowercase().contains("revoked")
+}
+
+/// The member-side pull loop for Shared Bot replicas.
+pub struct SharedBotSync {
+    shared_bots: SharedBotStore,
+    docs: Arc<DocsStore>,
+    links: Arc<PeerLinks>,
+    self_device: String,
+    started: AtomicBool,
+}
+
+impl SharedBotSync {
+    pub fn new(
+        shared_bots: SharedBotStore,
+        docs: Arc<DocsStore>,
+        links: Arc<PeerLinks>,
+        self_device: impl Into<String>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            shared_bots,
+            docs,
+            links,
+            self_device: self_device.into(),
+            started: AtomicBool::new(false),
+        })
+    }
+
+    /// Start pulling active local memberships until this sync value is dropped.
+    /// Safe to call more than once; only the first starts the loop.
+    pub fn start(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(POLL_INTERVAL).await;
+                let Some(sync) = weak.upgrade() else {
+                    return;
+                };
+                sync.tick().await;
+            }
+        });
+    }
+
+    async fn tick(&self) {
+        let memberships = match self.shared_bots.local_memberships() {
+            Ok(memberships) => memberships,
+            Err(error) => {
+                tracing::warn!(%error, "shared bots sync: could not list local memberships");
+                return;
+            }
+        };
+        for membership in memberships {
+            if membership.state != SharedMemberState::Active {
+                continue;
+            }
+            if let Err(error) = self.pull_membership(&membership).await {
+                tracing::debug!(
+                    shared_bot = %membership.shared_bot_id,
+                    owner = %membership.owner_device_id,
+                    %error,
+                    "shared bots sync: pull did not complete"
+                );
+            }
+        }
+    }
+
+    /// Pull one membership immediately (best-effort refresh after an accepted
+    /// write). Errors are returned so callers can decide whether to log them;
+    /// the background loop also retries.
+    pub async fn pull_once(&self, membership: &LocalSharedMembership) -> Result<(), EngineError> {
+        self.pull_membership(membership).await
+    }
+
+    async fn pull_membership(
+        &self,
+        membership: &LocalSharedMembership,
+    ) -> Result<(), EngineError> {
+        let params = serde_json::json!({
+            "sharedBotId": membership.shared_bot_id,
+            "memberId": membership.member_id,
+        });
+
+        let doc_response = match self
+            .call_owner(
+                &membership.owner_device_id,
+                methods::PULL_SHARED_BOT_DOCUMENT,
+                params.clone(),
+            )
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                if is_revoked_error(&error) {
+                    let _ = self.shared_bots.set_local_membership_state(
+                        &membership.shared_bot_id,
+                        SharedMemberState::Revoked,
+                        chrono::Utc::now(),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let doc_bytes = decode_document_bytes(&doc_response)?;
+        let mut doc = RegistryDoc::from_bytes(&doc_bytes, &self.self_device)?;
+        doc.set_replica(true);
+        let snapshot = snapshot_from_document(&doc)?;
+        let changed = self.shared_bots.install_replica_snapshot(&snapshot)?;
+        let snapshot_id = format!(
+            "{SHARED_BOT_DOC_SNAPSHOT_PREFIX}{}",
+            membership.shared_bot_id
+        );
+        let missing = self
+            .docs
+            .load_snapshot(&snapshot_id)
+            .ok()
+            .flatten()
+            .is_none();
+        if changed || missing {
+            let bytes = doc.to_bytes()?;
+            self.docs.save_snapshot(&snapshot_id, &bytes)?;
+            doc.mark_saved();
+        }
+
+        let memory_response = match self
+            .call_owner(
+                &membership.owner_device_id,
+                methods::PULL_SHARED_MEMORY_DOCUMENT,
+                params,
+            )
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                if is_revoked_error(&error) {
+                    let _ = self.shared_bots.set_local_membership_state(
+                        &membership.shared_bot_id,
+                        SharedMemberState::Revoked,
+                        chrono::Utc::now(),
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let memory_bytes = decode_document_bytes(&memory_response)?;
+        let mut memory_doc = RegistryDoc::from_bytes(&memory_bytes, &self.self_device)?;
+        memory_doc.set_replica(true);
+        let memory = memory_from_document(&memory_doc)?;
+        let memory_changed = self
+            .shared_bots
+            .install_replica_memory(&membership.shared_bot_id, &memory)?;
+        let memory_id = format!(
+            "{SHARED_BOT_MEMORY_SNAPSHOT_PREFIX}{}",
+            membership.shared_bot_id
+        );
+        let missing = self
+            .docs
+            .load_snapshot(&memory_id)
+            .ok()
+            .flatten()
+            .is_none();
+        if memory_changed || missing {
+            let bytes = memory_doc.to_bytes()?;
+            self.docs.save_snapshot(&memory_id, &bytes)?;
+            memory_doc.mark_saved();
+        }
+        Ok(())
+    }
+
+    async fn call_owner(
+        &self,
+        owner_device: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, EngineError> {
+        let client = self
+            .links
+            .client(owner_device)
+            .await
+            .map_err(|error| other(format!("{owner_device}: {error}")))?;
+        client
+            .call(method, params)
+            .await
+            .map_err(|error| other(format!("{owner_device}: {error}")))
+    }
+}

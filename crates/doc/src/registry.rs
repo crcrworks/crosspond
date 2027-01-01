@@ -910,6 +910,19 @@ impl RegistryDoc {
             .map(|row| row.fields)
     }
 
+    /// Every live row of `kind` as `(id, fields)`, sorted by id. Used by
+    /// document sync to move an owner snapshot into a pull-only replica.
+    pub fn rows_of_kind(&self, kind: &str) -> Vec<(String, BTreeMap<String, Value>)> {
+        let mut rows: Vec<_> = self
+            .overlay_rows(kind)
+            .into_iter()
+            .filter(|row| !row.deleted)
+            .map(|row| (row.id, row.fields))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
+
     /// Apply a row write a peer forwarded to its owner (ADR 0084 §2). The
     /// owner stamps it with its own clock; the caller has already checked
     /// that this device is the row's authority.
