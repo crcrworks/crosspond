@@ -1,9 +1,9 @@
 //! The host's error indicator in the main window's header, outside the
 //! scripts' view so no template can take it away:
 //!
-//! - a small pill at the header's top-right, clear of the window controls
-//!   (Windows' caption buttons, macOS's traffic lights) and of the page's
-//!   title-bar controls (which move in by the pill's width while it shows):
+//! - a small pill in the header's right-hand cluster, left of the controls
+//!   there (the development chip and what there is to update, Expand, the
+//!   panel toggle, the page's action buttons), clear of the window controls:
 //!   an error glyph and how many errors are waiting;
 //! - clicking it opens a panel listing every error's message, each with its
 //!   own dismiss button, and a "Clear all" button;
@@ -141,29 +141,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) -> View {
         cx.window_info.titlebar_area.clone(),
         cx.window_info.controls.clone(),
         host.shared("zeron.locale", "en").signal(),
+        host.shared("zeron.titlebar_errors_cluster_left", 0.0).signal(),
     );
     attach(host, runtime);
-    // The title bar's right end belongs to the error indicator while any
-    // error shows: its controls (`ui/ds/title_bar.luau` `actions_right`) move
-    // left by the room the badge takes, so they never stand under it.
-    let room = host.shared("zeron.titlebar_errors_room", 0.0).signal();
-    let watched = store.list.clone();
-    let watch_room = runtime.effect(move || {
-        let count = watched.get().len();
-        room.set(Value::from(f64::from(error_room(count))));
-    });
-    KEEP.with(|keep| keep.borrow_mut().push(watch_room));
     view
-}
-
-/// How much room the badge takes at the title bar's right end, in points,
-/// for `count` errors (its pill plus a gap before the page's controls).
-fn error_room(count: usize) -> f32 {
-    if count == 0 {
-        return 0.;
-    }
-    let digits = count.to_string().len() as f32;
-    20. + 14. + 5. + digits * 8. + GAP + 4.
 }
 
 /// Feeds every issue and script error already raised, and every one after
@@ -396,6 +377,7 @@ fn view(
     area: Signal<Option<Rect>>,
     controls: Signal<Option<Rect>>,
     locale: Signal<Value>,
+    cluster_left: Signal<Value>,
 ) -> View {
     let themes = zgx::theme::Themes::of(runtime);
     let shown = runtime.signal(true);
@@ -409,8 +391,8 @@ fn view(
     let tasks: Rc<RefCell<Option<Tasks>>> = Rc::default();
     let render_platform = platform.clone();
     let render_tasks = tasks.clone();
-    let (heard, panel_open, theme_area, theme_controls, lang, copied_now) =
-        (list.clone(), open.clone(), area, controls, locale, copied.clone());
+    let (heard, panel_open, theme_area, theme_controls, lang, copied_now, cluster_now) =
+        (list.clone(), open.clone(), area, controls, locale, copied.clone(), cluster_left.clone());
     let stack = switch(
         move || {
             theme_area.get();
@@ -424,9 +406,10 @@ fn view(
                 theme_area.get(),
                 theme_controls.get(),
                 copied_now.get(),
+                cluster_now.get(),
             )
         },
-        move |(items, is_open, dark, chinese, area, controls, copied_message), _| {
+        move |(items, is_open, dark, chinese, area, controls, copied_message, cluster_at), _| {
             let ink = if dark { DARK } else { LIGHT };
             let title = if chinese { "错误" } else { "Errors" };
             let clear_label = if chinese { "全部清除" } else { "Clear all" };
@@ -436,13 +419,21 @@ fn view(
             let top = area
                 .map(|a| a.y + ((a.height - BADGE_H) / 2.).max(0.))
                 .unwrap_or((TITLEBAR_H - BADGE_H) / 2.);
-            // Windows' caption buttons are at the right (sit in the free
-            // area's right end, so the badge stops before them); macOS's
-            // traffic lights are at the left, leaving the right end free.
-            let right = match (area, controls) {
+            // Stand immediately left of the page's right-hand controls (the
+            // page publishes where that cluster begins, from the window's
+            // right); keep clear of the window's caption buttons where they
+            // sit at the right too (macOS's traffic lights are at the left,
+            // leaving the right end free). Without a page, only the caption
+            // buttons matter.
+            let cluster = match cluster_at {
+                Value::Num(n) if n > 0.5 => n as f32,
+                _ => 0.,
+            };
+            let caption = match (area, controls) {
                 (Some(a), Some(c)) if c.x > a.x => c.width + PAD,
                 _ => PAD,
             };
+            let right = if cluster > 0. { (cluster + PAD).max(caption) } else { caption };
             let count = items.len();
             let mut out = column().w_full().h_full().pointer_events(false);
 
@@ -687,7 +678,7 @@ mod tests {
         a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
     }
 
-    fn mount_at(area: Option<Rect>, controls: Option<Rect>) -> TestApp {
+    fn mount_at_with(area: Option<Rect>, controls: Option<Rect>, cluster_at: f32, published: bool) -> TestApp {
         let chrome: Rc<RefCell<Option<View>>> = Default::default();
         let made = chrome.clone();
         let app = TestApp::wrapped(
@@ -695,17 +686,27 @@ mod tests {
                 let area = runtime.signal(area);
                 let controls = runtime.signal(controls);
                 let locale = runtime.signal(Value::from("en"));
+                let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/host_toasts_fixture.luau");
+                let host = ScriptHost::new(runtime, path);
+                let cluster = if published {
+                    host.shared("zeron.titlebar_errors_cluster_left", f64::from(cluster_at)).signal()
+                } else {
+                    runtime.signal(Value::from(f64::from(cluster_at)))
+                };
                 let store = Store::new(runtime, None);
                 STORE.with(|slot| *slot.borrow_mut() = Some(store.clone()));
-                *made.borrow_mut() = Some(view(runtime, &store, area, controls, locale));
-                let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/host_toasts_fixture.luau");
-                ScriptHost::new(runtime, path)
+                *made.borrow_mut() = Some(view(runtime, &store, area, controls, locale, cluster));
+                host
             },
             move |scripts| crate::plugins::host_bar::compose(chrome.borrow_mut().take().unwrap(), scripts),
         );
         app.frames(30);
         assert_eq!(app.error(), None, "the scripts failed");
         app
+    }
+
+    fn mount_at(area: Option<Rect>, controls: Option<Rect>) -> TestApp {
+        mount_at_with(area, controls, 0., false)
     }
 
     fn mount() -> TestApp {
@@ -730,9 +731,10 @@ mod tests {
                 let area = runtime.signal(Some(Rect::new(0., 0., 900., 38.)));
                 let controls = runtime.signal(Some(Rect::new(762., 0., 138., 38.)));
                 let locale = runtime.signal(Value::from("en"));
+                let cluster = runtime.signal(Value::from(0.0));
                 let store = Store::new(runtime, None);
                 STORE.with(|slot| *slot.borrow_mut() = Some(store.clone()));
-                *made.borrow_mut() = Some(view(runtime, &store, area, controls, locale));
+                *made.borrow_mut() = Some(view(runtime, &store, area, controls, locale, cluster));
                 let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/host_toasts_fixture.luau");
                 ScriptHost::new(runtime, path)
             },
@@ -783,6 +785,37 @@ mod tests {
         app.frames(10);
         let back = bounds(&mut app, "#titlebar-actions");
         assert!((back.x - before.x).abs() < 1.0, "and back when no room is held: {before:?} {back:?}");
+    }
+
+    #[test]
+    fn the_badge_stands_left_of_the_page_controls() {
+        reset();
+        let mut app = mount_at_with(
+            Some(Rect::new(0., 0., 900., 38.)),
+            Some(Rect::new(762., 0., 138., 38.)),
+            0.,
+            true,
+        );
+        app.ui.scene.borrow_mut().resize(900., 640.);
+        app.frames(4);
+        let cluster = app.host.shared("zeron.titlebar_errors_cluster_left", 0.0);
+        cluster.set(Value::from(260.0));
+        record("RefCell already borrowed");
+        app.frames(4);
+        let badge = bounds(&mut app, "#host-errors-button");
+        let controls = Rect::new(762., 0., 138., 38.);
+        assert!(!overlap(badge, controls), "clear of the window controls: {badge:?} {controls:?}");
+        assert!(
+            (badge.x + badge.width - (900.0 - 260.0 - PAD)).abs() < 0.5,
+            "8 before the right-hand controls: {badge:?}"
+        );
+        cluster.set(Value::from(200.0));
+        app.frames(4);
+        let moved = bounds(&mut app, "#host-errors-button");
+        assert!(
+            (moved.x + moved.width - (900.0 - 200.0 - PAD)).abs() < 0.5,
+            "follows the cluster as it widens: {moved:?}"
+        );
     }
 
     #[test]

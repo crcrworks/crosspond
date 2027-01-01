@@ -261,8 +261,10 @@ local CAPTION_GLYPH, CONTROL_INK = 10, 12
 -- the right, past them by one rhythm, measured by ink: from the last
 -- control's glyph to Minimize's as far as from one caption glyph to the
 -- next (a button's width less its glyph), so the two read as one group.
--- The host's error indicator (plugins/errors.rs) owns the right end; its
--- room moves the page's controls in as it shows.
+-- (The host's error indicator (plugins/errors.rs) now stands left of these
+-- controls, at the room the page publishes as
+-- `zeron.titlebar_errors_cluster_left`; `zeron.titlebar_errors_room` stays as
+-- a manual offset for callers that reserve room at the right end.)
 local function actions_right(): number
 	local room = ui.shared("zeron.titlebar_errors_room", 0):get()
 	local side, buttons = window_buttons()
