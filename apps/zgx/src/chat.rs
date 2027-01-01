@@ -7192,11 +7192,8 @@ fn message_in_with(
                             ("id", Value::from(part["automationId"].as_str().unwrap_or_default())),
                             ("bot", Value::from(part["botId"].as_str().unwrap_or_default())),
                             ("name", Value::from(part["name"].as_str().unwrap_or_default())),
-                            (
-                                "trigger",
-                                Value::from(part["automationTrigger"].as_str().unwrap_or_default()),
-                            ),
-                            ("card", Value::from(part["automationCard"].as_str().unwrap_or_default())),
+                            ("trigger", Value::from(part["trigger"].as_str().unwrap_or_default())),
+                            ("card", Value::from(part["card"].as_str().unwrap_or_default())),
                         ]),
                     ),
                     ("bot_name", Value::from(part["botName"].as_str().unwrap_or_default())),
@@ -11095,6 +11092,36 @@ mod tests {
         // a row a build would then hide.)
         assert!(!plainly_has_row(&blank), "{blank:?}");
         assert!(message(&blank, None, Some("ada")).is_some(), "building still makes the card");
+    }
+
+    /// An automation's card, as the transcript watch sends it (the app-layer
+    /// `MessagePart::Automation`): its trigger and card are `trigger`/`card`,
+    /// not the session doc's `automationTrigger`/`automationCard`, so the card
+    /// can say what fires when and how it stands.
+    #[test]
+    fn an_automation_card_keeps_the_trigger_it_was_posted_with() {
+        let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
+        let entry = json!({
+            "id": "automation-card-automation-1",
+            "role": "system",
+            "status": "complete",
+            "createdAt": 1_768_000_000_000.0,
+            "parts": [{
+                "id": "automation-card-automation-1",
+                "kind": "automation",
+                "automationId": "automation-1",
+                "botId": "ada",
+                "name": "Morning report",
+                "trigger": "once on 2027-01-01 13:45 (Asia/Tokyo)",
+                "card": "automation"
+            }]
+        });
+        let m = message(&entry, None, Some("ada")).expect("a row");
+        assert!(is(m.field("role"), "automation"), "{m:?}");
+        let automation = m.field("automation").expect("the card's fields");
+        assert!(is(automation.field("trigger"), "once on 2027-01-01 13:45 (Asia/Tokyo)"), "{automation:?}");
+        assert!(is(automation.field("card"), "automation"), "{automation:?}");
+        assert!(is(m.field("text"), "Morning report"), "{m:?}");
     }
 
     #[test]

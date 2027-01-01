@@ -2961,6 +2961,12 @@ local function Transcript(props: Props): Node
 		local function speech(): boolean
 			return m.role == "bot" or m.role == "assistant" or (mine and m.speaker ~= nil and m.speaker.kind == "bot")
 		end
+		-- Whether this row is a bordered card of its own, so it keeps a card's
+		-- rhythm even inside a turn (ADR 0024): a bot's speech and an
+		-- automation's card.
+		local function card(): boolean
+			return speech() or m.role == "automation"
+		end
 		-- Crosspond's gaps: a message opens 16 under the message before it;
 		-- a prompt sits 6 under the switch seam over it.
 		local function pt(): number
@@ -2977,7 +2983,7 @@ local function Transcript(props: Props): Node
 			if m.turn ~= nil and index:get() > 1 then
 				local prev = messages:at(index:get() - 1)
 				if prev and prev.turn == m.turn then
-					return if speech() then CONTINUATION_GAP else 0
+					return if card() then CONTINUATION_GAP else 0
 				end
 			end
 			return TURN_GAP

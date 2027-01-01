@@ -203,7 +203,7 @@ return ui.component(function(props: { m: Message, time: (() -> string?)?, hovere
 		ui.text {
 			function(): string
 				local trigger = row().trigger or ""
-				local wakes = locale.t("automations.card.wakes", { bot = bot() })
+				local wakes = locale.s("automations.card.wakes", { bot = bot() })
 				return if trigger == "" then wakes else `{trigger} · {wakes}`
 			end,
 			literal = true,
