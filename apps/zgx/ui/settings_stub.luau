@@ -470,6 +470,10 @@ local function shared_copy_doc(doc: any): any
 	for _, profile in doc.profiles or {} do
 		table.insert(copy.profiles, table.clone(profile))
 	end
+	copy.rooms = {}
+	for _, room in doc.rooms or {} do
+		table.insert(copy.rooms, table.clone(room))
+	end
 	copy.links = {}
 	for _, link in doc.links or {} do
 		table.insert(copy.links, table.clone(link))
@@ -553,6 +557,66 @@ local function shared_memory_owner_error(doc: any, id: string): string?
 	return nil
 end
 
+local function shared_rooms(doc: any): { any }
+	if doc.rooms == nil or #doc.rooms == 0 then
+		doc.rooms = {
+			{
+				id = "shared",
+				sharedBotId = doc.id,
+				title = "Shared",
+				createdAt = shared_stamp(),
+				updatedAt = shared_stamp(),
+			},
+		}
+	end
+	return doc.rooms
+end
+
+local function shared_find_room(doc: any, room_id: string): any?
+	for _, room in shared_rooms(doc) do
+		if room.id == room_id then
+			return room
+		end
+	end
+	return nil
+end
+
+local function shared_validate_room(doc: any, room_id: string, reply_to: string?): string?
+	local room = shared_find_room(doc, room_id)
+	if room == nil then
+		return "shared bots: shared room " .. tostring(room_id) .. " does not exist"
+	end
+	if room.archivedAt ~= nil then
+		return "shared bots: shared room " .. tostring(room_id) .. " is archived"
+	end
+	if reply_to ~= nil then
+		local found = false
+		for _, msg in doc.messages or {} do
+			if msg.id == reply_to then
+				found = true
+				if msg.roomId ~= room_id then
+					return "shared bots: a reply must target a message in the same shared room"
+				end
+				break
+			end
+		end
+		if not found then
+			return "shared bots: reply target " .. tostring(reply_to) .. " does not exist"
+		end
+	end
+	return nil
+end
+
+local function shared_room_owner_error(doc: any, id: string): string?
+	if not doc then
+		return "shared bots: shared bot " .. tostring(id) .. " does not exist or is not owned by this device"
+	end
+	if doc.replica then
+		return "shared bots: shared bot " .. tostring(id) .. " is a pull-only replica on this device; only its owner device may manage shared rooms"
+	end
+	return nil
+end
+
 local function shared_store(): any
 	return require("@account/shared_bots")
 end
@@ -597,7 +661,83 @@ local function shared_next_seq(doc: any): number
 end
 
 local function shared_engine(method: string, p: any): any
-	if method == "PreviewSharedMemoryEdit" then
+	if method == "CreateSharedRoom" then
+		local doc = shared_doc(p.sharedBotId)
+		local err = shared_room_owner_error(doc, p.sharedBotId)
+		if err then
+			return settled(nil, err)
+		end
+		local room_id = shared_trim(p.roomId or p.id)
+		local title = shared_trim(p.title or p.name)
+		if room_id == "" or string.find(room_id, "/", 1, true) or string.find(room_id, "\\", 1, true) then
+			return settled(nil, "shared bots: invalid shared room id")
+		end
+		if title == "" then
+			title = room_id
+		end
+		if shared_find_room(doc, room_id) ~= nil then
+			return settled(nil, "shared bots: shared room " .. tostring(room_id) .. " already exists")
+		end
+		local room = {
+			id = room_id,
+			sharedBotId = p.sharedBotId,
+			title = title,
+			createdAt = shared_stamp(),
+			updatedAt = shared_stamp(),
+		}
+		table.insert(shared_rooms(doc), room)
+		shared_put(doc)
+		return settled(room)
+	elseif method == "UpdateSharedRoom" then
+		local doc = shared_doc(p.sharedBotId)
+		local err = shared_room_owner_error(doc, p.sharedBotId)
+		if err then
+			return settled(nil, err)
+		end
+		local room_id = shared_trim(p.roomId or p.id)
+		local title = shared_trim(p.title or p.name)
+		if title == "" then
+			return settled(nil, "a shared room needs a title")
+		end
+		local room = shared_find_room(doc, room_id)
+		if room == nil then
+			return settled(nil, "shared bots: shared room " .. tostring(room_id) .. " does not exist")
+		end
+		if room.archivedAt ~= nil then
+			return settled(nil, "shared bots: shared room " .. tostring(room_id) .. " is archived")
+		end
+		room.title = title
+		room.updatedAt = shared_stamp()
+		shared_put(doc)
+		return settled(room)
+	elseif method == "SetSharedRoomArchived" then
+		local doc = shared_doc(p.sharedBotId)
+		local err = shared_room_owner_error(doc, p.sharedBotId)
+		if err then
+			return settled(nil, err)
+		end
+		local room_id = shared_trim(p.roomId or p.id)
+		local archived = p.archived ~= false
+		local room = shared_find_room(doc, room_id)
+		if room == nil then
+			return settled(nil, "shared bots: shared room " .. tostring(room_id) .. " does not exist")
+		end
+		if archived then
+			room.archivedAt = room.archivedAt or shared_stamp()
+			room.updatedAt = shared_stamp()
+			for _, item in doc.outbox or {} do
+				local item_room = item.roomId or (item.payload and item.payload.roomId) or "shared"
+				if item.state == "pending" and item_room == room_id then
+					item.state = "blocked"
+				end
+			end
+		else
+			room.archivedAt = nil
+			room.updatedAt = shared_stamp()
+		end
+		shared_put(doc)
+		return settled(room)
+	elseif method == "PreviewSharedMemoryEdit" then
 		local doc = shared_doc(p.sharedBotId)
 		local err = shared_memory_owner_error(doc, p.sharedBotId)
 		if err then
@@ -812,7 +952,8 @@ local function shared_engine(method: string, p: any): any
 		end
 		local redacted = string.gsub(text, "sk%-[%w%-]+", "[redacted]")
 		local changed = redacted ~= text
-		local payload = { roomId = "shared", kind = kind, text = redacted }
+		local room_id = (p.draft and p.draft.roomId) or p.roomId or "shared"
+		local payload = { roomId = room_id, kind = kind, text = redacted }
 		if reply_to then
 			payload.replyTo = reply_to
 		end
@@ -838,12 +979,18 @@ local function shared_engine(method: string, p: any): any
 				return settled(item)
 			end
 		end
+		local room_id = draft.roomId or "shared"
+		local room_err = shared_validate_room(doc, room_id, draft.replyTo)
+		if room_err then
+			return settled(nil, room_err)
+		end
 		local item = {
 			idempotencyKey = key,
 			sharedBotId = p.sharedBotId,
+			roomId = room_id,
 			kind = draft.kind or "user",
 			payload = {
-				roomId = draft.roomId or "shared",
+				roomId = room_id,
 				kind = draft.kind or "user",
 				text = draft.text or "",
 			},
@@ -866,19 +1013,25 @@ local function shared_engine(method: string, p: any): any
 		local accepted = 0
 		for _, item in doc.outbox do
 			if item.state == "pending" then
-				local seq = shared_next_seq(doc)
-				table.insert(doc.messages, {
-					id = `shared-message-fixture-{seq}`,
-					seq = seq,
-					roomId = item.payload.roomId or "shared",
-					authorMemberId = (doc.localMembership and doc.localMembership.memberId) or doc.ownerMemberId,
-					authorDeviceId = "box",
-					kind = item.kind or item.payload.kind or "user",
-					text = item.payload.text or "",
-					createdAt = shared_stamp(),
-				})
-				item.state = "accepted"
-				accepted += 1
+				local room_id = item.roomId or item.payload.roomId or "shared"
+				local room = shared_find_room(doc, room_id)
+				if room == nil or room.archivedAt ~= nil then
+					item.state = "blocked"
+				else
+					local seq = shared_next_seq(doc)
+					table.insert(doc.messages, {
+						id = `shared-message-fixture-{seq}`,
+						seq = seq,
+						roomId = room_id,
+						authorMemberId = (doc.localMembership and doc.localMembership.memberId) or doc.ownerMemberId,
+						authorDeviceId = "box",
+						kind = item.kind or item.payload.kind or "user",
+						text = item.payload.text or "",
+						createdAt = shared_stamp(),
+					})
+					item.state = "accepted"
+					accepted += 1
+				end
 			end
 		end
 		shared_put(doc)
@@ -891,7 +1044,7 @@ local function shared_engine(method: string, p: any): any
 		local kept = {}
 		local removed = false
 		for _, item in doc.outbox do
-			if item.idempotencyKey == p.idempotencyKey and item.state == "pending" then
+			if item.idempotencyKey == p.idempotencyKey then
 				removed = true
 			else
 				table.insert(kept, item)
@@ -906,11 +1059,16 @@ local function shared_engine(method: string, p: any): any
 			return settled(nil, "shared bots: no local membership for " .. tostring(p.sharedBotId))
 		end
 		local draft = p.draft or p.payload or {}
+		local room_id = draft.roomId or "shared"
+		local room_err = shared_validate_room(doc, room_id, draft.replyTo)
+		if room_err then
+			return settled(nil, room_err)
+		end
 		local seq = shared_next_seq(doc)
 		local message = {
 			id = `shared-message-fixture-{seq}`,
 			seq = seq,
-			roomId = draft.roomId or "shared",
+			roomId = room_id,
 			authorMemberId = doc.ownerMemberId,
 			authorDeviceId = "mac",
 			kind = draft.kind or "user",

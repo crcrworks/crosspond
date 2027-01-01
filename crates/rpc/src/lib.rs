@@ -547,6 +547,16 @@ pub mod methods {
     /// `GetSharedBots {}` → `{sharedBots: [SharedBotDocumentView]}`: the
     /// current value read once, as `WatchSharedBots` would send it first.
     pub const GET_SHARED_BOTS: &str = "GetSharedBots";
+    /// `CreateSharedRoom {sharedBotId, roomId, title}` → the created
+    /// `SharedRoom`. Local owner only; members hold no `SharedRoom` `Write`.
+    pub const CREATE_SHARED_ROOM: &str = "CreateSharedRoom";
+    /// `UpdateSharedRoom {sharedBotId, roomId, title}` → the renamed
+    /// `SharedRoom`. Local owner only.
+    pub const UPDATE_SHARED_ROOM: &str = "UpdateSharedRoom";
+    /// `SetSharedRoomArchived {sharedBotId, roomId, archived?}` → the updated
+    /// `SharedRoom`. Local owner only; archiving rejects new posts and blocks
+    /// pending outbox rows targeting the room from automatic retries.
+    pub const SET_SHARED_ROOM_ARCHIVED: &str = "SetSharedRoomArchived";
     /// `PreviewSharedMessage {sharedBotId, draft: {roomId?, kind?, text,
     /// replyTo?}}` → the sender-boundary redaction preview: `{allowed,
     /// blocked, preview, payload?, notice, redacted, requiresConfirmation,
@@ -2186,6 +2196,10 @@ pub fn local_only(method: &str) -> bool {
             // only, never a peer-relay method.
             | methods::WATCH_SHARED_BOTS
             | methods::GET_SHARED_BOTS
+            // Shared Bot v2 PR 3: owner room management is local app only.
+            | methods::CREATE_SHARED_ROOM
+            | methods::UPDATE_SHARED_ROOM
+            | methods::SET_SHARED_ROOM_ARCHIVED
             // Shared Bot v1 PR 5: member outbox, pre-send preview, local bot
             // links and shared-to-local-bot quoting are this device's app.
             | methods::PREVIEW_SHARED_MESSAGE
@@ -3899,6 +3913,20 @@ mod tests {
                 "{method}: never relayed to a peer"
             );
             assert!(!agent_allowed(method), "{method}: never a model tool path");
+        }
+    }
+
+    #[test]
+    fn shared_bot_v2_pr3_room_methods_are_local_only_and_never_peer_or_agent_allowed() {
+        for method in [
+            methods::CREATE_SHARED_ROOM,
+            methods::UPDATE_SHARED_ROOM,
+            methods::SET_SHARED_ROOM_ARCHIVED,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(!peer_allowed(method, &serde_json::Value::Null), "{method}");
+            assert!(!agent_allowed(method), "{method}");
         }
     }
 

@@ -224,7 +224,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
             "team",
             "local-replica-submit",
             zeron_engine::SharedMessageDraft {
-                room_id: "room-1".into(),
+                room_id: "shared".into(),
                 author_member_id: "alice".into(),
                 author_device_id: "device-member".into(),
                 kind: Default::default(),
@@ -325,7 +325,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
             "memberId": "bob",
             "idempotencyKey": "forged-1",
             "draft": {
-                "roomId": "room-1",
+                "roomId": "shared",
                 "authorMemberId": "bob",
                 "authorDeviceId": "device-member",
                 "text": "impersonated message",
@@ -347,7 +347,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
         "memberId": "alice",
         "idempotencyKey": "alice-1",
         "draft": {
-            "roomId": "room-1",
+            "roomId": "shared",
             "authorMemberId": "alice",
             "authorDeviceId": "device-member",
             "kind": "user",
@@ -375,7 +375,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
             "memberId": "alice",
             "idempotencyKey": "alice-secret",
             "draft": {
-                "roomId": "room-1",
+                "roomId": "shared",
                 "authorMemberId": "alice",
                 "authorDeviceId": "device-member",
                 "text": format!("token {secret} end"),
@@ -397,7 +397,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
             "memberId": "alice",
             "idempotencyKey": "alice-secret-direct",
             "draft": {
-                "roomId": "room-1",
+                "roomId": "shared",
                 "authorMemberId": "alice",
                 "authorDeviceId": "device-member",
                 "text": format!("direct token {secret} end"),
@@ -445,7 +445,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
             "memberId": "alice",
             "idempotencyKey": "alice-2",
             "draft": {
-                "roomId": "room-1",
+                "roomId": "shared",
                 "authorMemberId": "alice",
                 "authorDeviceId": "device-member",
                 "text": "after revoke",
@@ -468,7 +468,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
             "memberId": "alice",
             "idempotencyKey": "alice-3",
             "draft": {
-                "roomId": "room-1",
+                "roomId": "shared",
                 "authorMemberId": "alice",
                 "authorDeviceId": "device-member",
                 "text": "direct after revoke",

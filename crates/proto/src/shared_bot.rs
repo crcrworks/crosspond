@@ -25,15 +25,37 @@ use crate::shared_redaction::SharedMessagePayload;
 /// `shared-bots/`).
 pub const MAX_SHARED_BOT_ID: usize = 64;
 
-/// v1 has one shared room per Shared Bot. `roomId` stays on the wire for a
-/// future multi-room extension, but every v1 write uses this id.
+/// The longest a Shared Room id may be.
+pub const MAX_SHARED_ROOM_ID: usize = 64;
+
+/// The default shared room id. v1 has one shared room per Shared Bot and every
+/// v1 message and outbox item uses this id.
 pub const DEFAULT_SHARED_ROOM_ID: &str = "shared";
+
+/// Title of the default shared room backfilled into v1 documents.
+pub const DEFAULT_SHARED_ROOM_TITLE: &str = "Shared";
 
 /// Whether `id` can name a Shared Bot: one safe path segment, no traversal,
 /// and no hidden name. The engine uses it directly under `shared-bots/`.
 pub fn valid_shared_bot_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_SHARED_BOT_ID
+        && id
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !id.contains('/')
+        && !id.contains('\\')
+}
+
+/// Whether `id` can name a Shared Room: the same safe single path segment
+/// rules as a Shared Bot id, capped at [`MAX_SHARED_ROOM_ID`].
+pub fn valid_shared_room_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_SHARED_ROOM_ID
         && id
             .chars()
             .next()
@@ -322,6 +344,29 @@ pub enum SharedMessageKind {
     BotFinal,
 }
 
+/// One owner-managed room in a Shared Bot. Every active member of the Shared
+/// Bot may read and use every room; only the owner may create, rename, or
+/// archive one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedRoom {
+    pub id: String,
+    #[serde(default)]
+    pub shared_bot_id: String,
+    #[serde(default)]
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+impl SharedRoom {
+    pub fn is_archived(&self) -> bool {
+        self.archived_at.is_some()
+    }
+}
+
 /// One append-only message in a Shared Bot's shared room. The owner assigns
 /// `seq` when it accepts the submission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,6 +446,9 @@ pub enum SharedOutboxState {
     #[default]
     Pending,
     Accepted,
+    /// The owner refused the target room (archived or missing); the item is
+    /// kept but is no longer retried automatically until edited or discarded.
+    Blocked,
 }
 
 /// One member device's pending submission to a Shared Bot room. Outbox rows
@@ -412,11 +460,17 @@ pub enum SharedOutboxState {
 pub struct SharedOutboxItem {
     pub idempotency_key: String,
     pub shared_bot_id: String,
+    #[serde(default = "default_shared_room_id")]
+    pub room_id: String,
     #[serde(default)]
     pub kind: SharedMessageKind,
     pub payload: SharedMessagePayload,
     #[serde(default)]
     pub state: SharedOutboxState,
+}
+
+fn default_shared_room_id() -> String {
+    DEFAULT_SHARED_ROOM_ID.to_string()
 }
 
 /// What a subject wants to do with a shared resource. Pi Roam's action triple:
@@ -455,6 +509,8 @@ pub enum SharedResourceKind {
     /// Member profiles. An active member may write only its own profile; the
     /// target identity check is separate from the kind-level ACL.
     Profile,
+    /// Shared rooms. Owner-only writes; members may read and use every room.
+    SharedRoom,
     /// Shared Bot settings, membership rows, and lifecycle. Owner-only writes.
     MemberManagement,
 }
@@ -468,6 +524,7 @@ impl SharedResourceKind {
             | crate::authority::KIND_SHARED_BOT_MEMBER_DEVICES
             | crate::authority::KIND_SHARED_BOT_LINKS => Some(SharedResourceKind::MemberManagement),
             crate::authority::KIND_SHARED_MEMBER_PROFILES => Some(SharedResourceKind::Profile),
+            crate::authority::KIND_SHARED_ROOMS => Some(SharedResourceKind::SharedRoom),
             crate::authority::KIND_SHARED_MESSAGES => Some(SharedResourceKind::SharedMessage),
             crate::authority::KIND_SHARED_MEMORY_ENTRIES
             | crate::authority::KIND_SHARED_MEMORY_REVISIONS => {
@@ -633,6 +690,9 @@ pub fn check_shared_acl(
                     SharedAction::Read | SharedAction::Write | SharedAction::Use
                 )
             }
+            SharedResourceKind::SharedRoom => {
+                matches!(action, SharedAction::Read | SharedAction::Use)
+            }
             SharedResourceKind::MemberManagement => matches!(action, SharedAction::Read),
         },
     }
@@ -652,7 +712,7 @@ mod tests {
     use crate::authority::{
         KIND_SHARED_BOT_LINKS, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
         KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_REVISIONS,
-        KIND_SHARED_MESSAGES,
+        KIND_SHARED_MESSAGES, KIND_SHARED_ROOMS,
     };
 
     fn subject(role: SharedBotRole, state: SharedMemberState) -> SharedSubject {
@@ -745,6 +805,7 @@ mod tests {
             SharedResourceKind::SharedMessage,
             SharedResourceKind::SharedMemory,
             SharedResourceKind::Profile,
+            SharedResourceKind::SharedRoom,
             SharedResourceKind::MemberManagement,
         ] {
             for action in [SharedAction::Read, SharedAction::Write, SharedAction::Use] {
@@ -819,6 +880,7 @@ mod tests {
                     SharedResourceKind::SharedMessage,
                     SharedResourceKind::SharedMemory,
                     SharedResourceKind::Profile,
+                    SharedResourceKind::SharedRoom,
                     SharedResourceKind::MemberManagement,
                 ] {
                     for action in [SharedAction::Read, SharedAction::Write, SharedAction::Use] {
@@ -848,6 +910,29 @@ mod tests {
             SharedResourceKind::SharedMessage,
             SharedAction::Read
         ));
+    }
+
+    #[test]
+    fn room_ids_are_safe_path_segments() {
+        for good in ["shared", "room-1", "team_a", "a1.2"] {
+            assert!(valid_shared_room_id(good), "{good}");
+        }
+        for bad in ["", "..", ".hidden", "../escape", "a/b", "two words", "-lead"] {
+            assert!(!valid_shared_room_id(bad), "{bad}");
+        }
+        assert!(!valid_shared_room_id(&"x".repeat(MAX_SHARED_ROOM_ID + 1)));
+    }
+
+    #[test]
+    fn members_can_read_rooms_but_only_owner_writes_them() {
+        let member = subject(SharedBotRole::Member, SharedMemberState::Active);
+        assert!(check_shared_acl(&member, SharedResourceKind::SharedRoom, SharedAction::Read));
+        assert!(check_shared_acl(&member, SharedResourceKind::SharedRoom, SharedAction::Use));
+        assert!(!check_shared_acl(&member, SharedResourceKind::SharedRoom, SharedAction::Write));
+        let owner = subject(SharedBotRole::Owner, SharedMemberState::Active);
+        for action in [SharedAction::Read, SharedAction::Write, SharedAction::Use] {
+            assert!(check_shared_acl(&owner, SharedResourceKind::SharedRoom, action));
+        }
     }
 
     #[test]
@@ -914,6 +999,10 @@ mod tests {
         assert_eq!(
             SharedResourceKind::from_row_kind(KIND_SHARED_MEMBER_PROFILES),
             Some(SharedResourceKind::Profile)
+        );
+        assert_eq!(
+            SharedResourceKind::from_row_kind(KIND_SHARED_ROOMS),
+            Some(SharedResourceKind::SharedRoom)
         );
         assert_eq!(
             SharedResourceKind::from_row_kind(KIND_SHARED_MESSAGES),

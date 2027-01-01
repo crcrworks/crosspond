@@ -106,6 +106,7 @@ export type Message = {
 export type OutboxItem = {
 	idempotencyKey: string,
 	sharedBotId: string,
+	roomId: string?,
 	kind: string,
 	payload: { roomId: string, kind: string, text: string, replyTo: string? },
 	state: string,
@@ -125,6 +126,15 @@ export type SharedMemoryRevision = {
 	updatedAt: string?,
 }
 
+export type SharedRoom = {
+	id: string,
+	sharedBotId: string?,
+	title: string?,
+	createdAt: string?,
+	updatedAt: string?,
+	archivedAt: string?,
+}
+
 export type SharedBot = {
 	id: string,
 	title: string,
@@ -135,6 +145,7 @@ export type SharedBot = {
 	shareMemory: boolean?,
 	members: { Member }?,
 	devices: { MemberDevice }?,
+	rooms: { SharedRoom }?,
 	profiles: { Profile }?,
 	links: { Link }?,
 	messages: { Message }?,
@@ -500,6 +511,51 @@ function M.seed(list: { SharedBot }?)
 	M.now:set({ state = "ready", sharedBots = list or {} })
 end
 
+-- Every room of a Shared Bot, in creation order. A v1 document with no
+-- `rooms` is shown as its single default `shared` room (Shared Bot v2 §4).
+function M.rooms(doc: SharedBot?): { SharedRoom }
+	local out: { SharedRoom } = {}
+	if doc == nil then
+		return out
+	end
+	local list = doc.rooms
+	if list == nil or #list == 0 then
+		table.insert(out, { id = "shared", sharedBotId = doc.id, title = "Shared" })
+		return out
+	end
+	for _, room in list do
+		table.insert(out, room)
+	end
+	return out
+end
+
+function M.room(doc: SharedBot?, room_id: string?): SharedRoom?
+	if doc == nil or room_id == nil or room_id == "" then
+		return nil
+	end
+	for _, room in M.rooms(doc) do
+		if room.id == room_id then
+			return room
+		end
+	end
+	return nil
+end
+
+function M.active_rooms(doc: SharedBot?): { SharedRoom }
+	local out: { SharedRoom } = {}
+	for _, room in M.rooms(doc) do
+		if room.archivedAt == nil then
+			table.insert(out, room)
+		end
+	end
+	return out
+end
+
+function M.is_room_archived(doc: SharedBot?, room_id: string?): boolean
+	local room = M.room(doc, room_id)
+	return room ~= nil and room.archivedAt ~= nil
+end
+
 -- The append-only shared log, in sequence order.
 function M.messages(doc: SharedBot?): { Message }
 	local out: { Message } = {}
@@ -515,9 +571,25 @@ function M.messages(doc: SharedBot?): { Message }
 	return out
 end
 
--- The local outbox rows, optionally filtered to one state (`pending` or
--- `accepted`). Accepted rows stay as receipts; pending rows are what a flush
--- still sends.
+-- One room's messages in shared sequence order; seq stays global to the
+-- Shared Bot even though each room displays only its own rows.
+function M.room_messages(doc: SharedBot?, room_id: string?): { Message }
+	local out: { Message } = {}
+	if doc == nil then
+		return out
+	end
+	for _, message in M.messages(doc) do
+		if room_id == nil or message.roomId == room_id then
+			table.insert(out, message)
+		end
+	end
+	return out
+end
+
+-- The local outbox rows, optionally filtered to one state (`pending`,
+-- `accepted`, or `blocked`). Accepted rows stay as receipts; pending rows are
+-- what a flush still sends; blocked rows target an archived room and wait for
+-- the person to discard them.
 function M.outbox_items(doc: SharedBot?, state: string?): { OutboxItem }
 	local out: { OutboxItem } = {}
 	if doc == nil then
@@ -552,8 +624,8 @@ function M.new_key(): string
 	return string.format("ui-%d-%d", os.time(), key_counter)
 end
 
-local function draft_of(text: string, kind: string?, reply_to: string?): any
-	local draft: any = { roomId = "shared", kind = kind or "user", text = text }
+local function draft_of(text: string, kind: string?, reply_to: string?, room_id: string?): any
+	local draft: any = { roomId = room_id or "shared", kind = kind or "user", text = text }
 	if reply_to then
 		draft.replyTo = reply_to
 	end
@@ -658,35 +730,58 @@ end
 
 -- Explicit post/confirm flow: ask the engine to redact and preview the draft
 -- before anything leaves this device.
-function M.preview(shared_bot_id: string, text: string, kind: string?, reply_to: string?): any
+function M.preview(shared_bot_id: string, text: string, kind: string?, reply_to: string?, room_id: string?): any
 	return host.call("settings.engine", {
 		method = "PreviewSharedMessage",
-		params = { sharedBotId = shared_bot_id, draft = draft_of(text, kind, reply_to) },
+		params = { sharedBotId = shared_bot_id, draft = draft_of(text, kind, reply_to, room_id) },
 	})
 end
 
 -- Queue a confirmed member post in the local outbox. The owner may be offline:
 -- the row stays pending and is flushed later with the same idempotency key.
-function M.enqueue(shared_bot_id: string, idempotency_key: string, text: string, kind: string?, reply_to: string?): any
+function M.enqueue(shared_bot_id: string, idempotency_key: string, text: string, kind: string?, reply_to: string?, room_id: string?): any
 	return host.call("settings.engine", {
 		method = "EnqueueSharedOutboxItem",
 		params = {
 			sharedBotId = shared_bot_id,
 			idempotencyKey = idempotency_key,
-			draft = draft_of(text, kind, reply_to),
+			draft = draft_of(text, kind, reply_to, room_id),
 		},
 	})
 end
 
 -- An owner's own post: the local document is authoritative, no outbox needed.
-function M.post_owner(shared_bot_id: string, idempotency_key: string, text: string, kind: string?, reply_to: string?): any
+function M.post_owner(shared_bot_id: string, idempotency_key: string, text: string, kind: string?, reply_to: string?, room_id: string?): any
 	return host.call("settings.engine", {
 		method = "SubmitSharedMessage",
 		params = {
 			sharedBotId = shared_bot_id,
 			idempotencyKey = idempotency_key,
-			draft = draft_of(text, kind, reply_to),
+			draft = draft_of(text, kind, reply_to, room_id),
 		},
+	})
+end
+
+-- Owner-only room management. Members can read every room but hold no
+-- SharedRoom Write.
+function M.create_room(shared_bot_id: string, room_id: string, title: string): any
+	return host.call("settings.engine", {
+		method = "CreateSharedRoom",
+		params = { sharedBotId = shared_bot_id, roomId = room_id, title = title },
+	})
+end
+
+function M.rename_room(shared_bot_id: string, room_id: string, title: string): any
+	return host.call("settings.engine", {
+		method = "UpdateSharedRoom",
+		params = { sharedBotId = shared_bot_id, roomId = room_id, title = title },
+	})
+end
+
+function M.set_room_archived(shared_bot_id: string, room_id: string, archived: boolean): any
+	return host.call("settings.engine", {
+		method = "SetSharedRoomArchived",
+		params = { sharedBotId = shared_bot_id, roomId = room_id, archived = archived },
 	})
 end
 

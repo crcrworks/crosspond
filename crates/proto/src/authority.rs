@@ -34,6 +34,7 @@ pub const KIND_SHARED_BOT_MEMBERS: &str = "sharedBotMembers";
 /// live in the owner's shared document, not in the personal device registry.
 pub const KIND_SHARED_BOT_MEMBER_DEVICES: &str = "sharedBotMemberDevices";
 pub const KIND_SHARED_MEMBER_PROFILES: &str = "sharedMemberProfiles";
+pub const KIND_SHARED_ROOMS: &str = "sharedRooms";
 pub const KIND_SHARED_MESSAGES: &str = "sharedMessages";
 pub const KIND_SHARED_MEMORY_ENTRIES: &str = "sharedMemoryEntries";
 pub const KIND_SHARED_MEMORY_REVISIONS: &str = "sharedMemoryRevisions";
@@ -145,6 +146,7 @@ mod tests {
             KIND_SHARED_BOT_MEMBERS,
             KIND_SHARED_BOT_MEMBER_DEVICES,
             KIND_SHARED_MEMBER_PROFILES,
+            KIND_SHARED_ROOMS,
             KIND_SHARED_MESSAGES,
             KIND_SHARED_MEMORY_ENTRIES,
             KIND_SHARED_MEMORY_REVISIONS,
