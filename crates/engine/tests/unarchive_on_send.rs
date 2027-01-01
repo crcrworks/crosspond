@@ -18,6 +18,8 @@ use zeron_proto::{
 };
 
 const CHAT: &str = "chat-unarchive";
+const BOT: &str = "bot-unarchive";
+const BOT_CHAT: &str = "bot-chat-unarchive";
 
 /// Completes a one-line turn for any request.
 struct AckHarness;
@@ -40,7 +42,16 @@ impl Harness for AckHarness {
         &[ReasoningLevel::Medium]
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-        Ok(vec![])
+        Ok(vec![Model {
+            kind: Default::default(),
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![],
+            options: vec![],
+        }])
     }
     async fn run(
         &self,
@@ -84,10 +95,10 @@ where
     }
 }
 
-fn complete_assistant_count(core: &EngineCore) -> usize {
+fn complete_assistant_count(core: &EngineCore, chat: &str) -> usize {
     let entries: Vec<SessionMessageEntry> = core
         .doc_host
-        .open(CHAT)
+        .open(chat)
         .ok()
         .and_then(|h| h.doc().read_entries().ok())
         .unwrap_or_default();
@@ -175,7 +186,11 @@ async fn sending_a_message_unarchives_the_chat() {
         !archived(&core),
         "sending a message must unarchive the chat"
     );
-    wait_for(|| complete_assistant_count(&core) == 1, "turn to complete").await;
+    wait_for(
+        || complete_assistant_count(&core, CHAT) == 1,
+        "turn to complete",
+    )
+    .await;
 
     // A non-message command must NOT revive it.
     core.workspace
@@ -188,6 +203,124 @@ async fn sending_a_message_unarchives_the_chat() {
         archived(&core),
         "an interrupt is not a message and must not unarchive"
     );
+
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_in_a_bots_chat_unarchives_the_bot_with_the_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(AckHarness));
+    let core = EngineCore::assemble(
+        &tmp.path().join("data"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .expect("engine core assembles");
+
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            zeron_rpc::methods::CREATE_BOT,
+            serde_json::json!({
+                "botId": BOT,
+                "name": "Ada",
+                "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+                "conversationChatId": BOT_CHAT,
+            }),
+        )
+        .await
+        .expect("createBot");
+    client
+        .call(
+            zeron_rpc::methods::MUTATE,
+            serde_json::json!({
+                "op": "createChat",
+                "chatId": BOT_CHAT,
+                "deviceId": core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+    core.workspace
+        .rename_chat(BOT_CHAT, "Pre-titled")
+        .expect("rename chat");
+
+    let archived_chat = || {
+        core.workspace
+            .chat(BOT_CHAT)
+            .expect("read chat row")
+            .expect("chat row exists")
+            .archived
+    };
+    let archived_bot = || {
+        core.workspace
+            .bot(BOT)
+            .expect("read bot row")
+            .expect("bot row exists")
+            .is_archived()
+    };
+    core.workspace
+        .set_bot_archived(BOT, true)
+        .expect("archive bot");
+    core.workspace
+        .set_chat_archived(BOT_CHAT, true)
+        .expect("archive chat");
+    assert!(
+        archived_bot() && archived_chat(),
+        "precondition: bot and chat archived"
+    );
+
+    // A Run revives both the chat and its archived bot.
+    core.doc_host
+        .queue_command(BOT_CHAT, run_payload("msg-bot-ua-1"))
+        .expect("queue run command");
+    assert!(!archived_chat(), "the chat must be unarchived");
+    assert!(!archived_bot(), "the bot must be unarchived with its chat");
+    wait_for(
+        || complete_assistant_count(&core, BOT_CHAT) == 1,
+        "turn to complete",
+    )
+    .await;
+
+    // An Interrupt is not a message: neither comes back.
+    core.workspace
+        .set_bot_archived(BOT, true)
+        .expect("archive bot");
+    core.workspace
+        .set_chat_archived(BOT_CHAT, true)
+        .expect("archive chat");
+    core.doc_host
+        .queue_command(BOT_CHAT, SessionCommandPayload::Interrupt {})
+        .expect("queue interrupt");
+    assert!(
+        archived_bot() && archived_chat(),
+        "an interrupt must not unarchive the bot or the chat"
+    );
+
+    // A bot archived on its own, its chat still live: a send restores the bot.
+    core.workspace
+        .set_chat_archived(BOT_CHAT, false)
+        .expect("unarchive chat");
+    assert!(
+        archived_bot() && !archived_chat(),
+        "precondition: only the bot archived"
+    );
+    core.doc_host
+        .queue_command(BOT_CHAT, run_payload("msg-bot-ua-2"))
+        .expect("queue run command");
+    assert!(
+        !archived_bot(),
+        "the bot must be unarchived by a send in its live chat"
+    );
+    wait_for(
+        || complete_assistant_count(&core, BOT_CHAT) == 2,
+        "second turn to complete",
+    )
+    .await;
 
     core.shutdown().await;
 }

@@ -237,12 +237,17 @@ end
 -- (Its open chat shown as the host's chats have it, above.)
 chat_store.open = open_store
 -- A message sent, answered as the host would (taken); each kept in
--- `fixture_sent`, for a test to read.
+-- `fixture_sent`, for a test to read. The engine's unarchive-on-send is
+-- mirrored below once the model is in scope.
 local sent = ui.state("fixture_sent", {} :: { any })
+local revive_on_send: any = nil
 chat_store.send = function(req: any): any
 	local now = table.clone(sent:peek())
 	table.insert(now, req)
 	sent:set(now)
+	if revive_on_send then
+		revive_on_send(req)
+	end
 	return {
 		after = function(_, ok: (any) -> ())
 			ui.after(0, function()
@@ -361,6 +366,53 @@ local function find(id: string): any
 		end
 	end
 	return nil
+end
+
+-- The engine's unarchive-on-send (doc_host::unarchive_on_send): the chat
+-- leaves `archived`, and when it is a bot's own conversation the bot leaves
+-- `archived_bots` too. No calls are noted: this is the host's write, not the
+-- UI's.
+revive_on_send = function(req: any)
+	local id = req.session
+	if not id then
+		return
+	end
+	for i, c in model.archived do
+		if c.id == id then
+			table.insert(model.chats, table.remove(model.archived, i))
+			break
+		end
+	end
+	local chat: any = nil
+	for _, c in model.chats do
+		if c.id == id then
+			chat = c
+			break
+		end
+	end
+	if chat and chat.bot then
+		local is_user = chat.bot_kind == "chat"
+		if chat.bot_kind == nil then
+			for _, list in { model.bots, model.archived_bots or {} } do
+				for _, b in list do
+					if b.id == chat.bot and b.conversation == id then
+						is_user = true
+					end
+				end
+			end
+		end
+		if is_user then
+			for i, b in model.archived_bots or {} do
+				if b.id == chat.bot then
+					local row = table.remove(model.archived_bots, i)
+					row.archived_at = nil
+					table.insert(model.bots, row)
+					break
+				end
+			end
+		end
+	end
+	publish()
 end
 
 -- What the shell asked of the host, in order (`calls`).
