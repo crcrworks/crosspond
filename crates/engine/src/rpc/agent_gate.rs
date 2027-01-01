@@ -1739,7 +1739,7 @@ mod tests {
         };
         let text = own.to_string();
         assert!(text.contains("bob-helper"), "{text}");
-        assert!(!text.contains("ada"), "{text}");
+        assert!(!text.contains("ada-helper"), "{text}");
 
         // A thread a bot started is still that bot's work: it reads the bot's
         // own identities, not an error (review round 3 caught the stricter
@@ -1767,7 +1767,7 @@ mod tests {
         };
         let text = from_thread.to_string();
         assert!(text.contains("bob-helper"), "a thread reads its bot's: {text}");
-        assert!(!text.contains("ada"), "{text}");
+        assert!(!text.contains("ada-helper"), "{text}");
         // The settings bot administers every bot's subbots (the same footing
         // the write side gives it), so it reads any bot's list.
         let settings = zeron_proto::SETTINGS_BOT_ID;

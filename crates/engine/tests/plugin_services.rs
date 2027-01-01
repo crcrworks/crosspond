@@ -642,14 +642,23 @@ async fn direct_peers_carry_plugin_calls_and_delivery_without_a_link_cache() {
         .subscribe_scoped(methods::WATCH_PLUGIN_CHANNEL, json!({}))
         .await
         .unwrap();
-    let sent = a
-        .client
-        .call(
-            methods::PLUGIN_SEND,
-            json!({ "plugin": "hello-devices", "to": "device-b", "data": { "word": "direct" } }),
-        )
-        .await
-        .unwrap();
+    // The watch subscription is sent without an acknowledgement frame, so
+    // give its dispatch a moment to install the subscriber before sending.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let sent = loop {
+        let sent = a
+            .client
+            .call(
+                methods::PLUGIN_SEND,
+                json!({ "plugin": "hello-devices", "to": "device-b", "data": { "word": "direct" } }),
+            )
+            .await
+            .unwrap();
+        if sent["results"]["device-b"] != "not_open" || tokio::time::Instant::now() > deadline {
+            break sent;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(sent["results"]["device-b"], "delivered", "{sent}");
     let message = tokio::time::timeout(Duration::from_secs(5), b_channel.recv())
         .await
