@@ -65,3 +65,23 @@ test("development build: the shell's top bar carries the chip left of the update
 	local chip, button = box(app, "#dev-chip"), box(app, "#updates-button")
 	expect(chip.x + chip.w <= button.x).to_be(true)
 end)
+
+test("development build: the shell hands the host error chip the place left of the dev chip", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 800)
+	app:set_state("about", { app_version = "0.3.25", available = false, development = true })
+	app:set_state("updates", { rows = {} })
+	app:frames(20)
+	expect(app:has("#dev-chip")).to_be(true)
+	local chip = box(app, "#dev-chip")
+	-- (The host's error indicator stands PAD left of the cluster the page
+	-- publishes; the cluster starts at the dev chip's left edge.)
+	local cluster = app:state("zeron.titlebar_errors_cluster_left") :: number
+	expect(math.abs(cluster - (1200 - chip.x)) < 1.5).to_be(true)
+	-- (With something to update, the dev chip is still the leftmost control.)
+	app:set_state("updates", { rows = { row() } })
+	app:frames(10)
+	local with_update = box(app, "#dev-chip")
+	local again = app:state("zeron.titlebar_errors_cluster_left") :: number
+	expect(math.abs(again - (1200 - with_update.x)) < 1.5).to_be(true)
+end)
