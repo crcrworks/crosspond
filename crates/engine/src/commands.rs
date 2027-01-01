@@ -915,7 +915,7 @@ const FOLDER_FILE_ENV: &str = "ZERON_COMMAND_FOLDER_FILE";
 
 /// Clear sudo's cached timestamp without a password, with a short bound.
 async fn run_sudo_cleanup(sudo: &std::path::Path) -> Result<(), String> {
-    let mut cmd = tokio::process::Command::new(sudo);
+    let mut cmd = Command::new(sudo);
     cmd.arg("-k")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

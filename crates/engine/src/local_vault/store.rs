@@ -1195,7 +1195,11 @@ fn platform_key_provider(dir: &Path) -> Box<dyn KeyProvider> {
     let account = sha256_hex(dir.to_string_lossy().as_bytes());
     #[cfg(target_os = "macos")]
     {
-        Box::new(MacKeychainProvider::new(account))
+        if is_temporary_vault_dir(dir) {
+            Box::new(TemporaryVaultDirProvider)
+        } else {
+            Box::new(MacKeychainProvider::new(account))
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -1270,6 +1274,134 @@ fn random_provider_key() -> Result<[u8; super::crypto::KEY_LEN], VaultError> {
 }
 
 #[cfg(target_os = "macos")]
+const SECURITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Temporary data directories (unit/integration tests, e2e scratch homes) must
+/// never read or create items in the user's real login Keychain.
+#[cfg(target_os = "macos")]
+fn is_temporary_vault_dir(dir: &Path) -> bool {
+    let canonical_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let roots = [
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/private/tmp"),
+    ];
+    roots
+        .iter()
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .any(|root| canonical_dir.starts_with(root))
+}
+
+#[cfg(target_os = "macos")]
+struct TemporaryVaultDirProvider;
+
+#[cfg(target_os = "macos")]
+impl KeyProvider for TemporaryVaultDirProvider {
+    fn load_current(&self) -> Result<[u8; super::crypto::KEY_LEN], VaultError> {
+        Err(VaultError::Unavailable(
+            "temporary Local Vault data directory uses owner-only key file".into(),
+        ))
+    }
+
+    fn storage_kind(&self) -> KeyStorageKind {
+        KeyStorageKind::OsSecureStore
+    }
+}
+
+/// Run `security` with a bounded wait so a Keychain prompt cannot block the
+/// engine forever. Only stdout is captured; the secret for `security -i` is
+/// written to stdin, never argv.
+#[cfg(target_os = "macos")]
+fn run_security(
+    args: &[&str],
+    stdin: Option<&[u8]>,
+) -> Result<(std::process::ExitStatus, Vec<u8>), VaultError> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("security")
+        .args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| VaultError::Unavailable(format!("Keychain unavailable: {err}")))?;
+    if let Some(input) = stdin {
+        if let Some(mut writer) = child.stdin.take() {
+            if let Err(err) = writer.write_all(input) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(VaultError::Unavailable(format!(
+                    "Keychain write failed: {err}"
+                )));
+            }
+        }
+    }
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout {
+            std::io::Read::read_to_end(&mut out, &mut buf)?;
+        }
+        Ok(buf)
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= SECURITY_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err(VaultError::Unavailable(
+                        "macOS Keychain command timed out".into(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(VaultError::Unavailable(format!(
+                    "Keychain wait failed: {err}"
+                )));
+            }
+        }
+    };
+    let output = reader
+        .join()
+        .map_err(|_| VaultError::Unavailable("Keychain output reader failed".into()))?
+        .map_err(|err| VaultError::Unavailable(format!("Keychain output failed: {err}")))?;
+    Ok((status, output))
+}
+
+/// Without a default login keychain `security find-generic-password` reports
+/// "not found" and `security -i add-generic-password` triggers SecurityAgent's
+/// "Keychain Not Found" dialog. Probe first and fall back to the owner-only
+/// key file instead.
+#[cfg(target_os = "macos")]
+fn ensure_default_login_keychain() -> Result<(), VaultError> {
+    let (status, stdout) = run_security(&["default-keychain"], None)?;
+    if !status.success() {
+        return Err(VaultError::Unavailable(
+            "no default macOS login keychain is available".into(),
+        ));
+    }
+    let raw = String::from_utf8_lossy(&stdout);
+    let path = raw.trim().trim_matches('"');
+    if path.is_empty() || !Path::new(path).is_file() {
+        return Err(VaultError::Unavailable(
+            "default macOS login keychain path is missing".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 struct MacKeychainProvider {
     account: String,
 }
@@ -1289,22 +1421,23 @@ impl MacKeychainProvider {
     }
 
     fn lookup(&self, previous: bool) -> Result<Option<[u8; super::crypto::KEY_LEN]>, VaultError> {
-        let output = std::process::Command::new("security")
-            .args([
+        ensure_default_login_keychain()?;
+        let (status, stdout) = run_security(
+            &[
                 "find-generic-password",
                 "-s",
                 Self::service(previous),
                 "-a",
                 &self.account,
                 "-w",
-            ])
-            .output()
-            .map_err(|err| VaultError::Unavailable(format!("Keychain unavailable: {err}")))?;
-        if output.status.success() {
-            let raw = String::from_utf8_lossy(&output.stdout);
+            ],
+            None,
+        )?;
+        if status.success() {
+            let raw = String::from_utf8_lossy(&stdout);
             return decode_provider_key(&raw).map(Some);
         }
-        if output.status.code() == Some(44) {
+        if status.code() == Some(44) {
             return Ok(None);
         }
         Err(VaultError::Unavailable(
@@ -1313,6 +1446,7 @@ impl MacKeychainProvider {
     }
 
     fn store(&self, previous: bool, key: &[u8; super::crypto::KEY_LEN]) -> Result<(), VaultError> {
+        ensure_default_login_keychain()?;
         let encoded = encode_provider_key(key);
         // Secret goes on stdin to `security -i`, never argv.
         let script = format!(
@@ -1321,22 +1455,7 @@ impl MacKeychainProvider {
             self.account,
             encoded
         );
-        use std::io::Write as _;
-        let mut child = std::process::Command::new("security")
-            .arg("-i")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|err| VaultError::Unavailable(format!("Keychain unavailable: {err}")))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(script.as_bytes())
-                .map_err(|_| VaultError::Unavailable("Keychain write failed".into()))?;
-        }
-        let status = child
-            .wait()
-            .map_err(|_| VaultError::Unavailable("Keychain write failed".into()))?;
+        let (status, _) = run_security(&["-i"], Some(script.as_bytes()))?;
         if status.success() {
             Ok(())
         } else {
@@ -2000,6 +2119,240 @@ mod tests {
         assert!(status.using_key_file);
         assert_eq!(status.notice.as_deref(), Some(INSECURE_KEY_FILE_NOTICE));
         assert_eq!(status.storage, "owner_only_file");
+    }
+
+    #[cfg(target_os = "macos")]
+    const VAULT_TEST_CHILD_ENV: &str = "ZERON_LOCAL_VAULT_TEST_CHILD";
+
+    #[cfg(target_os = "macos")]
+    fn write_fake_security(root: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let path = bin.join("security");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[cfg(target_os = "macos")]
+    const MISSING_DEFAULT_KEYCHAIN_SCRIPT: &str = r#"
+printf '%s\n' "$*" >> "$FAKE_SECURITY_LOG"
+case "$1" in
+  default-keychain)
+    echo 'security: SecKeychainCopyDefault: A default keychain could not be found.' >&2
+    exit 1
+    ;;
+  find-generic-password)
+    echo 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.' >&2
+    exit 44
+    ;;
+  -i)
+    cat >/dev/null
+    exit 1
+    ;;
+esac
+exit 1
+"#;
+
+    #[cfg(target_os = "macos")]
+    fn run_vault_child(test_name: &str, envs: &[(&str, String)]) -> std::process::Output {
+        let exe = std::env::current_exe().unwrap();
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg(format!("local_vault::store::tests::{test_name}"))
+            .arg("--exact")
+            .arg("--nocapture")
+            .env(VAULT_TEST_CHILD_ENV, "1");
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        cmd.output().unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn child_output(output: &std::process::Output) -> String {
+        format!(
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_temp_data_dir_uses_file_key_provider_without_contacting_security() {
+        if std::env::var_os(VAULT_TEST_CHILD_ENV).is_some() {
+            let data = PathBuf::from(std::env::var("ZERON_VAULT_TEST_DATA_DIR").unwrap());
+            let vault = LocalVault::open(&data).unwrap();
+            assert!(vault.using_key_file());
+            assert_eq!(vault.storage_kind(), KeyStorageKind::OwnerOnlyFile);
+            let status = vault.status().unwrap();
+            assert!(status.using_key_file);
+            assert_eq!(status.storage, "owner_only_file");
+            assert!(vault_key_path(&data).exists());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("security.log");
+        let bin = write_fake_security(root.path(), MISSING_DEFAULT_KEYCHAIN_SCRIPT);
+        let home = root.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let data = root.path().join("data");
+        let output = run_vault_child(
+            "macos_temp_data_dir_uses_file_key_provider_without_contacting_security",
+            &[
+                ("FAKE_SECURITY_LOG", log.display().to_string()),
+                ("ZERON_VAULT_TEST_DATA_DIR", data.display().to_string()),
+                ("HOME", home.display().to_string()),
+                (
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        bin.display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                ),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            child_output(&output)
+        );
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            calls.trim().is_empty(),
+            "temporary data dir must not invoke security: {calls}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keychain_provider_refuses_without_default_login_keychain() {
+        if std::env::var_os(VAULT_TEST_CHILD_ENV).is_some() {
+            let provider = MacKeychainProvider::new("test-account".into());
+            let current = provider.load_current().unwrap_err();
+            assert!(current.is_unavailable(), "{current:?}");
+            let previous = provider.load_previous().unwrap_err();
+            assert!(previous.is_unavailable(), "{previous:?}");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("security.log");
+        let bin = write_fake_security(root.path(), MISSING_DEFAULT_KEYCHAIN_SCRIPT);
+        let home = root.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let output = run_vault_child(
+            "macos_keychain_provider_refuses_without_default_login_keychain",
+            &[
+                ("FAKE_SECURITY_LOG", log.display().to_string()),
+                ("HOME", home.display().to_string()),
+                (
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        bin.display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                ),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            child_output(&output)
+        );
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        let lines: Vec<&str> = calls
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert!(!lines.is_empty(), "expected a default-keychain probe");
+        assert!(
+            lines.iter().all(|line| *line == "default-keychain"),
+            "provider touched Keychain items without a default keychain: {calls}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keychain_provider_round_trips_when_default_keychain_available() {
+        if std::env::var_os(VAULT_TEST_CHILD_ENV).is_some() {
+            let provider = MacKeychainProvider::new("test-account".into());
+            let first = provider.load_current().unwrap();
+            assert_eq!(provider.load_current().unwrap(), first);
+            assert_eq!(provider.storage_kind(), KeyStorageKind::OsSecureStore);
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("security.log");
+        let store = root.path().join("keychain-item");
+        let keychain = root.path().join("login.keychain-db");
+        fs::write(&keychain, b"fake keychain").unwrap();
+        let script = r#"
+printf '%s\n' "$*" >> "$FAKE_SECURITY_LOG"
+case "$1" in
+  default-keychain)
+    printf '    "%s"\n' "$FAKE_KEYCHAIN_PATH"
+    exit 0
+    ;;
+  find-generic-password)
+    if [ -f "$FAKE_KEYCHAIN_STORE" ]; then
+      cat "$FAKE_KEYCHAIN_STORE"
+      exit 0
+    fi
+    echo 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.' >&2
+    exit 44
+    ;;
+  -i)
+    IFS= read -r line
+    line=${line#* -w }
+    key=${line%% *}
+    printf '%s\n' "$key" > "$FAKE_KEYCHAIN_STORE"
+    exit 0
+    ;;
+esac
+exit 1
+"#;
+        let bin = write_fake_security(root.path(), script);
+        let home = root.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let output = run_vault_child(
+            "macos_keychain_provider_round_trips_when_default_keychain_available",
+            &[
+                ("FAKE_SECURITY_LOG", log.display().to_string()),
+                ("FAKE_KEYCHAIN_PATH", keychain.display().to_string()),
+                ("FAKE_KEYCHAIN_STORE", store.display().to_string()),
+                ("HOME", home.display().to_string()),
+                (
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        bin.display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                ),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            child_output(&output)
+        );
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            calls.lines().any(|line| line.trim() == "default-keychain"),
+            "{calls}"
+        );
+        assert!(
+            calls
+                .lines()
+                .any(|line| line.trim_start().starts_with("find-generic-password")),
+            "{calls}"
+        );
+        assert!(calls.lines().any(|line| line.trim() == "-i"), "{calls}");
+        assert!(fs::read_to_string(&store).is_ok_and(|value| !value.trim().is_empty()));
     }
 
     #[cfg(target_os = "windows")]
