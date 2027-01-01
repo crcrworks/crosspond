@@ -865,6 +865,7 @@ return ui.component(function(props: Props): Node
 
 		return ui.div {
 			id = "message-rail",
+			focusable = false,
 			absolute = true,
 			right = SIDE_INSET,
 			top = function(): number
