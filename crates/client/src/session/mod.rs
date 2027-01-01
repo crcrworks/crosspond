@@ -940,6 +940,7 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
             } = part
                 && !questions.is_empty()
                 && !zeron_proto::is_vault_secret(questions)
+                && !zeron_proto::is_privileged_command(questions)
             {
                 return Some(InputRequest {
                     entry_id: entry.id.clone(),
@@ -2504,6 +2505,19 @@ mod open_input_tests {
         assert!(
             open_input(&entries).is_none(),
             "VaultSecret must not surface through the plain open_input/RespondInput path"
+        );
+    }
+
+    #[test]
+    fn a_privileged_command_request_never_opens_the_generic_input_card() {
+        let entries = vec![input_entry(
+            "e-privileged",
+            "r-privileged",
+            zeron_proto::UserInputKind::PrivilegedCommand,
+        )];
+        assert!(
+            open_input(&entries).is_none(),
+            "PrivilegedCommand must not surface through the plain open_input/RespondInput path"
         );
     }
 

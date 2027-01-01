@@ -443,7 +443,10 @@ impl From<&zc::ComposerState> for ComposerState {
             open_input: c
                 .open_input
                 .as_ref()
-                .filter(|i| !zeron_proto::is_vault_secret(&i.questions))
+                .filter(|i| {
+                    !zeron_proto::is_vault_secret(&i.questions)
+                        && !zeron_proto::is_privileged_command(&i.questions)
+                })
                 .map(|i| InputRequest {
                     is_approval: zeron_proto::is_approval(&i.questions),
                     entry_id: i.entry_id.clone(),
@@ -893,6 +896,19 @@ mod open_input_tests {
         assert!(
             ComposerState::from(&vault).open_input.is_none(),
             "iOS and Android must never receive a VaultSecret as a plain RespondInput card"
+        );
+    }
+
+    #[test]
+    fn a_privileged_command_request_never_crosses_ffi_as_a_plain_question_card() {
+        let privileged = composer(Some(zc::InputRequest {
+            entry_id: "e-privileged".into(),
+            request_id: "r-privileged".into(),
+            questions: vec![question(zeron_proto::UserInputKind::PrivilegedCommand)],
+        }));
+        assert!(
+            ComposerState::from(&privileged).open_input.is_none(),
+            "iOS and Android must never receive a PrivilegedCommand as a plain RespondInput card"
         );
     }
 

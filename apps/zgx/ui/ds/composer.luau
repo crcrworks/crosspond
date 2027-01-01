@@ -319,9 +319,12 @@ export type Props = {
 	vault: State<ask.Vault?>?,
 	on_vault_answer: ((answer: { text: string }) -> ())?,
 	on_vault_close: (() -> ())?,
+	privileged: State<ask.Privileged?>?,
+	on_privileged_answer: ((answer: { text: string }) -> ())?,
+	on_privileged_close: (() -> ())?,
 	-- A chat can have several pending asks at once (issue #745): their
 	-- counts, and the way to step through them.
-	ask_counts: State<{ total: number, approvals: number, questions: number, vaults: number? }>?,
+	ask_counts: State<{ total: number, approvals: number, questions: number, vaults: number?, privileged: number? }>?,
 	on_prev_ask: (() -> ())?,
 	on_next_ask: (() -> ())?,
 	on_approve: ((scope: "once" | "always") -> ())?,
@@ -1146,6 +1149,8 @@ return ui.component(function(props: Props): Node
 	-- the chat draft, and is cleared as its card is answered.
 	local vault_secret = ui.use_state("")
 	local vault_seen = ui.use_state("")
+	local privileged_secret = ui.use_state("")
+	local privileged_seen = ui.use_state("")
 	local running = props.running
 	local spoken = props.dictation
 	if spoken then
@@ -1248,6 +1253,9 @@ return ui.component(function(props: Props): Node
 	local function vault(): ask.Vault?
 		return if props.vault then props.vault:get() else nil
 	end
+	local function privileged(): ask.Privileged?
+		return if props.privileged then props.privileged:get() else nil
+	end
 	-- A Vault card's typed value belongs to that card alone: another card,
 	-- or the card closing, starts the masked field empty.
 	ui.effect(function()
@@ -1258,8 +1266,16 @@ return ui.component(function(props: Props): Node
 			vault_secret:set("")
 		end
 	end)
+	ui.effect(function()
+		local p = privileged()
+		local key = if p then `{p.command}:{p.cwd or ""}` else ""
+		if key ~= privileged_seen:peek() then
+			privileged_seen:set(key)
+			privileged_secret:set("")
+		end
+	end)
 	local function asking(): boolean
-		return question() ~= nil or approval() ~= nil or vault() ~= nil
+		return question() ~= nil or approval() ~= nil or vault() ~= nil or privileged() ~= nil
 	end
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
@@ -1285,6 +1301,9 @@ return ui.component(function(props: Props): Node
 		if vault() ~= nil then
 			return string.find(vault_secret:get(), "%S") ~= nil
 		end
+		if privileged() ~= nil then
+			return string.find(privileged_secret:get(), "%S") ~= nil
+		end
 		return picked() > 0 or has_text()
 	end
 	local function submit_vault()
@@ -1296,6 +1315,16 @@ return ui.component(function(props: Props): Node
 			props.on_vault_answer({ text = text })
 		end
 		vault_secret:set("")
+	end
+	local function submit_privileged()
+		local text = privileged_secret:peek()
+		if privileged() == nil or not string.find(text, "%S") then
+			return
+		end
+		if props.on_privileged_answer then
+			props.on_privileged_answer({ text = text })
+		end
+		privileged_secret:set("")
 	end
 	local function answer()
 		local q = question()
@@ -1322,6 +1351,10 @@ return ui.component(function(props: Props): Node
 		local text = value:peek()
 		if vault() ~= nil then
 			submit_vault()
+			return
+		end
+		if privileged() ~= nil then
+			submit_privileged()
 			return
 		end
 		if asking() then
@@ -1868,6 +1901,23 @@ return ui.component(function(props: Props): Node
 				},
 			}),
 			ui.show(function()
+				return privileged() ~= nil
+			end, ui.row {
+				hook = false,
+				gap = "$space.2",
+				items = "center",
+				Button { locale.t("ds.composer_ask.privileged_cancel"), size = "sm", tone = "ghost", on_click = props.on_privileged_close },
+				Button {
+					locale.t("ds.composer_ask.privileged_run"),
+					size = "sm",
+					shape = "pill",
+					disabled = function()
+						return not can_answer()
+					end,
+					on_click = submit_privileged,
+				},
+			}),
+			ui.show(function()
 				local q = question()
 				return q ~= nil and (q.page or 1) > 1
 			end, Button { locale.t("ds.composer.back"), size = "sm", tone = "ghost", on_click = props.on_back }),
@@ -2131,10 +2181,12 @@ return ui.component(function(props: Props): Node
 					local approvals = if c then c.approvals or 0 else 0
 					local questions = if c then c.questions or 0 else 0
 					local vaults = if c then c.vaults or 0 else 0
-					return locale.s(if vaults > 0 then "ds.composer_ask.pending_vault" else "ds.composer_ask.pending", {
+					local privileged = if c then c.privileged or 0 else 0
+					return locale.s(if privileged > 0 then "ds.composer_ask.pending_privileged" elseif vaults > 0 then "ds.composer_ask.pending_vault" else "ds.composer_ask.pending", {
 						approvals = tostring(approvals),
 						questions = tostring(questions),
 						vaults = tostring(vaults),
+						privileged = tostring(privileged),
 					})
 				end,
 				grow = 1,
@@ -2168,6 +2220,9 @@ return ui.component(function(props: Props): Node
 			elseif vault() then
 				local a: ask.Vault = vault() :: ask.Vault
 				return `vault:{a.service}:{a.label or ""}`
+			elseif privileged() then
+				local p: ask.Privileged = privileged() :: ask.Privileged
+				return `privileged:{p.command}:{p.cwd or ""}`
 			end
 			return nil
 		end, function(key: string): Node
@@ -2177,6 +2232,13 @@ return ui.component(function(props: Props): Node
 					vault = vault() :: ask.Vault,
 					value = vault_secret,
 					on_submit = submit_vault,
+				}
+			end
+			if kind == "privileged" then
+				return ask.Privileged {
+					privileged = privileged() :: ask.Privileged,
+					value = privileged_secret,
+					on_submit = submit_privileged,
 				}
 			end
 			if kind == "question" then
@@ -2375,7 +2437,7 @@ return ui.component(function(props: Props): Node
 			h = presented(function(g) return g.text.height end),
 			overflow = "hidden",
 			ui.show(function(): boolean
-				return vault() == nil
+				return vault() == nil and privileged() == nil
 			end, ui.textarea(EditorMenu.on({
 				ref = field,
 				value = value,

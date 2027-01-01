@@ -29,6 +29,12 @@ pub enum UserInputKind {
     /// the host writes it straight into the Local Vault and returns only the
     /// created `vault_secret_ref`. Never an approval, never answered by a bot.
     VaultSecret,
+    /// A command the person authorises to run once with administrator
+    /// privileges: the host asks for the password in a masked card, hands it
+    /// straight to its one-shot sudo executor in memory, and returns only the
+    /// command's exit status and output. Never stored in the Vault, never an
+    /// approval, never answered by a bot.
+    PrivilegedCommand,
     /// A kind written by a newer engine this build does not know: never
     /// treated as an approval.
     #[serde(other)]
@@ -51,7 +57,8 @@ impl UserInputKind {
 
     /// Whether a request of this kind defaults to requiring a human answer.
     pub fn requires_human_by_default(self) -> bool {
-        self.is_approval() || self == UserInputKind::VaultSecret
+        self.is_approval()
+            || matches!(self, UserInputKind::VaultSecret | UserInputKind::PrivilegedCommand)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -62,6 +69,7 @@ impl UserInputKind {
             UserInputKind::WorkflowEscalate => "workflow_escalate",
             UserInputKind::WorkflowForceAdvance => "workflow_force_advance",
             UserInputKind::VaultSecret => "vault_secret",
+            UserInputKind::PrivilegedCommand => "privileged_command",
             UserInputKind::Unknown => "unknown",
         }
     }

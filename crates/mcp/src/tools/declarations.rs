@@ -543,6 +543,9 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              sign-in opens in their browser. `wait_secs` waits for the answer; otherwise returns \
              the request `id`."
         }
+        super::privileged_command::RUN_PRIVILEGED_COMMAND => {
+            "Ask the person, in a masked card in this chat, to run one command with administrator privileges (`command`, optional `cwd`, `reason`, `timeout_secs`). The host runs it once with sudo and clears sudo's timestamp; the password is never stored, logged, or visible to you, and only the person can answer. With `wait_secs`, waits for the exit status and output; otherwise returns the request `id`."
+        }
         super::vault_secret::REQUEST_VAULT_SECRET => {
             "Ask the person, in a masked Vault card in this chat, for a secret (`service`, \
              optional `label`, `kind`, `reason`). The host writes the value straight into this \
@@ -659,6 +662,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::mcp_servers::REQUEST_MCP_CHANGE, "command") => Some("A stdio server command."),
         (super::mcp_servers::REQUEST_MCP_CHANGE, "args") => Some("Its arguments."),
         (super::vault_secret::REQUEST_VAULT_SECRET, "service" | "label" | "kind" | "reason" | "wait_secs") => None,
+        (super::privileged_command::RUN_PRIVILEGED_COMMAND, "command" | "cwd" | "reason" | "timeout_secs" | "wait_secs") => None,
         _ => match property {
             "action" => Some("What to do."),
             "name" => Some("What it is called."),

@@ -1182,6 +1182,19 @@ pub fn input_outcome(
                     skipped,
                 };
             }
+            if question.kind == crate::UserInputKind::PrivilegedCommand {
+                let skipped = given.is_empty();
+                return AnswerLine {
+                    label: answer_label(question, questions),
+                    answer: if skipped {
+                        "Skipped".to_owned()
+                    } else {
+                        "Ran with administrator privileges".to_owned()
+                    },
+                    typed: false,
+                    skipped,
+                };
+            }
             let typed = given.iter().any(|l| !question.options.contains(l));
             let answer = if given.is_empty() {
                 "Skipped".to_owned()

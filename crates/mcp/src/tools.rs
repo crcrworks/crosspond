@@ -36,6 +36,7 @@ mod memory;
 mod delegation;
 mod mcp_servers;
 mod vault_secret;
+mod privileged_command;
 mod plugins;
 mod tasks;
 mod themes;
@@ -1547,6 +1548,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(browser::catalog());
     tools.extend(mcp_servers::catalog());
     tools.extend(vault_secret::catalog());
+    tools.extend(privileged_command::catalog());
     tools
 }
 
@@ -2731,6 +2733,9 @@ impl Tools {
             }
             tool if vault_secret::NAMES.contains(&tool) => {
                 return self.vault_secret(tool, args).await;
+            }
+            tool if privileged_command::NAMES.contains(&tool) => {
+                return self.privileged_command(tool, args).await;
             }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;
@@ -5334,6 +5339,37 @@ mod tests {
                     },
                     "status": "answered",
                     "vaultSecretRef": "chat-input-vault-req-1",
+                })),
+                methods::REQUEST_PRIVILEGED_COMMAND => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "request": {
+                            "id": "sudo-req-1",
+                            "chatId": "chat-alpha-1",
+                            "kind": "privileged_command",
+                            "status": "pending",
+                            "command": params["command"],
+                            "cwd": params["cwd"],
+                            "reason": params["reason"],
+                            "requiresHuman": true,
+                        }
+                    }))
+                }
+                methods::GET_PRIVILEGED_COMMAND_REQUEST => RpcReply::Value(json!({
+                    "request": {
+                        "id": params["requestId"].clone(),
+                        "kind": "privileged_command",
+                        "status": "answered",
+                        "result": {
+                            "exitCode": 0,
+                            "output": "restarted nginx\n",
+                            "timedOut": false,
+                        },
+                    },
+                    "status": "answered",
                 })),
                 methods::LIST_AUTOMATIONS => {
                     self.reads
@@ -10633,6 +10669,66 @@ mod tests {
         let chatless = tools(world, Origin::default());
         let refused = chatless
             .call("request_vault_secret", json!({ "service": "openrouter" }))
+            .await
+            .expect_err("no chat to show a card in");
+        assert!(refused.contains("names no chat"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn run_privileged_command_opens_a_card_and_returns_only_outcome() {
+        let world = Arc::new(World::default());
+        let agent = agent_tools(world.clone(), origin("chat-alpha-1"));
+        let asked = agent
+            .call(
+                "run_privileged_command",
+                json!({
+                    "command": "systemctl restart nginx",
+                    "cwd": "/tmp",
+                    "reason": "Apply the new site config"
+                }),
+            )
+            .await
+            .expect("ask to run a privileged command");
+        assert_eq!(asked["requestId"], "sudo-req-1");
+        assert_eq!(asked["status"], "pending");
+        assert!(asked["result"].is_null());
+        assert!(!asked.to_string().contains("password"));
+        let reads = world.reads.lock().unwrap();
+        let (_, params) = reads
+            .iter()
+            .find(|(name, _)| name == methods::REQUEST_PRIVILEGED_COMMAND)
+            .expect("request sent to the engine");
+        assert_eq!(params["chatId"], "chat-alpha-1");
+        assert_eq!(params["command"], "systemctl restart nginx");
+        assert_eq!(params["cwd"], "/tmp");
+        drop(reads);
+
+        // Waiting polls GetPrivilegedCommandRequest and returns only the
+        // command's exit status and output — never a password.
+        let waited = agent
+            .call(
+                "run_privileged_command",
+                json!({ "command": "systemctl restart nginx", "wait_secs": 5 }),
+            )
+            .await
+            .expect("wait for the command");
+        assert_eq!(waited["status"], "answered");
+        assert_eq!(waited["result"]["exitCode"], 0);
+        assert_eq!(waited["result"]["output"], "restarted nginx\n");
+        assert!(waited.get("secret").is_none());
+
+        // The tool declaration promises the one-shot mask and outcome-only
+        // return.
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == "run_privileged_command")
+            .expect("offered in a bot's conversation");
+        assert!(def.description.contains("only the person"), "{}", def.description);
+        assert!(def.description.contains("exit status and output"), "{}", def.description);
+        // A tool connection with no chat cannot show a card.
+        let chatless = tools(world, Origin::default());
+        let refused = chatless
+            .call("run_privileged_command", json!({ "command": "true" }))
             .await
             .expect_err("no chat to show a card in");
         assert!(refused.contains("names no chat"), "{refused}");

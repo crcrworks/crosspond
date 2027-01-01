@@ -43,10 +43,11 @@ export type Draft = Transcript.Draft
 -- What the agent asks, waiting on an answer: an approval, or a question.
 export type Ask = {
 	request: string,
-	kind: "approval" | "question" | "vault",
+	kind: "approval" | "question" | "vault" | "privileged",
 	approval: any?,
 	question: any?,
 	vault: any?,
+	privileged: any?,
 }
 export type Session = {
 	id: string,
@@ -365,6 +366,21 @@ end
 -- A Vault secret card closed without entering anything.
 function M.cancel_vault(id: string, request: string)
 	quietly(ui.call("chat.cancel_vault", { id = id, request = request }))
+end
+
+-- An administrator-command card's masked submit: the host hands the
+-- password in memory to its one-shot sudo executor; it is never stored.
+function M.answer_privileged(id: string, request: string, secret: string)
+	quietly(ui.call("chat.respond", {
+		id = id,
+		request = request,
+		decision = "privileged",
+		text = secret,
+	}))
+end
+
+function M.cancel_privileged(id: string, request: string)
+	quietly(ui.call("chat.cancel_privileged", { id = id, request = request }))
 end
 
 function M.configure(id: string, patch: { [string]: any })

@@ -172,6 +172,20 @@ pub mod methods {
     /// straight into this device's Local Vault and records only the created
     /// reference; only this device's app may call it, never a peer or agent.
     pub const RESPOND_VAULT_SECRET: &str = "RespondVaultSecret";
+    /// `RequestPrivilegedCommand {chatId?, command, cwd?, reason?, timeoutMs?}`
+    /// → `{request}`: ask the person to authorise one command with
+    /// administrator privileges. The host never stores the password; the
+    /// one-shot executor runs the command and returns only its exit status
+    /// and output. A bot may ask in its own chat when it has full access.
+    pub const REQUEST_PRIVILEGED_COMMAND: &str = "RequestPrivilegedCommand";
+    /// `GetPrivilegedCommandRequest {requestId}` → `{request, status, result?}`:
+    /// poll a privileged-command card and its outcome; never the password.
+    pub const GET_PRIVILEGED_COMMAND_REQUEST: &str = "GetPrivilegedCommandRequest";
+    /// `RespondPrivilegedCommand {requestId, secret}` → `{request, status}`:
+    /// the person's masked card submit. The engine hands the password in host
+    /// memory to its one-shot sudo executor and zeroizes it; only this
+    /// device's app may call it, never a peer or agent.
+    pub const RESPOND_PRIVILEGED_COMMAND: &str = "RespondPrivilegedCommand";
     /// `WarmStart {chatId, request, typed}` → `{outcome}`: start (or renew) a
     /// new chat's agent before its first message, for the id the chat will
     /// be created with (engine `warm_start`).
@@ -2021,6 +2035,11 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_VAULT_SECRET
             | methods::GET_VAULT_SECRET_REQUEST
             | methods::RESPOND_VAULT_SECRET
+            // Privileged-command cards: same device-local card shape; only
+            // the app answers, handing the password to the host executor.
+            | methods::REQUEST_PRIVILEGED_COMMAND
+            | methods::GET_PRIVILEGED_COMMAND_REQUEST
+            | methods::RESPOND_PRIVILEGED_COMMAND
     )
 }
 
@@ -2390,6 +2409,11 @@ pub fn agent_allowed(method: &str) -> bool {
             // (`RespondVaultSecret` isn't here).
             | methods::REQUEST_VAULT_SECRET
             | methods::GET_VAULT_SECRET_REQUEST
+            // Privileged-command cards: an agent may ask in its own
+            // full-access chat and poll the run's status/output; only the
+            // person's app answers (`RespondPrivilegedCommand` isn't here).
+            | methods::REQUEST_PRIVILEGED_COMMAND
+            | methods::GET_PRIVILEGED_COMMAND_REQUEST
             // Themes: data only (no consent: a theme can't run anything),
             // read, made, changed, deleted (yours only) and worn. Not the
             // window's watch.
@@ -2854,6 +2878,24 @@ mod tests {
         assert!(local_only(methods::RESPOND_VAULT_SECRET));
         assert!(peer_refused(methods::RESPOND_VAULT_SECRET, &serde_json::Value::Null));
         assert!(!agent_allowed(methods::RESPOND_VAULT_SECRET));
+    }
+
+    #[test]
+    fn privileged_command_cards_are_device_local_and_only_the_app_answers_them() {
+        for method in [
+            methods::REQUEST_PRIVILEGED_COMMAND,
+            methods::GET_PRIVILEGED_COMMAND_REQUEST,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(agent_allowed(method), "{method}");
+        }
+        assert!(local_only(methods::RESPOND_PRIVILEGED_COMMAND));
+        assert!(peer_refused(
+            methods::RESPOND_PRIVILEGED_COMMAND,
+            &serde_json::Value::Null
+        ));
+        assert!(!agent_allowed(methods::RESPOND_PRIVILEGED_COMMAND));
     }
 
     #[test]

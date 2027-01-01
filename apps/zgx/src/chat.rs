@@ -1568,6 +1568,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.cancel_vault"); async move { allowed?; v.cancel_vault_card(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
+    // An administrator-command card cancelled by the person: nothing runs,
+    // and no password was given to the host.
+    let pick = which.clone();
+    host.async_action("chat.cancel_privileged", move |args| {
+        let v = pick(&args);
+        { let allowed = crate::plugins::preview::refuse("chat.cancel_privileged"); async move { allowed?; v.cancel_vault_card(args).await.map(|_| Value::Nil).map_err(String::from) } }
+    });
     // A question's Back: its page before again, with what was picked there.
     let back = which.clone();
     host.async_action("chat.question_back", move |args| {
@@ -1905,12 +1912,25 @@ impl Chats {
                         .is_some_and(|qs| is_vault_secret(qs))
                 })
                 .count();
+            let privileged = parts
+                .iter()
+                .filter(|p| {
+                    p["questions"]
+                        .as_array()
+                        .is_some_and(|qs| is_privileged_command(qs))
+                })
+                .count();
             let total = parts.len();
-            let questions = total.saturating_sub(approvals).saturating_sub(vaults);
+            let questions = total
+                .saturating_sub(approvals)
+                .saturating_sub(vaults)
+                .saturating_sub(privileged);
             let kind: &'static str = if approvals > 0 {
                 "approval"
             } else if vaults > 0 {
                 "vault"
+            } else if privileged > 0 {
+                "privileged"
             } else {
                 "question"
             };
@@ -1923,6 +1943,7 @@ impl Chats {
                     "approvals": approvals,
                     "questions": questions,
                     "vaults": vaults,
+                    "privileged": privileged,
                 }),
             );
         }
@@ -2087,7 +2108,17 @@ impl Chats {
             let approval = is_approval(questions);
             let meta = &questions.first().map(|q| &q["metadata"]).unwrap_or(&Json::Null);
             let vault = is_vault_secret(questions);
-            let (command, detail) = if approval {
+            let privileged = is_privileged_command(questions);
+            let (command, detail) = if privileged {
+                (
+                    meta["command"].as_str().map(str::to_owned),
+                    meta["reason"]
+                        .as_str()
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| Some(words.to_owned())),
+                )
+            } else if approval {
                 (
                     meta["command"].as_str().map(str::to_owned),
                     meta["reason"]
@@ -4431,6 +4462,30 @@ impl View {
                 .map(|p| p["questions"].as_array().cloned().unwrap_or_default())
                 .ok_or("missing")?
         };
+        if decision == "privileged" || is_privileged_command(&questions) {
+            let secret = args.field("text").map(text).unwrap_or_default();
+            let result = if secret.is_empty() {
+                Err("the password is empty".to_string())
+            } else {
+                engine::get()
+                    .call(
+                        "RespondPrivilegedCommand",
+                        json!({ "requestId": request, "secret": secret }),
+                    )
+                    .await
+                    .map(|_| ())
+            };
+            if let Some(open) = self.open.borrow_mut().as_mut() {
+                open.answers.clear();
+                open.answering = None;
+            }
+            if result.is_ok() {
+                self.mark_answered(&id, &request);
+            } else {
+                self.publish_session();
+            }
+            return result.map_err(|error| crate::engine::outcome(&error));
+        }
         if decision == "secret" || is_vault_secret(&questions) {
             let secret = args.field("text").map(text).unwrap_or_default();
             let result = if secret.is_empty() {
@@ -8254,6 +8309,7 @@ fn asked<'a>(mut newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a Jso
 fn ask_kind<'a>(newest_first: impl Iterator<Item = &'a Json>) -> &'static str {
     match asked(newest_first).and_then(|p| p["questions"].as_array()) {
         Some(questions) if is_vault_secret(questions) => "vault",
+        Some(questions) if is_privileged_command(questions) => "privileged",
         Some(questions) if is_approval(questions) => "approval",
         _ => "question",
     }
@@ -8263,6 +8319,12 @@ fn is_vault_secret(questions: &[Json]) -> bool {
     // Structured kind only: a Vault card is the host's masked secret entry,
     // always answered by the person in the app, never by a bot.
     questions.iter().any(|q| q["kind"].as_str() == Some("vault_secret"))
+}
+
+fn is_privileged_command(questions: &[Json]) -> bool {
+    questions
+        .iter()
+        .any(|q| q["kind"].as_str() == Some("privileged_command"))
 }
 
 fn is_approval(questions: &[Json]) -> bool {
@@ -8281,7 +8343,11 @@ fn is_approval(questions: &[Json]) -> bool {
 /// answers are its own) or anything longer, answered in its chat.
 fn pickable(questions: &[Json]) -> Vec<&str> {
     let [q] = questions else { return Vec::new() };
-    if is_vault_secret(questions) || is_approval(questions) || q["multiSelect"].as_bool() == Some(true) {
+    if is_vault_secret(questions)
+        || is_privileged_command(questions)
+        || is_approval(questions)
+        || q["multiSelect"].as_bool() == Some(true)
+    {
         return Vec::new();
     }
     let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
@@ -8303,6 +8369,36 @@ fn single(questions: &[Json], label: &str) -> Vec<Json> {
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
+    if is_privileged_command(questions) {
+        let q = &questions[0];
+        let meta = &q["metadata"];
+        let title = meta["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Run with administrator privileges");
+        let command = meta["command"].as_str().unwrap_or_default();
+        let cwd = meta["cwd"].as_str().unwrap_or_default();
+        let detail = meta["reason"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .or_else(|| q["note"].as_str().filter(|n| !n.is_empty()));
+        let mut fields = vec![
+            ("title", Value::from(title)),
+            ("command", Value::from(command)),
+        ];
+        if !cwd.is_empty() {
+            fields.push(("cwd", Value::from(cwd)));
+        }
+        if let Some(detail) = detail {
+            fields.push(("detail", Value::from(detail)));
+        }
+        fields.push(("text", Value::from(q["question"].as_str().unwrap_or_default())));
+        return Some(Value::record([
+            ("request", Value::from(request)),
+            ("kind", Value::from("privileged")),
+            ("privileged", Value::record(fields)),
+        ]));
+    }
     if is_vault_secret(questions) {
         let q = &questions[0];
         let meta = &q["metadata"];

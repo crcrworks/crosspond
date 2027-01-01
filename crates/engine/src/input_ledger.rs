@@ -416,6 +416,28 @@ impl InputLedger {
         Ok(record)
     }
 
+    /// Update the recorded answer of a row already answered for a
+    /// privileged command (e.g. from "running" to its exit status/output).
+    /// Keeps the row answered and never accepts a non-answered row.
+    pub fn update_answered(
+        &self,
+        id: &str,
+        answers: Vec<UserInputAnswer>,
+        now_ms: i64,
+    ) -> Result<InputRequestRecord, LedgerError> {
+        self.update(now_ms, |state| {
+            let Some(row) = state.requests.iter_mut().find(|r| r.id == id) else {
+                return Err(LedgerError::NotFound);
+            };
+            if row.status != InputRequestStatus::Answered {
+                return Err(LedgerError::AlreadyResolved(row.status));
+            }
+            row.answers = Some(answers);
+            row.answered_at = Some(now_ms);
+            Ok(row.clone())
+        })
+    }
+
     /// Cancel a still-pending request (run ended, chat archived, user closed).
     pub fn cancel(
         &self,
