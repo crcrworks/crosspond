@@ -1403,6 +1403,66 @@ local SharedMembersWidget = ui.component(function(props: {
 				locale.s("bot_dashboard.widgets.shared_members.empty")
 			))),
 			ui.show(function(): boolean
+				return #active:get() > 0
+			end, ui.each(active, function(row: SharedBotsStore.Row): Node
+				return member_row(row, false)
+			end, {
+				key = function(row: SharedBotsStore.Row): string
+					return row.memberId
+				end,
+				w_full = true,
+			})),
+			ui.show(function(): boolean
+				return #revoked:get() > 0
+			end, ui.column {
+				w_full = true,
+				gap = "$space.1",
+				px = "$space.2",
+				pb = "$space.2",
+				ui.button {
+					id = "bot-dashboard-shared-members-revoked-toggle",
+					class = "bot-dashboard-shared-members-revoked-toggle",
+					w_full = true,
+					h = 24,
+					px = "$space.1",
+					items = "center",
+					justify = "start",
+					rounded = "$radius.sm",
+					bg = "#00000000",
+					hover = { bg = "$hover" },
+					active = { bg = "$pressed" },
+					focus = control.ring,
+					cursor = "pointer",
+					label = function(): string
+						return locale.s(if show_revoked:get()
+							then "bot_dashboard.widgets.shared_members.hide_revoked"
+							else "bot_dashboard.widgets.shared_members.show_revoked")
+					end,
+					on_click = function()
+						show_revoked:set(not show_revoked:get())
+					end,
+					ui.text {
+						function(): string
+							local n = #revoked:get()
+							local text = locale.s("bot_dashboard.widgets.shared_members.revoked", { n = n })
+							return text .. (if show_revoked:get() then " ▾" else " ▸")
+						end,
+						text_size = SUB,
+						color = "$text.secondary",
+					},
+				},
+				ui.show(function(): boolean
+					return show_revoked:get()
+				end, ui.each(revoked, function(row: SharedBotsStore.Row): Node
+					return member_row(row, true)
+				end, {
+					key = function(row: SharedBotsStore.Row): string
+						return row.memberId
+					end,
+					w_full = true,
+				})),
+			}),
+			ui.show(function(): boolean
 				return doc:get() ~= nil
 			end, ui.column {
 				id = "shared-bot-room",
@@ -1618,66 +1678,6 @@ local SharedMembersWidget = ui.component(function(props: {
 					text_size = SUB,
 					color = "$danger",
 				}),
-			}),
-			ui.show(function(): boolean
-				return #active:get() > 0
-			end, ui.each(active, function(row: SharedBotsStore.Row): Node
-				return member_row(row, false)
-			end, {
-				key = function(row: SharedBotsStore.Row): string
-					return row.memberId
-				end,
-				w_full = true,
-			})),
-			ui.show(function(): boolean
-				return #revoked:get() > 0
-			end, ui.column {
-				w_full = true,
-				gap = "$space.1",
-				px = "$space.2",
-				pb = "$space.2",
-				ui.button {
-					id = "bot-dashboard-shared-members-revoked-toggle",
-					class = "bot-dashboard-shared-members-revoked-toggle",
-					w_full = true,
-					h = 24,
-					px = "$space.1",
-					items = "center",
-					justify = "start",
-					rounded = "$radius.sm",
-					bg = "#00000000",
-					hover = { bg = "$hover" },
-					active = { bg = "$pressed" },
-					focus = control.ring,
-					cursor = "pointer",
-					label = function(): string
-						return locale.s(if show_revoked:get()
-							then "bot_dashboard.widgets.shared_members.hide_revoked"
-							else "bot_dashboard.widgets.shared_members.show_revoked")
-					end,
-					on_click = function()
-						show_revoked:set(not show_revoked:get())
-					end,
-					ui.text {
-						function(): string
-							local n = #revoked:get()
-							local text = locale.s("bot_dashboard.widgets.shared_members.revoked", { n = n })
-							return text .. (if show_revoked:get() then " ▾" else " ▸")
-						end,
-						text_size = SUB,
-						color = "$text.secondary",
-					},
-				},
-				ui.show(function(): boolean
-					return show_revoked:get()
-				end, ui.each(revoked, function(row: SharedBotsStore.Row): Node
-					return member_row(row, true)
-				end, {
-					key = function(row: SharedBotsStore.Row): string
-						return row.memberId
-					end,
-					w_full = true,
-				})),
 			}),
 		},
 		post_dialog,
