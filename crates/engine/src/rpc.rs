@@ -81,6 +81,7 @@ mod rows;
 mod settings_bot;
 mod shared_bots;
 mod spawn;
+mod user_identity;
 mod subbots;
 mod tasks;
 pub(crate) mod browser;
@@ -1066,6 +1067,8 @@ pub struct EngineRpc {
     shared_bots: crate::shared_bots::SharedBotStore,
     /// Member-side pull-only Shared Bot replica sync, when peer links exist.
     shared_bot_sync: Option<std::sync::Arc<crate::shared_bots_sync::SharedBotSync>>,
+    /// Local identity keys and device grants (Shared Bot v2, PR 1).
+    user_identity: crate::user_identity::UserIdentityStore,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1151,6 +1154,7 @@ impl EngineRpc {
             .usage_store()
             .unwrap_or_else(|| crate::usage::UsageStore::new(repos.data_dir()));
         let shared_bots = crate::shared_bots::SharedBotStore::new(repos.data_dir());
+        let user_identity = crate::user_identity::UserIdentityStore::new(repos.data_dir());
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1177,6 +1181,7 @@ impl EngineRpc {
             workflow_waits: None,
             shared_bots,
             shared_bot_sync: None,
+            user_identity,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1225,8 +1230,20 @@ impl EngineRpc {
         dir: std::path::PathBuf,
         hosts_file: Option<std::path::PathBuf>,
     ) -> Self {
+        if !dir.as_os_str().is_empty() {
+            self.user_identity = crate::user_identity::UserIdentityStore::new(&dir);
+        }
         self.settings_dir = dir;
         self.direct_hosts_file = hosts_file;
+        self
+    }
+
+    /// Attach a specific identity store (tests and alternate data roots).
+    pub fn with_user_identity(
+        mut self,
+        user_identity: crate::user_identity::UserIdentityStore,
+    ) -> Self {
+        self.user_identity = user_identity;
         self
     }
 
@@ -4620,6 +4637,17 @@ impl RpcService for EngineRpc {
         // Shared Bot v1 PR 3: invites, revocation, owner-verified profiles and
         // idempotent submissions, and pull-only replica documents. These run
         // only over local app IPC or authenticated pinned direct peer links.
+        if matches!(
+            method,
+            methods::CREATE_USER_ID
+                | methods::GET_USER_ID
+                | methods::CREATE_DEVICE_LINK_OFFER
+                | methods::APPROVE_DEVICE_LINK_OFFER
+                | methods::ACCEPT_DEVICE_LINK_ANSWER
+                | methods::LIST_DEVICE_GRANTS
+        ) {
+            return self.handle_user_identity(method, params);
+        }
         if matches!(
             method,
             methods::SHARED_BOT_INVITE

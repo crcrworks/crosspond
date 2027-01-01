@@ -134,6 +134,7 @@ pub mod shared_bots;
 pub mod shared_bots_sync;
 pub mod shared_quote;
 pub mod shared_redaction;
+pub mod user_identity;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
@@ -186,6 +187,10 @@ pub use shared_bots::{
 pub use shared_bots_sync::SharedBotSync;
 pub use shared_quote::{format_shared_memory_quote, format_shared_message_quote};
 pub use shared_redaction::SharedRedactionFilter;
+pub use user_identity::{
+    UserIdentityStore, UserIdentityView, derive_user_id, grant_signing_payload,
+    sign_device_grant, user_id_from_public_key, verify_device_grant, verify_user_id,
+};
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
