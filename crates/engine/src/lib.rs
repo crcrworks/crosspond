@@ -130,6 +130,7 @@ pub mod sessions;
 mod unread;
 pub mod settings_bot;
 pub mod seeded;
+pub mod shared_bots;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
@@ -175,6 +176,7 @@ pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
+pub use shared_bots::{SharedBotStore, SharedMessageDraft};
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
