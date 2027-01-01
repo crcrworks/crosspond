@@ -4711,7 +4711,19 @@
         "rollback_title": "回滚共享记忆？",
         "rollback_body": "恢复较早的版本。",
         "rollback_confirm_body": "将 {key} 恢复到版本 {revision}。历史会保留，旧文本会保存为新的版本。",
-        "rollback_button": "确认回滚"
+        "rollback_button": "确认回滚",
+        "proposals_heading": "编辑提案",
+        "proposals_empty": "还没有编辑提案。",
+        "proposal_stale_badge": "基准版本已过期",
+        "proposal_stale": "该提案基于较早的版本。下面的差异是针对当前共享记忆重新计算的。",
+        "proposal_review": "查看差异",
+        "proposal_decline": "拒绝",
+        "proposal_withdraw": "撤回",
+        "proposal_submit": "提交提案",
+        "proposal_note_label": "给所有者的说明",
+        "proposal_note_placeholder": "为什么这样修改？",
+        "proposal_accepted_revision": "已作为版本 {revision} 接受",
+        "proposal_owner_note": "提交一条编辑提案供所有者审阅。在所有者批准差异之前，共享记忆不会改变。"
       },
       "title": {
         "kpi": "概览",

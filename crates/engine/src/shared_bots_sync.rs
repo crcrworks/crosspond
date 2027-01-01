@@ -23,10 +23,11 @@ use serde_json::Value;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
     KIND_SHARED_BOT_MEMBER_DEVICES, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
-    KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_REVISIONS,
-    KIND_SHARED_MESSAGES, KIND_SHARED_ROOMS, SharedBot, SharedBotMember, SharedBotMemberDevice,
-    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMemoryRevision, SharedMessage,
-    SharedOutboxState, SharedRoom,
+    KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_PROPOSALS,
+    KIND_SHARED_MEMORY_REVISIONS, KIND_SHARED_MESSAGES, KIND_SHARED_ROOMS, SharedBot,
+    SharedBotMember, SharedBotMemberDevice, SharedMemberProfile, SharedMemberState,
+    SharedMemoryEntry, SharedMemoryProposal, SharedMemoryRevision, SharedMessage, SharedOutboxState,
+    SharedRoom,
 };
 use zeron_rpc::methods;
 use zeron_sync::DocsStore;
@@ -115,6 +116,9 @@ pub fn snapshot_to_document(
     for message in &snapshot.messages {
         put_row(&mut doc, KIND_SHARED_MESSAGES, &message.id, message)?;
     }
+    for proposal in &snapshot.memory_proposals {
+        put_row(&mut doc, KIND_SHARED_MEMORY_PROPOSALS, &proposal.id, proposal)?;
+    }
     Ok(doc)
 }
 
@@ -150,6 +154,11 @@ pub fn snapshot_from_document(doc: &RegistryDoc) -> Result<SharedBotSnapshot, En
         .into_iter()
         .map(|(_, fields)| row_entity::<SharedMessage>(fields))
         .collect::<Result<Vec<_>, _>>()?;
+    let memory_proposals = doc
+        .rows_of_kind(KIND_SHARED_MEMORY_PROPOSALS)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedMemoryProposal>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(SharedBotSnapshot {
         bot,
         members,
@@ -157,6 +166,7 @@ pub fn snapshot_from_document(doc: &RegistryDoc) -> Result<SharedBotSnapshot, En
         profiles,
         rooms,
         messages,
+        memory_proposals,
     })
 }
 

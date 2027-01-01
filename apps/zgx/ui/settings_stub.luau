@@ -494,6 +494,10 @@ local function shared_copy_doc(doc: any): any
 	for _, revision in doc.memoryRevisions or {} do
 		table.insert(copy.memoryRevisions, table.clone(revision))
 	end
+	copy.memoryProposals = {}
+	for _, proposal in doc.memoryProposals or {} do
+		table.insert(copy.memoryProposals, table.clone(proposal))
+	end
 	return copy
 end
 
@@ -805,6 +809,24 @@ local function shared_engine(method: string, p: any): any
 		if type(p.baseRevision) == "number" and p.baseRevision ~= base then
 			return settled(nil, "shared bots: shared memory changed since the preview; review the diff again")
 		end
+		local proposal = nil
+		if p.proposalId ~= nil and p.proposalId ~= "" then
+			for _, row in doc.memoryProposals or {} do
+				if row.id == p.proposalId then
+					proposal = row
+					break
+				end
+			end
+			if not proposal then
+				return settled(nil, "shared bots: shared memory proposal " .. tostring(p.proposalId) .. " does not exist")
+			end
+			if proposal.state ~= "open" then
+				return settled(nil, "shared bots: shared memory proposal " .. tostring(p.proposalId) .. " is not open (state " .. tostring(proposal.state) .. ")")
+			end
+			if proposal.key ~= key then
+				return settled(nil, "shared bots: shared memory proposal " .. tostring(p.proposalId) .. " is for a different key")
+			end
+		end
 		local before = if current then current.body else nil
 		local revision = base + 1
 		local entry = { key = key, body = body, revision = revision, updatedAt = shared_stamp() }
@@ -823,8 +845,17 @@ local function shared_engine(method: string, p: any): any
 			table.insert(doc.memoryEntries, entry)
 		end
 		shared_record_revision(doc, entry)
+		if proposal then
+			proposal.state = "accepted"
+			proposal.resolvedAt = shared_stamp()
+			proposal.resolvedByDeviceId = doc.ownerDeviceId
+				or (doc.localMembership and doc.localMembership.deviceId)
+				or "mac"
+			proposal.acceptedRevision = entry.revision
+			proposal.editedByOwner = proposal.body ~= body
+		end
 		shared_put(doc)
-		return settled({
+		local response: any = {
 			sharedBotId = p.sharedBotId,
 			entry = entry,
 			changes = {
@@ -838,7 +869,11 @@ local function shared_engine(method: string, p: any): any
 			},
 			diff = shared_memory_diff(before or "", body),
 			approved = true,
-		})
+		}
+		if proposal then
+			response.proposal = proposal
+		end
+		return settled(response)
 	elseif method == "RollbackSharedMemoryEntry" then
 		local doc = shared_doc(p.sharedBotId)
 		local err = shared_memory_owner_error(doc, p.sharedBotId)
@@ -896,6 +931,108 @@ local function shared_engine(method: string, p: any): any
 		current.updatedAt = restored.updatedAt
 		shared_put(doc)
 		return settled({ sharedBotId = p.sharedBotId, entry = current, approved = true })
+	elseif method == "SubmitSharedMemoryProposal" then
+		local doc = shared_doc(p.sharedBotId)
+		if not doc then
+			return settled(nil, "shared bots: shared bot " .. tostring(p.sharedBotId) .. " does not exist")
+		end
+		local membership = doc.localMembership
+		if membership then
+			if membership.state == "revoked" then
+				return settled(nil, "shared bots: member " .. tostring(membership.memberId) .. " is revoked; submissions are stopped")
+			end
+			if membership.state ~= nil and membership.state ~= "active" then
+				return settled(nil, "shared bots: member " .. tostring(membership.memberId) .. " is not active yet")
+			end
+		end
+		if shared_trim(p.idempotencyKey) == "" then
+			return settled(nil, "shared bots: a shared memory proposal needs an idempotency key")
+		end
+		local key = shared_trim(p.key)
+		if key == "" then
+			return settled(nil, "shared bots: a shared memory entry needs a key")
+		end
+		local body = if type(p.body) == "string" then p.body else (p.text or "")
+		local author_member = if membership then membership.memberId else doc.ownerMemberId
+		local author_device = if membership and membership.deviceId
+			then membership.deviceId
+			elseif membership then membership.ownerDeviceId or "mac"
+			else doc.ownerDeviceId or "mac"
+		local proposal = {
+			id = "shared-proposal-" .. tostring(#(doc.memoryProposals or {}) + 1),
+			key = key,
+			body = body,
+			baseRevision = if type(p.baseRevision) == "number" and p.baseRevision > 0 then p.baseRevision else nil,
+			note = if type(p.note) == "string" then p.note else "",
+			authorMemberId = author_member,
+			authorDeviceId = author_device,
+			state = "open",
+			createdAt = shared_stamp(),
+			resolvedAt = nil,
+			resolvedByDeviceId = nil,
+			acceptedRevision = nil,
+			editedByOwner = false,
+		}
+		table.insert(doc.memoryProposals, proposal)
+		shared_put(doc)
+		return settled(proposal)
+	elseif method == "DeclineSharedMemoryProposal" then
+		local doc = shared_doc(p.sharedBotId)
+		local err = shared_memory_owner_error(doc, p.sharedBotId)
+		if err then
+			return settled(nil, err)
+		end
+		local proposal = nil
+		for _, row in doc.memoryProposals or {} do
+			if row.id == p.proposalId then
+				proposal = row
+				break
+			end
+		end
+		if not proposal then
+			return settled(nil, "shared bots: shared memory proposal " .. tostring(p.proposalId) .. " does not exist")
+		end
+		if proposal.state ~= "open" then
+			return settled(nil, "shared bots: shared memory proposal " .. tostring(p.proposalId) .. " is not open (state " .. tostring(proposal.state) .. ")")
+		end
+		proposal.state = "declined"
+		proposal.resolvedAt = shared_stamp()
+		proposal.resolvedByDeviceId = doc.ownerDeviceId
+			or (doc.localMembership and doc.localMembership.deviceId)
+			or "mac"
+		shared_put(doc)
+		return settled(proposal)
+	elseif method == "WithdrawSharedMemoryProposal" then
+		local doc = shared_doc(p.sharedBotId)
+		if not doc then
+			return settled(nil, "shared bots: shared bot " .. tostring(p.sharedBotId) .. " does not exist")
+		end
+		local membership = doc.localMembership
+		local member_id = if membership then membership.memberId else doc.ownerMemberId
+		local proposal = nil
+		for _, row in doc.memoryProposals or {} do
+			if row.id == p.proposalId then
+				proposal = row
+				break
+			end
+		end
+		if not proposal then
+			return settled(nil, "shared bots: shared memory proposal " .. tostring(p.proposalId) .. " does not exist")
+		end
+		if proposal.authorMemberId ~= member_id then
+			return settled(nil, "shared bots: only the proposal's author device may withdraw it")
+		end
+		if proposal.state ~= "open" then
+			return settled(nil, "shared bots: shared memory proposal " .. tostring(p.proposalId) .. " is not open (state " .. tostring(proposal.state) .. ")")
+		end
+		proposal.state = "withdrawn"
+		proposal.resolvedAt = shared_stamp()
+		proposal.resolvedByDeviceId = if membership and membership.deviceId
+			then membership.deviceId
+			elseif membership then membership.ownerDeviceId or "mac"
+			else doc.ownerDeviceId or "mac"
+		shared_put(doc)
+		return settled(proposal)
 	elseif method == "SendSharedMemoryEntryToLocalBot" then
 		local doc = shared_doc(p.sharedBotId)
 		if not doc then

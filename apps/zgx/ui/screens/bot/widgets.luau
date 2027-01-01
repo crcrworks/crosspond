@@ -949,11 +949,17 @@ local SharedMembersWidget = ui.component(function(props: {
 	local rollback_loading = ui.use_state(false)
 	local rollback_target = ui.use_state(nil :: any)
 	local rollback_diff = ui.use_state(nil :: any)
+	local proposal_key = ui.use_state("")
+	local proposal_body = ui.use_state("")
+	local proposal_note = ui.use_state("")
 	local memory_entries = ui.computed(function(): { SharedBotsStore.SharedMemoryEntry }
 		return SharedBotsStore.memory_entries(doc:get())
 	end)
 	local memory_history = ui.computed(function(): { SharedBotsStore.SharedMemoryRevision }
 		return SharedBotsStore.memory_revisions(doc:get())
+	end)
+	local memory_proposals = ui.computed(function(): { SharedBotsStore.SharedMemoryProposal }
+		return SharedBotsStore.memory_proposals(doc:get())
 	end)
 
 	local function local_bot_name(id: string): string
@@ -1637,7 +1643,8 @@ local SharedMembersWidget = ui.component(function(props: {
 			d.id,
 			payload.key,
 			payload.body,
-			res.baseRevision
+			res.baseRevision,
+			payload.proposalId
 		)
 		if not ok then
 			memory_busy:set(false)
@@ -1654,6 +1661,122 @@ local SharedMembersWidget = ui.component(function(props: {
 		end, function(err)
 			memory_busy:set(false)
 			memory_preview_open:set(false)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function open_proposal_preview(proposal: SharedBotsStore.SharedMemoryProposal)
+		local d = doc:peek()
+		if d == nil or memory_busy:peek() then
+			return
+		end
+		memory_error:set("")
+		memory_preview_result:set(nil)
+		memory_preview_payload:set({
+			key = proposal.key,
+			body = proposal.body,
+			proposalId = proposal.id,
+			proposal = proposal,
+		})
+		memory_preview_loading:set(true)
+		memory_preview_open:set(true)
+		-- Recompute the diff against the current shared memory, not against
+		-- the proposal's stale base text.
+		local ok, promise = pcall(SharedBotsStore.preview_memory, d.id, proposal.key, proposal.body)
+		if not ok then
+			memory_preview_loading:set(false)
+			memory_preview_open:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function(res)
+			memory_preview_loading:set(false)
+			memory_preview_result:set(res)
+		end, function(err)
+			memory_preview_loading:set(false)
+			memory_preview_open:set(false)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function decline_proposal(proposal: SharedBotsStore.SharedMemoryProposal)
+		local d = doc:peek()
+		if d == nil or memory_busy:peek() then
+			return
+		end
+		memory_busy:set(true)
+		memory_error:set("")
+		local ok, promise = pcall(SharedBotsStore.decline_memory_proposal, d.id, proposal.id)
+		if not ok then
+			memory_busy:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			memory_busy:set(false)
+		end, function(err)
+			memory_busy:set(false)
+			memory_error:set(shared_error_text(err))
+			memory_preview_open:set(false)
+		end)
+	end
+
+	local function withdraw_proposal(proposal: SharedBotsStore.SharedMemoryProposal)
+		local d = doc:peek()
+		if d == nil or memory_busy:peek() then
+			return
+		end
+		memory_busy:set(true)
+		memory_error:set("")
+		local ok, promise = pcall(SharedBotsStore.withdraw_memory_proposal, d.id, proposal.id)
+		if not ok then
+			memory_busy:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			memory_busy:set(false)
+		end, function(err)
+			memory_busy:set(false)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function submit_memory_proposal()
+		local d = doc:peek()
+		if d == nil or memory_busy:peek() then
+			return
+		end
+		local key = string.match(proposal_key:peek(), "^%s*(.-)%s*$") or ""
+		if key == "" then
+			memory_error:set(locale.s("bot_dashboard.widgets.shared_memory.key_required"))
+			return
+		end
+		local current = SharedBotsStore.memory_entry(d, key)
+		local base_revision = if current then current.revision else nil
+		memory_busy:set(true)
+		memory_error:set("")
+		local ok, promise = pcall(
+			SharedBotsStore.submit_memory_proposal,
+			d.id,
+			SharedBotsStore.new_key(),
+			key,
+			proposal_body:peek(),
+			base_revision,
+			proposal_note:peek()
+		)
+		if not ok then
+			memory_busy:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			memory_busy:set(false)
+			proposal_key:set("")
+			proposal_body:set("")
+			proposal_note:set("")
+		end, function(err)
+			memory_busy:set(false)
 			memory_error:set(shared_error_text(err))
 		end)
 	end
@@ -1967,6 +2090,18 @@ local SharedMembersWidget = ui.component(function(props: {
 					text_size = SUB,
 					color = "$text.secondary",
 				},
+				ui.show(function(): boolean
+					local payload = memory_preview_payload:get()
+					return payload ~= nil
+						and payload.proposal ~= nil
+						and SharedBotsStore.memory_proposal_stale(doc:get(), payload.proposal)
+				end, ui.text {
+					id = "shared-bot-memory-proposal-stale",
+					locale.t("bot_dashboard.widgets.shared_memory.proposal_stale"),
+					wrap = true,
+					text_size = SUB,
+					color = "$warning",
+				}),
 				ui.show(function(): boolean
 					return res.hasChanges ~= false
 				end, memory_diff_view(res.diff)),
@@ -2668,6 +2803,149 @@ local SharedMembersWidget = ui.component(function(props: {
 						end,
 						w_full = true,
 					}),
+					ui.column {
+						id = "shared-bot-memory-proposals",
+						class = "shared-bot-memory-proposals",
+						w_full = true,
+						gap = "$space.1",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_memory.proposals_heading"),
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						ui.show(function(): boolean
+							return #memory_proposals:get() == 0
+						end, ui.text {
+							id = "shared-bot-memory-proposals-empty",
+							locale.t("bot_dashboard.widgets.shared_memory.proposals_empty"),
+							text_size = SUB,
+							color = "$text.tertiary",
+						}),
+						ui.each(memory_proposals, function(proposal: SharedBotsStore.SharedMemoryProposal): Node
+							local current = proposal
+							local function is_open(): boolean
+								return current.state == "open"
+							end
+							local function stale(): boolean
+								return SharedBotsStore.memory_proposal_stale(doc:get(), current)
+							end
+							local function is_author(): boolean
+								local d = doc:get()
+								local membership = if d then d.localMembership else nil
+								return membership ~= nil and membership.memberId == current.authorMemberId
+							end
+							return ui.column {
+								id = `shared-bot-memory-proposal-{proposal.id}`,
+								class = "shared-bot-memory-proposal",
+								w_full = true,
+								min_w = 0,
+								gap = "$zeron.space.hair",
+								px = "$space.2",
+								py = "$space.1",
+								rounded = "$radius.sm",
+								ui.row {
+									w_full = true,
+									items = "center",
+									justify = "between",
+									gap = "$space.1",
+									ui.row {
+										items = "center",
+										gap = "$space.1",
+										ui.text {
+											`{proposal.key} · {proposal.state}`,
+											id = `shared-bot-memory-proposal-heading-{proposal.id}`,
+											text_size = SUB,
+											weight = "$font.weight.medium",
+											color = "$text.primary",
+										},
+										ui.show(function(): boolean
+											return is_open() and stale()
+										end, ui.text {
+											locale.t("bot_dashboard.widgets.shared_memory.proposal_stale_badge"),
+											id = `shared-bot-memory-proposal-stale-{proposal.id}`,
+											text_size = "$font.size.xs",
+											color = "$warning",
+										}),
+									},
+									ui.row {
+										items = "center",
+										gap = "$space.1",
+										ui.show(function(): boolean
+											return is_open() and SharedBotsStore.is_owner(doc:get())
+										end, ds.Button {
+											locale.t("bot_dashboard.widgets.shared_memory.proposal_review"),
+											id = `shared-bot-memory-proposal-review-{proposal.id}`,
+											tone = "ghost",
+											size = "xs",
+											on_click = function()
+												open_proposal_preview(current)
+											end,
+										}),
+										ui.show(function(): boolean
+											return is_open() and SharedBotsStore.is_owner(doc:get())
+										end, ds.Button {
+											locale.t("bot_dashboard.widgets.shared_memory.proposal_decline"),
+											id = `shared-bot-memory-proposal-decline-{proposal.id}`,
+											tone = "ghost",
+											size = "xs",
+											on_click = function()
+												decline_proposal(current)
+											end,
+										}),
+										ui.show(function(): boolean
+											return is_open() and not SharedBotsStore.is_owner(doc:get()) and is_author()
+										end, ds.Button {
+											locale.t("bot_dashboard.widgets.shared_memory.proposal_withdraw"),
+											id = `shared-bot-memory-proposal-withdraw-{proposal.id}`,
+											tone = "ghost",
+											size = "xs",
+											on_click = function()
+												withdraw_proposal(current)
+											end,
+										}),
+									},
+								},
+								ui.text {
+									proposal.note or "",
+									id = `shared-bot-memory-proposal-note-{proposal.id}`,
+									w_full = true,
+									min_w = 0,
+									wrap = true,
+									text_size = SUB,
+									color = "$text.tertiary",
+								},
+								ui.text {
+									proposal.body,
+									id = `shared-bot-memory-proposal-body-{proposal.id}`,
+									class = "shared-bot-memory-proposal-body",
+									w_full = true,
+									min_w = 0,
+									literal = true,
+									wrap = true,
+									text_size = SUB,
+									color = "$text.secondary",
+								},
+								ui.show(function(): boolean
+									return not is_open() and proposal.acceptedRevision ~= nil
+								end, ui.text {
+									locale.s("bot_dashboard.widgets.shared_memory.proposal_accepted_revision", {
+										revision = proposal.acceptedRevision or 0,
+									}),
+									w_full = true,
+									min_w = 0,
+									wrap = true,
+									text_size = "$font.size.xs",
+									color = "$text.tertiary",
+								}),
+							}
+						end, {
+							key = function(proposal: SharedBotsStore.SharedMemoryProposal): string
+								return proposal.id
+							end,
+							w_full = true,
+						}),
+					},
 					ui.show(function(): boolean
 						return SharedBotsStore.is_owner(doc:get())
 					end, ui.column {
@@ -2708,6 +2986,57 @@ local SharedMembersWidget = ui.component(function(props: {
 									return (string.match(memory_key:get(), "^%s*(.-)%s*$") or "") == ""
 								end,
 								on_click = open_memory_preview,
+							},
+						},
+					}),
+					ui.show(function(): boolean
+						return doc:get() ~= nil and not SharedBotsStore.is_owner(doc:get())
+					end, ui.column {
+						id = "shared-bot-memory-proposal-editor",
+						class = "shared-bot-memory-proposal-editor",
+						w_full = true,
+						gap = "$space.1",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_memory.proposal_owner_note"),
+							wrap = true,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+						ds.TextField {
+							id = "shared-bot-memory-proposal-key",
+							value = proposal_key,
+							label = locale.t("bot_dashboard.widgets.shared_memory.key_label"),
+							placeholder = locale.t("bot_dashboard.widgets.shared_memory.key_placeholder"),
+							w_full = true,
+						},
+						ds.TextArea {
+							id = "shared-bot-memory-proposal-draft",
+							value = proposal_body,
+							label = locale.t("bot_dashboard.widgets.shared_memory.body_label"),
+							placeholder = locale.t("bot_dashboard.widgets.shared_memory.body_placeholder"),
+							rows = 3,
+							max_rows = 8,
+							w_full = true,
+						},
+						ds.TextField {
+							id = "shared-bot-memory-proposal-note-field",
+							value = proposal_note,
+							label = locale.t("bot_dashboard.widgets.shared_memory.proposal_note_label"),
+							placeholder = locale.t("bot_dashboard.widgets.shared_memory.proposal_note_placeholder"),
+							w_full = true,
+						},
+						ui.row {
+							w_full = true,
+							justify = "end",
+							ds.Button {
+								locale.t("bot_dashboard.widgets.shared_memory.proposal_submit"),
+								id = "shared-bot-memory-proposal-submit",
+								tone = "secondary",
+								size = "sm",
+								disabled = function(): boolean
+									return (string.match(proposal_key:get(), "^%s*(.-)%s*$") or "") == ""
+								end,
+								on_click = submit_memory_proposal,
 							},
 						},
 					}),

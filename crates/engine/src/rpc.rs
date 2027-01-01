@@ -4660,6 +4660,9 @@ impl RpcService for EngineRpc {
                 | methods::LIST_SHARED_BOT_MEMBER_DEVICES
                 | methods::UPDATE_MY_SHARED_MEMBER_PROFILE
                 | methods::SUBMIT_SHARED_MESSAGE
+                | methods::SUBMIT_SHARED_MEMORY_PROPOSAL
+                | methods::DECLINE_SHARED_MEMORY_PROPOSAL
+                | methods::WITHDRAW_SHARED_MEMORY_PROPOSAL
                 | methods::PULL_SHARED_BOT_DOCUMENT
                 | methods::PULL_SHARED_MEMORY_DOCUMENT
                 | methods::CREATE_SHARED_ROOM

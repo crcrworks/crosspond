@@ -426,6 +426,63 @@ impl From<&SharedMemoryEntry> for SharedMemoryRevision {
     }
 }
 
+/// State of a member's shared memory edit proposal. A proposal is `open`
+/// until the owner approves it (`accepted`) or declines it (`declined`), or
+/// its author withdraws it (`withdrawn`); the last three are terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedMemoryProposalState {
+    #[default]
+    Open,
+    Accepted,
+    Declined,
+    Withdrawn,
+}
+
+impl SharedMemoryProposalState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SharedMemoryProposalState::Open => "open",
+            SharedMemoryProposalState::Accepted => "accepted",
+            SharedMemoryProposalState::Declined => "declined",
+            SharedMemoryProposalState::Withdrawn => "withdrawn",
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        self != SharedMemoryProposalState::Open
+    }
+}
+
+/// One member's proposed edit to shared memory (Shared Bot v2 §5). The row
+/// lives in the owner's Shared Bot document and is replicated read-only to
+/// member replicas. Its body is always stored after the shared redaction
+/// boundary has run on both the sender and owner devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedMemoryProposal {
+    pub id: String,
+    pub key: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<u64>,
+    #[serde(default)]
+    pub note: String,
+    pub author_member_id: String,
+    pub author_device_id: String,
+    #[serde(default)]
+    pub state: SharedMemoryProposalState,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_revision: Option<u64>,
+    #[serde(default)]
+    pub edited_by_owner: bool,
+}
+
 /// The local mapping from a Shared Bot to the local bot following it on this
 /// device. Device-local and never replicated as a shared document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +563,9 @@ pub enum SharedResourceKind {
     /// Owner-managed shared memory entries. Members may read and use them,
     /// never write them.
     SharedMemory,
+    /// Member edit proposals for shared memory. A member's `Write` submits a
+    /// proposal row only; it never grants `Write` on `SharedMemory` itself.
+    SharedMemoryProposal,
     /// Member profiles. An active member may write only its own profile; the
     /// target identity check is separate from the kind-level ACL.
     Profile,
@@ -529,6 +589,9 @@ impl SharedResourceKind {
             crate::authority::KIND_SHARED_MEMORY_ENTRIES
             | crate::authority::KIND_SHARED_MEMORY_REVISIONS => {
                 Some(SharedResourceKind::SharedMemory)
+            }
+            crate::authority::KIND_SHARED_MEMORY_PROPOSALS => {
+                Some(SharedResourceKind::SharedMemoryProposal)
             }
             _ => None,
         }
@@ -684,6 +747,12 @@ pub fn check_shared_acl(
             SharedResourceKind::SharedMemory => {
                 matches!(action, SharedAction::Read | SharedAction::Use)
             }
+            SharedResourceKind::SharedMemoryProposal => {
+                matches!(
+                    action,
+                    SharedAction::Read | SharedAction::Write | SharedAction::Use
+                )
+            }
             SharedResourceKind::Profile => {
                 matches!(
                     action,
@@ -711,8 +780,8 @@ mod tests {
     use super::*;
     use crate::authority::{
         KIND_SHARED_BOT_LINKS, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
-        KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_REVISIONS,
-        KIND_SHARED_MESSAGES, KIND_SHARED_ROOMS,
+        KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_PROPOSALS,
+        KIND_SHARED_MEMORY_REVISIONS, KIND_SHARED_MESSAGES, KIND_SHARED_ROOMS,
     };
 
     fn subject(role: SharedBotRole, state: SharedMemberState) -> SharedSubject {
@@ -804,6 +873,7 @@ mod tests {
         for resource in [
             SharedResourceKind::SharedMessage,
             SharedResourceKind::SharedMemory,
+            SharedResourceKind::SharedMemoryProposal,
             SharedResourceKind::Profile,
             SharedResourceKind::SharedRoom,
             SharedResourceKind::MemberManagement,
@@ -840,6 +910,12 @@ mod tests {
             SharedResourceKind::SharedMemory,
             SharedAction::Use
         ));
+        for action in [SharedAction::Read, SharedAction::Write, SharedAction::Use] {
+            assert!(
+                check_shared_acl(&member, SharedResourceKind::SharedMemoryProposal, action),
+                "{action:?}"
+            );
+        }
         assert!(check_shared_acl(
             &member,
             SharedResourceKind::MemberManagement,
@@ -879,6 +955,7 @@ mod tests {
                 for resource in [
                     SharedResourceKind::SharedMessage,
                     SharedResourceKind::SharedMemory,
+                    SharedResourceKind::SharedMemoryProposal,
                     SharedResourceKind::Profile,
                     SharedResourceKind::SharedRoom,
                     SharedResourceKind::MemberManagement,
@@ -1015,6 +1092,10 @@ mod tests {
         assert_eq!(
             SharedResourceKind::from_row_kind(KIND_SHARED_MEMORY_REVISIONS),
             Some(SharedResourceKind::SharedMemory)
+        );
+        assert_eq!(
+            SharedResourceKind::from_row_kind(KIND_SHARED_MEMORY_PROPOSALS),
+            Some(SharedResourceKind::SharedMemoryProposal)
         );
         assert_eq!(SharedResourceKind::from_row_kind("bots"), None);
     }

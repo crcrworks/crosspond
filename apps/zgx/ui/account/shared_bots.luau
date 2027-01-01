@@ -126,6 +126,22 @@ export type SharedMemoryRevision = {
 	updatedAt: string?,
 }
 
+export type SharedMemoryProposal = {
+	id: string,
+	key: string,
+	body: string,
+	baseRevision: number?,
+	note: string?,
+	authorMemberId: string,
+	authorDeviceId: string,
+	state: string,
+	createdAt: string?,
+	resolvedAt: string?,
+	resolvedByDeviceId: string?,
+	acceptedRevision: number?,
+	editedByOwner: boolean?,
+}
+
 export type SharedRoom = {
 	id: string,
 	sharedBotId: string?,
@@ -152,6 +168,7 @@ export type SharedBot = {
 	outbox: { OutboxItem }?,
 	memoryEntries: { SharedMemoryEntry }?,
 	memoryRevisions: { SharedMemoryRevision }?,
+	memoryProposals: { SharedMemoryProposal }?,
 	localMembership: Membership?,
 	replica: boolean?,
 }
@@ -667,6 +684,47 @@ function M.memory_revisions(doc: SharedBot?, key: string?): { SharedMemoryRevisi
 	return out
 end
 
+-- Shared memory edit proposals, including resolved rows for history. In
+-- insertion order (the owner assigns ids in the order they arrived).
+function M.memory_proposals(doc: SharedBot?, state: string?): { SharedMemoryProposal }
+	local out: { SharedMemoryProposal } = {}
+	if doc == nil then
+		return out
+	end
+	for _, proposal in doc.memoryProposals or {} do
+		if state == nil or proposal.state == state then
+			table.insert(out, proposal)
+		end
+	end
+	return out
+end
+
+function M.memory_proposal(doc: SharedBot?, proposal_id: string?): SharedMemoryProposal?
+	if doc == nil or proposal_id == nil or proposal_id == "" then
+		return nil
+	end
+	for _, proposal in doc.memoryProposals or {} do
+		if proposal.id == proposal_id then
+			return proposal
+		end
+	end
+	return nil
+end
+
+-- A proposal is stale when the memory it was based on has moved on: its
+-- baseRevision no longer matches the current entry's revision (or a proposal
+-- for a new key now targets an existing entry).
+function M.memory_proposal_stale(doc: SharedBot?, proposal: SharedMemoryProposal?): boolean
+	if doc == nil or proposal == nil then
+		return false
+	end
+	local current = M.memory_entry(doc, proposal.key)
+	if proposal.baseRevision == nil then
+		return current ~= nil
+	end
+	return current == nil or current.revision ~= proposal.baseRevision
+end
+
 function M.memory_entry(doc: SharedBot?, key: string): SharedMemoryEntry?
 	for _, entry in M.memory_entries(doc) do
 		if entry.key == key then
@@ -692,16 +750,66 @@ function M.preview_memory(shared_bot_id: string, key: string, body: string): any
 	})
 end
 
-function M.apply_memory(shared_bot_id: string, key: string, body: string, base_revision: number?): any
+function M.apply_memory(
+	shared_bot_id: string,
+	key: string,
+	body: string,
+	base_revision: number?,
+	proposal_id: string?
+): any
+	local params: any = {
+		sharedBotId = shared_bot_id,
+		key = key,
+		body = body,
+		approved = true,
+		baseRevision = base_revision or 0,
+	}
+	if proposal_id then
+		params.proposalId = proposal_id
+	end
 	return host.call("settings.engine", {
 		method = "ApplySharedMemoryEdit",
-		params = {
-			sharedBotId = shared_bot_id,
-			key = key,
-			body = body,
-			approved = true,
-			baseRevision = base_revision or 0,
-		},
+		params = params,
+	})
+end
+
+-- Member-side proposal submit: the engine runs the sender redaction boundary
+-- and forwards the proposal to the owner device, pinned to this member/device.
+function M.submit_memory_proposal(
+	shared_bot_id: string,
+	idempotency_key: string,
+	key: string,
+	body: string,
+	base_revision: number?,
+	note: string?
+): any
+	local params: any = {
+		sharedBotId = shared_bot_id,
+		idempotencyKey = idempotency_key,
+		key = key,
+		body = body,
+		note = note or "",
+	}
+	if base_revision ~= nil then
+		params.baseRevision = base_revision
+	end
+	return host.call("settings.engine", {
+		method = "SubmitSharedMemoryProposal",
+		params = params,
+	})
+end
+
+function M.decline_memory_proposal(shared_bot_id: string, proposal_id: string): any
+	return host.call("settings.engine", {
+		method = "DeclineSharedMemoryProposal",
+		params = { sharedBotId = shared_bot_id, proposalId = proposal_id },
+	})
+end
+
+function M.withdraw_memory_proposal(shared_bot_id: string, proposal_id: string): any
+	return host.call("settings.engine", {
+		method = "WithdrawSharedMemoryProposal",
+		params = { sharedBotId = shared_bot_id, proposalId = proposal_id },
 	})
 end
 
