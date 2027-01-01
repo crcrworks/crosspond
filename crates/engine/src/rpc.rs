@@ -4639,6 +4639,10 @@ impl RpcService for EngineRpc {
                 | methods::LINK_SHARED_BOT
                 | methods::UNLINK_SHARED_BOT
                 | methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT
+                | methods::PREVIEW_SHARED_MEMORY_EDIT
+                | methods::APPLY_SHARED_MEMORY_EDIT
+                | methods::ROLLBACK_SHARED_MEMORY_ENTRY
+                | methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT
         ) {
             return self.handle_shared_bots(method, params).await;
         }

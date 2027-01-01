@@ -33,6 +33,7 @@ pub const KIND_SHARED_BOT_MEMBERS: &str = "sharedBotMembers";
 pub const KIND_SHARED_MEMBER_PROFILES: &str = "sharedMemberProfiles";
 pub const KIND_SHARED_MESSAGES: &str = "sharedMessages";
 pub const KIND_SHARED_MEMORY_ENTRIES: &str = "sharedMemoryEntries";
+pub const KIND_SHARED_MEMORY_REVISIONS: &str = "sharedMemoryRevisions";
 pub const KIND_SHARED_BOT_LINKS: &str = "sharedBotLinks";
 
 pub const KIND_PREFERENCES: &str = "preferences";
@@ -142,6 +143,7 @@ mod tests {
             KIND_SHARED_MEMBER_PROFILES,
             KIND_SHARED_MESSAGES,
             KIND_SHARED_MEMORY_ENTRIES,
+            KIND_SHARED_MEMORY_REVISIONS,
             KIND_SHARED_BOT_LINKS,
         ] {
             assert!(!is_presentation(kind), "{kind}");

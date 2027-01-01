@@ -88,6 +88,20 @@ export type OutboxItem = {
 	state: string,
 }
 
+export type SharedMemoryEntry = {
+	key: string,
+	body: string,
+	revision: number,
+	updatedAt: string?,
+}
+
+export type SharedMemoryRevision = {
+	key: string,
+	body: string,
+	revision: number,
+	updatedAt: string?,
+}
+
 export type SharedBot = {
 	id: string,
 	title: string,
@@ -100,6 +114,8 @@ export type SharedBot = {
 	links: { Link }?,
 	messages: { Message }?,
 	outbox: { OutboxItem }?,
+	memoryEntries: { SharedMemoryEntry }?,
+	memoryRevisions: { SharedMemoryRevision }?,
 	localMembership: Membership?,
 	replica: boolean?,
 }
@@ -414,6 +430,102 @@ local function draft_of(text: string, kind: string?, reply_to: string?): any
 		draft.replyTo = reply_to
 	end
 	return draft
+end
+
+-- Shared memory: current entries and retained history, from the separate
+-- shared memory document (never from personal MEMORY.md).
+function M.memory_entries(doc: SharedBot?): { SharedMemoryEntry }
+	local out: { SharedMemoryEntry } = {}
+	if doc == nil then
+		return out
+	end
+	for _, entry in doc.memoryEntries or {} do
+		table.insert(out, entry)
+	end
+	table.sort(out, function(a: SharedMemoryEntry, b: SharedMemoryEntry): boolean
+		return a.key < b.key
+	end)
+	return out
+end
+
+function M.memory_revisions(doc: SharedBot?, key: string?): { SharedMemoryRevision }
+	local out: { SharedMemoryRevision } = {}
+	if doc == nil then
+		return out
+	end
+	for _, revision in doc.memoryRevisions or {} do
+		if key == nil or revision.key == key then
+			table.insert(out, revision)
+		end
+	end
+	table.sort(out, function(a: SharedMemoryRevision, b: SharedMemoryRevision): boolean
+		if a.key ~= b.key then
+			return a.key < b.key
+		end
+		return (a.revision or 0) < (b.revision or 0)
+	end)
+	return out
+end
+
+function M.memory_entry(doc: SharedBot?, key: string): SharedMemoryEntry?
+	for _, entry in M.memory_entries(doc) do
+		if entry.key == key then
+			return entry
+		end
+	end
+	return nil
+end
+
+-- Only the owner device may edit shared memory; every member copy is a
+-- pull-only read-only replica.
+function M.is_owner(doc: SharedBot?): boolean
+	if doc == nil or doc.replica == true then
+		return false
+	end
+	return doc.localMembership == nil or doc.localMembership.memberId == doc.ownerMemberId
+end
+
+function M.preview_memory(shared_bot_id: string, key: string, body: string): any
+	return host.call("settings.engine", {
+		method = "PreviewSharedMemoryEdit",
+		params = { sharedBotId = shared_bot_id, key = key, body = body },
+	})
+end
+
+function M.apply_memory(shared_bot_id: string, key: string, body: string, base_revision: number?): any
+	return host.call("settings.engine", {
+		method = "ApplySharedMemoryEdit",
+		params = {
+			sharedBotId = shared_bot_id,
+			key = key,
+			body = body,
+			approved = true,
+			baseRevision = base_revision or 0,
+		},
+	})
+end
+
+function M.rollback_memory(shared_bot_id: string, key: string, revision: number): any
+	return host.call("settings.engine", {
+		method = "RollbackSharedMemoryEntry",
+		params = {
+			sharedBotId = shared_bot_id,
+			key = key,
+			revision = revision,
+			approved = true,
+		},
+	})
+end
+
+function M.use_memory_in_bot(shared_bot_id: string, key: string, local_bot_id: string?): any
+	local params: any = { sharedBotId = shared_bot_id, key = key }
+	if local_bot_id then
+		params.localBotId = local_bot_id
+	end
+	return host.call("settings.engine", {
+		method = "SendSharedMemoryEntryToLocalBot",
+		params = params,
+	})
 end
 
 -- Explicit post/confirm flow: ask the engine to redact and preview the draft

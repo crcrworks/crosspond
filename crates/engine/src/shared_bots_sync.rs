@@ -23,9 +23,9 @@ use serde_json::Value;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
     DEFAULT_SHARED_ROOM_ID, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
-    KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MESSAGES,
-    SharedBot, SharedBotMember, SharedMemberProfile, SharedMemberState, SharedMemoryEntry,
-    SharedMessage, SharedOutboxState,
+    KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_REVISIONS,
+    KIND_SHARED_MESSAGES, SharedBot, SharedBotMember, SharedMemberProfile, SharedMemberState,
+    SharedMemoryEntry, SharedMemoryRevision, SharedMessage, SharedOutboxState,
 };
 use zeron_rpc::methods;
 use zeron_sync::DocsStore;
@@ -146,6 +146,14 @@ pub fn memory_to_document(
     for entry in &snapshot.entries {
         put_row(&mut doc, KIND_SHARED_MEMORY_ENTRIES, &entry.key, entry)?;
     }
+    for revision in &snapshot.revisions {
+        put_row(
+            &mut doc,
+            KIND_SHARED_MEMORY_REVISIONS,
+            &format!("{}@{}", revision.key, revision.revision),
+            revision,
+        )?;
+    }
     Ok(doc)
 }
 
@@ -158,7 +166,16 @@ pub fn memory_from_document(
         .into_iter()
         .map(|(_, fields)| row_entity::<SharedMemoryEntry>(fields))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(SharedBotMemorySnapshot { entries })
+    let mut revisions = doc
+        .rows_of_kind(KIND_SHARED_MEMORY_REVISIONS)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedMemoryRevision>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
+    revisions.sort_by(|a, b| a.key.cmp(&b.key).then(a.revision.cmp(&b.revision)));
+    Ok(SharedBotMemorySnapshot {
+        entries,
+        revisions,
+    })
 }
 
 fn decode_document_bytes(response: &Value) -> Result<Vec<u8>, EngineError> {
