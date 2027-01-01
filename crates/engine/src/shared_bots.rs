@@ -380,12 +380,36 @@ impl SharedBotStore {
     /// Accept an append-only shared message submission. The owner assigns a
     /// monotonic `seq` per Shared Bot. Repeating the same idempotency key from
     /// the same member returns the already-accepted message without appending.
+    ///
+    /// The draft crosses the owner-side redaction boundary before it is
+    /// appended. If redaction fails or leaves a secret-shaped residual, the
+    /// call returns `EngineError::SharedRedaction` with a local preview and
+    /// nothing is appended or recorded as accepted.
     pub fn submit_message(
         &self,
         subject: &SharedSubject,
         shared_bot_id: &str,
         idempotency_key: &str,
         draft: SharedMessageDraft,
+    ) -> Result<SharedMessage, EngineError> {
+        self.submit_message_with_filter(
+            subject,
+            shared_bot_id,
+            idempotency_key,
+            draft,
+            &crate::shared_redaction::SharedRedactionFilter::global(),
+        )
+    }
+
+    /// Same as [`submit_message`](Self::submit_message), with an explicit
+    /// filter (used for deterministic tests and non-global registries).
+    pub fn submit_message_with_filter(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        idempotency_key: &str,
+        draft: SharedMessageDraft,
+        filter: &crate::shared_redaction::SharedRedactionFilter,
     ) -> Result<SharedMessage, EngineError> {
         ensure_allowed(
             subject,
@@ -415,6 +439,10 @@ impl SharedBotStore {
                 return Ok(existing.clone());
             }
         }
+        // Owner-side boundary: re-run redaction even if the sender already did.
+        // Failures return before seq/state/doc mutation, so a blocked attempt
+        // does not consume its idempotency key or append anything.
+        let filtered = filter.filter_draft_for_append(&draft)?;
         let seq = doc
             .messages
             .iter()
@@ -428,9 +456,9 @@ impl SharedBotStore {
             room_id: draft.room_id,
             author_member_id: draft.author_member_id,
             author_device_id: draft.author_device_id,
-            kind: draft.kind,
-            text: draft.text,
-            reply_to: draft.reply_to,
+            kind: filtered.payload.kind,
+            text: filtered.payload.text,
+            reply_to: filtered.payload.reply_to,
             created_at: draft.created_at,
         };
         doc.messages.push(message.clone());
@@ -1128,5 +1156,127 @@ mod tests {
         assert!(store.bot(".").is_err());
         assert!(store.members("..").is_err());
         assert!(!dir.path().join("shared-bots").exists());
+    }
+
+    #[test]
+    fn submitted_messages_cross_the_redaction_boundary_before_append() {
+        let (_dir, store, _owner, member) = setup_store();
+        let secret = "shared-store-known-secret-5c1d9e";
+        let registry = crate::secret_redaction::KnownSecretRegistry::new();
+        registry.register(secret);
+        let filter = crate::shared_redaction::SharedRedactionFilter::new(registry);
+        let submitted = store
+            .submit_message_with_filter(
+                &member,
+                "shared-1",
+                "key-redacted",
+                draft(
+                    &member,
+                    &format!(
+                        "token: abc123def\nOPENAI_API_KEY=sk-proj-abc123\nknown {secret} at /Users/alice/private"
+                    ),
+                ),
+                &filter,
+            )
+            .unwrap();
+        for gone in [
+            "abc123def",
+            "sk-proj-abc123",
+            secret,
+            "/Users/alice/private",
+        ] {
+            assert!(!submitted.text.contains(gone), "{gone}: {}", submitted.text);
+        }
+        assert!(submitted.text.contains("token: [redacted]"));
+        assert!(submitted.text.contains("OPENAI_API_KEY=[redacted]"));
+        assert!(submitted.text.contains("[path]"));
+        assert_eq!(submitted.seq, 1);
+
+        // The stored shared document is already redacted.
+        let doc = std::fs::read_to_string(store.doc_path("shared-1").unwrap()).unwrap();
+        assert!(!doc.contains(secret));
+        assert!(!doc.contains("abc123def"));
+        assert!(!doc.contains("/Users/alice/private"));
+    }
+
+    #[test]
+    fn sender_redacted_text_survives_owner_re_redaction_without_double_markers() {
+        let (_dir, store, _owner, member) = setup_store();
+        use zeron_proto::SharedBoundaryInput;
+        let filter = crate::shared_redaction::SharedRedactionFilter::new(
+            crate::secret_redaction::KnownSecretRegistry::new(),
+        );
+        let sender = filter
+            .filter_for_send(SharedBoundaryInput::user(
+                "token: abc123def\nCode: WXYZ-9876\npassword: hunter2",
+            ))
+            .unwrap();
+        let mut outgoing = draft(&member, &sender.payload.text);
+        outgoing.kind = sender.payload.kind;
+        let submitted = store
+            .submit_message_with_filter(
+                &member,
+                "shared-1",
+                "key-sender-owner",
+                outgoing,
+                &filter,
+            )
+            .unwrap();
+        assert_eq!(submitted.text, sender.payload.text);
+        assert!(!submitted.text.contains("]]"), "{}", submitted.text);
+    }
+
+    #[test]
+    fn blocked_submission_returns_preview_and_does_not_append_or_consume_key() {
+        let (_dir, store, _owner, member) = setup_store();
+        let failing = crate::shared_redaction::SharedRedactionFilter::failing_for_test(
+            "synthetic redaction failure",
+        );
+        let text = "password: hunter2";
+        let error = store
+            .submit_message_with_filter(
+                &member,
+                "shared-1",
+                "key-blocked",
+                draft(&member, text),
+                &failing,
+            )
+            .unwrap_err();
+        let blocked = match error {
+            EngineError::SharedRedaction(blocked) => blocked,
+            other => panic!("expected SharedRedaction, got {other:?}"),
+        };
+        assert_eq!(blocked.preview, text);
+        assert!(blocked.notice.contains("cannot guarantee"));
+        assert!(store.messages("shared-1").unwrap().is_empty());
+
+        // A residual secret after a pass that claimed success is also blocked.
+        let bypassing = crate::shared_redaction::SharedRedactionFilter::bypassing_for_test();
+        let error = store
+            .submit_message_with_filter(
+                &member,
+                "shared-1",
+                "key-blocked",
+                draft(&member, text),
+                &bypassing,
+            )
+            .unwrap_err();
+        assert!(matches!(error, EngineError::SharedRedaction(_)));
+        assert!(store.messages("shared-1").unwrap().is_empty());
+
+        // The blocked attempt did not consume the idempotency key.
+        let accepted = store
+            .submit_message_with_filter(
+                &member,
+                "shared-1",
+                "key-blocked",
+                draft(&member, "safe message"),
+                &crate::shared_redaction::SharedRedactionFilter::new(
+                    crate::secret_redaction::KnownSecretRegistry::new(),
+                ),
+            )
+            .unwrap();
+        assert_eq!(accepted.seq, 1);
+        assert_eq!(accepted.text, "safe message");
     }
 }
