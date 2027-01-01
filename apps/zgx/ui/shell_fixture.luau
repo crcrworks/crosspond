@@ -1178,6 +1178,49 @@ ui.command {
 		page_published("ready", 3 + page_rev)
 	end,
 }
+-- Shared Bot v1 (PR 4): the local replica of a Shared Bot linked to Umi,
+-- with active, invited, and revoked members, one member whose model has not
+-- been reported, and one profile old enough to be marked stale. The engine's
+-- `WatchSharedBots` stream would publish this same shape.
+ui.command {
+	id = "fixture.shared_members",
+	title = "Fixture: Umi's Shared Bot members and profiles",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		shared_bots.seed({
+			{
+				id = "team-notes",
+				title = "Team notes",
+				ownerMemberId = "owner",
+				status = "active",
+				shareMessages = true,
+				shareMemory = true,
+				members = {
+					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "ren", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 12 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "newbie", peerDeviceId = "box", role = "member", state = "invited" },
+					{ sharedBotId = "team-notes", memberId = "old", peerDeviceId = "box", role = "member", state = "revoked", revokedAt = stamp(at - 2 * 24 * HOUR) },
+				},
+				profiles = {
+					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
+					{ memberId = "mei", displayName = "Mei", model = "gpt-5.1", harness = "codex", updatedAt = stamp(at - 2 * HOUR) },
+					{ memberId = "ren", displayName = "Ren", updatedAt = stamp(at - 10 * 24 * HOUR) },
+					{ memberId = "old", displayName = "Old member", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - 20 * 24 * HOUR) },
+				},
+				links = {
+					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
+				},
+				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "owner", state = "active" },
+				replica = false,
+			},
+		})
+	end,
+}
 -- The engine's title for a bot's additional chat lands on its row (issue
 -- #225): a chat's row reads the title the engine gave it, whenever it got it,
 -- and the UI makes up no "bot name N" of its own.

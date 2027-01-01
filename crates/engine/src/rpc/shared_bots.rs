@@ -1,10 +1,12 @@
-//! Shared Bot v1 PR 3 RPC surface: owner/member invites over existing pinned
-//! direct peer links, owner-verified profile updates and message submissions,
-//! member revocation, and pull-only document/memory replica sync.
+//! Shared Bot v1 RPC surface: owner/member invites over existing pinned direct
+//! peer links, owner-verified profile updates and message submissions, member
+//! revocation, pull-only document/memory replica sync (PR 3), and the local
+//! read-only `GetSharedBots` / `WatchSharedBots` projection (PR 4).
 
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeron_proto::{
@@ -14,7 +16,9 @@ use zeron_proto::{
 use zeron_rpc::{Caller, RpcError, RpcReply, methods};
 
 use super::EngineRpc;
-use crate::shared_bots::{SharedBotSnapshot, SharedMessageDraft};
+use crate::shared_bots::{
+    SharedBotDocumentView, SharedBotSnapshot, SharedBotStore, SharedMessageDraft,
+};
 
 fn failed(error: impl std::fmt::Display) -> RpcError {
     RpcError::Failed(error.to_string())
@@ -235,7 +239,59 @@ fn require_active_member(member: &SharedBotMember) -> Result<(), RpcError> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedBotsSnapshot {
+    shared_bots: Vec<SharedBotDocumentView>,
+}
+
+fn shared_bots_snapshot(store: &SharedBotStore) -> Result<SharedBotsSnapshot, RpcError> {
+    Ok(SharedBotsSnapshot {
+        shared_bots: store.documents().map_err(failed)?,
+    })
+}
+
 impl EngineRpc {
+    /// `GetSharedBots {}`: this device's local Shared Bot documents, read once.
+    pub(super) fn get_shared_bots(&self) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let snapshot = shared_bots_snapshot(&self.shared_bots)?;
+        RpcReply::value(&snapshot)
+    }
+
+    /// `WatchSharedBots {}`: the current local Shared Bot documents first, then
+    /// a fresh frame whenever any document, link, or membership changes. The
+    /// store is shared by local writes and the member replica sync loop, so the
+    /// lightweight poll sees both without another event bus.
+    pub(super) fn watch_shared_bots(&self) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let first = shared_bots_snapshot(&self.shared_bots)?;
+        let first_json = serde_json::to_value(&first).map_err(failed)?;
+        let store = self.shared_bots.clone();
+        let mut tick = tokio::time::interval(Duration::from_millis(150));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Ok(RpcReply::Stream(Box::pin(futures::stream::unfold(
+            (store, first_json, tick, false),
+            |(store, last, mut tick, emitted)| async move {
+                if !emitted {
+                    return Some((last.clone(), (store, last, tick, true)));
+                }
+                loop {
+                    tick.tick().await;
+                    let Ok(snapshot) = shared_bots_snapshot(&store) else {
+                        continue;
+                    };
+                    let Ok(value) = serde_json::to_value(&snapshot) else {
+                        continue;
+                    };
+                    if value != last {
+                        return Some((value.clone(), (store, value, tick, true)));
+                    }
+                }
+            },
+        ))))
+    }
+
     pub(super) async fn handle_shared_bots(
         &self,
         method: &str,
@@ -251,6 +307,8 @@ impl EngineRpc {
             methods::SUBMIT_SHARED_MESSAGE => self.submit_shared_message(params).await,
             methods::PULL_SHARED_BOT_DOCUMENT => self.pull_shared_bot_document(params),
             methods::PULL_SHARED_MEMORY_DOCUMENT => self.pull_shared_memory_document(params),
+            methods::GET_SHARED_BOTS => self.get_shared_bots(),
+            methods::WATCH_SHARED_BOTS => self.watch_shared_bots(),
             _ => Err(RpcError::BadParams(format!(
                 "{method} is not a shared bot method"
             ))),

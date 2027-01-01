@@ -77,6 +77,7 @@ mod relaunch;
 mod session_home;
 mod sessions;
 mod settings;
+mod shared_bots;
 #[cfg(target_os = "macos")]
 mod system_sound;
 mod terminal;
@@ -1025,6 +1026,9 @@ fn script_host_at(
         sessions::install(cx, &host);
         // The app-wide models (src/models.rs): Settings → Models' shared card.
         models::install(&host);
+        // Shared Bot documents (src/shared_bots.rs): the Dashboard's
+        // shared-members widget subscribes to this read-only snapshot.
+        shared_bots::install(&host);
         // Subbots, and which one fills which workflow role (src/subbots.rs,
         // ADR 0046): Settings → Subbots and the bot's own pane.
         subbots::install(&host);

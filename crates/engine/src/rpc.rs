@@ -4629,6 +4629,8 @@ impl RpcService for EngineRpc {
                 | methods::SUBMIT_SHARED_MESSAGE
                 | methods::PULL_SHARED_BOT_DOCUMENT
                 | methods::PULL_SHARED_MEMORY_DOCUMENT
+                | methods::GET_SHARED_BOTS
+                | methods::WATCH_SHARED_BOTS
         ) {
             return self.handle_shared_bots(method, params).await;
         }

@@ -4593,11 +4593,24 @@
       "no_next": "no next run",
       "automation_next": "Next {when}",
       "automation_last_ok": "Last run succeeded {when}",
+      "shared_members": {
+        "active_count": "{n} active",
+        "empty": "No Shared Bot is linked to this bot yet.",
+        "owner": "Owner",
+        "model_unknown": "Not reported",
+        "stale": "Stale",
+        "offline": "Offline",
+        "updated": "Updated",
+        "revoked": "Revoked ({n})",
+        "show_revoked": "Show revoked",
+        "hide_revoked": "Hide revoked"
+      },
       "title": {
         "kpi": "Overview",
         "tasks": "Tasks (Kanban)",
         "automations": "Automations",
-        "usage": "Usage"
+        "usage": "Usage",
+        "shared_members": "Shared members"
       },
       "kpi": {
         "threads": "Active threads",

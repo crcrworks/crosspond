@@ -30,9 +30,10 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeron_proto::{
-    SharedAction, SharedBot, SharedBotLink, SharedBotMember, SharedBotRole, SharedMemberProfile,
-    SharedMemberState, SharedMemoryEntry, SharedMessage, SharedMessageKind, SharedResourceKind,
-    SharedSubject, check_shared_acl, check_shared_profile_write, valid_shared_bot_id,
+    SharedAction, SharedBot, SharedBotLink, SharedBotMember, SharedBotRole, SharedBotStatus,
+    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMessage, SharedMessageKind,
+    SharedResourceKind, SharedSubject, check_shared_acl, check_shared_profile_write,
+    valid_shared_bot_id,
 };
 
 use crate::EngineError;
@@ -119,6 +120,29 @@ pub struct LocalSharedMembership {
     pub owner_device_id: String,
     pub member_id: String,
     pub state: SharedMemberState,
+}
+
+/// The read-only Shared Bot projection the app subscribes to for the
+/// Dashboard's shared-members widget. It carries only the owner-authored
+/// document rows, member states, and member profiles (plus device-local links
+/// and membership bookkeeping); never personal files, credentials, provider
+/// configuration, or local paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBotDocumentView {
+    pub id: String,
+    pub title: String,
+    pub owner_member_id: String,
+    pub status: SharedBotStatus,
+    pub share_messages: bool,
+    pub share_memory: bool,
+    pub members: Vec<SharedBotMember>,
+    pub profiles: Vec<SharedMemberProfile>,
+    pub links: Vec<SharedBotLink>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_membership: Option<LocalSharedMembership>,
+    /// True on a member's pull-only replica; false on the owner's document.
+    pub replica: bool,
 }
 
 /// Persistence for Shared Bot documents rooted at `<data_dir>/shared-bots/`.
@@ -592,6 +616,64 @@ impl SharedBotStore {
     pub fn bot(&self, shared_bot_id: &str) -> Result<Option<SharedBot>, EngineError> {
         let _guard = self.lock();
         Ok(self.load_doc(shared_bot_id)?.bot)
+    }
+
+    /// Every local Shared Bot document (owner copy or member replica) as the
+    /// app's read-only shared-members widget sees it, sorted by id.
+    pub fn documents(&self) -> Result<Vec<SharedBotDocumentView>, EngineError> {
+        let _guard = self.lock();
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut views = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !valid_shared_bot_id(&name) {
+                continue;
+            }
+            let doc = self.load_doc(&name)?;
+            let Some(bot) = doc.bot else {
+                continue;
+            };
+            if bot.id != name {
+                continue;
+            }
+            let links = read_json_or_default::<LocalLinksFile>(&self.links_path(&name)?)?.links;
+            let membership_path = self.membership_path(&name)?;
+            let local_membership = match std::fs::read(&membership_path) {
+                Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|error| {
+                    EngineError::Other(format!(
+                        "shared bots: invalid membership {}: {error}",
+                        membership_path.display()
+                    ))
+                })?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            views.push(SharedBotDocumentView {
+                id: bot.id,
+                title: bot.title,
+                owner_member_id: bot.owner_member_id,
+                status: bot.status,
+                share_messages: bot.share_messages,
+                share_memory: bot.share_memory,
+                members: doc.members,
+                profiles: doc.profiles,
+                links,
+                local_membership,
+                replica: doc.replica,
+            });
+        }
+        views.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(views)
     }
 
     pub fn members(&self, shared_bot_id: &str) -> Result<Vec<SharedBotMember>, EngineError> {
@@ -1187,6 +1269,61 @@ mod tests {
 
         let reopened = SharedBotStore::new(dir.path());
         assert_eq!(reopened.list().unwrap(), vec![bot("shared-1")]);
+    }
+
+    #[test]
+    fn documents_projects_members_profiles_and_links_without_private_paths() {
+        let (dir, store, owner, member) = setup_store();
+        assert!(store.documents().unwrap().len() == 1);
+        let profile = SharedMemberProfile {
+            member_id: "member-a".into(),
+            display_name: "Mei".into(),
+            model: Some("gpt-5.1".into()),
+            harness: Some("codex".into()),
+            reasoning: Some("high".into()),
+            updated_at: time(5),
+        };
+        store
+            .write_profile(&member, "shared-1", profile.clone())
+            .unwrap();
+        store.link_local_bot("shared-1", "umi", time(6)).unwrap();
+        store.create_shared_bot(&owner, bot("aaa-shared")).unwrap();
+        // (Stray directories and files under the root do not become documents.)
+        std::fs::create_dir_all(store.root().join("not-a-shared-bot")).unwrap();
+        std::fs::write(store.root().join("README.txt"), "stray").unwrap();
+
+        let docs = store.documents().unwrap();
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].id, "aaa-shared");
+        let view = &docs[1];
+        assert_eq!(view.id, "shared-1");
+        assert_eq!(view.title, "Team bot");
+        assert_eq!(view.owner_member_id, "owner");
+        assert_eq!(view.status, SharedBotStatus::Active);
+        assert!(view.share_messages);
+        assert!(view.share_memory);
+        assert_eq!(view.members.len(), 2);
+        assert_eq!(view.profiles, vec![profile]);
+        assert_eq!(view.links.len(), 1);
+        assert_eq!(view.links[0].local_bot_id, "umi");
+        assert_eq!(view.local_membership, None);
+        assert!(!view.replica);
+
+        // (The projection is only the shared rows and device-local bindings:
+        // no store root path and no personal bot files.)
+        let json = serde_json::to_string(view).unwrap();
+        assert!(json.contains("\"ownerMemberId\":\"owner\""));
+        assert!(!json.contains(&dir.path().to_string_lossy().into_owned()));
+        assert!(!json.contains("MEMORY.md"));
+        assert!(!json.contains("API_KEY"));
+    }
+
+    #[test]
+    fn documents_on_a_missing_root_is_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SharedBotStore::new(dir.path());
+        assert!(store.documents().unwrap().is_empty());
+        assert!(!dir.path().join("shared-bots").exists());
     }
 
     #[test]
