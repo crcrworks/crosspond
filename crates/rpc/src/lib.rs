@@ -517,6 +517,15 @@ pub mod methods {
     /// bytes, ...}`: the owner's Shared Memory document as encoded
     /// `RegistryDoc` bytes in base64 for a pull-only member replica.
     pub const PULL_SHARED_MEMORY_DOCUMENT: &str = "PullSharedMemoryDocument";
+    /// `WatchSharedBots {}` → `{sharedBots: [SharedBotDocumentView]}`: this
+    /// device's local Shared Bot documents (owner copies and pull-only member
+    /// replicas), current value first, then a frame whenever one changes. A
+    /// read-only projection for the Dashboard's shared-members widget; never
+    /// includes personal bot files, credentials, provider config, or paths.
+    pub const WATCH_SHARED_BOTS: &str = "WatchSharedBots";
+    /// `GetSharedBots {}` → `{sharedBots: [SharedBotDocumentView]}`: the
+    /// current value read once, as `WatchSharedBots` would send it first.
+    pub const GET_SHARED_BOTS: &str = "GetSharedBots";
     /// `SetBotSkills {botId, skills: [libraryId]}` → the bot row: the shared
     /// skills this bot may use, **written whole** (last writer wins, like the
     /// linked projects). An empty list is a bot with no shared skill — never
@@ -2072,6 +2081,11 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_PRIVILEGED_COMMAND
             | methods::GET_PRIVILEGED_COMMAND_REQUEST
             | methods::RESPOND_PRIVILEGED_COMMAND
+            // Shared Bot v1 PR 4: the Dashboard's shared-members widget reads
+            // this device's local replica/owner documents. It is a local read
+            // only, never a peer-relay method.
+            | methods::WATCH_SHARED_BOTS
+            | methods::GET_SHARED_BOTS
     )
 }
 
@@ -3698,6 +3712,18 @@ mod tests {
         ] {
             assert!(peer_allowed(method, &serde_json::json!({})), "{method}");
             assert!(!local_only(method), "{method} crosses the peer seam");
+        }
+    }
+
+    #[test]
+    fn shared_bot_pr4_read_is_local_only_and_never_peer_or_agent_allowed() {
+        for method in [methods::GET_SHARED_BOTS, methods::WATCH_SHARED_BOTS] {
+            assert!(local_only(method), "{method}");
+            assert!(
+                !peer_allowed(method, &serde_json::json!({})),
+                "{method}: never relayed to a peer"
+            );
+            assert!(!agent_allowed(method), "{method}");
         }
     }
 

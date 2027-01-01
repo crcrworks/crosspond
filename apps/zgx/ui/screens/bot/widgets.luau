@@ -21,11 +21,13 @@ local badge = require("@ds/badge")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
 local material = require("@ds/material")
+local people = require("@ds/people")
 local status = require("@ds/status")
 local sections = require("@app/screens/panel/bot_sections")
 local sessions = require("@account/sessions")
 local AutomationsStore = require("@account/automations")
 local UsageStore = require("@account/usage")
+local SharedBotsStore = require("@account/shared_bots")
 local dashboards = require("@account/dashboards")
 
 local M = {}
@@ -47,6 +49,7 @@ local CATALOG: { { id: string, span: number, height: number } } = {
 	{ id = "tasks", span = 6, height = 420 },
 	{ id = "automations", span = 3, height = 300 },
 	{ id = "usage", span = 3, height = 300 },
+	{ id = "shared_members", span = 3, height = 300 },
 }
 
 local usage_range = ui.state("bot_dashboard_usage_days", 30)
@@ -826,6 +829,221 @@ local function automation_widget(bot: string, height: () -> number): Node
 	})
 end
 
+-- A member's model as the shared profile reported it: the model name, with
+-- its harness only when the model name does not already say it. A member who
+-- has not reported a model is never guessed at.
+local function shared_model_text(row: SharedBotsStore.Row): string
+	if row.model == nil or row.model == "" then
+		return locale.s("bot_dashboard.widgets.shared_members.model_unknown")
+	end
+	local harness = row.harness
+	if harness ~= nil and harness ~= "" then
+		local lower_model = string.lower(row.model)
+		if string.find(lower_model, string.lower(harness), 1, true) == nil then
+			return `{row.model} · {harness}`
+		end
+	end
+	return row.model
+end
+
+local SharedMembersWidget = ui.component(function(props: { bot: string, height: () -> number }): Node
+	local bot = props.bot
+	local doc = ui.computed(function(): SharedBotsStore.SharedBot?
+		return SharedBotsStore.for_bot(bot)
+	end)
+	local active = ui.computed(function(): { SharedBotsStore.Row }
+		return SharedBotsStore.rows(doc:get(), "active")
+	end)
+	local revoked = ui.computed(function(): { SharedBotsStore.Row }
+		return SharedBotsStore.rows(doc:get(), "revoked")
+	end)
+	local show_revoked = ui.use_state(false)
+
+	local function member_row(row: SharedBotsStore.Row, is_revoked: boolean): Node
+		local badges: { Node } = {}
+		if row.owner then
+			table.insert(badges, badge.Badge {
+				locale.s("bot_dashboard.widgets.shared_members.owner"),
+				tone = "accent",
+				size = "sm",
+				shape = "pill",
+				class = "bot-dashboard-shared-member-owner",
+			})
+		end
+		if row.stale and not is_revoked then
+			table.insert(badges, badge.Badge {
+				locale.s("bot_dashboard.widgets.shared_members.stale"),
+				tone = "warning",
+				size = "sm",
+				shape = "pill",
+				class = "bot-dashboard-shared-member-stale",
+				tooltip = if row.offline
+					then locale.s("bot_dashboard.widgets.shared_members.offline")
+					else nil,
+			})
+		end
+		local model = shared_model_text(row)
+		local timestamp: Node? = nil
+		if row.updatedAt ~= nil then
+			timestamp = ui.row {
+				class = "bot-dashboard-shared-member-updated",
+				items = "center",
+				gap = ui.raw(3, "a timestamp's label and its relative words"),
+				ui.text {
+					locale.s("bot_dashboard.widgets.shared_members.updated"),
+					text_size = SUB,
+					color = "$text.tertiary",
+					opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
+				},
+				people.Timestamp { at = row.updatedAt :: number, compact = false, size = "xs", tone = "tertiary" },
+			}
+		end
+		return ui.row {
+			id = `bot-dashboard-shared-member-{row.memberId}`,
+			class = if is_revoked
+				then "bot-dashboard-shared-member bot-dashboard-shared-member-revoked"
+				else "bot-dashboard-shared-member",
+			w_full = true,
+			min_h = 44,
+			px = "$space.2",
+			py = "$space.1",
+			items = "center",
+			gap = "$space.2",
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					ui.text {
+						row.displayName,
+						shrink = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					table.unpack(badges),
+				},
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					ui.text {
+						model,
+						class = "bot-dashboard-shared-member-model",
+						shrink = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = SUB,
+						color = "$text.tertiary",
+					},
+					if timestamp then ui.text { "·", text_size = SUB, color = "$text.tertiary" } else nil,
+					timestamp,
+				},
+			},
+		}
+	end
+
+	return sections.card("bot-dashboard-shared-members-card", {
+		sections.heading("bot-dashboard-shared-members", title_of("shared_members"), function(): string
+			return tostring(#active:get())
+		end),
+		sections.rule(),
+		CappedScroll {
+			scroll_id = "bot-dashboard-widget-shared-members-scroll",
+			max_h = props.height,
+			ui.show(function(): boolean
+				return doc:get() ~= nil
+			end, ui.text {
+				id = "bot-dashboard-shared-members-active",
+				class = "bot-dashboard-shared-members-active",
+				function(): string
+					return locale.s("bot_dashboard.widgets.shared_members.active_count", { n = #active:get() })
+				end,
+				w_full = true,
+				px = "$space.2",
+				pt = "$space.2",
+				pb = "$space.1",
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			}),
+			ui.show(function(): boolean
+				return doc:get() == nil
+			end, sections.padded(sections.nothing(
+				"bot-dashboard-shared-members-empty",
+				locale.s("bot_dashboard.widgets.shared_members.empty")
+			))),
+			ui.show(function(): boolean
+				return #active:get() > 0
+			end, ui.each(active, function(row: SharedBotsStore.Row): Node
+				return member_row(row, false)
+			end, {
+				key = function(row: SharedBotsStore.Row): string
+					return row.memberId
+				end,
+				w_full = true,
+			})),
+			ui.show(function(): boolean
+				return #revoked:get() > 0
+			end, ui.column {
+				w_full = true,
+				gap = "$space.1",
+				px = "$space.2",
+				pb = "$space.2",
+				ui.button {
+					id = "bot-dashboard-shared-members-revoked-toggle",
+					class = "bot-dashboard-shared-members-revoked-toggle",
+					w_full = true,
+					h = 24,
+					px = "$space.1",
+					items = "center",
+					justify = "start",
+					rounded = "$radius.sm",
+					bg = "#00000000",
+					hover = { bg = "$hover" },
+					active = { bg = "$pressed" },
+					focus = control.ring,
+					cursor = "pointer",
+					label = function(): string
+						return locale.s(if show_revoked:get()
+							then "bot_dashboard.widgets.shared_members.hide_revoked"
+							else "bot_dashboard.widgets.shared_members.show_revoked")
+					end,
+					on_click = function()
+						show_revoked:set(not show_revoked:get())
+					end,
+					ui.text {
+						function(): string
+							local n = #revoked:get()
+							local text = locale.s("bot_dashboard.widgets.shared_members.revoked", { n = n })
+							return text .. (if show_revoked:get() then " ▾" else " ▸")
+						end,
+						text_size = SUB,
+						color = "$text.secondary",
+					},
+				},
+				ui.show(function(): boolean
+					return show_revoked:get()
+				end, ui.each(revoked, function(row: SharedBotsStore.Row): Node
+					return member_row(row, true)
+				end, {
+					key = function(row: SharedBotsStore.Row): string
+						return row.memberId
+					end,
+					w_full = true,
+				})),
+			}),
+		},
+	})
+end)
+
+local function shared_members_widget(bot: string, height: () -> number): Node
+	return SharedMembersWidget { bot = bot, height = height }
+end
+
 local function fmt_count(n: number): string
 	if n >= 1_000_000 then
 		return string.format("%.1fM", n / 1_000_000)
@@ -1054,6 +1272,9 @@ local function widget_content(id: string, bot: string, props: GridProps, height:
 	end
 	if id == "usage" then
 		return usage_widget(bot, height)
+	end
+	if id == "shared_members" then
+		return shared_members_widget(bot, height)
 	end
 	if id == "kpi" then
 		return kpi_widget(bot, props.new_chat, props.opening_chat, height)

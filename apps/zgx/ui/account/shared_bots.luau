@@ -1,0 +1,336 @@
+-- Shared Bot v1 (PR 4): the local Shared Bot documents the Dashboard's
+-- `shared_members` widget shows, as the engine's `WatchSharedBots` stream
+-- publishes them (src/shared_bots.rs, crates/engine/src/rpc/shared_bots.rs).
+--
+--   shared_bots.now                  the host's snapshot: `{ state, sharedBots }`
+--   shared_bots.for_bot(bot)         the Shared Bot document linked to this
+--                                    device's local bot (via SharedBotLink),
+--                                    or nil when the bot has none
+--   shared_bots.get(id)              one document by shared bot id
+--   shared_bots.members(doc, state?) the member rows, optionally filtered to
+--                                    one state (`active`, `invited`, `revoked`)
+--   shared_bots.active_count(doc)    how many members are `active` (revoked
+--                                    and invited rows are never counted)
+--   shared_bots.owner(doc)           the owner member row
+--   shared_bots.profile(doc, id)     a member's shared profile, or nil
+--   shared_bots.rows(doc, state?)    member rows joined with their profile, in
+--                                    the widget's order (`active` by default):
+--                                    owner first, then by display name
+--   shared_bots.stale(doc, row)      whether a row is old information: its
+--                                    peer device is offline or its profile has
+--                                    not been updated for a week
+--   shared_bots.seed(list)           what a fixture is given, until the host's
+--                                    first snapshot arrives
+--   shared_bots.time(value)          an RFC3339 timestamp (or epoch seconds /
+--                                    milliseconds) as epoch seconds, nil when
+--                                    it is not a time
+--
+-- A member row is `{ sharedBotId, memberId, peerDeviceId, role, state,
+-- joinedAt?, revokedAt? }`; a profile is `{ memberId, displayName?, model?,
+-- harness?, reasoning?, updatedAt }`. A joined row carries only fields that
+-- belong to the shared boundary: never API keys, account names, provider
+-- config, or local paths.
+
+local sessions = require("@account/sessions")
+
+local M = {}
+
+export type Member = {
+	sharedBotId: string,
+	memberId: string,
+	peerDeviceId: string,
+	role: string,
+	state: string,
+	joinedAt: string?,
+	revokedAt: string?,
+}
+
+export type Profile = {
+	memberId: string,
+	displayName: string?,
+	model: string?,
+	harness: string?,
+	reasoning: string?,
+	updatedAt: string?,
+}
+
+export type Link = {
+	sharedBotId: string,
+	localBotId: string,
+	followedAt: string?,
+}
+
+export type Membership = {
+	sharedBotId: string,
+	ownerDeviceId: string,
+	memberId: string,
+	state: string,
+}
+
+export type SharedBot = {
+	id: string,
+	title: string,
+	ownerMemberId: string,
+	status: string?,
+	shareMessages: boolean?,
+	shareMemory: boolean?,
+	members: { Member }?,
+	profiles: { Profile }?,
+	links: { Link }?,
+	localMembership: Membership?,
+	replica: boolean?,
+}
+
+export type Now = { state: string, sharedBots: { SharedBot } }
+
+export type Row = {
+	member: Member,
+	memberId: string,
+	role: string,
+	state: string,
+	owner: boolean,
+	displayName: string,
+	model: string?,
+	harness: string?,
+	reasoning: string?,
+	updatedAt: number?,
+	-- True when the profile has not been reported by that member yet.
+	reported: boolean,
+	-- True when the row is known to be old: offline peer or stale profile.
+	stale: boolean,
+	offline: boolean,
+}
+
+M.now = ui.shared("shared_bots", { state = "loading", sharedBots = {} } :: Now)
+
+M.state = ui.computed(function(): string
+	return M.now:get().state
+end)
+
+M.bots = ui.computed(function(): { SharedBot }
+	return M.now:get().sharedBots or {}
+end)
+
+-- Days from the civil calendar date to 1970-01-01, independent of the host's
+-- local timezone (`os.time` on a table is local time, so an RFC3339 `Z` time
+-- cannot go through it).
+local function days_from_civil(year: number, month: number, day: number): number
+	local y = if month <= 2 then year - 1 else year
+	local era = math.floor((if y >= 0 then y else y - 399) / 400)
+	local yoe = y - era * 400
+	local mp = month + (if month > 2 then -3 else 9)
+	local doy = math.floor((153 * mp + 2) / 5) + day - 1
+	local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+	return era * 146097 + doe - 719468
+end
+
+-- An RFC3339 timestamp (or epoch seconds / milliseconds) as epoch seconds.
+function M.time(value: any): number?
+	if type(value) == "number" then
+		if value <= 0 or value ~= value then
+			return nil
+		end
+		return if value > 1_000_000_000_000 then value / 1000 else value
+	end
+	if type(value) ~= "string" then
+		return nil
+	end
+	local s = string.match(value, "^%s*(.-)%s*$") or ""
+	local year, month, day, hour, min, sec, rest = string.match(
+		s,
+		"^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)(.*)$"
+	)
+	if not year then
+		return nil
+	end
+	local y, mo, d = tonumber(year) :: number, tonumber(month) :: number, tonumber(day) :: number
+	local h, mi, se = tonumber(hour) :: number, tonumber(min) :: number, tonumber(sec) :: number
+	if mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or se > 60 then
+		return nil
+	end
+	local offset = 0
+	local suffix = rest or ""
+	if string.sub(suffix, 1, 1) == "." then
+		local after = string.match(suffix, "^%.%d+(.*)$")
+		if not after then
+			return nil
+		end
+		suffix = after
+	end
+	if suffix == "" or suffix == "Z" or suffix == "z" then
+		offset = 0
+	else
+		local sign, oh, om = string.match(suffix, "^([+-])(%d%d?):?(%d%d)?$")
+		if not sign then
+			return nil
+		end
+		local hours = tonumber(oh) :: number
+		local mins = if om and om ~= "" then tonumber(om) :: number else 0
+		offset = (if sign == "-" then -1 else 1) * (hours * 3600 + mins * 60)
+	end
+	local whole = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se
+	return whole - offset
+end
+
+local function trimmed(value: any): string?
+	if type(value) ~= "string" then
+		return nil
+	end
+	local s = string.match(value, "^%s*(.-)%s*$") or ""
+	return if s ~= "" then s else nil
+end
+
+function M.get(shared_bot_id: string?): SharedBot?
+	if shared_bot_id == nil or shared_bot_id == "" then
+		return nil
+	end
+	for _, doc in M.now:get().sharedBots or {} do
+		if doc.id == shared_bot_id then
+			return doc
+		end
+	end
+	return nil
+end
+
+function M.for_bot(bot_id: string?): SharedBot?
+	if bot_id == nil or bot_id == "" then
+		return nil
+	end
+	local docs = M.now:get().sharedBots or {}
+	for _, doc in docs do
+		for _, link in doc.links or {} do
+			if link.localBotId == bot_id then
+				return doc
+			end
+		end
+	end
+	-- (A single document on a device whose link row has not arrived yet is
+	-- still that bot's shared boundary; with more than one document there is
+	-- no honest guess.)
+	local only = docs[1]
+	if only and #docs == 1 and #(only.links or {}) == 0 then
+		if only.localMembership and only.localMembership.state == "active" then
+			return only
+		end
+	end
+	return nil
+end
+
+function M.members(doc: SharedBot?, state: string?): { Member }
+	local out: { Member } = {}
+	if doc == nil then
+		return out
+	end
+	for _, member in doc.members or {} do
+		if state == nil or member.state == state then
+			table.insert(out, member)
+		end
+	end
+	return out
+end
+
+function M.active_count(doc: SharedBot?): number
+	return #M.members(doc, "active")
+end
+
+function M.owner(doc: SharedBot?): Member?
+	if doc == nil then
+		return nil
+	end
+	for _, member in doc.members or {} do
+		if member.role == "owner" or member.memberId == doc.ownerMemberId then
+			return member
+		end
+	end
+	return nil
+end
+
+function M.profile(doc: SharedBot?, member_id: string): Profile?
+	if doc == nil then
+		return nil
+	end
+	for _, profile in doc.profiles or {} do
+		if profile.memberId == member_id then
+			return profile
+		end
+	end
+	return nil
+end
+
+local function display_name(member: Member, profile: Profile?): string
+	local name = profile and trimmed(profile.displayName)
+	return name or member.memberId
+end
+
+local STALE_AFTER = 7 * 86400
+M.STALE_AFTER = STALE_AFTER
+
+function M.stale(doc: SharedBot?, row: { member: Member, updatedAt: number? }, now: number?): boolean
+	local at = now or os.time()
+	local device: any = nil
+	for _, d in sessions.devices:get() do
+		if d.id == row.member.peerDeviceId then
+			device = d
+			break
+		end
+	end
+	local offline = device ~= nil and device.here ~= true and device.online == false
+	if offline then
+		return true
+	end
+	if row.updatedAt == nil then
+		return false
+	end
+	return at - row.updatedAt > STALE_AFTER
+end
+
+function M.rows(doc: SharedBot?, state: string?): { Row }
+	local out: { Row } = {}
+	if doc == nil then
+		return out
+	end
+	local owner = M.owner(doc)
+	local rows: { Row } = {}
+	for _, member in M.members(doc, state or "active") do
+		local profile = M.profile(doc, member.memberId)
+		local updated = if profile then M.time(profile.updatedAt) else nil
+		local row: Row = {
+			member = member,
+			memberId = member.memberId,
+			role = member.role,
+			state = member.state,
+			owner = owner ~= nil and owner.memberId == member.memberId or member.role == "owner",
+			displayName = display_name(member, profile),
+			model = if profile then trimmed(profile.model) else nil,
+			harness = if profile then trimmed(profile.harness) else nil,
+			reasoning = if profile then trimmed(profile.reasoning) else nil,
+			updatedAt = updated,
+			reported = profile ~= nil,
+			stale = false,
+			offline = false,
+		}
+		row.stale = M.stale(doc, row)
+		table.insert(rows, row)
+	end
+	table.sort(rows, function(a: Row, b: Row): boolean
+		if a.owner ~= b.owner then
+			return a.owner
+		end
+		local na, nb = string.lower(a.displayName), string.lower(b.displayName)
+		if na ~= nb then
+			return na < nb
+		end
+		return a.memberId < b.memberId
+	end)
+	for _, row in rows do
+		table.insert(out, row)
+	end
+	return out
+end
+
+-- What a fixture seeds into the store: the same shape the host publishes.
+function M.seed(list: { SharedBot }?)
+	M.now:set({ state = "ready", sharedBots = list or {} })
+end
+
+return M

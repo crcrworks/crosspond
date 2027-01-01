@@ -4623,11 +4623,24 @@
       "no_next": "没有下次运行",
       "automation_next": "下次 {when}",
       "automation_last_ok": "上次运行成功（{when}）",
+      "shared_members": {
+        "active_count": "{n} 位活跃成员",
+        "empty": "此机器人尚未关联 Shared Bot。",
+        "owner": "所有者",
+        "model_unknown": "未通知",
+        "stale": "信息已过期",
+        "offline": "离线",
+        "updated": "更新于",
+        "revoked": "已失效（{n}）",
+        "show_revoked": "显示已失效",
+        "hide_revoked": "隐藏已失效"
+      },
       "title": {
         "kpi": "概览",
         "tasks": "任务（看板）",
         "automations": "自动化",
-        "usage": "用量"
+        "usage": "用量",
+        "shared_members": "共享成员"
       },
       "kpi": {
         "threads": "运行中的会话",
