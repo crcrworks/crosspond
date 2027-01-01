@@ -16,6 +16,7 @@
 -- and committed on Done. The bot's own dashboard.luau (ADR 0074 #8) is a
 -- separate seam and never sees this state.
 
+local ds = require("@ds")
 local Icon = require("@ds/icon")
 local badge = require("@ds/badge")
 local control = require("@ds/control")
@@ -49,7 +50,7 @@ local CATALOG: { { id: string, span: number, height: number } } = {
 	{ id = "tasks", span = 6, height = 420 },
 	{ id = "automations", span = 3, height = 300 },
 	{ id = "usage", span = 3, height = 300 },
-	{ id = "shared_members", span = 3, height = 300 },
+	{ id = "shared_members", span = 3, height = 480 },
 }
 
 local usage_range = ui.state("bot_dashboard_usage_days", 30)
@@ -846,7 +847,29 @@ local function shared_model_text(row: SharedBotsStore.Row): string
 	return row.model
 end
 
-local SharedMembersWidget = ui.component(function(props: { bot: string, height: () -> number }): Node
+local function shared_error_text(err: any): string
+	if type(err) == "string" then
+		return err
+	end
+	if type(err) == "table" then
+		return err.message or err.error or tostring(err)
+	end
+	return tostring(err)
+end
+
+local function shared_track(result: any, ok: (any) -> (), bad: (any) -> ())
+	if result ~= nil and type(result) == "table" and result.after ~= nil then
+		result:after(ok, bad)
+	else
+		bad({ message = "shared bots: the engine did not answer" })
+	end
+end
+
+local SharedMembersWidget = ui.component(function(props: {
+	bot: string,
+	height: () -> number,
+	opening_chat: (id: string, title: string) -> (),
+}): Node
 	local bot = props.bot
 	local doc = ui.computed(function(): SharedBotsStore.SharedBot?
 		return SharedBotsStore.for_bot(bot)
@@ -857,7 +880,42 @@ local SharedMembersWidget = ui.component(function(props: { bot: string, height: 
 	local revoked = ui.computed(function(): { SharedBotsStore.Row }
 		return SharedBotsStore.rows(doc:get(), "revoked")
 	end)
+	local log = ui.computed(function(): { SharedBotsStore.Message }
+		return SharedBotsStore.messages(doc:get())
+	end)
+	local pending = ui.computed(function(): { SharedBotsStore.OutboxItem }
+		return SharedBotsStore.outbox_items(doc:get(), "pending")
+	end)
+	local links = ui.computed(function(): { SharedBotsStore.Link }
+		local out: { SharedBotsStore.Link } = {}
+		local d = doc:get()
+		for _, link in (if d then d.links else nil) or {} do
+			table.insert(out, link)
+		end
+		return out
+	end)
 	local show_revoked = ui.use_state(false)
+	local draft = ui.use_state("")
+	local room_error = ui.use_state("")
+	-- Explicit post/confirm: the engine's redaction preview, then the person's
+	-- confirmation. A blocked draft never queues and consumes no key.
+	local preview_open = ui.use_state(false)
+	local preview_loading = ui.use_state(false)
+	local preview_result = ui.use_state(nil :: any)
+	local preview_key = ui.use_state("")
+	local preview_text = ui.use_state("")
+	local posting = ui.use_state(false)
+	local outbox_busy = ui.use_state(false)
+	local link_open = ui.use_state(false)
+
+	local function local_bot_name(id: string): string
+		for _, b in sessions.bots:get() do
+			if b.id == id then
+				return b.name
+			end
+		end
+		return id
+	end
 
 	local function member_row(row: SharedBotsStore.Row, is_revoked: boolean): Node
 		local badges: { Node } = {}
@@ -946,6 +1004,374 @@ local SharedMembersWidget = ui.component(function(props: { bot: string, height: 
 		}
 	end
 
+	local function open_preview()
+		local d = doc:peek()
+		if d == nil then
+			return
+		end
+		local text = string.match(draft:peek(), "^%s*(.-)%s*$") or ""
+		if text == "" then
+			return
+		end
+		room_error:set("")
+		posting:set(false)
+		local key = SharedBotsStore.new_key()
+		preview_key:set(key)
+		preview_text:set(text)
+		preview_result:set(nil)
+		preview_loading:set(true)
+		preview_open:set(true)
+		local ok, promise = pcall(SharedBotsStore.preview, d.id, text)
+		if not ok then
+			preview_loading:set(false)
+			room_error:set(shared_error_text(promise))
+			preview_open:set(false)
+			return
+		end
+		shared_track(promise, function(res)
+			preview_loading:set(false)
+			preview_result:set(res)
+		end, function(err)
+			preview_loading:set(false)
+			room_error:set(shared_error_text(err))
+			preview_open:set(false)
+		end)
+	end
+
+	local function confirm_post()
+		local d = doc:peek()
+		local result = preview_result:peek()
+		if d == nil or result == nil or posting:peek() then
+			return
+		end
+		if result.blocked == true or result.allowed == false then
+			return
+		end
+		posting:set(true)
+		room_error:set("")
+		local payload = result.payload or {}
+		local text = payload.text or result.preview or preview_text:peek()
+		local kind = payload.kind or "user"
+		local key = preview_key:peek()
+		local is_member = d.localMembership ~= nil
+		local ok, promise
+		if is_member then
+			ok, promise = pcall(SharedBotsStore.enqueue, d.id, key, text, kind)
+		else
+			ok, promise = pcall(SharedBotsStore.post_owner, d.id, key, text, kind)
+		end
+		if not ok then
+			posting:set(false)
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			local function done()
+				posting:set(false)
+				draft:set("")
+				preview_open:set(false)
+			end
+			if is_member then
+				local flushed, flush_promise = pcall(SharedBotsStore.flush, d.id)
+				if flushed then
+					-- An offline owner leaves the row pending in the outbox:
+					-- closing here is honest, the pending row is the receipt.
+					shared_track(flush_promise, done, done)
+				else
+					done()
+				end
+			else
+				done()
+			end
+		end, function(err)
+			posting:set(false)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function flush_outbox()
+		local d = doc:peek()
+		if d == nil or outbox_busy:peek() then
+			return
+		end
+		outbox_busy:set(true)
+		room_error:set("")
+		local ok, promise = pcall(SharedBotsStore.flush, d.id)
+		if not ok then
+			outbox_busy:set(false)
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			outbox_busy:set(false)
+		end, function(err)
+			outbox_busy:set(false)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function discard_outbox(item: SharedBotsStore.OutboxItem)
+		local d = doc:peek()
+		if d == nil then
+			return
+		end
+		local ok, promise = pcall(SharedBotsStore.discard, d.id, item.idempotencyKey)
+		if not ok then
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function() end, function(err)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function link_bot(local_bot_id: string)
+		local d = doc:peek()
+		if d == nil then
+			return
+		end
+		link_open:set(false)
+		room_error:set("")
+		local ok, promise = pcall(SharedBotsStore.link, d.id, local_bot_id)
+		if not ok then
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function() end, function(err)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function unlink_bot(local_bot_id: string)
+		local d = doc:peek()
+		if d == nil then
+			return
+		end
+		room_error:set("")
+		local ok, promise = pcall(SharedBotsStore.unlink, d.id, local_bot_id)
+		if not ok then
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function() end, function(err)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function use_in_bot(message: SharedBotsStore.Message)
+		local d = doc:peek()
+		if d == nil then
+			return
+		end
+		room_error:set("")
+		local ok, promise = pcall(SharedBotsStore.use_in_bot, d.id, message.id)
+		if not ok then
+			room_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function(res)
+			if res and res.chatId and res.chatId ~= "" then
+				props.opening_chat(res.chatId, d.title or "Shared")
+			end
+		end, function(err)
+			room_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function log_row(message: SharedBotsStore.Message): Node
+		local at = SharedBotsStore.time(message.createdAt)
+		local has_link = #links:get() > 0
+		return ui.row {
+			id = `shared-bot-log-{message.id}`,
+			class = "shared-bot-log-row",
+			w_full = true,
+			items = "start",
+			gap = "$space.2",
+			px = "$space.2",
+			py = "$space.1",
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					ui.text {
+						function(): string
+							return SharedBotsStore.sender_name(doc:get(), message.authorMemberId)
+						end,
+						text_size = SUB,
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					if message.kind == "botFinal" or message.kind == "bot_final" then
+						badge.Badge {
+							locale.s("bot_dashboard.widgets.shared_room.bot_final"),
+							tone = "accent",
+							size = "sm",
+							shape = "pill",
+							class = "shared-bot-log-bot-final",
+						}
+					else
+						nil,
+					if at then
+						people.Timestamp { at = at, compact = false, size = "xs", tone = "tertiary" }
+					else
+						nil,
+				},
+				ui.text {
+					message.text,
+					class = "shared-bot-log-text",
+					literal = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.secondary",
+				},
+			},
+			if has_link then
+				ds.Button {
+					locale.s("bot_dashboard.widgets.shared_room.use_in_bot"),
+					id = `shared-bot-use-{message.id}`,
+					tone = "ghost",
+					size = "xs",
+					on_click = function()
+						use_in_bot(message)
+					end,
+				}
+			else
+				nil,
+		}
+	end
+
+	local preview_view = ui.column {
+		id = "shared-bot-preview-dialog-body",
+		w_full = true,
+		gap = "$space.2",
+		ui.show(function(): boolean
+			return preview_loading:get()
+		end, ui.text {
+			id = "shared-bot-preview-loading",
+			locale.t("bot_dashboard.widgets.shared_room.preview_loading"),
+			text_size = SUB,
+			color = "$text.secondary",
+		}),
+		ui.show(function(): boolean
+			return not preview_loading:get() and preview_result:get() ~= nil
+		end, function(): Node
+			local res = preview_result:get()
+			return ui.column {
+				w_full = true,
+				gap = "$space.2",
+				ui.text {
+					id = "shared-bot-preview-text",
+					class = "shared-bot-preview-text",
+					function(): string
+						return res.preview or preview_text:get()
+					end,
+					literal = true,
+					wrap = true,
+					text_size = "$font.size.sm",
+					color = "$text.primary",
+				},
+				ui.show(function(): boolean
+					return res.redacted == true
+				end, ui.text {
+					id = "shared-bot-preview-redacted",
+					locale.t("bot_dashboard.widgets.shared_room.preview_redacted"),
+					text_size = SUB,
+					color = "$text.secondary",
+				}),
+				ui.show(function(): boolean
+					return res.notice ~= nil and res.notice ~= ""
+				end, ui.text {
+					id = "shared-bot-preview-notice",
+					class = "shared-bot-preview-notice",
+					res.notice or "",
+					literal = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.secondary",
+				}),
+				ui.show(function(): boolean
+					return res.blocked == true or res.allowed == false
+				end, ui.text {
+					id = "shared-bot-preview-blocked",
+					class = "shared-bot-preview-blocked",
+					function(): string
+						local error_text = res.error or ""
+						return locale.s("bot_dashboard.widgets.shared_room.preview_blocked", { error = error_text })
+					end,
+					literal = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$danger",
+				}),
+			}
+		end),
+		ui.show(function(): boolean
+			return room_error:get() ~= ""
+		end, ui.text {
+			id = "shared-bot-preview-error",
+			function(): string
+				return room_error:get()
+			end,
+			literal = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$danger",
+		}),
+	}
+
+	local post_dialog = ds.Dialog {
+		open = preview_open,
+		size = "md",
+		title = locale.t("bot_dashboard.widgets.shared_room.confirm_title"),
+		body = locale.t("bot_dashboard.widgets.shared_room.confirm_body"),
+		confirm = {
+			label = locale.t("bot_dashboard.widgets.shared_room.confirm_button"),
+			keep_open = true,
+			busy = function(): boolean
+				return posting:get()
+			end,
+			disabled = function(): boolean
+				local res = preview_result:get()
+				return preview_loading:get() or res == nil or res.blocked == true or res.allowed == false
+			end,
+			on_click = confirm_post,
+		},
+		preview_view,
+	}
+
+	local link_dialog = ds.Dialog {
+		open = link_open,
+		size = "md",
+		title = locale.t("bot_dashboard.widgets.shared_room.link_title"),
+		body = locale.t("bot_dashboard.widgets.shared_room.link_body"),
+		cancel = locale.t("bot_dashboard.widgets.shared_room.cancel"),
+		ui.column {
+			id = "shared-bot-link-choices",
+			w_full = true,
+			gap = "$space.1",
+			ui.each(sessions.bots, function(b: sessions.Bot): Node
+				return ds.Button {
+					b.name,
+					id = `shared-bot-link-choice-{b.id}`,
+					tone = "secondary",
+					size = "sm",
+					w_full = true,
+					on_click = function()
+						link_bot(b.id)
+					end,
+				}
+			end, {
+				key = function(b: sessions.Bot): string
+					return b.id
+				end,
+				w_full = true,
+			}),
+		},
+	}
+
 	return sections.card("bot-dashboard-shared-members-card", {
 		sections.heading("bot-dashboard-shared-members", title_of("shared_members"), function(): string
 			return tostring(#active:get())
@@ -976,6 +1402,223 @@ local SharedMembersWidget = ui.component(function(props: { bot: string, height: 
 				"bot-dashboard-shared-members-empty",
 				locale.s("bot_dashboard.widgets.shared_members.empty")
 			))),
+			ui.show(function(): boolean
+				return doc:get() ~= nil
+			end, ui.column {
+				id = "shared-bot-room",
+				w_full = true,
+				gap = "$space.2",
+				px = "$space.2",
+				py = "$space.1",
+				-- Append-only shared log, read from the local replica.
+				ui.column {
+					id = "shared-bot-log",
+					class = "shared-bot-log",
+					w_full = true,
+					gap = "$space.1",
+					ui.text {
+						locale.t("bot_dashboard.widgets.shared_room.log_heading"),
+						text_size = SUB,
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+					ui.show(function(): boolean
+						return #log:get() == 0
+					end, ui.text {
+						id = "shared-bot-log-empty",
+						locale.t("bot_dashboard.widgets.shared_room.log_empty"),
+						text_size = SUB,
+						color = "$text.tertiary",
+					}),
+					ui.each(log, function(message: SharedBotsStore.Message): Node
+						return log_row(message)
+					end, {
+						key = function(message: SharedBotsStore.Message): string
+							return message.id
+						end,
+						w_full = true,
+					}),
+				},
+				-- Explicit post: draft -> redaction preview -> confirm.
+				ui.column {
+					id = "shared-bot-composer",
+					class = "shared-bot-composer",
+					w_full = true,
+					gap = "$space.1",
+					ds.TextArea {
+						id = "shared-bot-draft",
+						value = draft,
+						label = locale.t("bot_dashboard.widgets.shared_room.draft_label"),
+						placeholder = locale.t("bot_dashboard.widgets.shared_room.draft_placeholder"),
+						rows = 2,
+						max_rows = 6,
+						w_full = true,
+					},
+					ui.row {
+						w_full = true,
+						justify = "end",
+						ds.Button {
+							locale.t("bot_dashboard.widgets.shared_room.review"),
+							id = "shared-bot-post",
+							tone = "secondary",
+							size = "sm",
+							disabled = function(): boolean
+								return (string.match(draft:get(), "^%s*(.-)%s*$") or "") == ""
+							end,
+							on_click = open_preview,
+						},
+					},
+				},
+				-- The device-local outbox: pending rows survive an offline
+				-- owner and are flushed once with the same idempotency key.
+				ui.show(function(): boolean
+					return #pending:get() > 0
+				end, ui.column {
+					id = "shared-bot-outbox",
+					class = "shared-bot-outbox",
+					w_full = true,
+					gap = "$space.1",
+					ui.row {
+						w_full = true,
+						items = "center",
+						justify = "between",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_room.outbox_heading"),
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						ds.Button {
+							locale.t("bot_dashboard.widgets.shared_room.outbox_flush"),
+							id = "shared-bot-outbox-flush",
+							tone = "ghost",
+							size = "xs",
+							busy = function(): boolean
+								return outbox_busy:get()
+							end,
+							on_click = flush_outbox,
+						},
+					},
+					ui.each(pending, function(item: SharedBotsStore.OutboxItem): Node
+						return ui.row {
+							id = `shared-bot-outbox-{item.idempotencyKey}`,
+							class = "shared-bot-outbox-row",
+							w_full = true,
+							items = "center",
+							gap = "$space.2",
+							ui.column {
+								grow = 1,
+								min_w = 0,
+								gap = "$zeron.space.hair",
+								ui.text {
+									locale.t("bot_dashboard.widgets.shared_room.outbox_pending"),
+									text_size = SUB,
+									color = "$text.tertiary",
+								},
+								ui.text {
+									item.payload.text,
+									literal = true,
+									wrap = true,
+									text_size = SUB,
+									color = "$text.primary",
+								},
+							},
+							ds.Button {
+								locale.t("bot_dashboard.widgets.shared_room.outbox_discard"),
+								id = `shared-bot-outbox-discard-{item.idempotencyKey}`,
+								tone = "ghost",
+								size = "xs",
+								on_click = function()
+									discard_outbox(item)
+								end,
+							},
+						}
+					end, {
+						key = function(item: SharedBotsStore.OutboxItem): string
+							return item.idempotencyKey
+						end,
+						w_full = true,
+					}),
+				}),
+				-- SharedBotLink: bind this Shared Bot to a local bot here.
+				ui.column {
+					id = "shared-bot-links",
+					class = "shared-bot-links",
+					w_full = true,
+					gap = "$space.1",
+					ui.row {
+						w_full = true,
+						items = "center",
+						justify = "between",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_room.link_heading"),
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						ds.Button {
+							locale.t("bot_dashboard.widgets.shared_room.link_action"),
+							id = "shared-bot-link-open",
+							tone = "ghost",
+							size = "xs",
+							on_click = function()
+								link_open:set(true)
+							end,
+						},
+					},
+					ui.show(function(): boolean
+						return #links:get() == 0
+					end, ui.text {
+						id = "shared-bot-links-empty",
+						locale.t("bot_dashboard.widgets.shared_room.link_empty"),
+						text_size = SUB,
+						color = "$text.tertiary",
+					}),
+					ui.each(links, function(link: SharedBotsStore.Link): Node
+						return ui.row {
+							id = `shared-bot-link-{link.localBotId}`,
+							class = "shared-bot-link-row",
+							w_full = true,
+							items = "center",
+							gap = "$space.2",
+							ui.text {
+								function(): string
+									return local_bot_name(link.localBotId)
+								end,
+								grow = 1,
+								text_size = SUB,
+								color = "$text.primary",
+							},
+							ds.Button {
+								locale.t("bot_dashboard.widgets.shared_room.unlink_action"),
+								id = `shared-bot-unlink-{link.localBotId}`,
+								tone = "ghost",
+								size = "xs",
+								on_click = function()
+									unlink_bot(link.localBotId)
+								end,
+							},
+						}
+					end, {
+						key = function(link: SharedBotsStore.Link): string
+							return link.localBotId
+						end,
+						w_full = true,
+					}),
+				},
+				ui.show(function(): boolean
+					return room_error:get() ~= ""
+				end, ui.text {
+					id = "shared-bot-room-error",
+					function(): string
+						return room_error:get()
+					end,
+					literal = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$danger",
+				}),
+			}),
 			ui.show(function(): boolean
 				return #active:get() > 0
 			end, ui.each(active, function(row: SharedBotsStore.Row): Node
@@ -1037,11 +1680,13 @@ local SharedMembersWidget = ui.component(function(props: { bot: string, height: 
 				})),
 			}),
 		},
+		post_dialog,
+		link_dialog,
 	})
 end)
 
-local function shared_members_widget(bot: string, height: () -> number): Node
-	return SharedMembersWidget { bot = bot, height = height }
+local function shared_members_widget(bot: string, props: { opening_chat: (id: string, title: string) -> () }, height: () -> number): Node
+	return SharedMembersWidget { bot = bot, height = height, opening_chat = props.opening_chat }
 end
 
 local function fmt_count(n: number): string
@@ -1274,7 +1919,7 @@ local function widget_content(id: string, bot: string, props: GridProps, height:
 		return usage_widget(bot, height)
 	end
 	if id == "shared_members" then
-		return shared_members_widget(bot, height)
+		return shared_members_widget(bot, props, height)
 	end
 	if id == "kpi" then
 		return kpi_widget(bot, props.new_chat, props.opening_chat, height)

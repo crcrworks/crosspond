@@ -1262,7 +1262,7 @@ impl EngineRpc {
     /// (issue #455); a person's `NewBotChat` passes `None`. The id is never
     /// read from a foreign chat as a retry: a named id that is not this bot's
     /// own user-facing chat is refused by name.
-    fn make_bot_chat(
+    pub(super) fn make_bot_chat(
         &self,
         bot: &Bot,
         title: Option<String>,

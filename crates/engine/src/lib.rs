@@ -132,6 +132,7 @@ pub mod settings_bot;
 pub mod seeded;
 pub mod shared_bots;
 pub mod shared_bots_sync;
+pub mod shared_quote;
 pub mod shared_redaction;
 pub mod sign_in_catalog;
 pub mod source_control;
@@ -183,6 +184,7 @@ pub use shared_bots::{
     SharedMessageDraft,
 };
 pub use shared_bots_sync::SharedBotSync;
+pub use shared_quote::{format_shared_memory_quote, format_shared_message_quote};
 pub use shared_redaction::SharedRedactionFilter;
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,

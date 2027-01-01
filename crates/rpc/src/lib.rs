@@ -526,6 +526,36 @@ pub mod methods {
     /// `GetSharedBots {}` → `{sharedBots: [SharedBotDocumentView]}`: the
     /// current value read once, as `WatchSharedBots` would send it first.
     pub const GET_SHARED_BOTS: &str = "GetSharedBots";
+    /// `PreviewSharedMessage {sharedBotId, draft: {roomId?, kind?, text,
+    /// replyTo?}}` → the sender-boundary redaction preview: `{allowed,
+    /// blocked, preview, payload?, notice, redacted, requiresConfirmation,
+    /// ...}`. Local-only; writes nothing.
+    pub const PREVIEW_SHARED_MESSAGE: &str = "PreviewSharedMessage";
+    /// `EnqueueSharedOutboxItem {sharedBotId, idempotencyKey, draft:
+    /// {roomId?, kind?, text, replyTo?}}` → the pending `SharedOutboxItem`.
+    /// Runs the sender redaction boundary first; a blocked message writes
+    /// nothing and does not consume its idempotency key.
+    pub const ENQUEUE_SHARED_OUTBOX_ITEM: &str = "EnqueueSharedOutboxItem";
+    /// `ListSharedOutbox {sharedBotId?}` → `{items: [SharedOutboxItem]}`:
+    /// this member device's local outbox rows (pending and accepted).
+    pub const LIST_SHARED_OUTBOX: &str = "ListSharedOutbox";
+    /// `FlushSharedOutbox {sharedBotId?}` → `{accepted, items}`: submit
+    /// pending local outbox rows to the owner over the pinned peer link.
+    pub const FLUSH_SHARED_OUTBOX: &str = "FlushSharedOutbox";
+    /// `DiscardSharedOutboxItem {sharedBotId, idempotencyKey}` →
+    /// `{removed}`: withdraw one local outbox row.
+    pub const DISCARD_SHARED_OUTBOX_ITEM: &str = "DiscardSharedOutboxItem";
+    /// `LinkSharedBot {sharedBotId, localBotId}` → `SharedBotLink`: bind a
+    /// Shared Bot to a local bot on this device (device-local, never synced).
+    pub const LINK_SHARED_BOT: &str = "LinkSharedBot";
+    /// `UnlinkSharedBot {sharedBotId, localBotId}` → `{removed}`: remove a
+    /// device-local SharedBotLink.
+    pub const UNLINK_SHARED_BOT: &str = "UnlinkSharedBot";
+    /// `SendSharedMessageToLocalBot {sharedBotId, messageId, localBotId?,
+    /// chatId?}` → `{chatId, prompt}`: pass one shared message to a linked
+    /// local bot inside a provenance quote block. Never fetches URLs or runs
+    /// commands found in the shared text.
+    pub const SEND_SHARED_MESSAGE_TO_LOCAL_BOT: &str = "SendSharedMessageToLocalBot";
     /// `SetBotSkills {botId, skills: [libraryId]}` → the bot row: the shared
     /// skills this bot may use, **written whole** (last writer wins, like the
     /// linked projects). An empty list is a bot with no shared skill — never
@@ -2086,6 +2116,16 @@ pub fn local_only(method: &str) -> bool {
             // only, never a peer-relay method.
             | methods::WATCH_SHARED_BOTS
             | methods::GET_SHARED_BOTS
+            // Shared Bot v1 PR 5: member outbox, pre-send preview, local bot
+            // links and shared-to-local-bot quoting are this device's app.
+            | methods::PREVIEW_SHARED_MESSAGE
+            | methods::ENQUEUE_SHARED_OUTBOX_ITEM
+            | methods::LIST_SHARED_OUTBOX
+            | methods::FLUSH_SHARED_OUTBOX
+            | methods::DISCARD_SHARED_OUTBOX_ITEM
+            | methods::LINK_SHARED_BOT
+            | methods::UNLINK_SHARED_BOT
+            | methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT
     )
 }
 
@@ -3718,6 +3758,27 @@ mod tests {
     #[test]
     fn shared_bot_pr4_read_is_local_only_and_never_peer_or_agent_allowed() {
         for method in [methods::GET_SHARED_BOTS, methods::WATCH_SHARED_BOTS] {
+            assert!(local_only(method), "{method}");
+            assert!(
+                !peer_allowed(method, &serde_json::json!({})),
+                "{method}: never relayed to a peer"
+            );
+            assert!(!agent_allowed(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_bot_pr5_writer_methods_are_local_only_and_never_peer_or_agent_allowed() {
+        for method in [
+            methods::PREVIEW_SHARED_MESSAGE,
+            methods::ENQUEUE_SHARED_OUTBOX_ITEM,
+            methods::LIST_SHARED_OUTBOX,
+            methods::FLUSH_SHARED_OUTBOX,
+            methods::DISCARD_SHARED_OUTBOX_ITEM,
+            methods::LINK_SHARED_BOT,
+            methods::UNLINK_SHARED_BOT,
+            methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT,
+        ] {
             assert!(local_only(method), "{method}");
             assert!(
                 !peer_allowed(method, &serde_json::json!({})),

@@ -19,9 +19,15 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::shared_redaction::SharedMessagePayload;
+
 /// The longest a Shared Bot id may be (it is one directory name under
 /// `shared-bots/`).
 pub const MAX_SHARED_BOT_ID: usize = 64;
+
+/// v1 has one shared room per Shared Bot. `roomId` stays on the wire for a
+/// future multi-room extension, but every v1 write uses this id.
+pub const DEFAULT_SHARED_ROOM_ID: &str = "shared";
 
 /// Whether `id` can name a Shared Bot: one safe path segment, no traversal,
 /// and no hidden name. The engine uses it directly under `shared-bots/`.
@@ -290,6 +296,34 @@ pub struct SharedBotLink {
     pub shared_bot_id: String,
     pub local_bot_id: String,
     pub followed_at: DateTime<Utc>,
+}
+
+/// Whether a device-local outbox submission is still waiting for the owner to
+/// accept it (`pending`) or has been accepted into the shared log
+/// (`accepted`). A redaction failure leaves the item where it was; it never
+/// advances either the outbox state or the shared log.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedOutboxState {
+    #[default]
+    Pending,
+    Accepted,
+}
+
+/// One member device's pending submission to a Shared Bot room. Outbox rows
+/// live only on the member's device and survive the owner being offline; a
+/// flush sends each `idempotencyKey` once and the owner returns the existing
+/// accepted message on retry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedOutboxItem {
+    pub idempotency_key: String,
+    pub shared_bot_id: String,
+    #[serde(default)]
+    pub kind: SharedMessageKind,
+    pub payload: SharedMessagePayload,
+    #[serde(default)]
+    pub state: SharedOutboxState,
 }
 
 /// What a subject wants to do with a shared resource. Pi Roam's action triple:

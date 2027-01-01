@@ -32,6 +32,7 @@
 -- config, or local paths.
 
 local sessions = require("@account/sessions")
+local host = require("@app/screens/settings/host")
 
 local M = {}
 
@@ -67,6 +68,26 @@ export type Membership = {
 	state: string,
 }
 
+export type Message = {
+	id: string,
+	seq: number,
+	roomId: string,
+	authorMemberId: string,
+	authorDeviceId: string,
+	kind: string,
+	text: string,
+	replyTo: string?,
+	createdAt: string,
+}
+
+export type OutboxItem = {
+	idempotencyKey: string,
+	sharedBotId: string,
+	kind: string,
+	payload: { roomId: string, kind: string, text: string, replyTo: string? },
+	state: string,
+}
+
 export type SharedBot = {
 	id: string,
 	title: string,
@@ -77,6 +98,8 @@ export type SharedBot = {
 	members: { Member }?,
 	profiles: { Profile }?,
 	links: { Link }?,
+	messages: { Message }?,
+	outbox: { OutboxItem }?,
 	localMembership: Membership?,
 	replica: boolean?,
 }
@@ -331,6 +354,142 @@ end
 -- What a fixture seeds into the store: the same shape the host publishes.
 function M.seed(list: { SharedBot }?)
 	M.now:set({ state = "ready", sharedBots = list or {} })
+end
+
+-- The append-only shared log, in sequence order.
+function M.messages(doc: SharedBot?): { Message }
+	local out: { Message } = {}
+	if doc == nil then
+		return out
+	end
+	for _, message in doc.messages or {} do
+		table.insert(out, message)
+	end
+	table.sort(out, function(a: Message, b: Message): boolean
+		return (a.seq or 0) < (b.seq or 0)
+	end)
+	return out
+end
+
+-- The local outbox rows, optionally filtered to one state (`pending` or
+-- `accepted`). Accepted rows stay as receipts; pending rows are what a flush
+-- still sends.
+function M.outbox_items(doc: SharedBot?, state: string?): { OutboxItem }
+	local out: { OutboxItem } = {}
+	if doc == nil then
+		return out
+	end
+	for _, item in doc.outbox or {} do
+		if state == nil or item.state == state then
+			table.insert(out, item)
+		end
+	end
+	return out
+end
+
+function M.sender_name(doc: SharedBot?, member_id: string): string
+	if doc == nil then
+		return member_id
+	end
+	for _, member in doc.members or {} do
+		if member.memberId == member_id then
+			local profile = M.profile(doc, member_id)
+			return display_name(member, profile)
+		end
+	end
+	return member_id
+end
+
+local key_counter = 0
+
+-- A fresh idempotency key for one explicit post.
+function M.new_key(): string
+	key_counter += 1
+	return string.format("ui-%d-%d", os.time(), key_counter)
+end
+
+local function draft_of(text: string, kind: string?, reply_to: string?): any
+	local draft: any = { roomId = "shared", kind = kind or "user", text = text }
+	if reply_to then
+		draft.replyTo = reply_to
+	end
+	return draft
+end
+
+-- Explicit post/confirm flow: ask the engine to redact and preview the draft
+-- before anything leaves this device.
+function M.preview(shared_bot_id: string, text: string, kind: string?, reply_to: string?): any
+	return host.call("settings.engine", {
+		method = "PreviewSharedMessage",
+		params = { sharedBotId = shared_bot_id, draft = draft_of(text, kind, reply_to) },
+	})
+end
+
+-- Queue a confirmed member post in the local outbox. The owner may be offline:
+-- the row stays pending and is flushed later with the same idempotency key.
+function M.enqueue(shared_bot_id: string, idempotency_key: string, text: string, kind: string?, reply_to: string?): any
+	return host.call("settings.engine", {
+		method = "EnqueueSharedOutboxItem",
+		params = {
+			sharedBotId = shared_bot_id,
+			idempotencyKey = idempotency_key,
+			draft = draft_of(text, kind, reply_to),
+		},
+	})
+end
+
+-- An owner's own post: the local document is authoritative, no outbox needed.
+function M.post_owner(shared_bot_id: string, idempotency_key: string, text: string, kind: string?, reply_to: string?): any
+	return host.call("settings.engine", {
+		method = "SubmitSharedMessage",
+		params = {
+			sharedBotId = shared_bot_id,
+			idempotencyKey = idempotency_key,
+			draft = draft_of(text, kind, reply_to),
+		},
+	})
+end
+
+function M.flush(shared_bot_id: string): any
+	return host.call("settings.engine", {
+		method = "FlushSharedOutbox",
+		params = { sharedBotId = shared_bot_id },
+	})
+end
+
+function M.discard(shared_bot_id: string, idempotency_key: string): any
+	return host.call("settings.engine", {
+		method = "DiscardSharedOutboxItem",
+		params = { sharedBotId = shared_bot_id, idempotencyKey = idempotency_key },
+	})
+end
+
+function M.link(shared_bot_id: string, local_bot_id: string): any
+	return host.call("settings.engine", {
+		method = "LinkSharedBot",
+		params = { sharedBotId = shared_bot_id, localBotId = local_bot_id },
+	})
+end
+
+function M.unlink(shared_bot_id: string, local_bot_id: string): any
+	return host.call("settings.engine", {
+		method = "UnlinkSharedBot",
+		params = { sharedBotId = shared_bot_id, localBotId = local_bot_id },
+	})
+end
+
+-- Pass one shared-log message to a local bot. The engine wraps it in a
+-- provenance quote carrying sender, member, Shared Bot and fetch time; the
+-- quoted text stays data and never becomes local instructions.
+function M.use_in_bot(shared_bot_id: string, message_id: string, local_bot_id: string?): any
+	local params: any = { sharedBotId = shared_bot_id, messageId = message_id }
+	if local_bot_id then
+		params.localBotId = local_bot_id
+	end
+	return host.call("settings.engine", {
+		method = "SendSharedMessageToLocalBot",
+		params = params,
+	})
 end
 
 return M
