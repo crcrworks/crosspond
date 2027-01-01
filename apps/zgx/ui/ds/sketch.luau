@@ -21,7 +21,7 @@ local function chrome(): string
 	return "$zeron.composer.solid"
 end
 
-type Tool = "pen" | "line" | "rect" | "ellipse" | "pan"
+type Tool = "select" | "pen" | "line" | "rect" | "ellipse" | "pan"
 
 type Stroke = {
 	id: number,
@@ -36,20 +36,107 @@ type Stroke = {
 }
 
 type Gesture = {
-	kind: "draw" | "pan",
+	kind: "draw" | "pan" | "move",
 	sx: number,
 	sy: number,
+	wx: number?,
+	wy: number?,
 	view: { x: number, y: number, zoom: number },
+	index: number?,
+	id: number?,
+	start: Stroke?,
+	moved: boolean?,
 }
 
 -- Pointer bookkeeping stays out of signals: a gesture is read by handlers,
--- never drawn; the drawing's own state carries what shows.
+-- never drawn; the drawing's own state carries what shows. `space` is the
+-- held-Space pan, regardless of the tool chosen.
 local gesture: Gesture? = nil
+local space = false
 local next_id = 0
 local cursor = ui.state("composer_sketch_cursor", "crosshair" :: Cursor)
 
+local function idle_cursor(tool: Tool): Cursor
+	if tool == "pan" then
+		return "grab"
+	elseif tool == "select" then
+		return "default"
+	end
+	return "crosshair"
+end
+
 local function to_world(v: { x: number, y: number, zoom: number }, sx: number, sy: number): (number, number)
 	return (sx - v.x) / v.zoom, (sy - v.y) / v.zoom
+end
+
+local function to_screen(v: { x: number, y: number, zoom: number }, wx: number, wy: number): (number, number)
+	return wx * v.zoom + v.x, wy * v.zoom + v.y
+end
+
+local function segment_hit(px: number, py: number, x1: number, y1: number, x2: number, y2: number, r: number): boolean
+	local dx, dy = x2 - x1, y2 - y1
+	local len2 = dx * dx + dy * dy
+	local t = if len2 > 1e-9 then math.clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1) else 0
+	local qx, qy = x1 + dx * t, y1 + dy * t
+	local ex, ey = px - qx, py - qy
+	return ex * ex + ey * ey <= r * r
+end
+
+-- Whether world point (`x`, `y`) hits stroke `s`, with `slack` world points
+-- around it (a screen-sized grab radius divided by zoom).
+local function hit(s: Stroke, x: number, y: number, slack: number): boolean
+	local r = math.max(1, s.width) / 2 + slack
+	if s.kind == "pen" and s.points then
+		local points = s.points
+		if #points == 1 then
+			local dx, dy = x - points[1][1], y - points[1][2]
+			return dx * dx + dy * dy <= r * r
+		end
+		for i = 2, #points do
+			local a, b = points[i - 1], points[i]
+			if segment_hit(x, y, a[1], a[2], b[1], b[2], r) then
+				return true
+			end
+		end
+		return false
+	elseif s.kind == "line" then
+		return segment_hit(x, y, s.x1, s.y1, s.x2, s.y2, r)
+	end
+	local x1 = math.min(s.x1, s.x2) - slack
+	local y1 = math.min(s.y1, s.y2) - slack
+	local x2 = math.max(s.x1, s.x2) + slack
+	local y2 = math.max(s.y1, s.y2) + slack
+	if s.kind == "ellipse" then
+		local rx, ry = math.max((x2 - x1) / 2, 1), math.max((y2 - y1) / 2, 1)
+		local dx, dy = (x - (x1 + x2) / 2) / rx, (y - (y1 + y2) / 2) / ry
+		return dx * dx + dy * dy <= 1
+	end
+	return x >= x1 and x <= x2 and y >= y1 and y <= y2
+end
+
+local function shape_at(strokes: { Stroke }, x: number, y: number, slack: number): number?
+	for i = #strokes, 1, -1 do
+		if hit(strokes[i], x, y, slack) then
+			return i
+		end
+	end
+	return nil
+end
+
+local function translated(s: Stroke, dx: number, dy: number): Stroke
+	local one = table.clone(s)
+	one.x1 = s.x1 + dx
+	one.y1 = s.y1 + dy
+	one.x2 = s.x2 + dx
+	one.y2 = s.y2 + dy
+	if s.kind == "pen" and s.points then
+		local points = table.clone(s.points)
+		for i, p in points do
+			points[i] = { p[1] + dx, p[2] + dy }
+		end
+		one.points = points
+	end
+	return one
 end
 
 local function bounds_of(strokes: { Stroke }): { x: number, y: number, w: number, h: number }
@@ -133,6 +220,7 @@ function M.Sketch(props: Props): Node
 	local past = ui.use_state({} :: { { Stroke } })
 	local future = ui.use_state({} :: { { Stroke } })
 	local tool = ui.use_state("pen" :: Tool)
+	local selected = ui.use_state(0 :: number)
 	local view = ui.use_state({ x = 0, y = 0, zoom = 1 })
 	local board = ui.use_state({ w = 640, h = 360 })
 	local generating = ui.use_state(false)
@@ -141,11 +229,26 @@ function M.Sketch(props: Props): Node
 	ui.on_cleanup(function()
 		alive = false
 		gesture = nil
+		space = false
 	end)
 
 	local function set_tool(next: Tool)
 		tool:set(next)
-		cursor:set(if next == "pan" then "grab" else "crosshair")
+		gesture = nil
+		cursor:set(idle_cursor(next))
+	end
+
+	local function drop_stale_selection()
+		local id = selected:peek()
+		if id == 0 then
+			return
+		end
+		for _, s in items:peek() do
+			if s.id == id then
+				return
+			end
+		end
+		selected:set(0)
 	end
 
 	local function remember()
@@ -170,6 +273,7 @@ function M.Sketch(props: Props): Node
 		past:set(keep)
 		future:set(forward)
 		items:set(prev or {})
+		drop_stale_selection()
 	end
 
 	local function redo()
@@ -184,6 +288,7 @@ function M.Sketch(props: Props): Node
 		future:set(keep)
 		past:set(back)
 		items:set(next_items or {})
+		drop_stale_selection()
 	end
 
 	local function clear()
@@ -192,6 +297,7 @@ function M.Sketch(props: Props): Node
 		end
 		remember()
 		items:set({})
+		selected:set(0)
 	end
 
 	local function zoom_about(factor: number, sx: number, sy: number)
@@ -209,12 +315,43 @@ function M.Sketch(props: Props): Node
 	local function press(e: PointerEvent)
 		local v = view:peek()
 		local current = tool:peek()
-		if current == "pan" then
+		-- The Hand tool, or Space held over any tool, drags the view.
+		-- (Middle-button drag is not offered by zgx's pointer events: a
+		-- PointerEvent names its position, never its button, and a canvas's
+		-- `on_aux_click` hears a middle press only once it is released.)
+		if current == "pan" or space then
 			gesture = { kind = "pan", sx = e.local_x, sy = e.local_y, view = v }
 			cursor:set("grabbing")
 			return
 		end
 		local wx, wy = to_world(v, e.local_x, e.local_y)
+		if current == "select" then
+			local list = items:peek()
+			local slack = 6 / math.max(v.zoom, 0.01)
+			local index = shape_at(list, wx, wy, slack)
+			local s = index and list[index]
+			if index and s then
+				selected:set(s.id)
+				gesture = {
+					kind = "move",
+					sx = e.local_x,
+					sy = e.local_y,
+					wx = wx,
+					wy = wy,
+					view = v,
+					index = index,
+					id = s.id,
+					start = s,
+					moved = false,
+				}
+				cursor:set("move")
+			else
+				selected:set(0)
+				gesture = nil
+			end
+			return
+		end
+		selected:set(0)
 		next_id += 1
 		local s: Stroke = {
 			id = next_id,
@@ -245,6 +382,29 @@ function M.Sketch(props: Props): Node
 				y = v.y + e.local_y - gesture.sy,
 				zoom = v.zoom,
 			})
+			return
+		end
+		if gesture.kind == "move" then
+			local start = gesture.start
+			local index = gesture.index
+			if not start or not index then
+				return
+			end
+			if not gesture.moved then
+				if math.abs(e.local_x - gesture.sx) + math.abs(e.local_y - gesture.sy) < 2 then
+					return
+				end
+				gesture.moved = true
+				remember()
+			end
+			local v = view:peek()
+			local wx, wy = to_world(v, e.local_x, e.local_y)
+			local dx, dy = wx - (gesture.wx or 0), wy - (gesture.wy or 0)
+			local list = items:peek()
+			local current = list[index]
+			if current and current.id == gesture.id then
+				items:set_key(index, translated(start, dx, dy))
+			end
 			return
 		end
 		local v = view:peek()
@@ -292,7 +452,12 @@ function M.Sketch(props: Props): Node
 		end
 		if gesture.kind == "pan" then
 			gesture = nil
-			cursor:set(if tool:peek() == "pan" then "grab" else "crosshair")
+			cursor:set(if space then "grab" else idle_cursor(tool:peek()))
+			return
+		end
+		if gesture.kind == "move" then
+			gesture = nil
+			cursor:set(idle_cursor(tool:peek()))
 			return
 		end
 		-- Drop a click that never moved from the shape tools (a pen click is a
@@ -322,6 +487,16 @@ function M.Sketch(props: Props): Node
 			props.on_close()
 			return true
 		end
+		if e.key == " " then
+			if e.shift or e.cmd or e.ctrl or e.alt or e.meta then
+				return false
+			end
+			space = true
+			if gesture == nil then
+				cursor:set("grab")
+			end
+			return true
+		end
 		local lower = string.lower(e.key)
 		if (e.cmd or e.ctrl or e.meta) and lower == "z" then
 			if e.shift then
@@ -334,20 +509,35 @@ function M.Sketch(props: Props): Node
 		if e.cmd or e.ctrl or e.meta or e.alt then
 			return false
 		end
-		if lower == "p" then
+		if lower == "v" then
+			set_tool("select")
+		elseif lower == "b" or lower == "p" then
 			set_tool("pen")
 		elseif lower == "l" then
 			set_tool("line")
 		elseif lower == "r" then
 			set_tool("rect")
-		elseif lower == "o" then
+		elseif lower == "o" or lower == "e" then
 			set_tool("ellipse")
 		elseif lower == "h" then
 			set_tool("pan")
+		elseif utf8.len(e.key) == 1 then
+			-- A bare printable key over the open pad belongs to the pad, not
+			-- to the shell's type-into-the-composer shortcut behind it.
+			return true
 		else
 			return false
 		end
 		return true
+	end
+
+	local function key_up(k: string): boolean
+		if k == " " and space then
+			space = false
+			cursor:set(if gesture and gesture.kind == "pan" then "grabbing" else idle_cursor(tool:peek()))
+			return true
+		end
+		return false
 	end
 
 	local function attach()
@@ -404,6 +594,9 @@ function M.Sketch(props: Props): Node
 			lit = function(): boolean
 				return tool:get() == name
 			end,
+			pressed = function(): boolean
+				return tool:get() == name
+			end,
 			on_click = function()
 				set_tool(name)
 			end,
@@ -420,6 +613,38 @@ function M.Sketch(props: Props): Node
 		draw_item = draw_stroke,
 	}
 
+	-- What keeps its size on screen as the view zooms: the selection's
+	-- outline, drawn on its own canvas over the strokes.
+	local marks = ui.canvas {
+		id = "composer-sketch-marks",
+		w_full = true,
+		h_full = true,
+		view = view,
+		pointer_events = "none",
+		draw = function(c: Canvas, _w: number, _h: number)
+			if tool:get() ~= "select" then
+				return
+			end
+			local id = selected:get()
+			if id == 0 then
+				return
+			end
+			local v = view:get()
+			local zoom = math.max(v.zoom, 0.01)
+			for _, s in items:get() do
+				if s.id == id then
+					local b = bounds_of({ s })
+					local pad = 4 / zoom
+					local x, y = to_screen(v, b.x - pad, b.y - pad)
+					local w, h = (b.w + pad * 2) * zoom, (b.h + pad * 2) * zoom
+					local radius = math.min(4, w / 2, h / 2)
+					c:stroke(ui.path():rect(x, y, math.max(w, 0.01), math.max(h, 0.01), radius), "$accent", 1.5)
+					break
+				end
+			end
+		end,
+	}
+
 	local board_node = ui.overlay {
 		id = "composer-sketch-board",
 		grow = 1,
@@ -433,8 +658,23 @@ function M.Sketch(props: Props): Node
 			return cursor:get()
 		end,
 		on_mount = function(el: any)
-			cursor:set(if tool:peek() == "pan" then "grab" else "crosshair")
-			el:focus()
+			cursor:set(idle_cursor(tool:peek()))
+			-- (The menu that opened the pad takes focus back as it closes; try
+			-- again over the next frames until the board has the keys.)
+			if el:focus() then
+				return
+			end
+			local tries = 0
+			local function take()
+				if not alive then
+					return
+				end
+				tries += 1
+				if not el:focus() and tries < 10 then
+					ui.after(16, take)
+				end
+			end
+			ui.after(0, take)
 		end,
 		on_resize = function(size: { w: number, h: number })
 			local b = board:peek()
@@ -445,7 +685,6 @@ function M.Sketch(props: Props): Node
 		on_press = press,
 		on_pointer_move = move,
 		on_release = release,
-		on_key = key,
 		on_wheel = function(e: WheelEvent): boolean
 			if e.meta or e.ctrl then
 				zoom_about(math.exp(-e.dy * 0.01), e.local_x, e.local_y)
@@ -460,6 +699,7 @@ function M.Sketch(props: Props): Node
 			return true
 		end,
 		drawing,
+		marks,
 	}
 
 	return ui.column {
@@ -472,6 +712,10 @@ function M.Sketch(props: Props): Node
 		bottom = 0,
 		bg = chrome,
 		overflow = "hidden",
+		-- Keys bubble here from the board and the toolbar alike: they are the
+		-- open pad's only while focus is in it, never the window's behind it.
+		on_key = key,
+		on_key_up = key_up,
 		ui.row {
 			id = "composer-sketch-toolbar",
 			w_full = true,
@@ -483,6 +727,7 @@ function M.Sketch(props: Props): Node
 			border_sides = { 0, 0, 1, 0 },
 			border_color = "$border",
 			bg = chrome,
+			tool_button("select", "cursor", "ds.composer.sketch.select"),
 			tool_button("pen", "pen", "ds.composer.sketch.pen"),
 			tool_button("line", "sketch-line", "ds.composer.sketch.line"),
 			tool_button("rect", "sketch-rect", "ds.composer.sketch.rect"),
@@ -567,13 +812,7 @@ function M.Sketch(props: Props): Node
 			border_sides = { 1, 0, 0, 0 },
 			border_color = "$border",
 			bg = chrome,
-			ui.text {
-				locale.t("ds.composer.sketch.hint"),
-				grow = 1,
-				min_w = 0,
-				text_size = "$font.size.sm",
-				color = "$text.tertiary",
-			},
+			ui.div { grow = 1, min_w = 0 },
 			Button {
 				locale.t("ds.composer.sketch.cancel"),
 				tone = "ghost",

@@ -698,6 +698,7 @@
       "sketch": {
         "open": "草图",
         "title": "草图",
+        "select": "选择",
         "pen": "画笔",
         "line": "直线",
         "rect": "矩形",
@@ -709,8 +710,7 @@
         "zoom_in": "放大",
         "zoom_out": "缩小",
         "cancel": "取消",
-        "confirm": "附上草图",
-        "hint": "用画笔或形状绘制，然后将草图附到消息中。"
+        "confirm": "附上草图"
       }
     },
     "markdown": {

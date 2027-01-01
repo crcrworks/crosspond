@@ -25,6 +25,39 @@ local function open_sketch(app: any)
 	app:frames(30)
 end
 
+local function tool_pressed(app: any, label: string): boolean
+	local tree = app:tree(`role:button "{label}"`)
+	return string.find(tree, " pressed", 1, true) ~= nil and string.find(tree, "not-pressed", 1, true) == nil
+end
+
+local function attach_and_len(app: any): number
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	app:click('role:button "Attach sketch"')
+	expect(app:wait("#composer-sketch", { gone = true, timeout_ms = 3000 })).to_be(true)
+	app:frames(30)
+	local calls = tostring(app:state("calls") or "")
+	local last = nil
+	for call in string.gmatch(calls, "sketch_save:[^,]+") do
+		last = call
+	end
+	expect(last).never.to_be_nil()
+	return tonumber(string.match(last, ":(%d+)$")) or -1
+end
+
+-- Two strokes crossing at the board's drag start: a long rectangle to the
+-- actions row and a line up to the toolbar.
+local function two_strokes(app: any)
+	open_sketch(app)
+	app:click('role:button "Rectangle"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(10)
+	app:click('role:button "Line"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-toolbar")
+	app:frames(20)
+end
+
 test("sketch: + offers Sketch, opening it grows the pill and keeps a roomy new chat's top", function()
 	local app = chat(1000, 1200)
 	local before = box(app, "#chat-composer")
@@ -102,4 +135,143 @@ test("sketch: Escape cancels without attaching, and the draft takes focus again"
 	expect(focused).never.to_be_nil()
 	expect(focused).to_contain('textbox "Message"')
 	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: the helper message is gone, and tool shortcuts pick each tool", function()
+	local app = chat(1000, 900)
+	open_sketch(app)
+	expect(app:tree("#composer-sketch-actions")).never.to_contain("Draw with pen or shapes")
+	expect(tool_pressed(app, "Draw")).to_be(true)
+	expect(tool_pressed(app, "Select")).to_be(false)
+	local cases = {
+		{ "v", "Select" },
+		{ "b", "Draw" },
+		{ "l", "Line" },
+		{ "r", "Rectangle" },
+		{ "e", "Ellipse" },
+		{ "o", "Ellipse" },
+		{ "h", "Pan" },
+		{ "p", "Draw" },
+	}
+	for _, case in cases do
+		app:key(case[1])
+		app:frames(10)
+		expect(`{case[1]}: {tool_pressed(app, case[2])}`).to_be(`{case[1]}: true`)
+	end
+	app:key("v")
+	app:frames(10)
+	expect(tool_pressed(app, "Select")).to_be(true)
+	expect(tool_pressed(app, "Draw")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: tool shortcuts stay out of the composer while Sketch is closed", function()
+	local app = chat(1000, 900)
+	app:type('role:textbox "Message"', "vbr")
+	app:frames(10)
+	expect(app:text('role:textbox "Message"')).to_be("vbr")
+	app:key("v")
+	app:key("r")
+	app:key("h")
+	app:frames(10)
+	expect(app:has("#composer-sketch")).to_be(false)
+	expect(app:text('role:textbox "Message"')).to_be("vbr")
+	open_sketch(app)
+	expect(tool_pressed(app, "Draw")).to_be(true)
+	expect(tool_pressed(app, "Select")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: tool shortcuts leave another field's keys alone", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Fix the build"')
+	app:frames(30)
+	open_sketch(app)
+	app:key("l")
+	app:frames(10)
+	expect(tool_pressed(app, "Line")).to_be(true)
+	app:command("shell.palette")
+	app:frames(30)
+	app:type("#palette-search", "v")
+	app:key("b")
+	app:frames(10)
+	expect(app:text("#palette-search")).to_be("v")
+	app:key("Escape")
+	app:frames(30)
+	expect(app:has("#composer-sketch-board")).to_be(true)
+	expect(tool_pressed(app, "Line")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: Select drags a shape and Undo/Redo treat the move as one step", function()
+	local app = chat(1000, 900)
+	open_sketch(app)
+	app:click('role:button "Rectangle"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	app:click('role:button "Select"')
+	app:frames(10)
+	expect(tool_pressed(app, "Select")).to_be(true)
+	-- The drag starts on the rectangle's top-left corner and moves it.
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	-- One Undo puts the shape back, leaving the drawing (not removing it).
+	app:click('role:button "Undo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	-- Redo moves it again; two Undos from there remove the shape itself.
+	app:click('role:button "Redo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	app:click('role:button "Undo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	app:click('role:button "Undo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
+	app:click('role:button "Redo"')
+	app:click('role:button "Redo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: Select moves the chosen stroke, and Undo/Redo restore the drawing", function()
+	local baseline = chat(1000, 900)
+	two_strokes(baseline)
+	local before = attach_and_len(baseline)
+
+	local moved = chat(1000, 900)
+	two_strokes(moved)
+	moved:key("v")
+	moved:frames(10)
+	moved:drag("#composer-sketch-board", "#composer-sketch-actions")
+	moved:frames(20)
+	local after = attach_and_len(moved)
+	expect(after).never.to_be(before)
+
+	local undone = chat(1000, 900)
+	two_strokes(undone)
+	undone:key("v")
+	undone:frames(10)
+	undone:drag("#composer-sketch-board", "#composer-sketch-actions")
+	undone:frames(20)
+	undone:click('role:button "Undo"')
+	undone:frames(10)
+	expect(attach_and_len(undone)).to_be(before)
+
+	local redone = chat(1000, 900)
+	two_strokes(redone)
+	redone:key("v")
+	redone:frames(10)
+	redone:drag("#composer-sketch-board", "#composer-sketch-actions")
+	redone:frames(20)
+	redone:click('role:button "Undo"')
+	redone:click('role:button "Redo"')
+	redone:frames(10)
+	expect(attach_and_len(redone)).to_be(after)
 end)
