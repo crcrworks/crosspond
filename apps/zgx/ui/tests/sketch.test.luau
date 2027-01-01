@@ -275,3 +275,42 @@ test("sketch: Select moves the chosen stroke, and Undo/Redo restore the drawing"
 	redone:frames(10)
 	expect(attach_and_len(redone)).to_be(after)
 end)
+
+test("sketch: the selection box stays on the selected shape across pan and zoom", function()
+	local app = chat(1000, 900)
+	open_sketch(app)
+	app:click('role:button "Rectangle"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	app:click('role:button "Select"')
+	app:frames(10)
+	-- Select the rectangle and leave it selected.
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	expect(app:has("#composer-sketch-selection")).to_be(true)
+	local board = box(app, "#composer-sketch-board")
+	local initial = box(app, "#composer-sketch-selection")
+	expect(initial[3] > 0 and initial[4] > 0).to_be(true)
+
+	-- An unmodified wheel pans the view; the outline follows the shape.
+	app:wheel("#composer-sketch-board", { dx = 24, dy = 30 })
+	app:frames(20)
+	local panned = box(app, "#composer-sketch-selection")
+	expect(math.abs(panned[1] - (initial[1] - 24)) <= 1.5).to_be(true)
+	expect(math.abs(panned[2] - (initial[2] - 30)) <= 1.5).to_be(true)
+	expect(math.abs(panned[3] - initial[3]) <= 1.5).to_be(true)
+	expect(math.abs(panned[4] - initial[4]) <= 1.5).to_be(true)
+
+	-- Zooming about the board's middle scales the outline about that same point.
+	app:click('role:button "Zoom in"')
+	app:frames(20)
+	expect(app:tree("#composer-sketch-toolbar")).to_contain("125%")
+	local zoomed = box(app, "#composer-sketch-selection")
+	local cx, cy = board[1] + board[3] / 2, board[2] + board[4] / 2
+	expect(math.abs(zoomed[1] - (cx + (panned[1] - cx) * 1.25)) <= 2.5).to_be(true)
+	expect(math.abs(zoomed[2] - (cy + (panned[2] - cy) * 1.25)) <= 2.5).to_be(true)
+	expect(math.abs(zoomed[3] - panned[3] * 1.25) <= 2).to_be(true)
+	expect(math.abs(zoomed[4] - panned[4] * 1.25) <= 2).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
