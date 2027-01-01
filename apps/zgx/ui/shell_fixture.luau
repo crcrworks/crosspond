@@ -1215,6 +1215,69 @@ ui.command {
 				links = {
 					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
 				},
+				memoryEntries = {
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryRevisions = {
+					{ key = "notes", body = "Owner guidance v1\nDecisions start here.", revision = 1, updatedAt = stamp(at - 2 * HOUR) },
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "owner", state = "active" },
+				replica = false,
+			},
+		})
+	end,
+}
+-- Shared Bot v1 (PR 6): the owner's Shared Bot with shared memory entries and
+-- retained revision history, so the owner diff-approval and rollback UI can be
+-- exercised. The same document shape `WatchSharedBots` publishes.
+ui.command {
+	id = "fixture.shared_memory",
+	title = "Fixture: an owner's editable Shared Bot memory with history",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		shared_bots.seed({
+			{
+				id = "team-notes",
+				title = "Team notes",
+				ownerMemberId = "owner",
+				status = "active",
+				shareMessages = true,
+				shareMemory = true,
+				members = {
+					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
+				},
+				profiles = {
+					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
+					{ memberId = "mei", displayName = "Mei", model = "gpt-5.1", harness = "codex", updatedAt = stamp(at - 2 * HOUR) },
+				},
+				links = {
+					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
+				},
+				messages = {
+					{
+						id = "shared-message-1",
+						seq = 1,
+						roomId = "shared",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "user",
+						text = "Welcome to the shared room.",
+						createdAt = stamp(at - 3 * HOUR),
+					},
+				},
+				memoryEntries = {
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryRevisions = {
+					{ key = "notes", body = "Owner guidance v1\nDecisions start here.", revision = 1, updatedAt = stamp(at - 2 * HOUR) },
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
 				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "owner", state = "active" },
 				replica = false,
 			},
@@ -1282,6 +1345,13 @@ ui.command {
 						payload = { roomId = "shared", kind = "user", text = "Still waiting to send this note." },
 						state = "pending",
 					},
+				},
+				memoryEntries = {
+					{ key = "notes", body = "Data https://example.com literal.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryRevisions = {
+					{ key = "notes", body = "Shared rule: review before posting.", revision = 1, updatedAt = stamp(at - 2 * HOUR) },
+					{ key = "notes", body = "Data https://example.com literal.", revision = 2, updatedAt = stamp(at - HOUR) },
 				},
 				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "mei", state = "active" },
 				replica = true,

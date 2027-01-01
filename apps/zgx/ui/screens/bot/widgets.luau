@@ -907,6 +907,26 @@ local SharedMembersWidget = ui.component(function(props: {
 	local posting = ui.use_state(false)
 	local outbox_busy = ui.use_state(false)
 	local link_open = ui.use_state(false)
+	-- Shared memory: owner-only edit with explicit diff approval, retained
+	-- revision history with rollback, read-only on member replicas.
+	local memory_key = ui.use_state("")
+	local memory_body = ui.use_state("")
+	local memory_error = ui.use_state("")
+	local memory_preview_open = ui.use_state(false)
+	local memory_preview_loading = ui.use_state(false)
+	local memory_preview_result = ui.use_state(nil :: any)
+	local memory_preview_payload = ui.use_state(nil :: any)
+	local memory_busy = ui.use_state(false)
+	local rollback_open = ui.use_state(false)
+	local rollback_loading = ui.use_state(false)
+	local rollback_target = ui.use_state(nil :: any)
+	local rollback_diff = ui.use_state(nil :: any)
+	local memory_entries = ui.computed(function(): { SharedBotsStore.SharedMemoryEntry }
+		return SharedBotsStore.memory_entries(doc:get())
+	end)
+	local memory_history = ui.computed(function(): { SharedBotsStore.SharedMemoryRevision }
+		return SharedBotsStore.memory_revisions(doc:get())
+	end)
 
 	local function local_bot_name(id: string): string
 		for _, b in sessions.bots:get() do
@@ -1178,6 +1198,236 @@ local SharedMembersWidget = ui.component(function(props: {
 		end)
 	end
 
+	local function memory_diff_line(l: any, index: number): Node
+		if l.kind == "hunk" then
+			return ui.text {
+				id = `shared-bot-memory-diff-line-{index}`,
+				class = "shared-bot-memory-diff-hunk",
+				l.text or "",
+				literal = true,
+				h = 20,
+				px = "$space.3",
+				font = "$font.mono",
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			}
+		end
+		local wash = if l.kind == "+" then "$zeron.tone.success.wash" elseif l.kind == "-" then "$zeron.tone.danger.wash" else nil
+		local ink = if l.kind == "+" then "$zeron.diff.added" elseif l.kind == "-" then "$zeron.diff.removed" else "$text.tertiary"
+		local function num(n: number?): Node
+			return ui.text {
+				if n then tostring(n) else "",
+				w = 34,
+				shrink = 0,
+				align = "right",
+				font = "$font.mono",
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+				tabular = true,
+			}
+		end
+		return ui.row {
+			id = `shared-bot-memory-diff-line-{index}`,
+			class = `shared-bot-memory-diff-line shared-bot-memory-diff-{l.kind ~= " " and l.kind or "same"}`,
+			w_full = true,
+			h = 20,
+			items = "center",
+			bg = wash,
+			num(l.old),
+			num(l.new),
+			ui.text { l.kind, w = 16, shrink = 0, align = "center", font = "$font.mono", text_size = "$font.size.sm", color = ink },
+			ui.text {
+				string.gsub(l.text or "", "\t", "    "),
+				literal = true,
+				shrink = 0,
+				pr = "$space.3",
+				font = "$font.mono",
+				text_size = "$font.size.xs",
+				color = "$text.primary",
+			},
+		}
+	end
+
+	local function memory_diff_view(d: any): Node
+		local rows: { Node } = {}
+		local lines = if type(d) == "table" and type(d.lines) == "table" then d.lines else {}
+		for i, l in lines do
+			table.insert(rows, memory_diff_line(l, i))
+		end
+		if type(d) == "table" and (d.more or 0) > 0 then
+			table.insert(rows, ui.text {
+				locale.s("bot_dashboard.widgets.shared_memory.more_lines", { count = d.more }),
+				px = "$space.3",
+				py = "$space.2",
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			})
+		end
+		return ui.column {
+			id = "shared-bot-memory-diff",
+			class = "shared-bot-memory-diff",
+			w_full = true,
+			rounded = "$radius.md",
+			bg = "$zeron.code.wash",
+			overflow = "hidden",
+			py = "$space.1",
+			ui.scroll {
+				w_full = true,
+				max_h = 220,
+				fade = { 10, 10 },
+				fade_overflow = true,
+				ui.column { w_full = true, table.unpack(rows) },
+			},
+		}
+	end
+
+	local function open_memory_preview()
+		local d = doc:peek()
+		if d == nil or memory_busy:peek() then
+			return
+		end
+		local key = string.match(memory_key:peek(), "^%s*(.-)%s*$") or ""
+		if key == "" then
+			memory_error:set(locale.s("bot_dashboard.widgets.shared_memory.key_required"))
+			return
+		end
+		local body = memory_body:peek()
+		memory_error:set("")
+		memory_busy:set(false)
+		memory_preview_result:set(nil)
+		memory_preview_payload:set({ key = key, body = body })
+		memory_preview_loading:set(true)
+		memory_preview_open:set(true)
+		local ok, promise = pcall(SharedBotsStore.preview_memory, d.id, key, body)
+		if not ok then
+			memory_preview_loading:set(false)
+			memory_preview_open:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function(res)
+			memory_preview_loading:set(false)
+			memory_preview_result:set(res)
+		end, function(err)
+			memory_preview_loading:set(false)
+			memory_preview_open:set(false)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function confirm_memory_edit()
+		local d = doc:peek()
+		local res = memory_preview_result:peek()
+		local payload = memory_preview_payload:peek()
+		if d == nil or res == nil or payload == nil or memory_busy:peek() then
+			return
+		end
+		if res.hasChanges == false then
+			return
+		end
+		memory_busy:set(true)
+		memory_error:set("")
+		local ok, promise = pcall(
+			SharedBotsStore.apply_memory,
+			d.id,
+			payload.key,
+			payload.body,
+			res.baseRevision
+		)
+		if not ok then
+			memory_busy:set(false)
+			memory_preview_open:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			memory_busy:set(false)
+			memory_preview_open:set(false)
+			memory_preview_result:set(nil)
+			memory_key:set("")
+			memory_body:set("")
+		end, function(err)
+			memory_busy:set(false)
+			memory_preview_open:set(false)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function open_rollback(revision: SharedBotsStore.SharedMemoryRevision)
+		local d = doc:peek()
+		if d == nil or memory_busy:peek() then
+			return
+		end
+		memory_error:set("")
+		rollback_target:set(revision)
+		rollback_diff:set(nil)
+		rollback_loading:set(true)
+		rollback_open:set(true)
+		-- Show the exact change before approving the rollback (read-only
+		-- preview; the rollback itself only runs after confirmation).
+		local ok, promise = pcall(SharedBotsStore.preview_memory, d.id, revision.key, revision.body)
+		if not ok then
+			rollback_loading:set(false)
+			rollback_open:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function(res)
+			rollback_loading:set(false)
+			rollback_diff:set(res.diff)
+		end, function(err)
+			rollback_loading:set(false)
+			rollback_open:set(false)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function confirm_rollback()
+		local d = doc:peek()
+		local target = rollback_target:peek()
+		if d == nil or target == nil or memory_busy:peek() then
+			return
+		end
+		memory_busy:set(true)
+		memory_error:set("")
+		local ok, promise = pcall(SharedBotsStore.rollback_memory, d.id, target.key, target.revision)
+		if not ok then
+			memory_busy:set(false)
+			rollback_open:set(false)
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			memory_busy:set(false)
+			rollback_open:set(false)
+			rollback_diff:set(nil)
+		end, function(err)
+			memory_busy:set(false)
+			rollback_open:set(false)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function use_memory_in_bot(entry: SharedBotsStore.SharedMemoryEntry)
+		local d = doc:peek()
+		if d == nil then
+			return
+		end
+		memory_error:set("")
+		local ok, promise = pcall(SharedBotsStore.use_memory_in_bot, d.id, entry.key)
+		if not ok then
+			memory_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function(res)
+			if res and res.chatId and res.chatId ~= "" then
+				props.opening_chat(res.chatId, d.title or "Shared")
+			end
+		end, function(err)
+			memory_error:set(shared_error_text(err))
+		end)
+	end
+
 	local function log_row(message: SharedBotsStore.Message): Node
 		local at = SharedBotsStore.time(message.createdAt)
 		local has_link = #links:get() > 0
@@ -1370,6 +1620,122 @@ local SharedMembersWidget = ui.component(function(props: {
 				w_full = true,
 			}),
 		},
+	}
+
+	local memory_preview_view = ui.column {
+		id = "shared-bot-memory-preview",
+		w_full = true,
+		gap = "$space.2",
+		ui.show(function(): boolean
+			return memory_preview_loading:get()
+		end, ui.text {
+			id = "shared-bot-memory-preview-loading",
+			locale.t("bot_dashboard.widgets.shared_memory.checking"),
+			text_size = SUB,
+			color = "$text.secondary",
+		}),
+		ui.show(function(): boolean
+			return not memory_preview_loading:get() and memory_preview_result:get() ~= nil
+		end, function(): Node
+			local res = memory_preview_result:get()
+			return ui.column {
+				id = "shared-bot-memory-preview-result",
+				w_full = true,
+				gap = "$space.2",
+				ui.text {
+					id = "shared-bot-memory-preview-summary",
+					function(): string
+						if res.isNew then
+							return locale.s("bot_dashboard.widgets.shared_memory.new_entry", {
+								key = (memory_preview_payload:get() or {}).key or "",
+								revision = res.proposedRevision or 1,
+							})
+						elseif res.hasChanges == false then
+							return locale.s("bot_dashboard.widgets.shared_memory.no_changes")
+						end
+						return locale.s("bot_dashboard.widgets.shared_memory.change_summary", {
+							key = (memory_preview_payload:get() or {}).key or "",
+							from = res.baseRevision or 0,
+							to = res.proposedRevision or 0,
+						})
+					end,
+					text_size = SUB,
+					color = "$text.secondary",
+				},
+				ui.show(function(): boolean
+					return res.hasChanges ~= false
+				end, memory_diff_view(res.diff)),
+			}
+		end),
+	}
+
+	local memory_edit_dialog = ds.Dialog {
+		open = memory_preview_open,
+		size = "md",
+		title = locale.t("bot_dashboard.widgets.shared_memory.confirm_title"),
+		body = locale.t("bot_dashboard.widgets.shared_memory.confirm_body"),
+		confirm = {
+			label = locale.t("bot_dashboard.widgets.shared_memory.confirm_button"),
+			keep_open = true,
+			busy = function(): boolean
+				return memory_busy:get()
+			end,
+			disabled = function(): boolean
+				local res = memory_preview_result:get()
+				return memory_preview_loading:get() or res == nil or res.hasChanges == false
+			end,
+			on_click = confirm_memory_edit,
+		},
+		cancel = locale.t("bot_dashboard.widgets.shared_memory.cancel"),
+		memory_preview_view,
+	}
+
+	local rollback_view = ui.column {
+		id = "shared-bot-memory-rollback-dialog-body",
+		w_full = true,
+		gap = "$space.2",
+		ui.show(function(): boolean
+			return rollback_loading:get()
+		end, ui.text {
+			id = "shared-bot-memory-rollback-loading",
+			locale.t("bot_dashboard.widgets.shared_memory.checking"),
+			text_size = SUB,
+			color = "$text.secondary",
+		}),
+		ui.show(function(): boolean
+			return not rollback_loading:get() and rollback_diff:get() ~= nil
+		end, function(): Node
+			return memory_diff_view(rollback_diff:get())
+		end),
+	}
+
+	local rollback_dialog = ds.Dialog {
+		open = rollback_open,
+		size = "md",
+		title = locale.t("bot_dashboard.widgets.shared_memory.rollback_title"),
+		body = function(): string
+			local target = rollback_target:get()
+			if target == nil then
+				return locale.t("bot_dashboard.widgets.shared_memory.rollback_body")
+			end
+			return locale.s("bot_dashboard.widgets.shared_memory.rollback_confirm_body", {
+				key = target.key,
+				revision = target.revision,
+			})
+		end,
+		confirm = {
+			label = locale.t("bot_dashboard.widgets.shared_memory.rollback_button"),
+			keep_open = true,
+			busy = function(): boolean
+				return memory_busy:get()
+			end,
+			disabled = function(): boolean
+				return rollback_loading:get() or rollback_diff:get() == nil
+			end,
+			on_click = confirm_rollback,
+		},
+		cancel = locale.t("bot_dashboard.widgets.shared_memory.cancel"),
+		rollback_view,
 	}
 
 	return sections.card("bot-dashboard-shared-members-card", {
@@ -1666,6 +2032,232 @@ local SharedMembersWidget = ui.component(function(props: {
 						w_full = true,
 					}),
 				},
+				-- Shared memory (separate document): owner edits go through a
+				-- previewed diff + explicit approval; members are read-only.
+				ui.column {
+					id = "shared-bot-memory",
+					class = "shared-bot-memory",
+					w_full = true,
+					gap = "$space.1",
+					ui.row {
+						w_full = true,
+						items = "center",
+						justify = "between",
+						gap = "$space.1",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_memory.heading"),
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						ui.show(function(): boolean
+							return not SharedBotsStore.is_owner(doc:get())
+						end, ui.row {
+							id = "shared-bot-memory-readonly",
+							class = "shared-bot-memory-readonly",
+							items = "center",
+							badge.Badge {
+								locale.s("bot_dashboard.widgets.shared_memory.read_only"),
+								tone = "neutral",
+								size = "sm",
+								shape = "pill",
+							},
+						}),
+					},
+					ui.show(function(): boolean
+						return #memory_entries:get() == 0
+					end, ui.text {
+						id = "shared-bot-memory-empty",
+						locale.t("bot_dashboard.widgets.shared_memory.empty"),
+						text_size = SUB,
+						color = "$text.tertiary",
+					}),
+					ui.each(memory_entries, function(entry: SharedBotsStore.SharedMemoryEntry): Node
+						local current = entry
+						return ui.column {
+							id = `shared-bot-memory-entry-{entry.key}`,
+							class = "shared-bot-memory-entry",
+							w_full = true,
+							gap = "$zeron.space.hair",
+							px = "$space.2",
+							py = "$space.1",
+							rounded = "$radius.sm",
+							ui.row {
+								w_full = true,
+								items = "center",
+								justify = "between",
+								gap = "$space.1",
+								ui.text {
+									`{entry.key} · r{entry.revision}`,
+									class = "shared-bot-memory-entry-heading",
+									text_size = SUB,
+									weight = "$font.weight.medium",
+									color = "$text.primary",
+								},
+								ui.row {
+									items = "center",
+									gap = "$space.1",
+									ui.show(function(): boolean
+										return SharedBotsStore.is_owner(doc:get())
+									end, ds.Button {
+										locale.t("bot_dashboard.widgets.shared_memory.edit"),
+										id = `shared-bot-memory-edit-{entry.key}`,
+										tone = "ghost",
+										size = "xs",
+										on_click = function()
+											memory_key:set(current.key)
+											memory_body:set(current.body)
+											memory_error:set("")
+										end,
+									}),
+									ui.show(function(): boolean
+										return #links:get() > 0
+									end, ds.Button {
+										locale.t("bot_dashboard.widgets.shared_memory.use_in_bot"),
+										id = `shared-bot-memory-use-{entry.key}`,
+										tone = "ghost",
+										size = "xs",
+										on_click = function()
+											use_memory_in_bot(current)
+										end,
+									}),
+								},
+							},
+							ui.text {
+								entry.body,
+								id = `shared-bot-memory-body-{entry.key}`,
+								class = "shared-bot-memory-body",
+								literal = true,
+								wrap = true,
+								text_size = SUB,
+								color = "$text.secondary",
+							},
+						}
+					end, {
+						key = function(entry: SharedBotsStore.SharedMemoryEntry): string
+							return entry.key
+						end,
+						w_full = true,
+					}),
+					ui.show(function(): boolean
+						return SharedBotsStore.is_owner(doc:get())
+					end, ui.column {
+						id = "shared-bot-memory-editor",
+						class = "shared-bot-memory-editor",
+						w_full = true,
+						gap = "$space.1",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_memory.owner_only"),
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+						ds.TextField {
+							id = "shared-bot-memory-key",
+							value = memory_key,
+							label = locale.t("bot_dashboard.widgets.shared_memory.key_label"),
+							placeholder = locale.t("bot_dashboard.widgets.shared_memory.key_placeholder"),
+							w_full = true,
+						},
+						ds.TextArea {
+							id = "shared-bot-memory-draft",
+							value = memory_body,
+							label = locale.t("bot_dashboard.widgets.shared_memory.body_label"),
+							placeholder = locale.t("bot_dashboard.widgets.shared_memory.body_placeholder"),
+							rows = 3,
+							max_rows = 8,
+							w_full = true,
+						},
+						ui.row {
+							w_full = true,
+							justify = "end",
+							ds.Button {
+								locale.t("bot_dashboard.widgets.shared_memory.review"),
+								id = "shared-bot-memory-review",
+								tone = "secondary",
+								size = "sm",
+								disabled = function(): boolean
+									return (string.match(memory_key:get(), "^%s*(.-)%s*$") or "") == ""
+								end,
+								on_click = open_memory_preview,
+							},
+						},
+					}),
+					ui.show(function(): boolean
+						return #memory_history:get() > 0
+					end, ui.column {
+						id = "shared-bot-memory-history",
+						class = "shared-bot-memory-history",
+						w_full = true,
+						gap = "$space.1",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_memory.history_heading"),
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						ui.each(memory_history, function(revision: SharedBotsStore.SharedMemoryRevision): Node
+							local current = SharedBotsStore.memory_entry(doc:get(), revision.key)
+							local is_current = current ~= nil and current.revision == revision.revision
+							return ui.column {
+								id = `shared-bot-memory-revision-{revision.key}-{revision.revision}`,
+								class = "shared-bot-memory-revision",
+								w_full = true,
+								gap = "$zeron.space.hair",
+								px = "$space.2",
+								py = "$space.1",
+								rounded = "$radius.sm",
+								ui.row {
+									w_full = true,
+									items = "center",
+									justify = "between",
+									gap = "$space.1",
+									ui.text {
+										`{revision.key} · r{revision.revision}`,
+										text_size = SUB,
+										color = "$text.secondary",
+									},
+									ui.show(function(): boolean
+										return SharedBotsStore.is_owner(doc:get()) and not is_current
+									end, ds.Button {
+										locale.t("bot_dashboard.widgets.shared_memory.rollback"),
+										id = `shared-bot-memory-rollback-{revision.key}-{revision.revision}`,
+										tone = "ghost",
+										size = "xs",
+										on_click = function()
+											open_rollback(revision)
+										end,
+									}),
+								},
+								ui.text {
+									revision.body,
+									id = `shared-bot-memory-revision-body-{revision.key}-{revision.revision}`,
+									class = "shared-bot-memory-revision-body",
+									literal = true,
+									wrap = true,
+									text_size = SUB,
+									color = "$text.tertiary",
+								},
+							}
+						end, {
+							key = function(revision: SharedBotsStore.SharedMemoryRevision): string
+								return `{revision.key}@{revision.revision}`
+							end,
+							w_full = true,
+						}),
+					}),
+					ui.show(function(): boolean
+						return memory_error:get() ~= ""
+					end, ui.text {
+						id = "shared-bot-memory-error",
+						function(): string
+							return memory_error:get()
+						end,
+						literal = true,
+						wrap = true,
+						text_size = SUB,
+						color = "$danger",
+					}),
+				},
 				ui.show(function(): boolean
 					return room_error:get() ~= ""
 				end, ui.text {
@@ -1682,6 +2274,8 @@ local SharedMembersWidget = ui.component(function(props: {
 		},
 		post_dialog,
 		link_dialog,
+		memory_edit_dialog,
+		rollback_dialog,
 	})
 end)
 

@@ -31,9 +31,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeron_proto::{
     SharedAction, SharedBot, SharedBotLink, SharedBotMember, SharedBotRole, SharedBotStatus,
-    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMessage, SharedMessageKind,
-    SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedSubject, check_shared_acl,
-    check_shared_profile_write, valid_shared_bot_id,
+    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMemoryRevision, SharedMessage,
+    SharedMessageKind, SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedSubject,
+    check_shared_acl, check_shared_profile_write, valid_shared_bot_id,
 };
 
 use crate::EngineError;
@@ -64,6 +64,9 @@ struct SharedBotDocFile {
 #[serde(default, rename_all = "camelCase")]
 struct SharedMemoryDocFile {
     entries: Vec<SharedMemoryEntry>,
+    /// Every committed revision of every entry, append-only. Kept in the
+    /// separate shared memory document and replicated read-only to members.
+    revisions: Vec<SharedMemoryRevision>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -116,6 +119,8 @@ pub struct SharedBotSnapshot {
 #[serde(default, rename_all = "camelCase")]
 pub struct SharedBotMemorySnapshot {
     pub entries: Vec<SharedMemoryEntry>,
+    #[serde(default)]
+    pub revisions: Vec<SharedMemoryRevision>,
 }
 
 /// Device-local bookkeeping for a Shared Bot this device follows as a member.
@@ -150,6 +155,10 @@ pub struct SharedBotDocumentView {
     pub messages: Vec<SharedMessage>,
     /// This device's local outbox rows (pending and accepted).
     pub outbox: Vec<SharedOutboxItem>,
+    /// Current shared memory entries (owner copy or read-only replica).
+    pub memory_entries: Vec<SharedMemoryEntry>,
+    /// Retained revision history of shared memory entries, oldest first.
+    pub memory_revisions: Vec<SharedMemoryRevision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_membership: Option<LocalSharedMembership>,
     /// True on a member's pull-only replica; false on the owner's document.
@@ -442,7 +451,8 @@ impl SharedBotStore {
     }
 
     /// Insert or replace an owner-managed shared memory entry. Revision numbers
-    /// must increase for an existing key.
+    /// must increase for an existing key, and every committed version is kept
+    /// in the append-only history of the separate shared memory document.
     pub fn write_memory_entry(
         &self,
         subject: &SharedSubject,
@@ -466,19 +476,93 @@ impl SharedBotStore {
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
         let mut memory = self.load_memory(shared_bot_id)?;
-        if let Some(existing) = memory.entries.iter_mut().find(|e| e.key == entry.key) {
+        if let Some(existing) = memory.entries.iter().find(|e| e.key == entry.key) {
             if entry.revision <= existing.revision {
                 return Err(denied(format!(
                     "shared memory revision for {:?} must increase",
                     entry.key
                 )));
             }
-            *existing = entry.clone();
+            record_revision(&mut memory.revisions, existing);
+            if let Some(existing) = memory.entries.iter_mut().find(|e| e.key == entry.key) {
+                *existing = entry.clone();
+            }
         } else {
             memory.entries.push(entry.clone());
         }
+        record_revision(&mut memory.revisions, &entry);
         self.save_memory(shared_bot_id, &memory)?;
         Ok(entry)
+    }
+
+    /// Roll back one shared memory entry to a retained revision. The rollback
+    /// itself is a new monotonic revision whose body is the chosen past body,
+    /// so history stays append-only and a replica sees an ordinary update.
+    pub fn rollback_memory_entry(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        key: &str,
+        target_revision: u64,
+    ) -> Result<SharedMemoryEntry, EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::SharedMemory,
+            SharedAction::Write,
+        )?;
+        if key.trim().is_empty() {
+            return Err(denied("a shared memory entry needs a key"));
+        }
+        if target_revision == 0 {
+            return Err(denied("a shared memory entry needs revision >= 1"));
+        }
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        let mut memory = self.load_memory(shared_bot_id)?;
+        let current = memory
+            .entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .cloned()
+            .ok_or_else(|| denied(format!("shared memory entry {key:?} does not exist")))?;
+        let target = memory
+            .revisions
+            .iter()
+            .find(|revision| revision.key == key && revision.revision == target_revision)
+            .cloned()
+            .or_else(|| (current.revision == target_revision).then(|| SharedMemoryRevision::from(&current)))
+            .ok_or_else(|| {
+                denied(format!(
+                    "shared memory revision for {key:?} at revision {target_revision} was not found"
+                ))
+            })?;
+        if current.revision == target_revision {
+            return Ok(current);
+        }
+        let latest = memory
+            .revisions
+            .iter()
+            .filter(|revision| revision.key == key)
+            .map(|revision| revision.revision)
+            .chain(std::iter::once(current.revision))
+            .max()
+            .unwrap_or(current.revision);
+        let restored = SharedMemoryEntry {
+            key: key.to_string(),
+            body: target.body,
+            revision: latest + 1,
+            updated_at: Utc::now(),
+        };
+        record_revision(&mut memory.revisions, &current);
+        record_revision(&mut memory.revisions, &restored);
+        if let Some(existing) = memory.entries.iter_mut().find(|e| e.key == key) {
+            *existing = restored.clone();
+        }
+        self.save_memory(shared_bot_id, &memory)?;
+        Ok(restored)
     }
 
     /// Accept an append-only shared message submission. The owner assigns a
@@ -899,6 +983,9 @@ impl SharedBotStore {
             }
             let links = read_json_or_default::<LocalLinksFile>(&self.links_path(&name)?)?.links;
             let outbox = self.load_outbox(&name)?.items;
+            let memory = self.load_memory(&name)?;
+            let mut memory_revisions = memory.revisions;
+            memory_revisions.sort_by(|a, b| a.key.cmp(&b.key).then(a.revision.cmp(&b.revision)));
             let mut messages = doc.messages;
             messages.sort_by_key(|message| message.seq);
             let membership_path = self.membership_path(&name)?;
@@ -924,6 +1011,8 @@ impl SharedBotStore {
                 links,
                 messages,
                 outbox,
+                memory_entries: memory.entries,
+                memory_revisions,
                 local_membership,
                 replica: doc.replica,
             });
@@ -968,6 +1057,24 @@ impl SharedBotStore {
     ) -> Result<Vec<SharedMemoryEntry>, EngineError> {
         let _guard = self.lock();
         Ok(self.load_memory(shared_bot_id)?.entries)
+    }
+
+    /// The retained shared memory revision history, optionally for one key,
+    /// ordered by key then ascending revision.
+    pub fn memory_revisions(
+        &self,
+        shared_bot_id: &str,
+        key: Option<&str>,
+    ) -> Result<Vec<SharedMemoryRevision>, EngineError> {
+        let _guard = self.lock();
+        let mut revisions = self
+            .load_memory(shared_bot_id)?
+            .revisions
+            .into_iter()
+            .filter(|revision| key.is_none_or(|key| revision.key == key))
+            .collect::<Vec<_>>();
+        revisions.sort_by(|a, b| a.key.cmp(&b.key).then(a.revision.cmp(&b.revision)));
+        Ok(revisions)
     }
 
     pub fn links(&self, shared_bot_id: &str) -> Result<Vec<SharedBotLink>, EngineError> {
@@ -1211,8 +1318,10 @@ impl SharedBotStore {
         let _guard = self.lock();
         let doc = self.load_doc(shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
+        let memory = self.load_memory(shared_bot_id)?;
         Ok(SharedBotMemorySnapshot {
-            entries: self.load_memory(shared_bot_id)?.entries,
+            entries: memory.entries,
+            revisions: memory.revisions,
         })
     }
 
@@ -1245,8 +1354,10 @@ impl SharedBotStore {
         if !doc.replica || doc.bot.is_none() {
             return Ok(None);
         }
+        let memory = self.load_memory(shared_bot_id)?;
         Ok(Some(SharedBotMemorySnapshot {
-            entries: self.load_memory(shared_bot_id)?.entries,
+            entries: memory.entries,
+            revisions: memory.revisions,
         }))
     }
 
@@ -1316,12 +1427,25 @@ impl SharedBotStore {
         let old = self.load_memory(shared_bot_id)?;
         let new = SharedMemoryDocFile {
             entries: snapshot.entries.clone(),
+            revisions: snapshot.revisions.clone(),
         };
         let changed = old != new;
         if changed {
             self.save_memory(shared_bot_id, &new)?;
         }
         Ok(changed)
+    }
+}
+
+fn record_revision(history: &mut Vec<SharedMemoryRevision>, entry: &SharedMemoryEntry) {
+    let revision = SharedMemoryRevision::from(entry);
+    if let Some(existing) = history
+        .iter_mut()
+        .find(|row| row.key == revision.key && row.revision == revision.revision)
+    {
+        *existing = revision;
+    } else {
+        history.push(revision);
     }
 }
 
@@ -2171,5 +2295,134 @@ mod tests {
             .unwrap_err();
         assert!(stopped.to_string().contains("revoked"), "{stopped}");
         assert!(member_store.outbox("shared-1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn owner_memory_edits_keep_history_and_roll_back_as_new_revisions() {
+        let (_dir, store, owner, member) = setup_store();
+        let entry = |body: &str, revision: u64, hour: u32| SharedMemoryEntry {
+            key: "notes".into(),
+            body: body.into(),
+            revision,
+            updated_at: time(hour),
+        };
+        store
+            .write_memory_entry(&member, "shared-1", entry("member write", 1, 1))
+            .unwrap_err();
+        assert!(store.memory_entries("shared-1").unwrap().is_empty());
+        assert!(store.memory_revisions("shared-1", None).unwrap().is_empty());
+
+        store
+            .write_memory_entry(&owner, "shared-1", entry("first body", 1, 1))
+            .unwrap();
+        store
+            .write_memory_entry(&owner, "shared-1", entry("second body", 2, 2))
+            .unwrap();
+        let history = store.memory_revisions("shared-1", Some("notes")).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|revision| (revision.revision, revision.body.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, "first body"), (2, "second body")]
+        );
+        let current = store.memory_entries("shared-1").unwrap();
+        assert_eq!(current[0].revision, 2);
+        assert_eq!(current[0].body, "second body");
+
+        let restored = store
+            .rollback_memory_entry(&member, "shared-1", "notes", 1)
+            .unwrap_err();
+        assert!(restored.to_string().contains("may not write"), "{restored}");
+        let restored = store
+            .rollback_memory_entry(&owner, "shared-1", "notes", 1)
+            .unwrap();
+        assert_eq!(restored.revision, 3);
+        assert_eq!(restored.body, "first body");
+        let history = store.memory_revisions("shared-1", None).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|revision| (revision.revision, revision.body.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, "first body"),
+                (2, "second body"),
+                (3, "first body")
+            ]
+        );
+        let missing = store
+            .rollback_memory_entry(&owner, "shared-1", "notes", 99)
+            .unwrap_err();
+        assert!(missing.to_string().contains("not found"), "{missing}");
+    }
+
+    #[test]
+    fn memory_document_carries_history_and_replica_refuses_memory_writes() {
+        let (_owner_dir, owner_store, owner, member) = setup_store();
+        for (body, revision, hour) in [("v1", 1, 1), ("v2", 2, 2)] {
+            owner_store
+                .write_memory_entry(
+                    &owner,
+                    "shared-1",
+                    SharedMemoryEntry {
+                        key: "facts".into(),
+                        body: body.into(),
+                        revision,
+                        updated_at: time(hour),
+                    },
+                )
+                .unwrap();
+        }
+        let snapshot = owner_store.export_snapshot("shared-1").unwrap();
+        let memory = owner_store.export_memory("shared-1").unwrap();
+        assert_eq!(memory.revisions.len(), 2);
+
+        let member_dir = tempfile::tempdir().unwrap();
+        let member_store = SharedBotStore::new(member_dir.path());
+        member_store
+            .record_invite("shared-1", "owner-device", "member-a", snapshot.clone())
+            .unwrap();
+        member_store
+            .install_replica_snapshot(&snapshot)
+            .unwrap();
+        member_store
+            .install_replica_memory("shared-1", &memory)
+            .unwrap();
+        assert_eq!(member_store.memory_entries("shared-1").unwrap().len(), 1);
+        assert_eq!(
+            member_store
+                .memory_revisions("shared-1", None)
+                .unwrap()
+                .len(),
+            2
+        );
+        let edit = SharedMemoryEntry {
+            key: "facts".into(),
+            body: "member edit".into(),
+            revision: 3,
+            updated_at: time(3),
+        };
+        let refused = member_store
+            .write_memory_entry(&member, "shared-1", edit.clone())
+            .unwrap_err();
+        assert!(refused.to_string().contains("may not write"), "{refused}");
+        let refused = member_store
+            .rollback_memory_entry(&member, "shared-1", "facts", 1)
+            .unwrap_err();
+        assert!(refused.to_string().contains("may not write"), "{refused}");
+        // Even an owner subject reaching the replica cannot write locally:
+        // the replica itself is pull-only.
+        let refused = member_store
+            .write_memory_entry(&owner, "shared-1", edit)
+            .unwrap_err();
+        assert!(refused.to_string().contains("pull-only replica"), "{refused}");
+        let refused = member_store
+            .rollback_memory_entry(&owner, "shared-1", "facts", 1)
+            .unwrap_err();
+        assert!(refused.to_string().contains("pull-only replica"), "{refused}");
+        let doc = member_store.documents().unwrap().remove(0);
+        assert_eq!(doc.memory_revisions.len(), 2);
+        assert_eq!(doc.memory_entries[0].body, "v2");
     }
 }

@@ -105,6 +105,12 @@ const ENGINE_METHODS: &[&str] = &[
     "LinkSharedBot",
     "UnlinkSharedBot",
     "SendSharedMessageToLocalBot",
+    // Shared Bot v1 (PR 6): owner-only shared memory diff preview/approval,
+    // retained revision rollback, and provenance-quoted use in a local bot.
+    "PreviewSharedMemoryEdit",
+    "ApplySharedMemoryEdit",
+    "RollbackSharedMemoryEntry",
+    "SendSharedMemoryEntryToLocalBot",
     "GetCommitCredit",
     "SetCommitCredit",
     "GetWorktreeSettings",

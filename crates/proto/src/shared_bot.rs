@@ -288,6 +288,31 @@ fn first_revision() -> u64 {
     1
 }
 
+/// One retained past revision of a shared memory entry. History is append-only
+/// on the owner device and replicated read-only in the separate shared memory
+/// document, so a member can inspect it and the owner can roll back to it
+/// without ever touching personal `MEMORY.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedMemoryRevision {
+    pub key: String,
+    pub body: String,
+    #[serde(default = "first_revision")]
+    pub revision: u64,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<&SharedMemoryEntry> for SharedMemoryRevision {
+    fn from(entry: &SharedMemoryEntry) -> Self {
+        Self {
+            key: entry.key.clone(),
+            body: entry.body.clone(),
+            revision: entry.revision,
+            updated_at: entry.updated_at,
+        }
+    }
+}
+
 /// The local mapping from a Shared Bot to the local bot following it on this
 /// device. Device-local and never replicated as a shared document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,7 +400,10 @@ impl SharedResourceKind {
             | crate::authority::KIND_SHARED_BOT_LINKS => Some(SharedResourceKind::MemberManagement),
             crate::authority::KIND_SHARED_MEMBER_PROFILES => Some(SharedResourceKind::Profile),
             crate::authority::KIND_SHARED_MESSAGES => Some(SharedResourceKind::SharedMessage),
-            crate::authority::KIND_SHARED_MEMORY_ENTRIES => Some(SharedResourceKind::SharedMemory),
+            crate::authority::KIND_SHARED_MEMORY_ENTRIES
+            | crate::authority::KIND_SHARED_MEMORY_REVISIONS => {
+                Some(SharedResourceKind::SharedMemory)
+            }
             _ => None,
         }
     }
@@ -464,7 +492,8 @@ mod tests {
     use super::*;
     use crate::authority::{
         KIND_SHARED_BOT_LINKS, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
-        KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MESSAGES,
+        KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_REVISIONS,
+        KIND_SHARED_MESSAGES,
     };
 
     fn subject(role: SharedBotRole, state: SharedMemberState) -> SharedSubject {
@@ -731,6 +760,10 @@ mod tests {
         );
         assert_eq!(
             SharedResourceKind::from_row_kind(KIND_SHARED_MEMORY_ENTRIES),
+            Some(SharedResourceKind::SharedMemory)
+        );
+        assert_eq!(
+            SharedResourceKind::from_row_kind(KIND_SHARED_MEMORY_REVISIONS),
             Some(SharedResourceKind::SharedMemory)
         );
         assert_eq!(SharedResourceKind::from_row_kind("bots"), None);

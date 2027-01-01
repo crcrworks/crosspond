@@ -13,8 +13,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeron_proto::{
     DEFAULT_SHARED_ROOM_ID, SharedAction, SharedBot, SharedBotMember, SharedBotRole,
-    SharedBotStatus, SharedMemberProfile, SharedMemberState, SharedMessageKind, SharedResourceKind,
-    SharedSubject, check_shared_acl,
+    SharedBotStatus, SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMessageKind,
+    SharedResourceKind, SharedSubject, check_shared_acl,
 };
 use zeron_rpc::{Caller, RpcError, RpcReply, methods};
 
@@ -318,7 +318,123 @@ fn shared_bots_snapshot(store: &SharedBotStore) -> Result<SharedBotsSnapshot, Rp
     })
 }
 
+const MEMORY_DIFF_LINE_CAP: usize = 400;
+
+/// The same line-oriented diff shape the tool and workflow update views draw.
+/// Shared memory text is literal data, so every line carries it verbatim.
+fn shared_memory_diff(old: &str, new: &str) -> Value {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut lines: Vec<Value> = Vec::new();
+    let (mut added, mut removed, mut more) = (0usize, 0usize, 0usize);
+    for group in diff.grouped_ops(3) {
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let (o, n) = (first.old_range().start, first.new_range().start);
+        let (ol, nl) = (last.old_range().end - o, last.new_range().end - n);
+        let header = json!({
+            "kind": "hunk",
+            "old": Value::Null,
+            "new": Value::Null,
+            "text": format!("@@ -{},{ol} +{},{nl} @@", o + 1, n + 1),
+        });
+        if lines.len() < MEMORY_DIFF_LINE_CAP {
+            lines.push(header);
+        } else {
+            more += 1;
+        }
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let text = change.value().trim_end_matches(['\n', '\r']).to_string();
+                let (kind, old, new) = match change.tag() {
+                    ChangeTag::Equal => (
+                        " ",
+                        change.old_index().map(|i| i + 1),
+                        change.new_index().map(|i| i + 1),
+                    ),
+                    ChangeTag::Delete => {
+                        removed += 1;
+                        ("-", change.old_index().map(|i| i + 1), None)
+                    }
+                    ChangeTag::Insert => {
+                        added += 1;
+                        ("+", None, change.new_index().map(|i| i + 1))
+                    }
+                };
+                let line = json!({
+                    "kind": kind,
+                    "old": old,
+                    "new": new,
+                    "text": text,
+                });
+                if lines.len() < MEMORY_DIFF_LINE_CAP {
+                    lines.push(line);
+                } else {
+                    more += 1;
+                }
+            }
+        }
+    }
+    json!({
+        "added": added,
+        "removed": removed,
+        "more": more,
+        "lines": lines,
+    })
+}
+
+fn memory_body(params: &Value) -> Result<String, RpcError> {
+    if let Some(body) = params.get("body").and_then(Value::as_str) {
+        return Ok(body.to_string());
+    }
+    if let Some(body) = params.get("text").and_then(Value::as_str) {
+        return Ok(body.to_string());
+    }
+    Err(RpcError::BadParams("missing body".into()))
+}
+
+fn require_owner_approval(params: &Value) -> Result<(), RpcError> {
+    if params.get("approved").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    Err(RpcError::Failed(
+        "shared bots: a shared memory edit is only committed after the owner approves the previewed diff"
+            .into(),
+    ))
+}
+
 impl EngineRpc {
+    /// Resolve this device's owner subject for one Shared Bot, refusing member
+    /// pull-only replicas with an explicit read-only error.
+    fn local_memory_owner_subject(&self, shared_bot_id: &str) -> Result<SharedSubject, RpcError> {
+        if self
+            .shared_bots
+            .is_local_owner(shared_bot_id)
+            .map_err(failed)?
+        {
+            return self
+                .shared_bots
+                .owner_subject(shared_bot_id)
+                .map_err(failed);
+        }
+        let replica = self
+            .shared_bots
+            .documents()
+            .map_err(failed)?
+            .into_iter()
+            .find(|doc| doc.id == shared_bot_id)
+            .is_some_and(|doc| doc.replica);
+        if replica {
+            return Err(RpcError::Failed(format!(
+                "shared bots: shared bot {shared_bot_id:?} is a pull-only replica on this device; only its owner device may edit shared memory"
+            )));
+        }
+        Err(RpcError::Failed(format!(
+            "shared bots: shared bot {shared_bot_id:?} does not exist or is not owned by this device"
+        )))
+    }
+
     /// `GetSharedBots {}`: this device's local Shared Bot documents, read once.
     pub(super) fn get_shared_bots(&self) -> Result<RpcReply, RpcError> {
         require_local()?;
@@ -730,6 +846,241 @@ impl EngineRpc {
         }))
     }
 
+    /// `PreviewSharedMemoryEdit`: compute the exact before/after changes and
+    /// line diff for one shared memory edit without writing anything. Local
+    /// owner app only.
+    fn preview_shared_memory_edit(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let key = required_str(&params, &["key"])?;
+        let body = memory_body(&params)?;
+        let _owner = self.local_memory_owner_subject(&shared_bot_id)?;
+        let entries = self
+            .shared_bots
+            .memory_entries(&shared_bot_id)
+            .map_err(failed)?;
+        let current = entries.into_iter().find(|entry| entry.key == key);
+        let before = current.as_ref().map(|entry| entry.body.clone());
+        let base_revision = current.as_ref().map(|entry| entry.revision);
+        let proposed_revision = base_revision.map_or(1, |revision| revision + 1);
+        let is_new = current.is_none();
+        let changed = before.as_deref() != Some(body.as_str());
+        let has_changes = is_new || changed;
+        let changes = vec![json!({
+            "item": "body",
+            "changed": changed,
+            "status": if changed { "changed" } else { "unchanged" },
+            "before": before,
+            "after": body,
+        })];
+        let diff = shared_memory_diff(before.as_deref().unwrap_or(""), &body);
+        RpcReply::value(&json!({
+            "sharedBotId": shared_bot_id,
+            "key": key,
+            "isNew": is_new,
+            "changed": changed,
+            "hasChanges": has_changes,
+            "baseRevision": base_revision,
+            "proposedRevision": proposed_revision,
+            "changes": changes,
+            "diff": diff,
+            "requiresApproval": true,
+        }))
+    }
+
+    /// `ApplySharedMemoryEdit`: commit one previewed edit after the owner's
+    /// explicit approval. Never reachable by an agent, peer, or model tool
+    /// call; a stale preview (baseRevision mismatch) is refused so the owner
+    /// must review the new diff first.
+    fn apply_shared_memory_edit(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        require_owner_approval(&params)?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let key = required_str(&params, &["key"])?;
+        let body = memory_body(&params)?;
+        let owner = self.local_memory_owner_subject(&shared_bot_id)?;
+        let entries = self
+            .shared_bots
+            .memory_entries(&shared_bot_id)
+            .map_err(failed)?;
+        let current = entries.into_iter().find(|entry| entry.key == key);
+        let base_revision = current.as_ref().map(|entry| entry.revision);
+        if let Some(expected) = params.get("baseRevision").and_then(Value::as_u64)
+            && expected != base_revision.unwrap_or(0)
+        {
+            return Err(RpcError::Failed(
+                "shared bots: shared memory changed since the preview; review the diff again"
+                    .into(),
+            ));
+        }
+        let before = current.as_ref().map(|entry| entry.body.clone());
+        let revision = base_revision.map_or(1, |revision| revision + 1);
+        let entry = SharedMemoryEntry {
+            key,
+            body,
+            revision,
+            updated_at: Utc::now(),
+        };
+        let entry = self
+            .shared_bots
+            .write_memory_entry(&owner, &shared_bot_id, entry)
+            .map_err(failed)?;
+        let changed = before.as_deref() != Some(entry.body.as_str());
+        let changes = vec![json!({
+            "item": "body",
+            "changed": changed,
+            "status": if changed { "changed" } else { "unchanged" },
+            "before": before,
+            "after": entry.body,
+        })];
+        let diff = shared_memory_diff(before.as_deref().unwrap_or(""), &entry.body);
+        RpcReply::value(&json!({
+            "sharedBotId": shared_bot_id,
+            "entry": entry,
+            "changes": changes,
+            "diff": diff,
+            "approved": true,
+        }))
+    }
+
+    /// `RollbackSharedMemoryEntry`: restore a retained revision as a new
+    /// monotonic revision, after explicit owner approval. Local owner app only.
+    fn rollback_shared_memory_entry(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        require_owner_approval(&params)?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let key = required_str(&params, &["key"])?;
+        let revision = params
+            .get("revision")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| RpcError::BadParams("missing revision".into()))?;
+        let owner = self.local_memory_owner_subject(&shared_bot_id)?;
+        let entry = self
+            .shared_bots
+            .rollback_memory_entry(&owner, &shared_bot_id, &key, revision)
+            .map_err(failed)?;
+        RpcReply::value(&json!({
+            "sharedBotId": shared_bot_id,
+            "entry": entry,
+            "approved": true,
+        }))
+    }
+
+    /// `SendSharedMemoryEntryToLocalBot`: explicitly pass one shared memory
+    /// entry to a linked local bot, wrapped as provenance-tagged untrusted
+    /// quoted data. It never becomes a system/developer instruction and never
+    /// writes shared memory.
+    fn send_shared_memory_entry_to_local_bot(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let key = required_str(&params, &["key"])?;
+        let shared_bot = self
+            .shared_bots
+            .bot(&shared_bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: shared bot {shared_bot_id:?} does not exist"
+                ))
+            })?;
+        let entry = self
+            .shared_bots
+            .memory_entries(&shared_bot_id)
+            .map_err(failed)?
+            .into_iter()
+            .find(|entry| entry.key == key)
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: no shared memory entry {key:?} in {shared_bot_id:?}"
+                ))
+            })?;
+        let local_member_id = match self
+            .shared_bots
+            .local_membership(&shared_bot_id)
+            .map_err(failed)?
+        {
+            Some(membership) => membership.member_id,
+            None => self
+                .shared_bots
+                .owner_subject(&shared_bot_id)
+                .map(|owner| owner.member_id)
+                .unwrap_or_else(|_| shared_bot.owner_member_id.clone()),
+        };
+        let links = self.shared_bots.links(&shared_bot_id).map_err(failed)?;
+        let local_bot_id = if let Some(requested) = optional_str(&params, &["localBotId"]) {
+            if !links.iter().any(|link| link.local_bot_id == requested) {
+                return Err(RpcError::Failed(
+                    "shared bots: no local bot is linked to this Shared Bot".into(),
+                ));
+            }
+            requested.to_string()
+        } else {
+            links
+                .first()
+                .map(|link| link.local_bot_id.clone())
+                .ok_or_else(|| {
+                    RpcError::Failed(
+                        "shared bots: no local bot is linked to this Shared Bot".into(),
+                    )
+                })?
+        };
+        let bot = self
+            .workspace
+            .bot(&local_bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: local bot {local_bot_id:?} does not exist"
+                ))
+            })?;
+        if bot.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: it takes no turns",
+                bot.id
+            )));
+        }
+        let chat_id = match optional_str(&params, &["chatId"]) {
+            Some(chat_id) => {
+                let Some(existing) = self
+                    .workspace
+                    .chat(chat_id)
+                    .map_err(failed)?
+                    .filter(|chat| chat.is_bot_user_chat_of(&bot))
+                else {
+                    return Err(RpcError::Failed(format!(
+                        "chat {chat_id} is not a conversation of bot {}",
+                        bot.id
+                    )));
+                };
+                if existing.archived {
+                    return Err(RpcError::Failed(format!(
+                        "chat {chat_id} is archived: it takes no turns"
+                    )));
+                }
+                chat_id.to_string()
+            }
+            None => self.make_bot_chat(&bot, None, None, None)?,
+        };
+        let prompt = crate::shared_quote::format_shared_memory_quote(
+            &shared_bot,
+            &local_member_id,
+            &entry,
+            Utc::now(),
+        );
+        let queue_id = self
+            .doc_host
+            .queue_message(&chat_id, &prompt, Vec::new())
+            .map_err(failed)?;
+        RpcReply::value(&json!({
+            "sharedBotId": shared_bot_id,
+            "key": entry.key,
+            "localBotId": local_bot_id,
+            "chatId": chat_id,
+            "queueId": queue_id,
+            "prompt": prompt,
+        }))
+    }
+
     pub(super) async fn handle_shared_bots(
         &self,
         method: &str,
@@ -756,6 +1107,12 @@ impl EngineRpc {
             methods::UNLINK_SHARED_BOT => self.unlink_shared_bot(params),
             methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT => {
                 self.send_shared_message_to_local_bot(params)
+            }
+            methods::PREVIEW_SHARED_MEMORY_EDIT => self.preview_shared_memory_edit(params),
+            methods::APPLY_SHARED_MEMORY_EDIT => self.apply_shared_memory_edit(params),
+            methods::ROLLBACK_SHARED_MEMORY_ENTRY => self.rollback_shared_memory_entry(params),
+            methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT => {
+                self.send_shared_memory_entry_to_local_bot(params)
             }
             _ => Err(RpcError::BadParams(format!(
                 "{method} is not a shared bot method"

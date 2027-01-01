@@ -556,6 +556,29 @@ pub mod methods {
     /// local bot inside a provenance quote block. Never fetches URLs or runs
     /// commands found in the shared text.
     pub const SEND_SHARED_MESSAGE_TO_LOCAL_BOT: &str = "SendSharedMessageToLocalBot";
+    /// `PreviewSharedMemoryEdit {sharedBotId, key, body}` → `{sharedBotId,
+    /// key, isNew, changed, hasChanges, baseRevision, proposedRevision,
+    /// changes: [{item, changed, status, before, after}], diff: {added,
+    /// removed, more, lines}}`: the owner-side read-only preview of one shared
+    /// memory edit. Local-only; writes nothing and is never agent- or
+    /// peer-reachable.
+    pub const PREVIEW_SHARED_MEMORY_EDIT: &str = "PreviewSharedMemoryEdit";
+    /// `ApplySharedMemoryEdit {sharedBotId, key, body, approved: true,
+    /// baseRevision?}` → `{sharedBotId, entry, changes, diff}`: commit one
+    /// previewed shared memory edit. Refused unless the local app explicitly
+    /// approves and the preview's base revision still matches. A member
+    /// replica refuses every local write.
+    pub const APPLY_SHARED_MEMORY_EDIT: &str = "ApplySharedMemoryEdit";
+    /// `RollbackSharedMemoryEntry {sharedBotId, key, revision, approved:
+    /// true}` → `{sharedBotId, entry}`: restore one retained shared memory
+    /// revision as a new monotonic revision. Owner app only.
+    pub const ROLLBACK_SHARED_MEMORY_ENTRY: &str = "RollbackSharedMemoryEntry";
+    /// `SendSharedMemoryEntryToLocalBot {sharedBotId, key, localBotId?,
+    /// chatId?}` → `{chatId, prompt}`: explicitly pass one shared memory entry
+    /// to a linked local bot inside a provenance quote block. Never merges the
+    /// entry into system/developer prompts and never writes shared memory.
+    pub const SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT: &str =
+        "SendSharedMemoryEntryToLocalBot";
     /// `SetBotSkills {botId, skills: [libraryId]}` → the bot row: the shared
     /// skills this bot may use, **written whole** (last writer wins, like the
     /// linked projects). An empty list is a bot with no shared skill — never
@@ -2126,6 +2149,13 @@ pub fn local_only(method: &str) -> bool {
             | methods::LINK_SHARED_BOT
             | methods::UNLINK_SHARED_BOT
             | methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT
+            // Shared Bot v1 PR 6: owner-only shared memory preview/apply/
+            // rollback and shared-memory-to-local-bot quoting stay on this
+            // device's own app. No member or model write path exists.
+            | methods::PREVIEW_SHARED_MEMORY_EDIT
+            | methods::APPLY_SHARED_MEMORY_EDIT
+            | methods::ROLLBACK_SHARED_MEMORY_ENTRY
+            | methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT
     )
 }
 
@@ -3785,6 +3815,23 @@ mod tests {
                 "{method}: never relayed to a peer"
             );
             assert!(!agent_allowed(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_bot_pr6_memory_methods_are_local_only_and_never_peer_or_agent_allowed() {
+        for method in [
+            methods::PREVIEW_SHARED_MEMORY_EDIT,
+            methods::APPLY_SHARED_MEMORY_EDIT,
+            methods::ROLLBACK_SHARED_MEMORY_ENTRY,
+            methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(
+                !peer_allowed(method, &serde_json::json!({})),
+                "{method}: never relayed to a peer"
+            );
+            assert!(!agent_allowed(method), "{method}: never a model tool path");
         }
     }
 
