@@ -698,6 +698,7 @@
       "sketch": {
         "open": "Sketch",
         "title": "Sketch",
+        "select": "Select",
         "pen": "Draw",
         "line": "Line",
         "rect": "Rectangle",
@@ -709,8 +710,7 @@
         "zoom_in": "Zoom in",
         "zoom_out": "Zoom out",
         "cancel": "Cancel",
-        "confirm": "Attach sketch",
-        "hint": "Draw with pen or shapes, then attach the sketch to your message."
+        "confirm": "Attach sketch"
       }
     },
     "markdown": {
