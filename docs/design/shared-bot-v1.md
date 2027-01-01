@@ -77,9 +77,35 @@ v1 は 1 Shared Bot につき 1 共有ルームとし、`roomId` は将来の複
 
 ## 4. 権限境界
 
-オーナーだけが `SharedBot`、`SharedBotMember`、`SharedMemoryEntry` を書き込める。
+共有データへの読み書きは、`(subject, resource_kind, action)` の 3 組を渡す純粋関数で判定する。
+`action` は `Read`、`Write`、`Use` の 3 値とする。
+この形は Pi Roam の権限検査を参考にしたもので、資源種別を増やしても呼び出し側の形を変えずに拡張できる。
 
-メンバーは `SubmitSharedMessage` と `UpdateMySharedMemberProfile` だけを申請できる。
+`subject` は認証済みの `memberId`、`peerDeviceId`、`role`、`state` とする。
+オーナー側の engine は、リクエストが申告した値ではなく、検証済みのペア端末と永続化済みの `SharedBotMember` から `subject` を作る。
+`state` が `active` でない主体は、すべての資源と操作で拒否する。
+
+v1 の資源種別は 4 つに絞る。
+
+- `SharedMessage`：共有ルームの追記ログ。アクティブなメンバーの `Write` は投稿申請であり、オーナーが著者と状態を検査して `seq` 付きで確定する。
+- `SharedMemory`：オーナーが管理する共有メモリ。メンバーは `Read` と `Use` だけを持つ。
+- `Profile`：メンバープロフィール。アクティブなメンバーは自分の行だけを読み書きでき、`Use` もできる。
+- `MemberManagement`：`SharedBot` の設定、`SharedBotMember`、ライフサイクル。オーナーだけが `Write` できる。
+
+v1 のロールも `owner` と `member` の 2 つだけにする。
+`owner` はすべての資源と操作を許可され、`member` は上の資源種別ごとの範囲に限る。
+メンバーにとっての `Write` は共有行の直接更新ではなく、オーナーが受理する申請を意味する。
+共有メモリやメンバー管理への `Write` 権限をメンバーに与えないことで、書き込み者をオーナー 1 端末に保つ。
+
+グループ、深い Place 階層、GitHub など特定の外部サービス向けの接続は、コアの資源種別にもロールにも含めない。
+外部サービスとの連携はユーザーがプラグイン、skill、workflow で設定する。
+コアの権限検査は共有境界の書き込みを守るために置き、外部サービス固有の権限を抱え込まない。
+
+`crates/proto/src/shared_bot.rs` の `check_shared_acl` を唯一の判定関数とし、`crates/engine/src/shared_bots.rs` の永続化は書き込み前にこの関数を通す。
+共有行の行種別は `crates/proto/src/authority.rs` に置き、資源種別との対応を固定する。
+
+オーナーだけが `SharedBot`、`SharedBotMember`、`SharedMemoryEntry` を書き込める。
+メンバーは共有メッセージの投稿と自分のプロフィール更新だけを申請できる。
 共有メモリへ直接書き込む RPC は用意しない。
 
 オーナー側の engine は、認証済み `peerDeviceId` と `memberId` の対応を検査し、停止済みメンバーの申請を拒否する。
@@ -163,7 +189,8 @@ PR 1 から PR 3 まででメンバー管理と共有境界が成立し、PR 4 �
 
 ### PR 1: 共有契約と ACL
 
-`crates/proto` に Shared Bot 系の型と行種別を追加し、オーナー専有ドキュメント、メンバー状態遷移、書き込み権限を検査する純粋関数、ローカル永続化を engine に追加する。
+`crates/proto` に Shared Bot 系の型と行種別、`(subject, resource_kind, action)` の ACL を判定する純粋関数を追加する。
+engine にはオーナー専有ドキュメント、メンバー状態遷移、ローカル永続化を追加する。
 
 受け入れ条件:
 
