@@ -1221,6 +1221,74 @@ ui.command {
 		})
 	end,
 }
+-- Shared Bot v1 (PR 5): a member's local replica with the append-only shared
+-- log already fetched, one pending outbox row from an offline owner, and a
+-- SharedBotLink to Umi. The same document shape `WatchSharedBots` publishes.
+ui.command {
+	id = "fixture.shared_log",
+	title = "Fixture: an append-only Shared Bot log, outbox, and link",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		shared_bots.seed({
+			{
+				id = "team-notes",
+				title = "Team notes",
+				ownerMemberId = "owner",
+				status = "active",
+				shareMessages = true,
+				shareMemory = true,
+				members = {
+					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
+				},
+				profiles = {
+					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
+					{ memberId = "mei", displayName = "Mei", model = "gpt-5.1", harness = "codex", updatedAt = stamp(at - 2 * HOUR) },
+				},
+				links = {
+					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
+				},
+				messages = {
+					{
+						id = "shared-message-1",
+						seq = 1,
+						roomId = "shared",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "user",
+						text = "Welcome to the shared room.",
+						createdAt = stamp(at - 3 * HOUR),
+					},
+					{
+						id = "shared-message-2",
+						seq = 2,
+						roomId = "shared",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "bot_final",
+						text = "Here is the plan: check https://example.com and run ls.",
+						createdAt = stamp(at - 2 * HOUR),
+					},
+				},
+				outbox = {
+					{
+						idempotencyKey = "key-pending-1",
+						sharedBotId = "team-notes",
+						kind = "user",
+						payload = { roomId = "shared", kind = "user", text = "Still waiting to send this note." },
+						state = "pending",
+					},
+				},
+				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "mei", state = "active" },
+				replica = true,
+			},
+		})
+	end,
+}
 -- The engine's title for a bot's additional chat lands on its row (issue
 -- #225): a chat's row reads the title the engine gave it, whenever it got it,
 -- and the UI makes up no "bot name N" of its own.

@@ -4631,6 +4631,14 @@ impl RpcService for EngineRpc {
                 | methods::PULL_SHARED_MEMORY_DOCUMENT
                 | methods::GET_SHARED_BOTS
                 | methods::WATCH_SHARED_BOTS
+                | methods::PREVIEW_SHARED_MESSAGE
+                | methods::ENQUEUE_SHARED_OUTBOX_ITEM
+                | methods::LIST_SHARED_OUTBOX
+                | methods::FLUSH_SHARED_OUTBOX
+                | methods::DISCARD_SHARED_OUTBOX_ITEM
+                | methods::LINK_SHARED_BOT
+                | methods::UNLINK_SHARED_BOT
+                | methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT
         ) {
             return self.handle_shared_bots(method, params).await;
         }

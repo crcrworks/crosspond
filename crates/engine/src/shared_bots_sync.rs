@@ -22,9 +22,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
-    KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS, KIND_SHARED_MEMBER_PROFILES,
-    KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MESSAGES, SharedBot, SharedBotMember,
-    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMessage,
+    DEFAULT_SHARED_ROOM_ID, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
+    KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MESSAGES,
+    SharedBot, SharedBotMember, SharedMemberProfile, SharedMemberState, SharedMemoryEntry,
+    SharedMessage, SharedOutboxState,
 };
 use zeron_rpc::methods;
 use zeron_sync::DocsStore;
@@ -32,7 +33,9 @@ use zeron_sync::DocsStore;
 use crate::peer_links::PeerLinks;
 use crate::shared_bots::{
     LocalSharedMembership, SharedBotMemorySnapshot, SharedBotSnapshot, SharedBotStore,
+    SharedMessageDraft,
 };
+use crate::shared_redaction::SharedRedactionFilter;
 use crate::EngineError;
 
 /// `DocsStore` snapshot ids used for a member's pull-only Shared Bot and
@@ -234,6 +237,26 @@ impl SharedBotSync {
                     %error,
                     "shared bots sync: pull did not complete"
                 );
+                continue;
+            }
+            match self.flush_outbox_once(&membership).await {
+                Ok(0) => {}
+                Ok(_) => {
+                    if let Err(error) = self.pull_membership(&membership).await {
+                        tracing::debug!(
+                            shared_bot = %membership.shared_bot_id,
+                            owner = %membership.owner_device_id,
+                            %error,
+                            "shared bots sync: refresh after outbox flush did not complete"
+                        );
+                    }
+                }
+                Err(error) => tracing::debug!(
+                    shared_bot = %membership.shared_bot_id,
+                    owner = %membership.owner_device_id,
+                    %error,
+                    "shared bots sync: outbox flush did not complete"
+                ),
             }
         }
     }
@@ -243,6 +266,102 @@ impl SharedBotSync {
     /// the background loop also retries.
     pub async fn pull_once(&self, membership: &LocalSharedMembership) -> Result<(), EngineError> {
         self.pull_membership(membership).await
+    }
+
+    /// Submit every pending local outbox row for `membership` to the owner
+    /// exactly as an idempotent `SubmitSharedMessage`. Returns how many rows
+    /// were newly accepted this call. Rows are redacted again at the sender
+    /// boundary before leaving; a blocked row keeps its pending state and no
+    /// shared-log row is created. Network/owner-offline errors also leave rows
+    /// pending, and a later flush retries the same idempotency keys so the
+    /// owner returns the existing row instead of appending a duplicate.
+    pub async fn flush_outbox_once(
+        &self,
+        membership: &LocalSharedMembership,
+    ) -> Result<usize, EngineError> {
+        self.flush_outbox_with_filter(membership, &SharedRedactionFilter::global())
+            .await
+    }
+
+    pub(crate) async fn flush_outbox_with_filter(
+        &self,
+        membership: &LocalSharedMembership,
+        filter: &SharedRedactionFilter,
+    ) -> Result<usize, EngineError> {
+        if membership.state == SharedMemberState::Revoked {
+            return Err(other(format!(
+                "member {:?} is revoked; submissions are stopped",
+                membership.member_id
+            )));
+        }
+        if membership.state != SharedMemberState::Active {
+            return Err(other(format!(
+                "member {:?} is not active yet",
+                membership.member_id
+            )));
+        }
+        let pending = self
+            .shared_bots
+            .outbox(&membership.shared_bot_id)?
+            .into_iter()
+            .filter(|item| item.state == SharedOutboxState::Pending)
+            .collect::<Vec<_>>();
+        let mut accepted = 0usize;
+        for item in pending {
+            let mut draft = SharedMessageDraft {
+                room_id: DEFAULT_SHARED_ROOM_ID.to_string(),
+                author_member_id: membership.member_id.clone(),
+                author_device_id: self.self_device.clone(),
+                kind: item.kind,
+                text: item.payload.text.clone(),
+                reply_to: item.payload.reply_to.clone(),
+                created_at: chrono::Utc::now(),
+            };
+            let filtered = filter
+                .filter_draft_for_send(&draft)
+                .map_err(|blocked| other(format!("{blocked} (preview: {})", blocked.preview)))?;
+            draft.kind = filtered.payload.kind;
+            draft.text = filtered.payload.text;
+            draft.reply_to = filtered.payload.reply_to;
+            let response = match self
+                .call_owner(
+                    &membership.owner_device_id,
+                    methods::SUBMIT_SHARED_MESSAGE,
+                    serde_json::json!({
+                        "sharedBotId": membership.shared_bot_id,
+                        "memberId": membership.member_id,
+                        "idempotencyKey": item.idempotency_key,
+                        "draft": draft,
+                    }),
+                )
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    if is_revoked_error(&error) {
+                        let _ = self.shared_bots.set_local_membership_state(
+                            &membership.shared_bot_id,
+                            SharedMemberState::Revoked,
+                            chrono::Utc::now(),
+                        );
+                    }
+                    return Err(error);
+                }
+            };
+            let message: SharedMessage = serde_json::from_value(response).map_err(|error| {
+                other(format!(
+                    "owner response for outbox row {:?} was not a shared message: {error}",
+                    item.idempotency_key
+                ))
+            })?;
+            self.shared_bots.mark_outbox_accepted(
+                &membership.shared_bot_id,
+                &item.idempotency_key,
+                &message,
+            )?;
+            accepted += 1;
+        }
+        Ok(accepted)
     }
 
     async fn pull_membership(

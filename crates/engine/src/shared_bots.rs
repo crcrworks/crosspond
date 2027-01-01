@@ -32,8 +32,8 @@ use serde::{Deserialize, Serialize};
 use zeron_proto::{
     SharedAction, SharedBot, SharedBotLink, SharedBotMember, SharedBotRole, SharedBotStatus,
     SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMessage, SharedMessageKind,
-    SharedResourceKind, SharedSubject, check_shared_acl, check_shared_profile_write,
-    valid_shared_bot_id,
+    SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedSubject, check_shared_acl,
+    check_shared_profile_write, valid_shared_bot_id,
 };
 
 use crate::EngineError;
@@ -41,6 +41,7 @@ use crate::EngineError;
 const SHARED_DOC_FILE: &str = "shared-bot.json";
 const SHARED_MEMORY_FILE: &str = "shared-memory.json";
 const LINKS_FILE: &str = "links.json";
+const OUTBOX_FILE: &str = "outbox.json";
 const MEMBERSHIP_FILE: &str = "membership.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +70,12 @@ struct SharedMemoryDocFile {
 #[serde(default, rename_all = "camelCase")]
 struct LocalLinksFile {
     links: Vec<SharedBotLink>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LocalOutboxFile {
+    items: Vec<SharedOutboxItem>,
 }
 
 /// A member message submission before the owner assigns its id and `seq`.
@@ -139,6 +146,10 @@ pub struct SharedBotDocumentView {
     pub members: Vec<SharedBotMember>,
     pub profiles: Vec<SharedMemberProfile>,
     pub links: Vec<SharedBotLink>,
+    /// The append-only shared room log, ordered by owner-assigned `seq`.
+    pub messages: Vec<SharedMessage>,
+    /// This device's local outbox rows (pending and accepted).
+    pub outbox: Vec<SharedOutboxItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_membership: Option<LocalSharedMembership>,
     /// True on a member's pull-only replica; false on the owner's document.
@@ -183,6 +194,10 @@ impl SharedBotStore {
         Ok(self.bot_dir(shared_bot_id)?.join(LINKS_FILE))
     }
 
+    fn outbox_path(&self, shared_bot_id: &str) -> Result<PathBuf, EngineError> {
+        Ok(self.bot_dir(shared_bot_id)?.join(OUTBOX_FILE))
+    }
+
     fn membership_path(&self, shared_bot_id: &str) -> Result<PathBuf, EngineError> {
         Ok(self.bot_dir(shared_bot_id)?.join(MEMBERSHIP_FILE))
     }
@@ -213,6 +228,18 @@ impl SharedBotStore {
 
     fn save_links(&self, shared_bot_id: &str, links: &LocalLinksFile) -> Result<(), EngineError> {
         write_json_atomic(&self.links_path(shared_bot_id)?, links)
+    }
+
+    fn save_outbox(
+        &self,
+        shared_bot_id: &str,
+        outbox: &LocalOutboxFile,
+    ) -> Result<(), EngineError> {
+        write_json_atomic(&self.outbox_path(shared_bot_id)?, outbox)
+    }
+
+    fn load_outbox(&self, shared_bot_id: &str) -> Result<LocalOutboxFile, EngineError> {
+        read_json_or_default(&self.outbox_path(shared_bot_id)?)
     }
 
     /// Create a Shared Bot owned by `subject`. The owner member row is created
@@ -582,6 +609,230 @@ impl SharedBotStore {
         Ok(link)
     }
 
+    /// Remove one device-local local-bot link. Returns whether a link was
+    /// present.
+    pub fn unlink_local_bot(
+        &self,
+        shared_bot_id: &str,
+        local_bot_id: &str,
+    ) -> Result<bool, EngineError> {
+        if !valid_shared_bot_id(shared_bot_id) {
+            return Err(denied(format!("invalid shared bot id {shared_bot_id:?}")));
+        }
+        if local_bot_id.trim().is_empty() {
+            return Err(denied("a local bot link needs a local bot id"));
+        }
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        let mut links = read_json_or_default::<LocalLinksFile>(&self.links_path(shared_bot_id)?)?;
+        let before = links.links.len();
+        links.links.retain(|link| link.local_bot_id != local_bot_id);
+        let removed = links.links.len() != before;
+        if removed {
+            self.save_links(shared_bot_id, &links)?;
+        }
+        Ok(removed)
+    }
+
+    /// Every device-local outbox row for a Shared Bot, in insertion order.
+    pub fn outbox(&self, shared_bot_id: &str) -> Result<Vec<SharedOutboxItem>, EngineError> {
+        let _guard = self.lock();
+        require_bot(&self.load_doc(shared_bot_id)?, shared_bot_id)?;
+        Ok(self.load_outbox(shared_bot_id)?.items)
+    }
+
+    /// Pending outbox rows only: the ones a flush still needs to submit.
+    pub fn pending_outbox(
+        &self,
+        shared_bot_id: &str,
+    ) -> Result<Vec<SharedOutboxItem>, EngineError> {
+        Ok(self
+            .outbox(shared_bot_id)?
+            .into_iter()
+            .filter(|item| item.state == SharedOutboxState::Pending)
+            .collect())
+    }
+
+    /// Store an already-redacted outbox item on a member device. Repeating
+    /// the same `idempotencyKey` returns the existing row unchanged.
+    pub fn enqueue_outbox_item(
+        &self,
+        shared_bot_id: &str,
+        mut item: SharedOutboxItem,
+    ) -> Result<SharedOutboxItem, EngineError> {
+        if !valid_shared_bot_id(shared_bot_id) {
+            return Err(denied(format!("invalid shared bot id {shared_bot_id:?}")));
+        }
+        if item.shared_bot_id != shared_bot_id {
+            return Err(denied(
+                "an outbox item must belong to the Shared Bot it is stored under",
+            ));
+        }
+        if item.idempotency_key.trim().is_empty() {
+            return Err(denied("an outbox item needs an idempotency key"));
+        }
+        item.kind = item.payload.kind;
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        let Some(membership) = self.local_membership(shared_bot_id)? else {
+            return Err(denied(format!(
+                "no local membership for {shared_bot_id:?}"
+            )));
+        };
+        match membership.state {
+            SharedMemberState::Revoked => {
+                return Err(denied(format!(
+                    "member {:?} is revoked; submissions are stopped",
+                    membership.member_id
+                )));
+            }
+            SharedMemberState::Invited => {
+                return Err(denied(format!(
+                    "member {:?} is not active yet",
+                    membership.member_id
+                )));
+            }
+            SharedMemberState::Active => {}
+        }
+        let mut outbox = self.load_outbox(shared_bot_id)?;
+        if let Some(existing) = outbox
+            .items
+            .iter()
+            .find(|row| row.idempotency_key == item.idempotency_key)
+        {
+            return Ok(existing.clone());
+        }
+        item.state = SharedOutboxState::Pending;
+        outbox.items.push(item.clone());
+        self.save_outbox(shared_bot_id, &outbox)?;
+        Ok(item)
+    }
+
+    /// Validate and redact a member's draft at the sender boundary before
+    /// putting it in the outbox. A blocked draft writes nothing: neither the
+    /// outbox nor any idempotency key is consumed.
+    pub fn enqueue_outbox_with_filter(
+        &self,
+        shared_bot_id: &str,
+        idempotency_key: &str,
+        draft: &SharedMessageDraft,
+        filter: &crate::shared_redaction::SharedRedactionFilter,
+    ) -> Result<SharedOutboxItem, EngineError> {
+        if idempotency_key.trim().is_empty() {
+            return Err(denied("an outbox item needs an idempotency key"));
+        }
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        let Some(membership) = self.local_membership(shared_bot_id)? else {
+            return Err(denied(format!(
+                "no local membership for {shared_bot_id:?}"
+            )));
+        };
+        if draft.author_member_id != membership.member_id {
+            return Err(denied(
+                "a member may only submit as their own member id",
+            ));
+        }
+        match membership.state {
+            SharedMemberState::Revoked => {
+                return Err(denied(format!(
+                    "member {:?} is revoked; submissions are stopped",
+                    membership.member_id
+                )));
+            }
+            SharedMemberState::Invited => {
+                return Err(denied(format!(
+                    "member {:?} is not active yet",
+                    membership.member_id
+                )));
+            }
+            SharedMemberState::Active => {}
+        }
+        let filtered = filter
+            .filter_draft_for_send(draft)
+            .map_err(|blocked| EngineError::Other(format!("shared bots: {blocked}")))?;
+        let item = SharedOutboxItem {
+            idempotency_key: idempotency_key.trim().to_string(),
+            shared_bot_id: shared_bot_id.to_string(),
+            kind: filtered.payload.kind,
+            payload: filtered.payload,
+            state: SharedOutboxState::Pending,
+        };
+        let mut outbox = self.load_outbox(shared_bot_id)?;
+        if let Some(existing) = outbox
+            .items
+            .iter()
+            .find(|row| row.idempotency_key == item.idempotency_key)
+        {
+            return Ok(existing.clone());
+        }
+        outbox.items.push(item.clone());
+        self.save_outbox(shared_bot_id, &outbox)?;
+        Ok(item)
+    }
+
+    /// Mark an outbox row accepted after the owner returned the committed
+    /// message. Repeating the same accepted row is idempotent.
+    pub fn mark_outbox_accepted(
+        &self,
+        shared_bot_id: &str,
+        idempotency_key: &str,
+        message: &SharedMessage,
+    ) -> Result<SharedOutboxItem, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        let membership = self.local_membership(shared_bot_id)?.ok_or_else(|| {
+            denied(format!(
+                "no local membership for {shared_bot_id:?}"
+            ))
+        })?;
+        if message.author_member_id != membership.member_id {
+            return Err(denied(
+                "the accepted message does not belong to this member",
+            ));
+        }
+        let mut outbox = self.load_outbox(shared_bot_id)?;
+        let Some(existing) = outbox
+            .items
+            .iter_mut()
+            .find(|row| row.idempotency_key == idempotency_key)
+        else {
+            return Err(denied(format!(
+                "no outbox item for idempotency key {idempotency_key:?}"
+            )));
+        };
+        existing.state = SharedOutboxState::Accepted;
+        let updated = existing.clone();
+        self.save_outbox(shared_bot_id, &outbox)?;
+        Ok(updated)
+    }
+
+    /// Remove one device-local outbox row (for example a pending item the
+    /// person withdraws before it is accepted).
+    pub fn discard_outbox_item(
+        &self,
+        shared_bot_id: &str,
+        idempotency_key: &str,
+    ) -> Result<bool, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        let mut outbox = self.load_outbox(shared_bot_id)?;
+        let before = outbox.items.len();
+        outbox
+            .items
+            .retain(|row| row.idempotency_key != idempotency_key);
+        let removed = outbox.items.len() != before;
+        if removed {
+            self.save_outbox(shared_bot_id, &outbox)?;
+        }
+        Ok(removed)
+    }
+
     /// All Shared Bots hosted under this data directory, sorted by id.
     pub fn list(&self) -> Result<Vec<SharedBot>, EngineError> {
         let _guard = self.lock();
@@ -647,6 +898,9 @@ impl SharedBotStore {
                 continue;
             }
             let links = read_json_or_default::<LocalLinksFile>(&self.links_path(&name)?)?.links;
+            let outbox = self.load_outbox(&name)?.items;
+            let mut messages = doc.messages;
+            messages.sort_by_key(|message| message.seq);
             let membership_path = self.membership_path(&name)?;
             let local_membership = match std::fs::read(&membership_path) {
                 Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|error| {
@@ -668,6 +922,8 @@ impl SharedBotStore {
                 members: doc.members,
                 profiles: doc.profiles,
                 links,
+                messages,
+                outbox,
                 local_membership,
                 replica: doc.replica,
             });
@@ -1827,5 +2083,93 @@ mod tests {
             .unwrap();
         assert_eq!(accepted.seq, 1);
         assert_eq!(accepted.text, "safe message");
+    }
+
+    #[test]
+    fn outbox_enqueue_is_fail_closed_idempotent_and_rejects_revoked_members() {
+        let (_owner_dir, owner_store, _owner, member) = setup_store();
+        let snapshot = owner_store.export_snapshot("shared-1").unwrap();
+        let member_dir = tempfile::tempdir().unwrap();
+        let member_store = SharedBotStore::new(member_dir.path());
+        let membership = member_store
+            .record_invite("shared-1", "owner-device", "member-a", snapshot)
+            .unwrap();
+        assert_eq!(membership.state, SharedMemberState::Active);
+
+        // A blocked redaction writes no row and consumes no idempotency key.
+        let failing = crate::shared_redaction::SharedRedactionFilter::failing_for_test(
+            "synthetic redaction failure",
+        );
+        let error = member_store
+            .enqueue_outbox_with_filter(
+                "shared-1",
+                "key-1",
+                &draft(&member, "password: hunter2"),
+                &failing,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("synthetic redaction failure"),
+            "{error}"
+        );
+        assert!(member_store.outbox("shared-1").unwrap().is_empty());
+        assert!(member_store.pending_outbox("shared-1").unwrap().is_empty());
+
+        // The same key works after the blocked attempt, and a repeat returns
+        // the existing row instead of adding another one.
+        let global = crate::shared_redaction::SharedRedactionFilter::new(
+            crate::secret_redaction::KnownSecretRegistry::new(),
+        );
+        let item = member_store
+            .enqueue_outbox_with_filter("shared-1", "key-1", &draft(&member, "safe draft"), &global)
+            .unwrap();
+        assert_eq!(item.state, SharedOutboxState::Pending);
+        let duplicate = member_store
+            .enqueue_outbox_with_filter(
+                "shared-1",
+                "key-1",
+                &draft(&member, "a different body under the same key"),
+                &global,
+            )
+            .unwrap();
+        assert_eq!(duplicate.payload.text, "safe draft");
+        assert_eq!(member_store.outbox("shared-1").unwrap().len(), 1);
+
+        let accepted = SharedMessage {
+            id: "shared-message-1".into(),
+            seq: 1,
+            room_id: "room-1".into(),
+            author_member_id: "member-a".into(),
+            author_device_id: "device-a".into(),
+            kind: SharedMessageKind::User,
+            text: "safe draft".into(),
+            reply_to: None,
+            created_at: time(4),
+        };
+        let marked = member_store
+            .mark_outbox_accepted("shared-1", "key-1", &accepted)
+            .unwrap();
+        assert_eq!(marked.state, SharedOutboxState::Accepted);
+        assert!(member_store.pending_outbox("shared-1").unwrap().is_empty());
+        assert!(
+            member_store
+                .discard_outbox_item("shared-1", "key-1")
+                .unwrap()
+        );
+        assert!(member_store.outbox("shared-1").unwrap().is_empty());
+
+        member_store
+            .set_local_membership_state("shared-1", SharedMemberState::Revoked, time(5))
+            .unwrap();
+        let stopped = member_store
+            .enqueue_outbox_with_filter(
+                "shared-1",
+                "key-2",
+                &draft(&member, "after revoke"),
+                &global,
+            )
+            .unwrap_err();
+        assert!(stopped.to_string().contains("revoked"), "{stopped}");
+        assert!(member_store.outbox("shared-1").unwrap().is_empty());
     }
 }

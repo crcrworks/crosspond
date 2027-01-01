@@ -1,7 +1,9 @@
 //! Shared Bot v1 RPC surface: owner/member invites over existing pinned direct
 //! peer links, owner-verified profile updates and message submissions, member
 //! revocation, pull-only document/memory replica sync (PR 3), and the local
-//! read-only `GetSharedBots` / `WatchSharedBots` projection (PR 4).
+//! read-only `GetSharedBots` / `WatchSharedBots` projection (PR 4), and the
+//! PR 5 pre-send preview, device-local outbox, local-bot links, and
+//! provenance-wrapped delivery to a local bot.
 
 use std::time::Duration;
 
@@ -10,8 +12,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeron_proto::{
-    SharedAction, SharedBot, SharedBotMember, SharedBotRole, SharedBotStatus, SharedMemberProfile,
-    SharedMemberState, SharedMessageKind, SharedResourceKind, SharedSubject, check_shared_acl,
+    DEFAULT_SHARED_ROOM_ID, SharedAction, SharedBot, SharedBotMember, SharedBotRole,
+    SharedBotStatus, SharedMemberProfile, SharedMemberState, SharedMessageKind, SharedResourceKind,
+    SharedSubject, check_shared_acl,
 };
 use zeron_rpc::{Caller, RpcError, RpcReply, methods};
 
@@ -171,6 +174,52 @@ fn parse_draft(
     })
 }
 
+/// Parse a member's outbox draft. Outbox payloads carry only kind, text and
+/// reply target (v1 has one default shared room), but a supplied `roomId` is
+/// still accepted on the way in.
+fn parse_outbox_draft(
+    params: &Value,
+    expected_member: &str,
+    expected_device: &str,
+) -> Result<SharedMessageDraft, RpcError> {
+    let draft_value = params
+        .get("draft")
+        .or_else(|| params.get("payload"))
+        .filter(|value| value.is_object());
+    check_claimed_member(params, draft_value, expected_member, expected_device)?;
+    let room_id = draft_string(params, draft_value, &["roomId"])
+        .unwrap_or(DEFAULT_SHARED_ROOM_ID)
+        .to_string();
+    let author_member_id = draft_string(params, draft_value, &["authorMemberId"])
+        .unwrap_or(expected_member)
+        .to_string();
+    let author_device_id = draft_string(params, draft_value, &["authorDeviceId"])
+        .unwrap_or(expected_device)
+        .to_string();
+    let kind = match draft_field(params, draft_value, "kind") {
+        None => SharedMessageKind::User,
+        Some(value) => parse_object(value, "kind")?,
+    };
+    let text = draft_field(params, draft_value, "text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let reply_to = draft_string(params, draft_value, &["replyTo"]).map(str::to_string);
+    let created_at = match draft_field(params, draft_value, "createdAt") {
+        Some(value) => parse_datetime(value, "createdAt")?,
+        None => Utc::now(),
+    };
+    Ok(SharedMessageDraft {
+        room_id,
+        author_member_id,
+        author_device_id,
+        kind,
+        text,
+        reply_to,
+        created_at,
+    })
+}
+
 fn parse_profile(params: &Value, expected_member: &str) -> Result<SharedMemberProfile, RpcError> {
     let profile_value = params.get("profile").filter(|value| value.is_object());
     if let Some(claimed) = optional_str(params, &["memberId"])
@@ -239,6 +288,24 @@ fn require_active_member(member: &SharedBotMember) -> Result<(), RpcError> {
     }
 }
 
+fn check_local_member_active(
+    membership: &crate::shared_bots::LocalSharedMembership,
+) -> Result<(), RpcError> {
+    if membership.state == SharedMemberState::Revoked {
+        return Err(RpcError::Failed(format!(
+            "shared bots: member {:?} is revoked; submissions are stopped",
+            membership.member_id
+        )));
+    }
+    if membership.state != SharedMemberState::Active {
+        return Err(RpcError::Failed(format!(
+            "shared bots: member {:?} is not active yet",
+            membership.member_id
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SharedBotsSnapshot {
@@ -292,6 +359,377 @@ impl EngineRpc {
         ))))
     }
 
+    /// `PreviewSharedMessage`: run the sender-boundary redaction pass without
+    /// writing anything (no outbox row, no idempotency key consumed). A blocked
+    /// pass returns a value with `blocked: true` so the person can inspect the
+    /// local preview and edit; it is never sent.
+    fn preview_shared_message(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let self_device = self.doc_host.device_id().to_string();
+        let (expected_member, expected_device) = if let Some(membership) = self
+            .shared_bots
+            .local_membership(&shared_bot_id)
+            .map_err(failed)?
+        {
+            check_local_member_active(&membership)?;
+            (membership.member_id, self_device)
+        } else if self
+            .shared_bots
+            .is_local_owner(&shared_bot_id)
+            .map_err(failed)?
+        {
+            let owner = self
+                .shared_bots
+                .owner_subject(&shared_bot_id)
+                .map_err(failed)?;
+            (owner.member_id, owner.peer_device_id)
+        } else {
+            return Err(RpcError::Failed(format!(
+                "shared bots: no local membership for {shared_bot_id:?}"
+            )));
+        };
+        let draft = parse_outbox_draft(&params, &expected_member, &expected_device)?;
+        let filter = crate::shared_redaction::SharedRedactionFilter::global();
+        match filter.filter_draft_for_send(&draft) {
+            Ok(filtered) => RpcReply::value(&json!({
+                "sharedBotId": shared_bot_id,
+                "allowed": true,
+                "blocked": false,
+                "preview": filtered.payload.text,
+                "payload": filtered.payload,
+                "redacted": filtered.redacted,
+                "requiresConfirmation": filtered.requires_confirmation,
+                "notice": filtered.notice,
+            })),
+            Err(blocked) => RpcReply::value(&json!({
+                "sharedBotId": shared_bot_id,
+                "allowed": false,
+                "blocked": true,
+                "preview": blocked.preview,
+                "payload": Value::Null,
+                "redacted": false,
+                "requiresConfirmation": true,
+                "notice": blocked.notice,
+                "error": blocked.to_string(),
+            })),
+        }
+    }
+
+    /// `EnqueueSharedOutboxItem`: redact and store one pending submission in
+    /// this member device's outbox. A blocked redaction writes nothing and
+    /// consumes no idempotency key. Repeating the same key returns the
+    /// existing row.
+    fn enqueue_shared_outbox_item(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let draft_value = params
+            .get("draft")
+            .or_else(|| params.get("payload"))
+            .filter(|value| value.is_object());
+        let idempotency_key = draft_string(&params, draft_value, &["idempotencyKey", "key"])
+            .ok_or_else(|| {
+                RpcError::BadParams("an outbox item needs an idempotency key".into())
+            })?
+            .to_string();
+        let membership = self
+            .shared_bots
+            .local_membership(&shared_bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: no local membership for {shared_bot_id:?}"
+                ))
+            })?;
+        check_local_member_active(&membership)?;
+        let self_device = self.doc_host.device_id().to_string();
+        let draft = parse_outbox_draft(&params, &membership.member_id, &self_device)?;
+        let filter = crate::shared_redaction::SharedRedactionFilter::global();
+        let item = self
+            .shared_bots
+            .enqueue_outbox_with_filter(&shared_bot_id, &idempotency_key, &draft, &filter)
+            .map_err(failed)?;
+        RpcReply::value(&item)
+    }
+
+    /// `ListSharedOutbox`: this device's local outbox rows, optionally for one
+    /// Shared Bot.
+    fn list_shared_outbox(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let mut items = Vec::new();
+        if let Some(shared_bot_id) = optional_str(&params, &["sharedBotId", "botId"]) {
+            items.extend(self.shared_bots.outbox(shared_bot_id).map_err(failed)?);
+        } else {
+            for bot in self.shared_bots.list().map_err(failed)? {
+                items.extend(self.shared_bots.outbox(&bot.id).map_err(failed)?);
+            }
+        }
+        RpcReply::value(&json!({ "items": items }))
+    }
+
+    /// `FlushSharedOutbox`: submit pending local rows to the owner over the
+    /// pinned direct link. Owner-offline errors leave rows pending; accepted
+    /// rows record the owner's committed message and the replica is refreshed.
+    async fn flush_shared_outbox(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let requested = optional_str(&params, &["sharedBotId", "botId"]).map(str::to_string);
+        let selected = self
+            .shared_bots
+            .local_memberships()
+            .map_err(failed)?
+            .into_iter()
+            .filter(|membership| {
+                requested
+                    .as_deref()
+                    .map_or(true, |id| membership.shared_bot_id == id)
+            })
+            .collect::<Vec<_>>();
+        let sync = self.shared_bot_sync.as_ref().ok_or_else(|| {
+            RpcError::Failed("shared bots: sync is not running on this device".into())
+        })?;
+        let mut accepted = 0usize;
+        let mut items = Vec::new();
+        for membership in selected {
+            let count = sync
+                .flush_outbox_once(&membership)
+                .await
+                .map_err(failed)?;
+            accepted += count;
+            if count > 0
+                && let Err(error) = sync.pull_once(&membership).await
+            {
+                tracing::debug!(
+                    shared_bot = %membership.shared_bot_id,
+                    owner = %membership.owner_device_id,
+                    %error,
+                    "shared bots: refresh after outbox flush did not complete"
+                );
+            }
+            items.extend(
+                self.shared_bots
+                    .outbox(&membership.shared_bot_id)
+                    .map_err(failed)?,
+            );
+        }
+        RpcReply::value(&json!({
+            "accepted": accepted,
+            "items": items,
+        }))
+    }
+
+    /// `DiscardSharedOutboxItem`: withdraw one local outbox row.
+    fn discard_shared_outbox_item(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let idempotency_key = optional_str(&params, &["idempotencyKey", "key"])
+            .ok_or_else(|| {
+                RpcError::BadParams("an outbox item needs an idempotency key".into())
+            })?
+            .to_string();
+        let removed = self
+            .shared_bots
+            .discard_outbox_item(&shared_bot_id, &idempotency_key)
+            .map_err(failed)?;
+        RpcReply::value(&json!({
+            "removed": removed,
+            "sharedBotId": shared_bot_id,
+            "idempotencyKey": idempotency_key,
+        }))
+    }
+
+    /// `LinkSharedBot`: bind a Shared Bot to a local bot on this device. The
+    /// link is device-local and never enters the shared document.
+    fn link_shared_bot(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let local_bot_id = optional_str(&params, &["localBotId", "botId"])
+            .ok_or_else(|| {
+                RpcError::Failed("shared bots: a local bot link needs a local bot id".into())
+            })?
+            .to_string();
+        let bot = self
+            .workspace
+            .bot(&local_bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: local bot {local_bot_id:?} does not exist"
+                ))
+            })?;
+        if bot.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: it cannot follow a Shared Bot",
+                bot.id
+            )));
+        }
+        let link = self
+            .shared_bots
+            .link_local_bot(&shared_bot_id, &local_bot_id, Utc::now())
+            .map_err(failed)?;
+        RpcReply::value(&link)
+    }
+
+    /// `UnlinkSharedBot`: remove one device-local SharedBotLink.
+    fn unlink_shared_bot(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let local_bot_id = optional_str(&params, &["localBotId", "botId"])
+            .ok_or_else(|| {
+                RpcError::Failed("shared bots: a local bot link needs a local bot id".into())
+            })?
+            .to_string();
+        let removed = self
+            .shared_bots
+            .unlink_local_bot(&shared_bot_id, &local_bot_id)
+            .map_err(failed)?;
+        RpcReply::value(&json!({
+            "removed": removed,
+            "sharedBotId": shared_bot_id,
+            "localBotId": local_bot_id,
+        }))
+    }
+
+    /// `SendSharedMessageToLocalBot`: explicitly pass one shared-log message to
+    /// a linked local bot. The message is wrapped in a provenance quote and
+    /// queued in a chat of that bot; it never becomes a system/developer
+    /// instruction, and nothing in it is fetched or executed here.
+    fn send_shared_message_to_local_bot(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let shared_bot = self
+            .shared_bots
+            .bot(&shared_bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: shared bot {shared_bot_id:?} does not exist"
+                ))
+            })?;
+        let message_id = optional_str(&params, &["messageId", "id"]);
+        let seq = params.get("seq").and_then(Value::as_u64);
+        if message_id.is_none() && seq.is_none() {
+            return Err(RpcError::BadParams("missing messageId / seq".into()));
+        }
+        let messages = self.shared_bots.messages(&shared_bot_id).map_err(failed)?;
+        let message = match (message_id, seq) {
+            (Some(id), _) => messages.iter().find(|message| message.id == id).cloned(),
+            (None, Some(seq)) => messages
+                .iter()
+                .find(|message| message.seq == seq)
+                .cloned(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            RpcError::Failed(format!(
+                "shared bots: no shared message in {shared_bot_id:?} matches that id"
+            ))
+        })?;
+        let sender = self
+            .shared_bots
+            .member(&shared_bot_id, &message.author_member_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: sender member {:?} is not in the shared bot",
+                    message.author_member_id
+                ))
+            })?;
+        let sender_display_name = self
+            .shared_bots
+            .profiles(&shared_bot_id)
+            .map_err(failed)?
+            .into_iter()
+            .find(|profile| profile.member_id == sender.member_id)
+            .map(|profile| profile.display_name);
+        let local_member_id = match self
+            .shared_bots
+            .local_membership(&shared_bot_id)
+            .map_err(failed)?
+        {
+            Some(membership) => membership.member_id,
+            None => self
+                .shared_bots
+                .owner_subject(&shared_bot_id)
+                .map(|owner| owner.member_id)
+                .unwrap_or_else(|_| shared_bot.owner_member_id.clone()),
+        };
+        let links = self.shared_bots.links(&shared_bot_id).map_err(failed)?;
+        let local_bot_id = if let Some(requested) = optional_str(&params, &["localBotId"]) {
+            if !links.iter().any(|link| link.local_bot_id == requested) {
+                return Err(RpcError::Failed(
+                    "shared bots: no local bot is linked to this Shared Bot".into(),
+                ));
+            }
+            requested.to_string()
+        } else {
+            links
+                .first()
+                .map(|link| link.local_bot_id.clone())
+                .ok_or_else(|| {
+                    RpcError::Failed(
+                        "shared bots: no local bot is linked to this Shared Bot".into(),
+                    )
+                })?
+        };
+        let bot = self
+            .workspace
+            .bot(&local_bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "shared bots: local bot {local_bot_id:?} does not exist"
+                ))
+            })?;
+        if bot.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: it takes no turns",
+                bot.id
+            )));
+        }
+        let chat_id = match optional_str(&params, &["chatId"]) {
+            Some(chat_id) => {
+                let Some(existing) = self
+                    .workspace
+                    .chat(chat_id)
+                    .map_err(failed)?
+                    .filter(|chat| chat.is_bot_user_chat_of(&bot))
+                else {
+                    return Err(RpcError::Failed(format!(
+                        "chat {chat_id} is not a conversation of bot {}",
+                        bot.id
+                    )));
+                };
+                if existing.archived {
+                    return Err(RpcError::Failed(format!(
+                        "chat {chat_id} is archived: it takes no turns"
+                    )));
+                }
+                chat_id.to_string()
+            }
+            None => self.make_bot_chat(&bot, None, None, None)?,
+        };
+        let prompt = crate::shared_quote::format_shared_message_quote(
+            &shared_bot,
+            &sender,
+            sender_display_name.as_deref(),
+            &local_member_id,
+            &message,
+            Utc::now(),
+        );
+        let queue_id = self
+            .doc_host
+            .queue_message(&chat_id, &prompt, Vec::new())
+            .map_err(failed)?;
+        RpcReply::value(&json!({
+            "sharedBotId": shared_bot_id,
+            "messageId": message.id,
+            "localBotId": local_bot_id,
+            "chatId": chat_id,
+            "queueId": queue_id,
+            "prompt": prompt,
+        }))
+    }
+
     pub(super) async fn handle_shared_bots(
         &self,
         method: &str,
@@ -309,6 +747,16 @@ impl EngineRpc {
             methods::PULL_SHARED_MEMORY_DOCUMENT => self.pull_shared_memory_document(params),
             methods::GET_SHARED_BOTS => self.get_shared_bots(),
             methods::WATCH_SHARED_BOTS => self.watch_shared_bots(),
+            methods::PREVIEW_SHARED_MESSAGE => self.preview_shared_message(params),
+            methods::ENQUEUE_SHARED_OUTBOX_ITEM => self.enqueue_shared_outbox_item(params),
+            methods::LIST_SHARED_OUTBOX => self.list_shared_outbox(params),
+            methods::FLUSH_SHARED_OUTBOX => self.flush_shared_outbox(params).await,
+            methods::DISCARD_SHARED_OUTBOX_ITEM => self.discard_shared_outbox_item(params),
+            methods::LINK_SHARED_BOT => self.link_shared_bot(params),
+            methods::UNLINK_SHARED_BOT => self.unlink_shared_bot(params),
+            methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT => {
+                self.send_shared_message_to_local_bot(params)
+            }
             _ => Err(RpcError::BadParams(format!(
                 "{method} is not a shared bot method"
             ))),
