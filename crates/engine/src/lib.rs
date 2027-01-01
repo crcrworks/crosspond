@@ -131,6 +131,7 @@ mod unread;
 pub mod settings_bot;
 pub mod seeded;
 pub mod shared_bots;
+pub mod shared_bots_sync;
 pub mod shared_redaction;
 pub mod sign_in_catalog;
 pub mod source_control;
@@ -177,7 +178,11 @@ pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
-pub use shared_bots::{SharedBotStore, SharedMessageDraft};
+pub use shared_bots::{
+    LocalSharedMembership, SharedBotMemorySnapshot, SharedBotSnapshot, SharedBotStore,
+    SharedMessageDraft,
+};
+pub use shared_bots_sync::SharedBotSync;
 pub use shared_redaction::SharedRedactionFilter;
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
@@ -449,6 +454,10 @@ pub struct EngineCore {
         Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
     /// The engine-side watcher for durable workflow waits (issue #845).
     workflow_waits: WorkflowWaits,
+    /// Owner/member Shared Bot persistence under this device's data dir.
+    shared_bots: shared_bots::SharedBotStore,
+    /// The member-side pull-only replica loop for Shared Bots, when peer links exist.
+    shared_bot_sync: std::sync::Mutex<Option<Arc<shared_bots_sync::SharedBotSync>>>,
     /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
     /// off until the runtime's listener starts and records the host it
     /// advertises.
@@ -1251,6 +1260,8 @@ impl EngineCore {
             forge,
             publish_retry_policy,
             workflow_waits,
+            shared_bots: shared_bots::SharedBotStore::new(data_dir),
+            shared_bot_sync: std::sync::Mutex::new(None),
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
             viewer: std::sync::Mutex::new(false),
@@ -1427,6 +1438,19 @@ impl EngineCore {
             .clone()
     }
 
+    /// The Shared Bot store rooted under this device's data dir.
+    pub fn shared_bots(&self) -> shared_bots::SharedBotStore {
+        self.shared_bots.clone()
+    }
+
+    /// The member-side Shared Bot sync loop, when this engine has peer links.
+    pub(crate) fn shared_bot_sync(&self) -> Option<Arc<shared_bots_sync::SharedBotSync>> {
+        self.shared_bot_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Attach the release checker (before building the RPC service).
     pub fn set_updater_wake(&self, handle: tokio::task::JoinHandle<()>) {
         *self
@@ -1548,6 +1572,7 @@ impl EngineCore {
         if let Some(links) = self.peer_links() {
             rpc = rpc.with_peer_links(links);
         }
+        rpc = rpc.with_shared_bots(self.shared_bots(), self.shared_bot_sync());
         if let Some(updater) = self.updater() {
             rpc = rpc.with_updater(updater);
         }
@@ -2788,10 +2813,23 @@ impl Engine {
             book_path.clone(),
             core.device_id.clone(),
             core.workspace.org_id().to_string(),
-            peer_links,
+            peer_links.clone(),
         );
         peer_registries.set_wake(core.workspace.changed_watch());
         core.workspace.set_peer_registries(peer_registries);
+        // Member-side Shared Bot replicas pull from their owner over the same
+        // pinned peer links; the loop stops for a membership the owner revokes.
+        let shared_bot_sync = shared_bots_sync::SharedBotSync::new(
+            core.shared_bots.clone(),
+            core.workspace.docs_store(),
+            peer_links.clone(),
+            core.device_id.clone(),
+        );
+        shared_bot_sync.start();
+        *core
+            .shared_bot_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shared_bot_sync);
 
         // A `pairing_host` viewer rides the paired host's pinned direct
         // `/device/ws`, so it needs a `LinkCache` too (`targetDeviceId`
