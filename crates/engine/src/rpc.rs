@@ -4653,6 +4653,11 @@ impl RpcService for EngineRpc {
             methods::SHARED_BOT_INVITE
                 | methods::ACCEPT_SHARED_BOT_INVITE
                 | methods::REVOKE_SHARED_BOT_MEMBER
+                | methods::REVOKE_SHARED_BOT_MEMBER_DEVICE
+                | methods::LINK_SHARED_BOT_DEVICE
+                | methods::ADD_SHARED_BOT_MEMBER_DEVICE
+                | methods::APPROVE_SHARED_BOT_MEMBER_DEVICE
+                | methods::LIST_SHARED_BOT_MEMBER_DEVICES
                 | methods::UPDATE_MY_SHARED_MEMBER_PROFILE
                 | methods::SUBMIT_SHARED_MESSAGE
                 | methods::PULL_SHARED_BOT_DOCUMENT

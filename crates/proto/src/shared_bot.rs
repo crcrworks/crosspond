@@ -63,6 +63,11 @@ pub struct SharedBot {
     /// The member row that owns this Shared Bot. It is the only subject with
     /// write access to shared bot settings, memberships, and shared memory.
     pub owner_member_id: String,
+    /// The one owner device that holds write authority for this Shared Bot
+    /// (Shared Bot v2 §3.4). Empty in v1 documents; migration reads the
+    /// owner member's `peerDeviceId` as this initial authoritative device.
+    #[serde(default)]
+    pub owner_device_id: String,
     #[serde(default)]
     pub status: SharedBotStatus,
     #[serde(default)]
@@ -183,8 +188,13 @@ impl std::error::Error for InvalidMemberTransition {}
 pub struct SharedBotMember {
     pub shared_bot_id: String,
     pub member_id: String,
-    /// The paired peer device this membership is bound to.
+    /// The first active device of this membership, kept for v1 compatibility.
+    /// In v2 the authoritative device list is [`SharedBotMemberDevice`].
     pub peer_device_id: String,
+    /// The verified User ID this member belongs to. Absent for a v1 member
+    /// until a legacy device is locally bound to a DeviceGrant (§3.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
     #[serde(default)]
     pub role: SharedBotRole,
     #[serde(default)]
@@ -193,6 +203,64 @@ pub struct SharedBotMember {
     pub joined_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<DateTime<Utc>>,
+}
+
+/// One device belonging to a Shared Bot member (Shared Bot v2 §3.4).
+///
+/// Device rows are settled by the owner device in the owner's shared
+/// document. They are not a new ACL resource kind: they belong to
+/// `MemberManagement`, and they are not personal registry facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBotMemberDevice {
+    pub shared_bot_id: String,
+    pub member_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_public_key: Option<String>,
+    #[serde(default)]
+    pub state: SharedMemberState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by_device_id: Option<String>,
+    /// A synthesized row for a v1 member that has no DeviceGrant yet.
+    #[serde(default)]
+    pub legacy: bool,
+}
+
+impl SharedBotMemberDevice {
+    pub fn transition_state(
+        &mut self,
+        next: SharedMemberState,
+        now: DateTime<Utc>,
+    ) -> Result<(), InvalidMemberTransition> {
+        let next = self.state.transition_to(next)?;
+        if next == self.state {
+            return Ok(());
+        }
+        self.state = next;
+        match next {
+            SharedMemberState::Invited => {}
+            SharedMemberState::Active => {
+                if self.linked_at.is_none() {
+                    self.linked_at = Some(now);
+                }
+            }
+            SharedMemberState::Revoked => {
+                if self.revoked_at.is_none() {
+                    self.revoked_at = Some(now);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl SharedBotMember {
@@ -397,6 +465,7 @@ impl SharedResourceKind {
         match kind {
             crate::authority::KIND_SHARED_BOTS
             | crate::authority::KIND_SHARED_BOT_MEMBERS
+            | crate::authority::KIND_SHARED_BOT_MEMBER_DEVICES
             | crate::authority::KIND_SHARED_BOT_LINKS => Some(SharedResourceKind::MemberManagement),
             crate::authority::KIND_SHARED_MEMBER_PROFILES => Some(SharedResourceKind::Profile),
             crate::authority::KIND_SHARED_MESSAGES => Some(SharedResourceKind::SharedMessage),
@@ -434,6 +503,96 @@ impl SharedSubject {
             state: member.state,
         }
     }
+
+    /// Build a subject from the authenticated device row. Both the member row
+    /// and the device row must be active.
+    pub fn from_member_device(
+        member: &SharedBotMember,
+        device: &SharedBotMemberDevice,
+    ) -> Self {
+        Self {
+            member_id: member.member_id.clone(),
+            peer_device_id: device.device_id.clone(),
+            role: member.role,
+            state: if member.state == SharedMemberState::Active
+                && device.state == SharedMemberState::Active
+            {
+                SharedMemberState::Active
+            } else {
+                device.state
+            },
+        }
+    }
+}
+
+/// The signing domain for adding a device to an existing Shared Bot member
+/// (Shared Bot v2 §3.4). Both the existing active device and the new device
+/// sign the same canonical request payload; the old user-key-only path is
+/// never accepted for adding a device.
+pub const SHARED_BOT_DEVICE_LINK_DOMAIN: &str = "crosspond-shared-bot-device-link-v1\n";
+
+/// What an existing active device asks the owner to add: one new device of
+/// the same User ID to a member. The authenticated peer device id must match
+/// `existing_device_id`, and `device_id` must match the authenticated device
+/// of the new-device side when presented on that side.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBotDeviceLinkRequest {
+    #[serde(default)]
+    pub shared_bot_id: String,
+    #[serde(default)]
+    pub member_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    /// The new device being added.
+    #[serde(default, alias = "newDeviceId")]
+    pub device_id: String,
+    #[serde(default, alias = "newDevicePublicKey")]
+    pub device_public_key: String,
+    /// A one-time nonce for this add-device request (fresh direct pairing).
+    #[serde(default)]
+    pub nonce: String,
+    /// The existing active device that signs the request.
+    #[serde(default, alias = "approvingDeviceId")]
+    pub existing_device_id: String,
+    /// Signature by the existing active device's device key over
+    /// [`shared_bot_device_link_payload`].
+    #[serde(default, alias = "existingSignature")]
+    pub existing_device_signature: String,
+    /// Signature by the new device's device key over the canonical payload
+    /// (or over the one-time nonce domain payload).
+    #[serde(default, alias = "newDeviceSignature")]
+    pub device_signature: String,
+}
+
+/// Design name for an add-device request (`LinkSharedBotDeviceRequest`).
+pub type LinkSharedBotDeviceRequest = SharedBotDeviceLinkRequest;
+
+/// The canonical bytes both devices sign for one add-device request.
+pub fn shared_bot_device_link_payload(request: &SharedBotDeviceLinkRequest) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(SHARED_BOT_DEVICE_LINK_DOMAIN.as_bytes());
+    for value in [
+        &request.shared_bot_id,
+        &request.member_id,
+        &request.user_id,
+        &request.device_id,
+        &request.device_public_key,
+        &request.nonce,
+        &request.existing_device_id,
+    ] {
+        out.extend_from_slice(value.as_bytes());
+        out.push(b'\n');
+    }
+    out
+}
+
+/// The shorter payload the new device may sign over the one-time nonce alone.
+pub fn shared_bot_device_nonce_payload(nonce: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"crosspond-shared-bot-device-nonce-v1\n");
+    out.extend_from_slice(nonce.as_bytes());
+    out
 }
 
 /// The pure `(subject, resource_kind, action)` ACL decision for v1.
@@ -555,6 +714,7 @@ mod tests {
             shared_bot_id: "shared-1".into(),
             member_id: "member-a".into(),
             peer_device_id: "device-a".into(),
+            user_id: None,
             role: SharedBotRole::Member,
             state: SharedMemberState::Invited,
             joined_at: None,
@@ -698,6 +858,7 @@ mod tests {
             shared_bot_id: "shared-1".into(),
             member_id: "member-a".into(),
             peer_device_id: "device-a".into(),
+            user_id: None,
             role: SharedBotRole::Member,
             state: SharedMemberState::Invited,
             joined_at: Some(at),

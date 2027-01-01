@@ -143,6 +143,7 @@ async fn shared_bot_invite_accept_sync_submit_and_revoke_over_direct_peers() {
                 id: "team".into(),
                 title: "Team bot".into(),
                 owner_member_id: "owner".into(),
+                owner_device_id: "device-owner".into(),
                 status: SharedBotStatus::Active,
                 share_messages: true,
                 share_memory: true,

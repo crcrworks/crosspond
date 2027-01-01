@@ -4603,7 +4603,14 @@
         "updated": "Updated",
         "revoked": "Revoked ({n})",
         "show_revoked": "Show revoked",
-        "hide_revoked": "Hide revoked"
+        "hide_revoked": "Hide revoked",
+        "devices_heading": "Devices",
+        "authoritative_owner": "Owner device",
+        "read_only_replica": "Read-only replica",
+        "legacy_device": "Legacy device",
+        "revoked_device": "Revoked",
+        "revoke_device": "Revoke shared access",
+        "device_revoke_note": "Device revoke stops Shared Bot access only; direct-pairing revocation is separate."
       },
       "shared_room": {
         "log_heading": "Shared log",

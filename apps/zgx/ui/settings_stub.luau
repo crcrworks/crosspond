@@ -458,6 +458,18 @@ end
 
 local function shared_copy_doc(doc: any): any
 	local copy = table.clone(doc)
+	copy.members = {}
+	for _, member in doc.members or {} do
+		table.insert(copy.members, table.clone(member))
+	end
+	copy.devices = {}
+	for _, device in doc.devices or {} do
+		table.insert(copy.devices, table.clone(device))
+	end
+	copy.profiles = {}
+	for _, profile in doc.profiles or {} do
+		table.insert(copy.profiles, table.clone(profile))
+	end
 	copy.links = {}
 	for _, link in doc.links or {} do
 		table.insert(copy.links, table.clone(link))
@@ -968,6 +980,132 @@ local function shared_engine(method: string, p: any): any
 				.. msg.text
 				.. "\n===== END SHARED BOT QUOTE =====",
 		})
+	elseif method == "ListSharedBotMemberDevices" then
+		local doc = shared_doc(p.sharedBotId)
+		local devices = {}
+		for _, device in (doc and doc.devices) or {} do
+			if p.memberId == nil or device.memberId == p.memberId then
+				table.insert(devices, device)
+			end
+		end
+		return settled({ sharedBotId = p.sharedBotId, devices = devices })
+	elseif method == "RevokeSharedBotMemberDevice" then
+		local doc = shared_doc(p.sharedBotId)
+		if not doc then
+			return settled(nil, "shared bots: shared bot " .. tostring(p.sharedBotId) .. " does not exist")
+		end
+		if doc.replica then
+			return settled(nil, "shared bots: only the owner device may revoke this device binding")
+		end
+		local authoritative = doc.ownerDeviceId
+			or (doc.localMembership and doc.localMembership.ownerDeviceId)
+			or (doc.members and doc.members[1] and doc.members[1].peerDeviceId)
+		if p.deviceId == authoritative then
+			return settled(nil, "the authoritative owner device cannot be revoked; owner device loss is handled as a new epoch")
+		end
+		local target = nil
+		for _, device in doc.devices or {} do
+			if device.memberId == p.memberId and device.deviceId == p.deviceId then
+				target = device
+				break
+			end
+		end
+		if not target then
+			return settled(nil, "device " .. tostring(p.deviceId) .. " is not a device of member " .. tostring(p.memberId))
+		end
+		if target.state ~= "revoked" then
+			target.state = "revoked"
+			target.revokedAt = shared_stamp()
+		end
+		local remaining = false
+		for _, device in doc.devices or {} do
+			if device.memberId == p.memberId and device.state == "active" then
+				remaining = true
+				break
+			end
+		end
+		if not remaining then
+			for _, member in doc.members or {} do
+				if member.memberId == p.memberId and member.state ~= "revoked" then
+					member.state = "revoked"
+					member.revokedAt = shared_stamp()
+				end
+			end
+		end
+		shared_put(doc)
+		return settled({
+			sharedBotId = p.sharedBotId,
+			memberId = p.memberId,
+			deviceId = p.deviceId,
+			state = "revoked",
+		})
+	elseif method == "ApproveSharedBotMemberDevice" then
+		local doc = shared_doc(p.sharedBotId)
+		if not doc then
+			return settled(nil, "shared bots: shared bot " .. tostring(p.sharedBotId) .. " does not exist")
+		end
+		local grant = p.grant or {}
+		local device_id = p.deviceId or grant.deviceId or ""
+		local target = nil
+		for _, device in doc.devices or {} do
+			if device.deviceId == device_id then
+				target = device
+				break
+			end
+		end
+		if not target then
+			return settled(nil, "device " .. tostring(device_id) .. " is not in this shared bot")
+		end
+		if target.state == "revoked" then
+			return settled(nil, "device " .. tostring(device_id) .. " is revoked")
+		end
+		target.userId = grant.userId
+		target.devicePublicKey = grant.devicePublicKey
+		target.grantId = grant.grantId
+		target.legacy = false
+		for _, member in doc.members or {} do
+			if member.memberId == target.memberId then
+				member.userId = grant.userId
+				break
+			end
+		end
+		shared_put(doc)
+		return settled(table.clone(target))
+	elseif method == "LinkSharedBotDevice" then
+		local doc = shared_doc(p.sharedBotId)
+		if not doc then
+			return settled(nil, "shared bots: shared bot " .. tostring(p.sharedBotId) .. " does not exist")
+		end
+		local request = p.request or {}
+		local grant = p.grant or {}
+		if grant.deviceId == nil or grant.deviceId ~= request.deviceId then
+			return settled(nil, "the device grant device id does not match the add-device request")
+		end
+		if request.existingDeviceSignature == nil or request.existingDeviceSignature == ""
+			or request.deviceSignature == nil or request.deviceSignature == ""
+		then
+			return settled(nil, "both the existing device and the new device must sign the add-device request")
+		end
+		for _, device in doc.devices or {} do
+			if device.deviceId == request.deviceId then
+				return settled(nil, "device " .. tostring(request.deviceId) .. " is already known in this shared bot")
+			end
+		end
+		local row = {
+			sharedBotId = p.sharedBotId,
+			memberId = request.memberId,
+			userId = grant.userId or request.userId,
+			deviceId = request.deviceId,
+			devicePublicKey = request.devicePublicKey,
+			state = "active",
+			grantId = grant.grantId,
+			linkedAt = shared_stamp(),
+			approvedByDeviceId = request.existingDeviceId,
+			legacy = false,
+		}
+		table.insert(doc.devices, row)
+		shared_put(doc)
+		return settled(table.clone(row))
 	end
 	return nil
 end

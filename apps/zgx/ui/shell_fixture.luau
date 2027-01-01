@@ -1191,20 +1191,33 @@ ui.command {
 			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
 		end
 		local at = NOW
+		local owner_user = "uid:" .. string.rep("1", 64)
+		local mei_user = "uid:" .. string.rep("2", 64)
+		local ren_user = "uid:" .. string.rep("3", 64)
 		shared_bots.seed({
 			{
 				id = "team-notes",
 				title = "Team notes",
 				ownerMemberId = "owner",
+				ownerDeviceId = "mac",
 				status = "active",
 				shareMessages = true,
 				shareMemory = true,
 				members = {
-					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
-					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
-					{ sharedBotId = "team-notes", memberId = "ren", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 12 * 24 * HOUR) },
-					{ sharedBotId = "team-notes", memberId = "newbie", peerDeviceId = "box", role = "member", state = "invited" },
-					{ sharedBotId = "team-notes", memberId = "old", peerDeviceId = "box", role = "member", state = "revoked", revokedAt = stamp(at - 2 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", userId = owner_user, role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", userId = mei_user, role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "ren", peerDeviceId = "studio", userId = ren_user, role = "member", state = "active", joinedAt = stamp(at - 12 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "newbie", peerDeviceId = "pending", role = "member", state = "invited" },
+					{ sharedBotId = "team-notes", memberId = "old", peerDeviceId = "old-box", role = "member", state = "revoked", revokedAt = stamp(at - 2 * 24 * HOUR) },
+				},
+				devices = {
+					{ sharedBotId = "team-notes", memberId = "owner", userId = owner_user, deviceId = "mac", state = "active", linkedAt = stamp(at - 30 * 24 * HOUR), approvedByDeviceId = nil, legacy = false },
+					{ sharedBotId = "team-notes", memberId = "owner", userId = owner_user, deviceId = "mac-mini", state = "active", linkedAt = stamp(at - 10 * 24 * HOUR), approvedByDeviceId = "mac", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "mei", userId = mei_user, deviceId = "box", state = "active", linkedAt = stamp(at - 5 * 24 * HOUR), approvedByDeviceId = "mac", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "mei", userId = mei_user, deviceId = "mei-laptop", state = "active", linkedAt = stamp(at - 3 * 24 * HOUR), approvedByDeviceId = "box", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "ren", userId = ren_user, deviceId = "studio", state = "active", linkedAt = stamp(at - 12 * 24 * HOUR), approvedByDeviceId = "mac", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "newbie", deviceId = "pending", state = "invited", legacy = true },
+					{ sharedBotId = "team-notes", memberId = "old", deviceId = "old-box", state = "revoked", linkedAt = stamp(at - 20 * 24 * HOUR), revokedAt = stamp(at - 2 * 24 * HOUR), legacy = true },
 				},
 				profiles = {
 					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
@@ -1222,7 +1235,7 @@ ui.command {
 					{ key = "notes", body = "Owner guidance v1\nDecisions start here.", revision = 1, updatedAt = stamp(at - 2 * HOUR) },
 					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
 				},
-				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "owner", state = "active" },
+				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "owner", deviceId = "mac", userId = owner_user, state = "active" },
 				replica = false,
 			},
 		})

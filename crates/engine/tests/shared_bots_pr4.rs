@@ -60,6 +60,7 @@ async fn shared_bot_read_rpc_lists_documents_and_watch_emits_changes() {
                 id: "team".into(),
                 title: "Team bot".into(),
                 owner_member_id: "owner".into(),
+                owner_device_id: "device-owner".into(),
                 status: SharedBotStatus::Active,
                 share_messages: true,
                 share_memory: true,

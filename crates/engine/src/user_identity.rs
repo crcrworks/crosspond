@@ -415,6 +415,16 @@ impl UserIdentityStore {
         let _guard = self.lock();
         self.load_grants_locked()
     }
+
+    /// Sign an arbitrary payload with this device's device key, creating the
+    /// device key on first use just like a device link offer does. Used by
+    /// Shared Bot v2 add-device requests, where both the existing device and
+    /// the new device sign the request.
+    pub fn sign_device_payload(&self, payload: &[u8]) -> Result<String, EngineError> {
+        let _guard = self.lock();
+        let key = self.load_or_create_device_secret_locked()?;
+        Ok(key.sign_b64(payload))
+    }
 }
 
 /// Derive a User ID from raw Ed25519 user public key bytes.
@@ -515,6 +525,26 @@ pub fn verify_device_grant(grant: &DeviceGrant) -> Result<(), EngineError> {
     UnparsedPublicKey::new(&ED25519, &user_key)
         .verify(&payload, &signature)
         .map_err(|_| identity_error("device grant signature does not verify"))?;
+    Ok(())
+}
+
+/// Verify an Ed25519 signature made by a device key over `payload`. Device
+/// signatures are base64url without padding, matching device keys and grants.
+pub fn verify_device_signature(
+    public_key_b64: &str,
+    payload: &[u8],
+    signature_b64: &str,
+) -> Result<(), EngineError> {
+    let public_key = decode_public_key(public_key_b64, "device public key")?;
+    let signature = B64URL
+        .decode(signature_b64)
+        .map_err(|_| identity_error("device signature is not base64url"))?;
+    if signature.len() != 64 {
+        return Err(identity_error("device signature has the wrong length"));
+    }
+    UnparsedPublicKey::new(&ED25519, &public_key)
+        .verify(payload, &signature)
+        .map_err(|_| identity_error("device signature does not verify"))?;
     Ok(())
 }
 

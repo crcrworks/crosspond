@@ -13,6 +13,12 @@
 --                                    and invited rows are never counted)
 --   shared_bots.owner(doc)           the owner member row
 --   shared_bots.profile(doc, id)     a member's shared profile, or nil
+--   shared_bots.devices(doc, id?)    the member device rows, one legacy row
+--                                    per v1 member when the document has none
+--   shared_bots.can_revoke_device(doc, device)  owner device only, never the
+--                                    authoritative owner device
+--   shared_bots.revoke_device(id, member, device)  stop shared RPC for one
+--                                    device (not a direct-pairing revoke)
 --   shared_bots.rows(doc, state?)    member rows joined with their profile, in
 --                                    the widget's order (`active` by default):
 --                                    owner first, then by display name
@@ -40,10 +46,25 @@ export type Member = {
 	sharedBotId: string,
 	memberId: string,
 	peerDeviceId: string,
+	userId: string?,
 	role: string,
 	state: string,
 	joinedAt: string?,
 	revokedAt: string?,
+}
+
+export type MemberDevice = {
+	sharedBotId: string,
+	memberId: string,
+	userId: string?,
+	deviceId: string,
+	devicePublicKey: string?,
+	state: string,
+	grantId: string?,
+	linkedAt: string?,
+	revokedAt: string?,
+	approvedByDeviceId: string?,
+	legacy: boolean?,
 }
 
 export type Profile = {
@@ -66,6 +87,8 @@ export type Membership = {
 	ownerDeviceId: string,
 	memberId: string,
 	state: string,
+	deviceId: string?,
+	userId: string?,
 }
 
 export type Message = {
@@ -106,10 +129,12 @@ export type SharedBot = {
 	id: string,
 	title: string,
 	ownerMemberId: string,
+	ownerDeviceId: string?,
 	status: string?,
 	shareMessages: boolean?,
 	shareMemory: boolean?,
 	members: { Member }?,
+	devices: { MemberDevice }?,
 	profiles: { Profile }?,
 	links: { Link }?,
 	messages: { Message }?,
@@ -270,6 +295,109 @@ end
 
 function M.active_count(doc: SharedBot?): number
 	return #M.members(doc, "active")
+end
+
+-- The device rows for one member (or every member). A v1 document carries
+-- no `devices`: every member row is read as one legacy device row from its
+-- `peerDeviceId` (Shared Bot v2 §3.7), never written back by the UI.
+function M.devices(doc: SharedBot?, member_id: string?): { MemberDevice }
+	local out: { MemberDevice } = {}
+	if doc == nil then
+		return out
+	end
+	local seen: { [string]: boolean } = {}
+	for _, device in doc.devices or {} do
+		if member_id == nil or device.memberId == member_id then
+			table.insert(out, device)
+			seen[device.memberId .. "\0" .. device.deviceId] = true
+		end
+	end
+	for _, member in doc.members or {} do
+		if member_id == nil or member.memberId == member_id then
+			local key = member.memberId .. "\0" .. member.peerDeviceId
+			if not seen[key] then
+				seen[key] = true
+				table.insert(out, {
+					sharedBotId = member.sharedBotId,
+					memberId = member.memberId,
+					userId = member.userId,
+					deviceId = member.peerDeviceId,
+					devicePublicKey = nil,
+					state = member.state,
+					grantId = nil,
+					linkedAt = member.joinedAt,
+					revokedAt = member.revokedAt,
+					approvedByDeviceId = nil,
+					legacy = true,
+				})
+			end
+		end
+	end
+	table.sort(out, function(a: MemberDevice, b: MemberDevice): boolean
+		if a.memberId ~= b.memberId then
+			return a.memberId < b.memberId
+		end
+		return a.deviceId < b.deviceId
+	end)
+	return out
+end
+
+-- The one owner device that holds write authority for this Shared Bot.
+function M.authoritative_owner_device(doc: SharedBot?): string?
+	if doc == nil then
+		return nil
+	end
+	local id = trimmed(doc.ownerDeviceId) or (if doc.localMembership then trimmed(doc.localMembership.ownerDeviceId) else nil)
+	if id then
+		return id
+	end
+	local owner = M.owner(doc)
+	return if owner then owner.peerDeviceId else nil
+end
+
+function M.is_authoritative_owner_device(doc: SharedBot?, device: MemberDevice): boolean
+	local id = M.authoritative_owner_device(doc)
+	return id ~= nil and device.deviceId == id
+end
+
+-- Only the owner device may revoke a device row, and the authoritative owner
+-- device itself is never revocable (owner device loss is a new epoch).
+function M.can_revoke_device(doc: SharedBot?, device: MemberDevice): boolean
+	if doc == nil or not M.is_owner(doc) then
+		return false
+	end
+	if device.state == "revoked" then
+		return false
+	end
+	return not M.is_authoritative_owner_device(doc, device)
+end
+
+-- A short, non-secret label for a User ID (only the prefix names the account).
+function M.short_user_id(value: string?): string?
+	local s = trimmed(value)
+	if s == nil then
+		return nil
+	end
+	if string.sub(s, 1, 4) == "uid:" then
+		local hex = string.sub(s, 5)
+		if #hex > 8 then
+			return "uid:" .. string.sub(hex, 1, 8) .. "\u{2026}"
+		end
+	end
+	return s
+end
+
+-- The device's local display name when this device knows it, else its id.
+function M.device_name(device_id: string): string
+	for _, device in sessions.devices:get() or {} do
+		if device.id == device_id then
+			local name = trimmed(device.name)
+			if name then
+				return name
+			end
+		end
+	end
+	return device_id
 end
 
 function M.owner(doc: SharedBot?): Member?
@@ -573,6 +701,37 @@ function M.discard(shared_bot_id: string, idempotency_key: string): any
 	return host.call("settings.engine", {
 		method = "DiscardSharedOutboxItem",
 		params = { sharedBotId = shared_bot_id, idempotencyKey = idempotency_key },
+	})
+end
+
+-- Stop shared-bot access for one device row. This is separate from the
+-- direct-pairing bearer revoke: it stops shared RPC only and leaves the
+-- remaining replica on that device as a future-delivery stop, not a wipe.
+function M.revoke_device(shared_bot_id: string, member_id: string, device_id: string): any
+	return host.call("settings.engine", {
+		method = "RevokeSharedBotMemberDevice",
+		params = { sharedBotId = shared_bot_id, memberId = member_id, deviceId = device_id },
+	})
+end
+
+-- Bind a legacy device row to a DeviceGrant under the owner's local approval.
+function M.approve_legacy_device(shared_bot_id: string, member_id: string, device_id: string, grant: any): any
+	return host.call("settings.engine", {
+		method = "ApproveSharedBotMemberDevice",
+		params = {
+			sharedBotId = shared_bot_id,
+			memberId = member_id,
+			deviceId = device_id,
+			grant = grant,
+		},
+	})
+end
+
+-- Add a second or later device of the same member from verified signatures.
+function M.link_device(shared_bot_id: string, request: any, grant: any): any
+	return host.call("settings.engine", {
+		method = "LinkSharedBotDevice",
+		params = { sharedBotId = shared_bot_id, request = request, grant = grant },
 	})
 end
 

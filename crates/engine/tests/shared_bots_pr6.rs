@@ -142,6 +142,7 @@ async fn shared_memory_diff_approval_history_rollback_and_read_only_replicas() {
                 id: "team".into(),
                 title: "Team bot".into(),
                 owner_member_id: "owner".into(),
+                owner_device_id: "device-owner".into(),
                 status: SharedBotStatus::Active,
                 share_messages: true,
                 share_memory: true,

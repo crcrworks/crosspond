@@ -30,10 +30,12 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeron_proto::{
-    SharedAction, SharedBot, SharedBotLink, SharedBotMember, SharedBotRole, SharedBotStatus,
-    SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMemoryRevision, SharedMessage,
-    SharedMessageKind, SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedSubject,
-    check_shared_acl, check_shared_profile_write, valid_shared_bot_id,
+    DeviceGrant, SharedAction, SharedBot, SharedBotDeviceLinkRequest, SharedBotLink,
+    SharedBotMember, SharedBotMemberDevice, SharedBotRole, SharedBotStatus, SharedMemberProfile,
+    SharedMemberState, SharedMemoryEntry, SharedMemoryRevision, SharedMessage, SharedMessageKind,
+    SharedOutboxItem, SharedOutboxState, SharedResourceKind, SharedSubject, check_shared_acl,
+    check_shared_profile_write, shared_bot_device_link_payload, shared_bot_device_nonce_payload,
+    valid_shared_bot_id,
 };
 
 use crate::EngineError;
@@ -49,12 +51,17 @@ const MEMBERSHIP_FILE: &str = "membership.json";
 struct SharedBotDocFile {
     bot: Option<SharedBot>,
     members: Vec<SharedBotMember>,
+    /// Per-device rows under each member. v1 documents have none and are read
+    /// as every member having one legacy device row from `peerDeviceId`.
+    devices: Vec<SharedBotMemberDevice>,
     profiles: Vec<SharedMemberProfile>,
     messages: Vec<SharedMessage>,
     /// Keyed by `member_id` and the request's idempotency key. Stored in the
     /// same atomic document as the message list so acceptance and dedupe move
     /// together.
     accepted_submissions: BTreeMap<String, String>,
+    /// One-time nonces already consumed by add-device requests.
+    used_device_nonces: Vec<String>,
     /// A member's pull-only replica of an owner-hosted Shared Bot. Local shared
     /// document writes are refused while this flag is set.
     replica: bool,
@@ -109,6 +116,8 @@ pub struct SharedBotSnapshot {
     #[serde(default)]
     pub members: Vec<SharedBotMember>,
     #[serde(default)]
+    pub devices: Vec<SharedBotMemberDevice>,
+    #[serde(default)]
     pub profiles: Vec<SharedMemberProfile>,
     #[serde(default)]
     pub messages: Vec<SharedMessage>,
@@ -132,6 +141,14 @@ pub struct LocalSharedMembership {
     pub owner_device_id: String,
     pub member_id: String,
     pub state: SharedMemberState,
+    /// The device id this local binding belongs to (Shared Bot v2 §3.4).
+    /// Absent on v1 membership files, which read as the peer device of the
+    /// local member row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    /// The User ID verified for this device, when one was presented.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
 }
 
 /// The read-only Shared Bot projection the app subscribes to for the
@@ -145,10 +162,12 @@ pub struct SharedBotDocumentView {
     pub id: String,
     pub title: String,
     pub owner_member_id: String,
+    pub owner_device_id: String,
     pub status: SharedBotStatus,
     pub share_messages: bool,
     pub share_memory: bool,
     pub members: Vec<SharedBotMember>,
+    pub devices: Vec<SharedBotMemberDevice>,
     pub profiles: Vec<SharedMemberProfile>,
     pub links: Vec<SharedBotLink>,
     /// The append-only shared room log, ordered by owner-assigned `seq`.
@@ -216,7 +235,9 @@ impl SharedBotStore {
     }
 
     fn load_doc(&self, shared_bot_id: &str) -> Result<SharedBotDocFile, EngineError> {
-        read_json_or_default(&self.doc_path(shared_bot_id)?)
+        let mut doc: SharedBotDocFile = read_json_or_default(&self.doc_path(shared_bot_id)?)?;
+        normalize_doc(&mut doc);
+        Ok(doc)
     }
 
     fn load_memory(&self, shared_bot_id: &str) -> Result<SharedMemoryDocFile, EngineError> {
@@ -278,15 +299,31 @@ impl SharedBotStore {
             return Err(denied(format!("shared bot {:?} already exists", bot.id)));
         }
         let now = Utc::now();
+        let mut bot = bot;
+        bot.owner_device_id = subject.peer_device_id.clone();
         doc.bot = Some(bot.clone());
         doc.members = vec![SharedBotMember {
             shared_bot_id: bot.id.clone(),
             member_id: subject.member_id.clone(),
             peer_device_id: subject.peer_device_id.clone(),
+            user_id: None,
             role: SharedBotRole::Owner,
             state: SharedMemberState::Active,
             joined_at: Some(now),
             revoked_at: None,
+        }];
+        doc.devices = vec![SharedBotMemberDevice {
+            shared_bot_id: bot.id.clone(),
+            member_id: subject.member_id.clone(),
+            user_id: None,
+            device_id: subject.peer_device_id.clone(),
+            device_public_key: None,
+            state: SharedMemberState::Active,
+            grant_id: None,
+            linked_at: Some(now),
+            revoked_at: None,
+            approved_by_device_id: None,
+            legacy: false,
         }];
         self.save_doc(&bot.id, &doc)?;
         self.save_memory(&bot.id, &SharedMemoryDocFile::default())?;
@@ -313,18 +350,30 @@ impl SharedBotStore {
         ensure_writable(&doc, &bot.id)?;
         let existing = require_bot(&doc, &bot.id)?.clone();
         require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
         if existing.owner_member_id != subject.member_id
             || bot.owner_member_id != existing.owner_member_id
         {
             return Err(denied("only the owner may update this shared bot"));
+        }
+        let mut bot = bot;
+        if bot.owner_device_id.trim().is_empty() {
+            bot.owner_device_id = existing.owner_device_id.clone();
+        }
+        if !bot.owner_device_id.is_empty()
+            && !existing.owner_device_id.is_empty()
+            && bot.owner_device_id != existing.owner_device_id
+        {
+            return Err(denied("the owner device of a shared bot cannot be changed"));
         }
         doc.bot = Some(bot.clone());
         self.save_doc(&bot.id, &doc)?;
         Ok(bot)
     }
 
-    /// Invite a paired peer device as a member. Repeating the same invite is
-    /// idempotent; a conflicting member id is refused.
+    /// Invite a paired peer device as a member (v1 compatibility path). The
+    /// synthesized device row is marked legacy until the first DeviceGrant is
+    /// bound by the owner's local approval.
     pub fn invite_member(
         &self,
         subject: &SharedSubject,
@@ -332,38 +381,140 @@ impl SharedBotStore {
         member_id: &str,
         peer_device_id: &str,
     ) -> Result<SharedBotMember, EngineError> {
+        self.invite_member_with_grant(
+            subject,
+            shared_bot_id,
+            member_id,
+            peer_device_id,
+            None,
+            None,
+        )
+    }
+
+    /// Invite a paired peer device using the User ID of a valid DeviceGrant
+    /// the invited device presented (Shared Bot v2 §3.4). The owner never
+    /// invents a member from a free-form User ID string.
+    pub fn invite_member_with_grant(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        member_id: &str,
+        peer_device_id: &str,
+        user_id: Option<&str>,
+        grant: Option<&DeviceGrant>,
+    ) -> Result<SharedBotMember, EngineError> {
         ensure_allowed(
             subject,
             SharedResourceKind::MemberManagement,
             SharedAction::Write,
         )?;
         validate_member_fields(member_id, peer_device_id)?;
+        let mut resolved_user_id = user_id.map(str::to_string);
+        if let Some(grant) = grant {
+            crate::user_identity::verify_device_grant(grant)?;
+            if grant.device_id != peer_device_id {
+                return Err(denied(format!(
+                    "the device grant is for device {:?}, not the invited peer device {peer_device_id:?}",
+                    grant.device_id
+                )));
+            }
+            if let Some(claimed) = resolved_user_id.as_deref()
+                && claimed != grant.user_id.as_str()
+            {
+                return Err(denied(
+                    "the invited User ID does not match the presented device grant",
+                ));
+            }
+            resolved_user_id = Some(grant.user_id.as_str().to_string());
+        }
+        if let Some(user_id) = resolved_user_id.as_deref()
+            && !zeron_proto::UserId::is_valid_str(user_id)
+        {
+            return Err(denied("a member User ID must have the uid:<hex> shape"));
+        }
         let _guard = self.lock();
         let mut doc = self.load_doc(shared_bot_id)?;
         ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
-        if let Some(existing) = doc.members.iter().find(|m| m.member_id == member_id) {
+        ensure_authoritative_owner_write(&doc, subject)?;
+        if let Some(existing) = doc
+            .members
+            .iter()
+            .find(|m| m.member_id == member_id)
+            .cloned()
+        {
             if existing.role == SharedBotRole::Member
                 && existing.state == SharedMemberState::Invited
                 && existing.peer_device_id == peer_device_id
             {
-                return Ok(existing.clone());
+                if let Some(grant) = grant {
+                    if let Some(row) = doc.devices.iter_mut().find(|d| {
+                        d.member_id == member_id && d.device_id == peer_device_id
+                    }) {
+                        if row.state == SharedMemberState::Revoked {
+                            return Err(denied(
+                                "a revoked device cannot be re-invited with the same grant",
+                            ));
+                        }
+                        row.user_id = Some(grant.user_id.as_str().to_string());
+                        row.device_public_key = Some(grant.device_public_key.clone());
+                        row.grant_id = Some(grant.grant_id.clone());
+                        row.legacy = false;
+                    }
+                    if let Some(existing) = doc.members.iter_mut().find(|m| m.member_id == member_id) {
+                        existing.user_id = Some(grant.user_id.as_str().to_string());
+                        let updated = existing.clone();
+                        self.save_doc(shared_bot_id, &doc)?;
+                        return Ok(updated);
+                    }
+                }
+                return Ok(existing);
             }
             return Err(denied(format!(
                 "member {member_id:?} already exists in this shared bot"
+            )));
+        }
+        if let Some(existing_device) = doc.devices.iter().find(|d| d.device_id == peer_device_id) {
+            if existing_device.state == SharedMemberState::Revoked {
+                return Err(denied(format!(
+                    "device {peer_device_id:?} was revoked; rejoin needs a new device key and a new device grant"
+                )));
+            }
+            return Err(denied(format!(
+                "device {peer_device_id:?} already belongs to member {:?}",
+                existing_device.member_id
             )));
         }
         let member = SharedBotMember {
             shared_bot_id: shared_bot_id.to_string(),
             member_id: member_id.to_string(),
             peer_device_id: peer_device_id.to_string(),
+            user_id: resolved_user_id.clone(),
             role: SharedBotRole::Member,
             state: SharedMemberState::Invited,
             joined_at: None,
             revoked_at: None,
         };
+        let device = SharedBotMemberDevice {
+            shared_bot_id: shared_bot_id.to_string(),
+            member_id: member_id.to_string(),
+            user_id: resolved_user_id,
+            device_id: peer_device_id.to_string(),
+            device_public_key: grant.map(|grant| grant.device_public_key.clone()),
+            state: SharedMemberState::Invited,
+            grant_id: grant.map(|grant| grant.grant_id.clone()),
+            linked_at: None,
+            revoked_at: None,
+            approved_by_device_id: if grant.is_some() {
+                Some(subject.peer_device_id.clone())
+            } else {
+                None
+            },
+            legacy: grant.is_none(),
+        };
         doc.members.push(member.clone());
+        doc.devices.push(device);
         self.save_doc(shared_bot_id, &doc)?;
         Ok(member)
     }
@@ -388,18 +539,50 @@ impl SharedBotStore {
         ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
-        let member = doc
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let member_role = doc
             .members
-            .iter_mut()
+            .iter()
             .find(|m| m.member_id == member_id)
+            .map(|m| m.role)
             .ok_or_else(|| denied(format!("member {member_id:?} is not in this shared bot")))?;
-        if member.role == SharedBotRole::Owner && next != SharedMemberState::Active {
+        if member_role == SharedBotRole::Owner && next != SharedMemberState::Active {
             return Err(denied("the owner membership cannot be revoked or unjoined"));
         }
-        member
-            .transition_state(next, now)
-            .map_err(|error| denied(error.to_string()))?;
-        let updated = member.clone();
+        let updated = {
+            let member = doc
+                .members
+                .iter_mut()
+                .find(|m| m.member_id == member_id)
+                .ok_or_else(|| denied(format!("member {member_id:?} is not in this shared bot")))?;
+            member
+                .transition_state(next, now)
+                .map_err(|error| denied(error.to_string()))?;
+            member.clone()
+        };
+        // Keep the member's device rows in step with the v1-style acceptance
+        // and revocation transitions: accepting activates the invited device,
+        // revoking the member revokes every device of that member.
+        for device in doc.devices.iter_mut().filter(|d| d.member_id == member_id) {
+            match next {
+                SharedMemberState::Active => {
+                    if device.state == SharedMemberState::Invited {
+                        device
+                            .transition_state(SharedMemberState::Active, now)
+                            .map_err(|error| denied(error.to_string()))?;
+                        device.approved_by_device_id = Some(subject.peer_device_id.clone());
+                    }
+                }
+                SharedMemberState::Revoked => {
+                    if device.state != SharedMemberState::Revoked {
+                        device
+                            .transition_state(SharedMemberState::Revoked, now)
+                            .map_err(|error| denied(error.to_string()))?;
+                    }
+                }
+                SharedMemberState::Invited => {}
+            }
+        }
         self.save_doc(shared_bot_id, &doc)?;
         Ok(updated)
     }
@@ -424,6 +607,7 @@ impl SharedBotStore {
         ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
         let target = doc
             .members
             .iter()
@@ -475,6 +659,7 @@ impl SharedBotStore {
         ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
         let mut memory = self.load_memory(shared_bot_id)?;
         if let Some(existing) = memory.entries.iter().find(|e| e.key == entry.key) {
             if entry.revision <= existing.revision {
@@ -521,6 +706,7 @@ impl SharedBotStore {
         ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
         let mut memory = self.load_memory(shared_bot_id)?;
         let current = memory
             .entries
@@ -622,6 +808,7 @@ impl SharedBotStore {
         ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
         require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
         let submission_key = submission_key(&subject.member_id, idempotency_key);
         if let Some(existing_id) = doc.accepted_submissions.get(&submission_key) {
             if let Some(existing) = doc.messages.iter().find(|m| &m.id == existing_id) {
@@ -1003,10 +1190,12 @@ impl SharedBotStore {
                 id: bot.id,
                 title: bot.title,
                 owner_member_id: bot.owner_member_id,
+                owner_device_id: bot.owner_device_id,
                 status: bot.status,
                 share_messages: bot.share_messages,
                 share_memory: bot.share_memory,
                 members: doc.members,
+                devices: doc.devices,
                 profiles: doc.profiles,
                 links,
                 messages,
@@ -1137,6 +1326,469 @@ impl SharedBotStore {
         )
     }
 
+    /// Every device row of a Shared Bot, optionally limited to one member.
+    pub fn member_devices(
+        &self,
+        shared_bot_id: &str,
+        member_id: Option<&str>,
+    ) -> Result<Vec<SharedBotMemberDevice>, EngineError> {
+        let _guard = self.lock();
+        let doc = self.load_doc(shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        Ok(doc
+            .devices
+            .into_iter()
+            .filter(|device| member_id.is_none_or(|id| device.member_id == id))
+            .collect())
+    }
+
+    /// Record this device's public key on an existing device row. The local
+    /// existing device presents its key before signing an add-device request.
+    pub fn bind_member_device_public_key(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        member_id: &str,
+        device_id: &str,
+        device_public_key: &str,
+    ) -> Result<SharedBotMemberDevice, EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::MemberManagement,
+            SharedAction::Write,
+        )?;
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let device = doc
+            .devices
+            .iter_mut()
+            .find(|device| device.member_id == member_id && device.device_id == device_id)
+            .ok_or_else(|| denied(format!("device {device_id:?} is not in this shared bot")))?;
+        if device.state == SharedMemberState::Revoked {
+            return Err(denied(format!(
+                "device {device_id:?} is revoked"
+            )));
+        }
+        if let Some(existing) = device.device_public_key.as_deref()
+            && existing != device_public_key
+        {
+            return Err(denied(format!(
+                "device {device_id:?} already has a different public key"
+            )));
+        }
+        device.device_public_key = Some(device_public_key.to_string());
+        let updated = device.clone();
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(updated)
+    }
+
+    /// Add a second or later device to an existing active member (Shared Bot
+    /// v2 §3.4). Both signatures are checked before a device row is created,
+    /// and the User ID is taken from the verified `DeviceGrant`, never from an
+    /// unchecked caller string. A user-key signature alone can never add a
+    /// device because `existing_device_signature` is required as well.
+    pub fn link_member_device(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        request: &SharedBotDeviceLinkRequest,
+        grant: &DeviceGrant,
+        now: DateTime<Utc>,
+    ) -> Result<SharedBotMemberDevice, EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::MemberManagement,
+            SharedAction::Write,
+        )?;
+        if request.shared_bot_id != shared_bot_id {
+            return Err(denied("the device link request names a different shared bot"));
+        }
+        if request.member_id.trim().is_empty()
+            || request.device_id.trim().is_empty()
+            || request.device_public_key.trim().is_empty()
+            || request.nonce.trim().is_empty()
+            || request.existing_device_id.trim().is_empty()
+            || request.user_id.trim().is_empty()
+        {
+            return Err(denied(
+                "a device link request needs member, user, device, nonce, and signing device ids",
+            ));
+        }
+        if !zeron_proto::UserId::is_valid_str(&request.user_id) {
+            return Err(denied("a member User ID must have the uid:<hex> shape"));
+        }
+        if !zeron_proto::UserId::is_valid_str(grant.user_id.as_str()) {
+            return Err(denied("the device grant User ID is not valid"));
+        }
+        crate::user_identity::verify_device_grant(grant)?;
+        if grant.user_id.as_str() != request.user_id {
+            return Err(denied(
+                "the device grant User ID does not match the add-device request",
+            ));
+        }
+        if grant.device_id != request.device_id {
+            return Err(denied(
+                "the device grant device id does not match the add-device request",
+            ));
+        }
+        if grant.device_public_key != request.device_public_key {
+            return Err(denied(
+                "the device grant public key does not match the add-device request",
+            ));
+        }
+        if request.device_id == request.existing_device_id {
+            return Err(denied("a device cannot be added to itself"));
+        }
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let member = doc
+            .members
+            .iter()
+            .find(|member| member.member_id == request.member_id)
+            .cloned()
+            .ok_or_else(|| denied(format!("member {:?} is not in this shared bot", request.member_id)))?;
+        if member.state == SharedMemberState::Revoked {
+            return Err(denied(format!(
+                "member {:?} is revoked; devices cannot be added",
+                member.member_id
+            )));
+        }
+        let member_user_id = member.user_id.clone().ok_or_else(|| {
+            denied(
+                "a legacy member must be bound to its User ID by local owner approval before adding a device",
+            )
+        })?;
+        if member_user_id != request.user_id {
+            return Err(denied(
+                "the add-device User ID does not match the member's bound User ID",
+            ));
+        }
+        let existing_device = doc
+            .devices
+            .iter()
+            .find(|device| {
+                device.member_id == request.member_id
+                    && device.device_id == request.existing_device_id
+            })
+            .cloned()
+            .ok_or_else(|| {
+                denied(format!(
+                    "the signing device {:?} is not a device of member {:?}",
+                    request.existing_device_id, request.member_id
+                ))
+            })?;
+        if existing_device.state != SharedMemberState::Active {
+            return Err(denied(format!(
+                "the signing device {:?} is not active",
+                existing_device.device_id
+            )));
+        }
+        // Idempotent retry for the already-active same device/grant.
+        if let Some(existing) = doc
+            .devices
+            .iter()
+            .find(|device| device.device_id == request.device_id)
+        {
+            if existing.state == SharedMemberState::Revoked {
+                return Err(denied(format!(
+                    "device {:?} was revoked; rejoin needs a new device key and a new device grant",
+                    request.device_id
+                )));
+            }
+            if existing.member_id != request.member_id {
+                return Err(denied(format!(
+                    "device {:?} already belongs to another member",
+                    request.device_id
+                )));
+            }
+            if existing.state == SharedMemberState::Active
+                && existing.grant_id.as_deref() == Some(grant.grant_id.as_str())
+            {
+                return Ok(existing.clone());
+            }
+            return Err(denied(format!(
+                "device {:?} is already known in this shared bot",
+                request.device_id
+            )));
+        }
+        if doc.used_device_nonces.iter().any(|used| used == &request.nonce) {
+            return Err(denied("the add-device nonce was already used"));
+        }
+        let existing_public_key = existing_device
+            .device_public_key
+            .as_deref()
+            .ok_or_else(|| {
+                denied(
+                    "the existing device row has no device public key to verify its signature",
+                )
+            })?;
+        let payload = shared_bot_device_link_payload(request);
+        crate::user_identity::verify_device_signature(
+            existing_public_key,
+            &payload,
+            &request.existing_device_signature,
+        )?;
+        let nonce_payload = shared_bot_device_nonce_payload(&request.nonce);
+        if crate::user_identity::verify_device_signature(
+            &request.device_public_key,
+            &payload,
+            &request.device_signature,
+        )
+        .is_err()
+        {
+            crate::user_identity::verify_device_signature(
+                &request.device_public_key,
+                &nonce_payload,
+                &request.device_signature,
+            )?;
+        }
+        let device = SharedBotMemberDevice {
+            shared_bot_id: shared_bot_id.to_string(),
+            member_id: request.member_id.clone(),
+            user_id: Some(request.user_id.clone()),
+            device_id: request.device_id.clone(),
+            device_public_key: Some(request.device_public_key.clone()),
+            state: SharedMemberState::Active,
+            grant_id: Some(grant.grant_id.clone()),
+            linked_at: Some(now),
+            revoked_at: None,
+            approved_by_device_id: Some(request.existing_device_id.clone()),
+            legacy: false,
+        };
+        doc.devices.push(device.clone());
+        doc.used_device_nonces.push(request.nonce.clone());
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(device)
+    }
+
+    /// Alias with the noun order used by the add-device RPC.
+    pub fn add_member_device(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        request: &SharedBotDeviceLinkRequest,
+        grant: &DeviceGrant,
+        now: DateTime<Utc>,
+    ) -> Result<SharedBotMemberDevice, EngineError> {
+        self.link_member_device(subject, shared_bot_id, request, grant, now)
+    }
+
+    /// Bind a legacy (v1) device row to a verified `DeviceGrant` under local
+    /// owner approval (§3.7). No user key is generated; the grant must already
+    /// exist and verify. Until this succeeds the member stays on the legacy
+    /// single-device path and cannot add devices.
+    pub fn approve_legacy_member_device(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        member_id: &str,
+        device_id: &str,
+        grant: &DeviceGrant,
+        now: DateTime<Utc>,
+    ) -> Result<SharedBotMemberDevice, EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::MemberManagement,
+            SharedAction::Write,
+        )?;
+        crate::user_identity::verify_device_grant(grant)?;
+        if grant.device_id != device_id {
+            return Err(denied(
+                "the device grant is for a different device id than the legacy row",
+            ));
+        }
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        require_bot(&doc, shared_bot_id)?;
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        let member = doc
+            .members
+            .iter()
+            .find(|member| member.member_id == member_id)
+            .cloned()
+            .ok_or_else(|| denied(format!("member {member_id:?} is not in this shared bot")))?;
+        if let Some(existing) = member.user_id.as_deref()
+            && existing != grant.user_id.as_str()
+        {
+            return Err(denied(
+                "the member is already bound to a different User ID",
+            ));
+        }
+        let position = doc
+            .devices
+            .iter()
+            .position(|device| device.member_id == member_id && device.device_id == device_id)
+            .ok_or_else(|| denied(format!("device {device_id:?} is not in this shared bot")))?;
+        if doc.devices[position].state == SharedMemberState::Revoked {
+            return Err(denied(format!("device {device_id:?} is revoked")));
+        }
+        if let Some(existing) = doc.devices[position].user_id.as_deref()
+            && existing != grant.user_id.as_str()
+        {
+            return Err(denied(
+                "the device is already bound to a different User ID",
+            ));
+        }
+        let device = &mut doc.devices[position];
+        device.user_id = Some(grant.user_id.as_str().to_string());
+        device.device_public_key = Some(grant.device_public_key.clone());
+        device.grant_id = Some(grant.grant_id.clone());
+        device.legacy = false;
+        device.approved_by_device_id = Some(subject.peer_device_id.clone());
+        if device.state == SharedMemberState::Active && device.linked_at.is_none() {
+            device.linked_at = Some(now);
+        }
+        let updated = device.clone();
+        if let Some(member) = doc.members.iter_mut().find(|m| m.member_id == member_id) {
+            member.user_id = Some(grant.user_id.as_str().to_string());
+        }
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(updated)
+    }
+
+    /// Alias for callers naming the operation by what it binds.
+    pub fn bind_legacy_member_device(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        member_id: &str,
+        device_id: &str,
+        grant: &DeviceGrant,
+        now: DateTime<Utc>,
+    ) -> Result<SharedBotMemberDevice, EngineError> {
+        self.approve_legacy_member_device(
+            subject,
+            shared_bot_id,
+            member_id,
+            device_id,
+            grant,
+            now,
+        )
+    }
+
+    /// Revoke one device of a member (Shared Bot v2 §3.5). Only the
+    /// authoritative owner device may do this. Other active devices of the
+    /// same member keep working; revoking the member's last active device
+    /// also revokes the member row. The authoritative `ownerDeviceId` itself
+    /// cannot be revoked here.
+    pub fn revoke_member_device(
+        &self,
+        subject: &SharedSubject,
+        shared_bot_id: &str,
+        member_id: &str,
+        device_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<SharedBotMemberDevice, EngineError> {
+        ensure_allowed(
+            subject,
+            SharedResourceKind::MemberManagement,
+            SharedAction::Write,
+        )?;
+        let _guard = self.lock();
+        let mut doc = self.load_doc(shared_bot_id)?;
+        ensure_writable(&doc, shared_bot_id)?;
+        let bot = require_bot(&doc, shared_bot_id)?.clone();
+        require_current_member(&doc, subject)?;
+        ensure_authoritative_owner_write(&doc, subject)?;
+        if device_id == bot.owner_device_id {
+            return Err(denied(
+                "the authoritative owner device cannot be revoked; owner device loss is handled as a new epoch",
+            ));
+        }
+        let member_position = doc
+            .members
+            .iter()
+            .position(|member| member.member_id == member_id)
+            .ok_or_else(|| denied(format!("member {member_id:?} is not in this shared bot")))?;
+        let device_position = doc
+            .devices
+            .iter()
+            .position(|device| device.member_id == member_id && device.device_id == device_id)
+            .ok_or_else(|| {
+                denied(format!(
+                    "device {device_id:?} is not a device of member {member_id:?}"
+                ))
+            })?;
+        if doc.devices[device_position].state == SharedMemberState::Revoked {
+            return Ok(doc.devices[device_position].clone());
+        }
+        doc.devices[device_position]
+            .transition_state(SharedMemberState::Revoked, now)
+            .map_err(|error| denied(error.to_string()))?;
+        let updated = doc.devices[device_position].clone();
+        let remaining_active = doc.devices.iter().any(|device| {
+            device.member_id == member_id && device.state == SharedMemberState::Active
+        });
+        if !remaining_active
+            && doc.members[member_position].state == SharedMemberState::Active
+        {
+            if doc.members[member_position].role == SharedBotRole::Owner {
+                return Err(denied(
+                    "the authoritative owner device cannot be revoked; owner device loss is handled as a new epoch",
+                ));
+            }
+            doc.members[member_position]
+                .transition_state(SharedMemberState::Revoked, now)
+                .map_err(|error| denied(error.to_string()))?;
+        }
+        self.save_doc(shared_bot_id, &doc)?;
+        Ok(updated)
+    }
+
+    /// Mark one local device binding revoked after an owner-signed notice.
+    /// This keeps the local replica member row intact if other devices of the
+    /// same member are still active, while stopping this device's own shared
+    /// membership.
+    pub fn set_local_device_revoked(
+        &self,
+        shared_bot_id: &str,
+        member_id: &str,
+        device_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<LocalSharedMembership, EngineError> {
+        let _guard = self.lock();
+        let mut membership = self
+            .local_membership(shared_bot_id)?
+            .ok_or_else(|| denied(format!("no local membership for shared bot {shared_bot_id:?}")))?;
+        if membership.member_id != member_id {
+            return Err(denied("the revocation notice is for another member"));
+        }
+        if let Some(local_device) = membership.device_id.as_deref()
+            && local_device != device_id
+        {
+            return Err(denied("the revocation notice is for another device"));
+        }
+        let mut doc = self.load_doc(shared_bot_id)?;
+        if doc.replica {
+            if let Some(device) = doc
+                .devices
+                .iter_mut()
+                .find(|device| device.member_id == member_id && device.device_id == device_id)
+                && device.state != SharedMemberState::Revoked
+            {
+                device
+                    .transition_state(SharedMemberState::Revoked, now)
+                    .map_err(|error| denied(error.to_string()))?;
+            }
+            self.save_doc(shared_bot_id, &doc)?;
+        }
+        if membership.state != SharedMemberState::Revoked {
+            membership.state = SharedMemberState::Revoked;
+            self.save_membership(&membership)?;
+        }
+        Ok(membership)
+    }
+
     /// Record an invitation received from the owner device. Only the owner
     /// writes this document; local writes to the replica are refused.
     pub fn record_invite(
@@ -1144,6 +1796,30 @@ impl SharedBotStore {
         shared_bot_id: &str,
         owner_device_id: &str,
         member_id: &str,
+        snapshot: SharedBotSnapshot,
+    ) -> Result<LocalSharedMembership, EngineError> {
+        let device_id = snapshot
+            .devices
+            .iter()
+            .find(|device| device.member_id == member_id)
+            .map(|device| device.device_id.clone());
+        self.record_invite_for_device(
+            shared_bot_id,
+            owner_device_id,
+            member_id,
+            device_id.as_deref(),
+            snapshot,
+        )
+    }
+
+    /// Record an invitation received from the owner device for one specific
+    /// local device (Shared Bot v2 §3.4).
+    pub fn record_invite_for_device(
+        &self,
+        shared_bot_id: &str,
+        owner_device_id: &str,
+        member_id: &str,
+        local_device_id: Option<&str>,
         snapshot: SharedBotSnapshot,
     ) -> Result<LocalSharedMembership, EngineError> {
         if !valid_shared_bot_id(shared_bot_id) {
@@ -1162,6 +1838,7 @@ impl SharedBotStore {
         }
         let member_id = member.member_id.clone();
         let member_state = member.state;
+        let member_user_id = member.user_id.clone();
         let _guard = self.lock();
         let mut doc = self.load_doc(shared_bot_id)?;
         if doc.bot.is_some() && !doc.replica {
@@ -1176,6 +1853,7 @@ impl SharedBotStore {
         }
         doc.bot = Some(snapshot.bot);
         doc.members = snapshot.members;
+        doc.devices = snapshot.devices;
         if !snapshot.profiles.is_empty() {
             doc.profiles = snapshot.profiles;
         }
@@ -1189,6 +1867,8 @@ impl SharedBotStore {
             owner_device_id: owner_device_id.to_string(),
             member_id,
             state: member_state,
+            device_id: local_device_id.map(str::to_string),
+            user_id: member_user_id,
         };
         self.save_membership(&membership)?;
         Ok(membership)
@@ -1221,9 +1901,26 @@ impl SharedBotStore {
                 .iter_mut()
                 .find(|member| member.member_id == membership.member_id)
                 .ok_or_else(|| denied("the replica does not contain this local member"))?;
-            member
-                .transition_state(next, now)
-                .map_err(|error| denied(error.to_string()))?;
+            if member.state != SharedMemberState::Revoked || next != SharedMemberState::Revoked {
+                member
+                    .transition_state(next, now)
+                    .map_err(|error| denied(error.to_string()))?;
+            }
+            let local_device = membership
+                .device_id
+                .clone()
+                .or_else(|| Some(member.peer_device_id.clone()));
+            for device in doc.devices.iter_mut().filter(|device| {
+                device.member_id == membership.member_id
+                    && (local_device.as_deref() == Some(device.device_id.as_str())
+                        || next == SharedMemberState::Revoked)
+            }) {
+                if device.state != SharedMemberState::Revoked || next != SharedMemberState::Revoked {
+                    device
+                        .transition_state(next, now)
+                        .map_err(|error| denied(error.to_string()))?;
+                }
+            }
             self.save_doc(shared_bot_id, &doc)?;
         }
         membership.state = next;
@@ -1237,12 +1934,28 @@ impl SharedBotStore {
         let doc = self.load_doc(shared_bot_id)?;
         ensure_writable(&doc, shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
+        let bot = require_bot(&doc, shared_bot_id)?;
         let owner = doc
             .members
             .iter()
             .find(|member| member.role == SharedBotRole::Owner && member.state == SharedMemberState::Active)
             .ok_or_else(|| denied("this shared bot has no active owner membership"))?;
-        Ok(SharedSubject::from_member(owner))
+        let owner_device_id = if bot.owner_device_id.trim().is_empty() {
+            owner.peer_device_id.clone()
+        } else {
+            bot.owner_device_id.clone()
+        };
+        let device = doc
+            .devices
+            .iter()
+            .find(|device| device.member_id == owner.member_id && device.device_id == owner_device_id)
+            .or_else(|| {
+                doc.devices
+                    .iter()
+                    .find(|device| device.member_id == owner.member_id)
+            })
+            .ok_or_else(|| denied("this shared bot has no owner device row"))?;
+        Ok(SharedSubject::from_member_device(owner, device))
     }
 
     /// Find the member bound to an authenticated peer device. If the request
@@ -1254,6 +1967,20 @@ impl SharedBotStore {
         peer_device_id: &str,
         claimed_member_id: Option<&str>,
     ) -> Result<SharedBotMember, EngineError> {
+        let (member, _device) =
+            self.member_device_by_device(shared_bot_id, peer_device_id, claimed_member_id)?;
+        Ok(member)
+    }
+
+    /// Find the member and exact device row bound to an authenticated peer
+    /// device. Authentication and permission checks use this device row, not
+    /// the v1 `peerDeviceId` string on the member row.
+    pub fn member_device_by_device(
+        &self,
+        shared_bot_id: &str,
+        peer_device_id: &str,
+        claimed_member_id: Option<&str>,
+    ) -> Result<(SharedBotMember, SharedBotMemberDevice), EngineError> {
         let _guard = self.lock();
         let doc = self.load_doc(shared_bot_id)?;
         require_bot(&doc, shared_bot_id)?;
@@ -1261,32 +1988,61 @@ impl SharedBotStore {
             let member = doc
                 .members
                 .iter()
-                .find(|member| member.member_id == claimed && member.role == SharedBotRole::Member)
+                .find(|member| member.member_id == claimed)
                 .ok_or_else(|| denied(format!("member {claimed:?} is not in this shared bot")))?;
-            if member.peer_device_id != peer_device_id {
-                return Err(denied(format!(
-                    "member {claimed:?} is not bound to the authenticated peer device {peer_device_id:?}"
-                )));
-            }
-            return Ok(member.clone());
+            let device = doc
+                .devices
+                .iter()
+                .find(|device| {
+                    device.member_id == member.member_id && device.device_id == peer_device_id
+                })
+                .ok_or_else(|| {
+                    denied(format!(
+                        "member {claimed:?} is not bound to the authenticated peer device {peer_device_id:?}"
+                    ))
+                })?;
+            return Ok((member.clone(), device.clone()));
         }
-        let mut bound = doc
-            .members
+        let devices: Vec<&SharedBotMemberDevice> = doc
+            .devices
             .iter()
-            .filter(|member| {
-                member.role == SharedBotRole::Member && member.peer_device_id == peer_device_id
-            });
-        let Some(member) = bound.next() else {
+            .filter(|device| device.device_id == peer_device_id)
+            .collect();
+        let Some(device) = devices.first() else {
             return Err(denied(format!(
                 "no shared bot member is bound to the authenticated peer device {peer_device_id:?}"
             )));
         };
-        if bound.next().is_some() {
+        if devices.len() > 1 {
             return Err(denied(
                 "multiple members are bound to this peer device; name the member id",
             ));
         }
-        Ok(member.clone())
+        let member = doc
+            .members
+            .iter()
+            .find(|member| member.member_id == device.member_id)
+            .ok_or_else(|| {
+                denied(format!(
+                    "device {peer_device_id:?} has no member row in this shared bot"
+                ))
+            })?;
+        Ok((member.clone(), (*device).clone()))
+    }
+
+    /// Build the verified subject for an authenticated device id. Both the
+    /// member row and the device row must be active for the subject to be
+    /// active; callers still check that before writing.
+    pub fn subject_by_device(
+        &self,
+        shared_bot_id: &str,
+        peer_device_id: &str,
+        claimed_member_id: Option<&str>,
+    ) -> Result<(SharedBotMember, SharedBotMemberDevice, SharedSubject), EngineError> {
+        let (member, device) =
+            self.member_device_by_device(shared_bot_id, peer_device_id, claimed_member_id)?;
+        let subject = SharedSubject::from_member_device(&member, &device);
+        Ok((member, device, subject))
     }
 
     /// Whether this device locally owns (rather than replicates) the Shared Bot.
@@ -1306,6 +2062,7 @@ impl SharedBotStore {
         Ok(SharedBotSnapshot {
             bot,
             members: doc.members,
+            devices: doc.devices,
             profiles: doc.profiles,
             messages: doc.messages,
         })
@@ -1340,6 +2097,7 @@ impl SharedBotStore {
         Ok(Some(SharedBotSnapshot {
             bot,
             members: doc.members,
+            devices: doc.devices,
             profiles: doc.profiles,
             messages: doc.messages,
         }))
@@ -1381,12 +2139,18 @@ impl SharedBotStore {
         let new = SharedBotDocFile {
             bot: Some(snapshot.bot.clone()),
             members: snapshot.members.clone(),
+            devices: snapshot.devices.clone(),
             profiles: snapshot.profiles.clone(),
             messages: snapshot.messages.clone(),
             accepted_submissions: if old.replica {
                 old.accepted_submissions.clone()
             } else {
                 BTreeMap::new()
+            },
+            used_device_nonces: if old.replica {
+                old.used_device_nonces.clone()
+            } else {
+                Vec::new()
             },
             replica: true,
         };
@@ -1402,10 +2166,29 @@ impl SharedBotStore {
                 .members
                 .iter()
                 .find(|member| member.member_id == membership.member_id)
-            && membership.state != member.state
         {
-            membership.state = member.state;
-            self.save_membership(&membership)?;
+            let device_state = membership
+                .device_id
+                .as_deref()
+                .and_then(|device_id| {
+                    new.devices.iter().find(|device| {
+                        device.member_id == membership.member_id
+                            && device.device_id == device_id
+                    })
+                })
+                .map(|device| device.state);
+            let effective = match device_state {
+                Some(SharedMemberState::Revoked) => SharedMemberState::Revoked,
+                _ => member.state,
+            };
+            if membership.state != effective {
+                if membership.state == SharedMemberState::Revoked {
+                    // terminal locally; never move a revoked device back
+                } else {
+                    membership.state = effective;
+                }
+                self.save_membership(&membership)?;
+            }
         }
         Ok(changed)
     }
@@ -1447,6 +2230,100 @@ fn record_revision(history: &mut Vec<SharedMemoryRevision>, entry: &SharedMemory
     } else {
         history.push(revision);
     }
+}
+
+/// Read a v1 document (and any old snapshot) into the v2 device model without
+/// rewriting the file: missing `ownerDeviceId` comes from the owner member's
+/// `peerDeviceId`, and a member with no device rows gets one synthesized
+/// `legacy: true` row from its `peerDeviceId`.
+fn normalize_doc(doc: &mut SharedBotDocFile) {
+    let Some(bot) = doc.bot.as_ref() else {
+        return;
+    };
+    let mut owner_device_id = bot.owner_device_id.clone();
+    if owner_device_id.trim().is_empty() {
+        owner_device_id = doc
+            .members
+            .iter()
+            .find(|member| member.role == SharedBotRole::Owner)
+            .map(|member| member.peer_device_id.clone())
+            .unwrap_or_default();
+    }
+    if let Some(bot) = doc.bot.as_mut()
+        && bot.owner_device_id.trim().is_empty()
+    {
+        bot.owner_device_id = owner_device_id;
+    }
+    let members = doc.members.clone();
+    for member in &members {
+        if member.member_id.trim().is_empty() || member.peer_device_id.trim().is_empty() {
+            continue;
+        }
+        let has_device = doc
+            .devices
+            .iter()
+            .any(|device| device.member_id == member.member_id);
+        if !has_device {
+            doc.devices.push(SharedBotMemberDevice {
+                shared_bot_id: member.shared_bot_id.clone(),
+                member_id: member.member_id.clone(),
+                user_id: member.user_id.clone(),
+                device_id: member.peer_device_id.clone(),
+                device_public_key: None,
+                state: member.state,
+                grant_id: None,
+                linked_at: member.joined_at,
+                revoked_at: member.revoked_at,
+                approved_by_device_id: None,
+                legacy: true,
+            });
+        }
+    }
+    for device in &mut doc.devices {
+        if device.user_id.is_none()
+            && let Some(member) = doc
+                .members
+                .iter()
+                .find(|member| member.member_id == device.member_id)
+        {
+            device.user_id = member.user_id.clone();
+        }
+    }
+    for member in &mut doc.members {
+        if member.user_id.is_none()
+            && let Some(device) = doc.devices.iter().find(|device| {
+                device.member_id == member.member_id
+                    && !device.legacy
+                    && device.user_id.is_some()
+            })
+        {
+            member.user_id = device.user_id.clone();
+        }
+    }
+}
+
+/// Owner-role writes are allowed by the pure ACL, but only the one
+/// authoritative owner device may actually write the shared documents.
+/// Additional devices of the owner User ID are read-only replicas.
+fn ensure_authoritative_owner_write(
+    doc: &SharedBotDocFile,
+    subject: &SharedSubject,
+) -> Result<(), EngineError> {
+    if subject.role != SharedBotRole::Owner {
+        return Ok(());
+    }
+    let owner_device = doc
+        .bot
+        .as_ref()
+        .map(|bot| bot.owner_device_id.as_str())
+        .unwrap_or_default();
+    if !owner_device.is_empty() && subject.peer_device_id != owner_device {
+        return Err(denied(format!(
+            "owner-role writes are only accepted from the authoritative owner device {owner_device:?}, not {:?}",
+            subject.peer_device_id
+        )));
+    }
+    Ok(())
 }
 
 fn ensure_writable(doc: &SharedBotDocFile, shared_bot_id: &str) -> Result<(), EngineError> {
@@ -1494,13 +2371,26 @@ fn require_current_member<'a>(
         .iter()
         .find(|member| member.member_id == subject.member_id)
         .ok_or_else(|| denied("the subject is not a member of this shared bot"))?;
-    if member.peer_device_id != subject.peer_device_id
-        || member.role != subject.role
-        || member.state != SharedMemberState::Active
-    {
+    if member.role != subject.role || member.state != SharedMemberState::Active {
         return Err(denied(
             "the subject is not an active member bound to this peer device",
         ));
+    }
+    let device = doc
+        .devices
+        .iter()
+        .find(|device| {
+            device.member_id == subject.member_id
+                && device.device_id == subject.peer_device_id
+        })
+        .ok_or_else(|| {
+            denied("the subject is not bound to an active device of this shared bot")
+        })?;
+    if device.state != SharedMemberState::Active {
+        return Err(denied(format!(
+            "device {:?} is not active in this shared bot",
+            subject.peer_device_id
+        )));
     }
     Ok(member)
 }
@@ -1584,6 +2474,7 @@ mod tests {
             id: id.into(),
             title: "Team bot".into(),
             owner_member_id: "owner".into(),
+            owner_device_id: "owner-device".into(),
             status: zeron_proto::SharedBotStatus::Active,
             share_messages: true,
             share_memory: true,

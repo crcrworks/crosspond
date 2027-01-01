@@ -12,9 +12,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeron_proto::{
-    DEFAULT_SHARED_ROOM_ID, SharedAction, SharedBot, SharedBotMember, SharedBotRole,
-    SharedBotStatus, SharedMemberProfile, SharedMemberState, SharedMemoryEntry, SharedMessageKind,
-    SharedResourceKind, SharedSubject, check_shared_acl,
+    DEFAULT_SHARED_ROOM_ID, DeviceGrant, SharedAction, SharedBot, SharedBotDeviceLinkRequest,
+    SharedBotMember, SharedBotMemberDevice, SharedBotRole, SharedBotStatus, SharedMemberProfile,
+    SharedMemberState, SharedMemoryEntry, SharedMessageKind, SharedResourceKind, SharedSubject,
+    check_shared_acl,
 };
 use zeron_rpc::{Caller, RpcError, RpcReply, methods};
 
@@ -284,6 +285,20 @@ fn require_active_member(member: &SharedBotMember) -> Result<(), RpcError> {
         SharedMemberState::Invited => Err(RpcError::Failed(format!(
             "shared bots: member {:?} is not active yet",
             member.member_id
+        ))),
+    }
+}
+
+fn require_active_member_device(device: &SharedBotMemberDevice) -> Result<(), RpcError> {
+    match device.state {
+        SharedMemberState::Active => Ok(()),
+        SharedMemberState::Revoked => Err(RpcError::Failed(format!(
+            "shared bots: device {:?} is revoked",
+            device.device_id
+        ))),
+        SharedMemberState::Invited => Err(RpcError::Failed(format!(
+            "shared bots: device {:?} is not active yet",
+            device.device_id
         ))),
     }
 }
@@ -1090,6 +1105,18 @@ impl EngineRpc {
             methods::SHARED_BOT_INVITE => self.shared_bot_invite(params).await,
             methods::ACCEPT_SHARED_BOT_INVITE => self.accept_shared_bot_invite(params).await,
             methods::REVOKE_SHARED_BOT_MEMBER => self.revoke_shared_bot_member(params).await,
+            methods::REVOKE_SHARED_BOT_MEMBER_DEVICE => {
+                self.revoke_shared_bot_member_device(params).await
+            }
+            methods::LINK_SHARED_BOT_DEVICE | methods::ADD_SHARED_BOT_MEMBER_DEVICE => {
+                self.link_shared_bot_device(params).await
+            }
+            methods::APPROVE_SHARED_BOT_MEMBER_DEVICE => {
+                self.approve_shared_bot_member_device(params)
+            }
+            methods::LIST_SHARED_BOT_MEMBER_DEVICES => {
+                self.list_shared_bot_member_devices(params)
+            }
             methods::UPDATE_MY_SHARED_MEMBER_PROFILE => {
                 self.update_my_shared_member_profile(params).await
             }
@@ -1164,9 +1191,21 @@ impl EngineRpc {
                     .shared_bots
                     .owner_subject(&shared_bot_id)
                     .map_err(failed)?;
+                let grant: Option<DeviceGrant> = params
+                    .get("grant")
+                    .filter(|value| !value.is_null())
+                    .map(|value| parse_object(value, "grant"))
+                    .transpose()?;
                 let member = self
                     .shared_bots
-                    .invite_member(&owner, &shared_bot_id, &member_id, &peer_device_id)
+                    .invite_member_with_grant(
+                        &owner,
+                        &shared_bot_id,
+                        &member_id,
+                        &peer_device_id,
+                        grant.as_ref().map(|grant| grant.user_id.as_str()),
+                        grant.as_ref(),
+                    )
                     .map_err(failed)?;
                 let snapshot = self
                     .shared_bots
@@ -1180,6 +1219,7 @@ impl EngineRpc {
                     "ownerMemberId": snapshot.bot.owner_member_id,
                     "bot": serde_json::to_value(&snapshot.bot).map_err(failed)?,
                     "members": serde_json::to_value(&snapshot.members).map_err(failed)?,
+                    "devices": serde_json::to_value(&snapshot.devices).map_err(failed)?,
                     "profiles": serde_json::to_value(&snapshot.profiles).map_err(failed)?,
                     "messages": serde_json::to_value(&snapshot.messages).map_err(failed)?,
                 });
@@ -1238,6 +1278,7 @@ impl EngineRpc {
                             id: shared_bot_id.clone(),
                             title: shared_bot_id.clone(),
                             owner_member_id: owner_member_id.clone(),
+                            owner_device_id: owner_device.clone(),
                             status: SharedBotStatus::Active,
                             share_messages: true,
                             share_memory: true,
@@ -1248,6 +1289,13 @@ impl EngineRpc {
                             .iter()
                             .map(|member| parse_object(member, "member"))
                             .collect::<Result<Vec<SharedBotMember>, _>>()?,
+                        None => Vec::new(),
+                    },
+                    devices: match params.get("devices").and_then(Value::as_array) {
+                        Some(devices) => devices
+                            .iter()
+                            .map(|device| parse_object(device, "device"))
+                            .collect::<Result<Vec<SharedBotMemberDevice>, _>>()?,
                         None => Vec::new(),
                     },
                     profiles: match params.get("profiles").and_then(Value::as_array) {
@@ -1279,6 +1327,7 @@ impl EngineRpc {
                         shared_bot_id: shared_bot_id.clone(),
                         member_id: snapshot.bot.owner_member_id.clone(),
                         peer_device_id: owner_device.clone(),
+                        user_id: None,
                         role: SharedBotRole::Owner,
                         state: SharedMemberState::Active,
                         joined_at: None,
@@ -1313,6 +1362,7 @@ impl EngineRpc {
                             shared_bot_id: shared_bot_id.clone(),
                             member_id: member_id.clone(),
                             peer_device_id: self_device.clone(),
+                            user_id: None,
                             role: SharedBotRole::Member,
                             state: SharedMemberState::Invited,
                             joined_at: None,
@@ -1415,14 +1465,20 @@ impl EngineRpc {
                 device: Some(peer_device),
             } => {
                 let claimed = optional_str(&params, &["memberId"]).map(str::to_string);
-                let member = self
+                let (member, device, _subject) = self
                     .shared_bots
-                    .member_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
+                    .subject_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
                     .map_err(failed)?;
                 if member.state == SharedMemberState::Revoked {
                     return Err(RpcError::Failed(format!(
                         "shared bots: member {:?} is revoked",
                         member.member_id
+                    )));
+                }
+                if device.state == SharedMemberState::Revoked {
+                    return Err(RpcError::Failed(format!(
+                        "shared bots: device {:?} is revoked",
+                        device.device_id
                     )));
                 }
                 let accepted = if member.state == SharedMemberState::Invited {
@@ -1578,6 +1634,257 @@ impl EngineRpc {
         }
     }
 
+    async fn revoke_shared_bot_member_device(
+        &self,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let member_id = required_str(&params, &["memberId"])?;
+        let device_id = required_str(&params, &["deviceId"])?;
+        match zeron_rpc::caller() {
+            Caller::Local => {
+                require_local()?;
+                let owner = self
+                    .shared_bots
+                    .owner_subject(&shared_bot_id)
+                    .map_err(failed)?;
+                let revoked = self
+                    .shared_bots
+                    .revoke_member_device(
+                        &owner,
+                        &shared_bot_id,
+                        &member_id,
+                        &device_id,
+                        Utc::now(),
+                    )
+                    .map_err(failed)?;
+                if let Some(links) = self.peer_links.as_ref()
+                    && links.has_peer(&device_id)
+                {
+                    let owner_device = self.doc_host.device_id().to_string();
+                    let notice = json!({
+                        "sharedBotId": shared_bot_id,
+                        "memberId": member_id,
+                        "deviceId": device_id,
+                        "ownerDeviceId": owner_device,
+                    });
+                    let links = links.clone();
+                    let peer_device = device_id.clone();
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                            let client = links.client(&peer_device).await?;
+                            client
+                                .call(methods::REVOKE_SHARED_BOT_MEMBER_DEVICE, notice)
+                                .await
+                        })
+                        .await;
+                    });
+                }
+                RpcReply::value(&revoked)
+            }
+            Caller::Peer {
+                device: Some(owner_device),
+            } => {
+                let membership = self
+                    .shared_bots
+                    .local_membership(&shared_bot_id)
+                    .map_err(failed)?
+                    .ok_or_else(|| {
+                        RpcError::Failed(
+                            "shared bots: this device has no replica for that shared bot".into(),
+                        )
+                    })?;
+                if membership.owner_device_id != owner_device {
+                    return Err(RpcError::Failed(format!(
+                        "shared bots: only the owner device {:?} may revoke this device binding, not {owner_device:?}",
+                        membership.owner_device_id
+                    )));
+                }
+                if let Some(claimed_member) = optional_str(&params, &["memberId"])
+                    && claimed_member != membership.member_id
+                {
+                    return Err(reject_claim(
+                        "memberId",
+                        claimed_member,
+                        &membership.member_id,
+                        &owner_device,
+                    ));
+                }
+                let local_device = membership
+                    .device_id
+                    .clone()
+                    .unwrap_or_else(|| self.doc_host.device_id().to_string());
+                if let Some(claimed_device) = optional_str(&params, &["deviceId"])
+                    && claimed_device != local_device
+                {
+                    return Err(reject_claim(
+                        "deviceId",
+                        claimed_device,
+                        &local_device,
+                        &owner_device,
+                    ));
+                }
+                let updated = self
+                    .shared_bots
+                    .set_local_device_revoked(
+                        &shared_bot_id,
+                        &member_id,
+                        &local_device,
+                        Utc::now(),
+                    )
+                    .map_err(failed)?;
+                RpcReply::value(&json!({
+                    "sharedBotId": shared_bot_id,
+                    "memberId": updated.member_id,
+                    "deviceId": local_device,
+                    "state": updated.state.as_str(),
+                }))
+            }
+            _ => Err(RpcError::Failed(
+                "RevokeSharedBotMemberDevice needs this device's own app or the authenticated owner peer"
+                    .into(),
+            )),
+        }
+    }
+
+    async fn link_shared_bot_device(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let request_value = params.get("request").cloned().unwrap_or_else(|| params.clone());
+        let mut request: SharedBotDeviceLinkRequest =
+            parse_object(&request_value, "request").unwrap_or_default();
+        if request.shared_bot_id.trim().is_empty() {
+            request.shared_bot_id = shared_bot_id.clone();
+        }
+        if request.member_id.trim().is_empty()
+            && let Some(member_id) = optional_str(&params, &["memberId"])
+        {
+            request.member_id = member_id.to_string();
+        }
+        let grant_value = params
+            .get("grant")
+            .filter(|value| !value.is_null())
+            .or_else(|| request_value.get("grant").filter(|value| !value.is_null()))
+            .ok_or_else(|| {
+                RpcError::BadParams(
+                    "LinkSharedBotDevice needs the new device's DeviceGrant".into(),
+                )
+            })?;
+        let grant: DeviceGrant = parse_object(grant_value, "grant")?;
+        match zeron_rpc::caller() {
+            Caller::Local => {
+                require_local()?;
+                let owner = self
+                    .shared_bots
+                    .owner_subject(&shared_bot_id)
+                    .map_err(failed)?;
+                let device = self
+                    .shared_bots
+                    .link_member_device(
+                        &owner,
+                        &shared_bot_id,
+                        &request,
+                        &grant,
+                        Utc::now(),
+                    )
+                    .map_err(failed)?;
+                RpcReply::value(&device)
+            }
+            Caller::Peer {
+                device: Some(peer_device),
+            } => {
+                // The newly added device presents the request over its fresh
+                // direct pair connection, so the authenticated peer must be
+                // exactly that device row before anything is saved.
+                if request.device_id.trim().is_empty() || peer_device != request.device_id {
+                    return Err(RpcError::Failed(format!(
+                        "shared bots: authenticated peer device {peer_device:?} does not match the device row being added {:?}",
+                        request.device_id
+                    )));
+                }
+                let owner = self
+                    .shared_bots
+                    .owner_subject(&shared_bot_id)
+                    .map_err(failed)?;
+                let device = self
+                    .shared_bots
+                    .link_member_device(
+                        &owner,
+                        &shared_bot_id,
+                        &request,
+                        &grant,
+                        Utc::now(),
+                    )
+                    .map_err(failed)?;
+                RpcReply::value(&device)
+            }
+            _ => Err(RpcError::Failed(
+                "LinkSharedBotDevice needs this device's own app or an authenticated new member device"
+                    .into(),
+            )),
+        }
+    }
+
+    fn approve_shared_bot_member_device(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let grant_value = params
+            .get("grant")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| {
+                RpcError::BadParams(
+                    "ApproveSharedBotMemberDevice needs the legacy device's DeviceGrant".into(),
+                )
+            })?;
+        let grant: DeviceGrant = parse_object(grant_value, "grant")?;
+        let device_id = optional_str(&params, &["deviceId"])
+            .map(str::to_string)
+            .unwrap_or_else(|| grant.device_id.clone());
+        let member_id = optional_str(&params, &["memberId"])
+            .map(str::to_string)
+            .or_else(|| {
+                self.shared_bots
+                    .member_devices(&shared_bot_id, None)
+                    .ok()
+                    .and_then(|devices| {
+                        devices
+                            .into_iter()
+                            .find(|device| device.device_id == device_id)
+                            .map(|device| device.member_id)
+                    })
+            })
+            .ok_or_else(|| RpcError::BadParams("ApproveSharedBotMemberDevice needs a memberId".into()))?;
+        let owner = self
+            .shared_bots
+            .owner_subject(&shared_bot_id)
+            .map_err(failed)?;
+        let device = self
+            .shared_bots
+            .approve_legacy_member_device(
+                &owner,
+                &shared_bot_id,
+                &member_id,
+                &device_id,
+                &grant,
+                Utc::now(),
+            )
+            .map_err(failed)?;
+        RpcReply::value(&device)
+    }
+
+    fn list_shared_bot_member_devices(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId"])?;
+        let member_id = optional_str(&params, &["memberId"]);
+        let devices = self
+            .shared_bots
+            .member_devices(&shared_bot_id, member_id)
+            .map_err(failed)?;
+        RpcReply::value(&json!({
+            "sharedBotId": shared_bot_id,
+            "devices": devices,
+        }))
+    }
+
     async fn update_my_shared_member_profile(
         &self,
         params: Value,
@@ -1600,6 +1907,7 @@ impl EngineRpc {
                                 shared_bot_id: shared_bot_id.clone(),
                                 member_id: membership.member_id.clone(),
                                 peer_device_id: self.doc_host.device_id().to_string(),
+                                user_id: membership.user_id.clone(),
                                 role: SharedBotRole::Member,
                                 state: membership.state,
                                 joined_at: None,
@@ -1647,13 +1955,13 @@ impl EngineRpc {
                 device: Some(peer_device),
             } => {
                 let claimed = optional_str(&params, &["memberId"]).map(str::to_string);
-                let member = self
+                let (member, device, subject) = self
                     .shared_bots
-                    .member_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
+                    .subject_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
                     .map_err(failed)?;
                 require_active_member(&member)?;
+                require_active_member_device(&device)?;
                 let profile = parse_profile(&params, &member.member_id)?;
-                let subject = SharedSubject::from_member(&member);
                 let written = self
                     .shared_bots
                     .write_profile(&subject, &shared_bot_id, profile)
@@ -1753,13 +2061,13 @@ impl EngineRpc {
                 device: Some(peer_device),
             } => {
                 let claimed = optional_str(&params, &["memberId"]).map(str::to_string);
-                let member = self
+                let (member, device, subject) = self
                     .shared_bots
-                    .member_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
+                    .subject_by_device(&shared_bot_id, &peer_device, claimed.as_deref())
                     .map_err(failed)?;
                 require_active_member(&member)?;
+                require_active_member_device(&device)?;
                 let draft = parse_draft(&params, &member.member_id, &peer_device)?;
-                let subject = SharedSubject::from_member(&member);
                 let message = self
                     .shared_bots
                     .submit_message(
@@ -1813,12 +2121,12 @@ impl EngineRpc {
             Caller::Peer {
                 device: Some(peer_device),
             } => {
-                let member = self
+                let (member, device, subject) = self
                     .shared_bots
-                    .member_by_device(shared_bot_id, &peer_device, claimed.as_deref())
+                    .subject_by_device(shared_bot_id, &peer_device, claimed.as_deref())
                     .map_err(failed)?;
                 require_active_member(&member)?;
-                let subject = SharedSubject::from_member(&member);
+                require_active_member_device(&device)?;
                 if !check_shared_acl(&subject, resource, SharedAction::Read) {
                     return Err(RpcError::Failed(format!(
                         "shared bots: subject {:?} may not read {:?}",
