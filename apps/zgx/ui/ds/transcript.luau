@@ -3423,6 +3423,9 @@ local function Transcript(props: Props): Node
 					elseif m.role == "notice" then Backstage { m = m, open_thread = open_thread }
 					elseif m.role == "automation" then AutomationCard {
 						m = m,
+						now = function(): any
+							return state:get()
+						end,
 						time = when,
 						hovered = hovered,
 					}
