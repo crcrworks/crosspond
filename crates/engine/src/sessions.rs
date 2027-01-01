@@ -2981,6 +2981,11 @@ impl SessionsEngine {
                             "a Vault secret request is answered only through RespondVaultSecret in this device's app".into(),
                         ));
                     }
+                    if row.kind == UserInputKind::PrivilegedCommand {
+                        return Ok(RespondInputOutcome::Rejected(
+                            "a privileged command request is answered only through RespondPrivilegedCommand in this device's app".into(),
+                        ));
+                    }
                     match ledger.resolve(request_id, answers.clone(), actor, grant, now) {
                         Ok(row) => resolved = Some(row),
                         Err(crate::input_ledger::LedgerError::NotFound) => {}

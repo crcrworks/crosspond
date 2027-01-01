@@ -921,7 +921,14 @@
       "vault_placeholder": "Paste the secret here",
       "vault_note": "Saved straight into this device's Local Vault. It never enters the chat, the model's context, or any log.",
       "vault_save": "Save to Vault",
-      "vault_cancel": "Cancel"
+      "vault_cancel": "Cancel",
+      "pending_privileged": "{approvals} approvals · {questions} questions · {privileged} privileged commands",
+      "privileged": "Administrator command",
+      "privileged_field": "Password",
+      "privileged_placeholder": "Type your password here",
+      "privileged_note": "Used once in memory to run this command with sudo, then cleared. It is never saved in the Vault, the chat, the model's context, or any log.",
+      "privileged_run": "Run once",
+      "privileged_cancel": "Cancel"
     },
     "composer_cargo": {
       "remove": "Remove {name}",

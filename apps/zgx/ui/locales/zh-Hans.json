@@ -921,7 +921,14 @@
       "vault_placeholder": "在此粘贴密钥",
       "vault_note": "直接保存到本机的本地密钥库，不会进入聊天、模型上下文或任何日志。",
       "vault_save": "保存到密钥库",
-      "vault_cancel": "取消"
+      "vault_cancel": "取消",
+      "pending_privileged": "{approvals} 个审批 · {questions} 个问题 · {privileged} 个管理员命令",
+      "privileged": "管理员命令",
+      "privileged_field": "密码",
+      "privileged_placeholder": "在此输入密码",
+      "privileged_note": "仅用于在内存中执行一次 sudo 命令，随后清除；不会保存到密钥库、聊天、模型上下文或任何日志。",
+      "privileged_run": "运行一次",
+      "privileged_cancel": "取消"
     },
     "composer_cargo": {
       "remove": "移除 {name}",

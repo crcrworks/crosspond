@@ -566,7 +566,7 @@ fn canvas_space_id(chat_id: &str) -> Option<&str> {
 /// The portable `~` marker is a fallback, not an override — otherwise a
 /// canvas OpenTerminal that still says `~` (spaces watch not landed in the
 /// UI) would ignore the selected project encoded in `chatId`.
-fn resolve_open_terminal_cwd(
+pub(super) fn resolve_open_terminal_cwd(
     explicit: Option<String>,
     chat_cwd: Option<String>,
     space_cwd: Option<String>,
@@ -5070,6 +5070,11 @@ impl RpcService for EngineRpc {
             methods::REQUEST_VAULT_SECRET => self.request_vault_secret(params),
             methods::GET_VAULT_SECRET_REQUEST => self.get_vault_secret_request(params),
             methods::RESPOND_VAULT_SECRET => self.respond_vault_secret(params),
+            methods::REQUEST_PRIVILEGED_COMMAND => self.request_privileged_command(params),
+            methods::GET_PRIVILEGED_COMMAND_REQUEST => {
+                self.get_privileged_command_request(params)
+            }
+            methods::RESPOND_PRIVILEGED_COMMAND => self.respond_privileged_command(params),
             methods::CANCEL_INPUT_REQUEST => self.cancel_input_request(params),
             methods::LIST_INPUT_GRANTS => self.list_input_grants(params),
             methods::REVOKE_INPUT_GRANT => self.revoke_input_grant(params),

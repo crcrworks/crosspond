@@ -461,6 +461,13 @@ impl EngineRpc {
                 "Only the person approves a Vault fill, shares a connection with a plugin, or confirms an external action",
             ));
         }
+        if method == methods::RESPOND_PRIVILEGED_COMMAND
+            && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+        {
+            return Err(refused(
+                "Only the person authorises a privileged command: an agent may ask for one in a full-access chat, never enter the password or run it itself",
+            ));
+        }
         // `BrowserTabs` is the app viewer's whole-window read with task/thread
         // titles (issue #535); a bot's `browser` tool lists tabs itself.
         if method == methods::BROWSER_TABS
@@ -499,7 +506,11 @@ impl EngineRpc {
         }
         let command = matches!(
             method,
-            methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS
+            methods::RUN_COMMAND
+                | methods::READ_COMMAND_OUTPUT
+                | methods::STOP_COMMAND
+                | methods::LIST_BACKGROUND_COMMANDS
+                | methods::REQUEST_PRIVILEGED_COMMAND
         );
         if !command && !matches!(method, methods::MUTATE | methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
             return Ok(params);
@@ -574,7 +585,12 @@ impl EngineRpc {
             };
             // A command is its agent's own chat's (it stops when that chat
             // goes, and lists under it), whatever chat the call names.
-            if matches!(method, methods::RUN_COMMAND | methods::LIST_BACKGROUND_COMMANDS) {
+            if matches!(
+                method,
+                methods::RUN_COMMAND
+                    | methods::LIST_BACKGROUND_COMMANDS
+                    | methods::REQUEST_PRIVILEGED_COMMAND
+            ) {
                 params["chatId"] = json!(chat);
             }
             // Reading or stopping one is by id, which names no chat: the
@@ -852,7 +868,12 @@ mod tests {
         let open = json!({"command":"ls", "targetDeviceId":"laptop", "chatId":"careful"});
         let as_from = |chat: &str, method: &str| {
             let mut params = open.clone();
-            if matches!(method, methods::RUN_COMMAND | methods::LIST_BACKGROUND_COMMANDS) {
+            if matches!(
+                method,
+                methods::RUN_COMMAND
+                    | methods::LIST_BACKGROUND_COMMANDS
+                    | methods::REQUEST_PRIVILEGED_COMMAND
+            ) {
                 params["chatId"] = json!(chat);
             }
             params

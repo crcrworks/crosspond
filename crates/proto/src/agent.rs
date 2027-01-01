@@ -1587,6 +1587,14 @@ pub fn is_vault_secret(questions: &[UserInputQuestion]) -> bool {
         .any(|q| q.kind == crate::UserInputKind::VaultSecret)
 }
 
+/// Whether these questions ask the person to authorise a single command with
+/// administrator privileges. Decided from the structured kind alone.
+pub fn is_privileged_command(questions: &[UserInputQuestion]) -> bool {
+    questions
+        .iter()
+        .any(|q| q.kind == crate::UserInputKind::PrivilegedCommand)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputAnswer {

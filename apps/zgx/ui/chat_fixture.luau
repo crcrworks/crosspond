@@ -1963,6 +1963,18 @@ stub.cancel_vault = function(id: string, request: string): any
 	publish(id, { ask = ui.null })
 	return settled({})
 end
+-- An administrator-command card's submit: only the password's length is
+-- noted, never its value.
+stub.answer_privileged = function(id: string, request: string, secret: string): any
+	note(`privileged_submit:{id}:{request}:{#secret}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
+stub.cancel_privileged = function(id: string, request: string): any
+	note(`privileged_cancel:{id}:{request}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
 -- A queued message sent on (steered in): noted; `steer_fails` makes the
 -- next one not go.
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
@@ -2456,6 +2468,27 @@ ui.command {
 						title = "Enter the API key secret for openrouter",
 						detail = "The assistant needs it to call the model.",
 						text = "This value is saved straight into this device's Local Vault. It never enters the chat, the model's context, or any log.",
+					},
+				},
+			})
+		end
+	end,
+}
+ui.command {
+	id = "ask_privileged_command",
+	title = "The agent asks to run an administrator command",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "p1",
+					kind = "privileged",
+					privileged = {
+						title = "Run with administrator privileges: brew services restart nginx",
+						command = "brew services restart nginx",
+						cwd = "/Users/test/project",
+						detail = "Restart nginx so the new site config takes effect.",
+						text = "This command runs once with administrator privileges using the password you type here. The password is used in memory only, never saved in the Vault, and cleared from sudo's cache afterwards.",
 					},
 				},
 			})

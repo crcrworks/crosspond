@@ -1033,7 +1033,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return `{chat}|{name}|{if edit then edit.item else ""}`
 	end, function(): boolean
 		local current = session:get()
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or asks.vault:get() ~= nil or asks.privileged:get() ~= nil
 			or (current ~= nil and (current.state == "missing" or current.state == "offline"))
 			or (focused ~= nil and not focused())
 	end, name)
@@ -1319,6 +1319,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		vault = asks.vault,
 		on_vault_answer = asks.on_vault_answer,
 		on_vault_close = asks.on_vault_close,
+		privileged = asks.privileged,
+		on_privileged_answer = asks.on_privileged_answer,
+		on_privileged_close = asks.on_privileged_close,
 		ask_counts = asks.ask_counts,
 		on_prev_ask = asks.on_prev_ask,
 		on_next_ask = asks.on_next_ask,

@@ -18,6 +18,7 @@
 --   Question { question = q, chosen = chosen, on_pick = … }
 --   Approval { approval = a }
 --   Vault { vault = v, value = state, on_submit = … }
+--   Privileged { privileged = p, value = state, on_submit = … }
 
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
@@ -76,6 +77,19 @@ export type Vault = {
 export type VaultProps = {
 	vault: Vault,
 	-- The masked entry's text (held apart from the chat draft).
+	value: State<string>,
+	on_submit: (() -> ())?,
+}
+
+export type Privileged = {
+	title: string?,
+	command: string,
+	cwd: string?,
+	detail: string?,
+	text: string?,
+}
+export type PrivilegedProps = {
+	privileged: Privileged,
 	value: State<string>,
 	on_submit: (() -> ())?,
 }
@@ -380,6 +394,74 @@ M.Vault = ui.component(function(props: VaultProps): Node
 			},
 			ui.text {
 				v.text or locale.s("ds.composer_ask.vault_note"),
+				wrap = true,
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
+			},
+		},
+	}
+end)
+
+M.Privileged = ui.component(function(props: PrivilegedProps): Node
+	local p = props.privileged
+	local title = p.title or "Run with administrator privileges"
+	return ui.column {
+		hook = false,
+		w_full = true,
+		px = "$space.4",
+		pt = "$space.2",
+		gap = "$space.1",
+		head(function(): string
+			return locale.s("ds.composer_ask.privileged")
+		end, nil, nil, nil),
+		ui.column {
+			pb = "$space.2",
+			gap = "$space.2",
+			ui.text {
+				title,
+				wrap = true,
+				text_size = "$font.size.lg",
+				line_height = "$font.line.lg",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+			SelectionMenu { w_full = true, ui.text {
+				p.command,
+				literal = true,
+				wrap = true,
+				font = "$font.mono",
+				text_size = "$zeron.prose.code.size",
+				line_height = "$zeron.prose.code.line",
+				color = "$text.primary",
+			} },
+			if p.cwd
+				then ui.text { p.cwd, literal = true, truncate = true, shrink = 1, min_w = 0, font = "$font.mono", text_size = "$font.size.xs", color = "$text.tertiary" }
+				else nil,
+			if p.detail
+				then ui.text {
+					p.detail,
+					wrap = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.secondary",
+				}
+				else nil,
+			TextField {
+				value = props.value,
+				label = locale.t("ds.composer_ask.privileged_field"),
+				placeholder = locale.t("ds.composer_ask.privileged_placeholder"),
+				password = true,
+				w_full = true,
+				autofocus = true,
+				on_commit = function(_)
+					if props.on_submit then
+						props.on_submit()
+					end
+				end,
+			},
+			ui.text {
+				p.text or locale.s("ds.composer_ask.privileged_note"),
 				wrap = true,
 				text_size = "$font.size.xs",
 				line_height = "$font.line.xs",
