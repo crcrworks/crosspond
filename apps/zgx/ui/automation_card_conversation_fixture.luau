@@ -12,11 +12,19 @@ ds.setup()
 local T = require("@ds/transcript")
 local Automations = require("@account/automations")
 
-Automations.pause = function() end
-Automations.delete = function() end
+local calls = ui.state("calls", {} :: { string })
+local function call(what: string)
+	calls:push(what)
+end
 
-local messages = ui.computed(function(): { any }
-	return {
+Automations.pause = function(row: any, paused: boolean)
+	call(`pause:{row.id}:{if paused then "on" else "off"}`)
+end
+Automations.delete = function(row: any)
+	call(`delete:{row.id}`)
+end
+
+local messages = ui.state("automation_card_messages", {
 		{
 			id = "p1",
 			role = "user",
@@ -91,8 +99,22 @@ local messages = ui.computed(function(): { any }
 			at = "1:47 PM",
 			turn = "p3",
 		},
-	}
-end)
+} :: { any })
+
+ui.command {
+	id = "automation_card_paused",
+	title = "The automation's card says it was paused",
+	run = function()
+		messages:set_key({ 3, "automation", "card" }, "paused")
+	end,
+}
+ui.command {
+	id = "automation_card_deleted",
+	title = "The automation's card says it was deleted",
+	run = function()
+		messages:set_key({ 3, "automation", "card" }, "deleted")
+	end,
+}
 
 return ui.column {
 	w_full = true,

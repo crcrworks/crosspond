@@ -157,6 +157,31 @@ end
 _ = pause
 _ = remove
 
+-- The engine's answer coming back (a pause, then the row gone from its list).
+ui.command {
+	id = "engine_pauses_au1",
+	title = "The engine's list shows au1 paused",
+	run = function()
+		Automations.patch("ada", "au1", function(r: any)
+			r.paused = true
+			r.status = "paused"
+		end)
+	end,
+}
+ui.command {
+	id = "engine_deletes_au1",
+	title = "The engine's list no longer has au1",
+	run = function()
+		local left = {}
+		for _, row in Automations.of("ada") do
+			if row.id ~= "au1" then
+				table.insert(left, row)
+			end
+		end
+		Automations.seed("ada", left)
+	end,
+}
+
 return ui.column {
 	w = 320,
 	h_full = true,
