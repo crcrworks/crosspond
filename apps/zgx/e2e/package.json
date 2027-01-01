@@ -1,0 +1,19 @@
+{
+  "name": "crosspond-pre-release-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pre-release desktop behavior checks for Crosspond (issue #1197). Manual and release-time only; never PR CI.",
+  "scripts": {
+    "setup": "node scripts/prepare.mjs",
+    "doctor": "e2e doctor",
+    "test": "e2e run",
+    "specs": "e2e run tests",
+    "checks": "node checks/run-deterministic.mjs"
+  },
+  "devDependencies": {
+    "@e2e-dev/desktop": "0.2.0-beta.2",
+    "@e2e-dev/core": "0.27.0-beta.2",
+    "e2e": "0.27.0-beta.2"
+  }
+}

@@ -1,0 +1,139 @@
+name: Pre-release behavior checks
+
+# Manual / pre-release only (issue #1197): never runs on pull requests and has
+# no schedule; nothing here gates merges. The desktop AccessKit specs need a
+# real GUI session with Accessibility permission, so the hosted jobs run the
+# deterministic and UI/Rust regression layers and the optional self-hosted
+# macOS job runs the packaged-app specs when a runner is available.
+on:
+  workflow_dispatch:
+    inputs:
+      desktop_runner:
+        description: 'Also run the AccessKit desktop specs on the self-hosted macOS runner'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/linux-ci
+        with:
+          rust-cache: ci # matches core-tests cache layout
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Build the background engine
+        timeout-minutes: 60
+        run: cargo build --locked --release -p zeron --bin zeron-engine
+      - name: Deterministic checks (lock, stop, idle CPU, log panic, rotation tests)
+        timeout-minutes: 30
+        run: node apps/zgx/e2e/checks/run-deterministic.mjs
+
+  update-and-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: System packages (zgx-tests.yml's)
+        run: >-
+          bash scripts/ci/apt-install.sh
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev
+          libx11-xcb-dev libfontconfig1-dev libfreetype-dev libasound2-dev libvulkan-dev
+          pkg-config cmake libwebkit2gtk-4.1-dev libjson-glib-dev
+          mesa-vulkan-drivers
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: zgx-tests
+          workspaces: apps/zgx -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - id: zgx-rev
+        name: The zgx rev apps/zgx pins
+        run: echo "rev=$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' apps/zgx/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - id: zgx-cli
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/zgx-cli
+          key: zgx-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.zgx-rev.outputs.rev }}
+      - name: zgx CLI
+        if: steps.zgx-cli.outputs.cache-hit != 'true'
+        env:
+          REV: ${{ steps.zgx-rev.outputs.rev }}
+        run: |
+          test -n "$REV"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/zgx-cli-target" cargo install --locked \
+            --git https://github.com/zeronsh/zgx --rev "$REV" zgx-script --bin zgx --features inspect --root ~/zgx-cli
+      - name: Update regression tests (local mock feed + schedule + #1211/#1213)
+        timeout-minutes: 40
+        run: |
+          cargo test --locked -p zeron-update --lib schedule_is_wall_clock_with_failure_backoff
+          cargo test --locked -p zeron-update --lib desktop_checker_reports_a_newer_release_on_demand
+          cargo test --locked -p zeron-zgx --bin zeron-zgx -- updates::tests
+          cargo test --locked -p zeron-zgx --bin zeron-zgx -- engine_update::tests
+          cargo test --locked -p zeron-zgx --bin zeron-zgx -- engine::manager::tests
+          cargo test --locked -p zeron-update --test update_transaction
+      - name: zgx update and project UI fixtures
+        timeout-minutes: 40
+        run: |
+          cd apps/zgx
+          for filter in updates_card updates_button engine_update lanes_in_place new_project; do
+            echo "::group::zgx test ui $filter"
+            "$HOME/zgx-cli/bin/zgx" test ui "$filter"
+            echo "::endgroup::"
+          done
+
+  desktop-specs:
+    if: inputs.desktop_runner
+    runs-on: [self-hosted, macOS, crosspond-pre-release]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build engine and package Crosspond.app
+        timeout-minutes: 60
+        env:
+          LUAU_CXXFLAGS: -DNDEBUG
+        run: |
+          cargo build --locked --release -p zeron --bin zeron-engine
+          ZGX_VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')-beta.1"
+          ZGX_VERSION="$ZGX_VERSION" ZGX_ENGINE=target/release/zeron-engine scripts/package-zgx-macos.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Prepare isolated profile and app copy
+        run: |
+          cd apps/zgx/e2e
+          npm ci
+          CROSSPOND_E2E_APP_SOURCE="$GITHUB_WORKSPACE/target/package-zgx/Crosspond.app" npm run setup
+      - name: Doctor (Accessibility + Screen Recording)
+        working-directory: apps/zgx/e2e
+        env:
+          E2E_TELEMETRY_DISABLED: '1'
+        run: npx --no-install e2e doctor --json
+      - name: AccessKit desktop specs
+        timeout-minutes: 40
+        working-directory: apps/zgx/e2e
+        env:
+          E2E_TELEMETRY_DISABLED: '1'
+        run: npm run specs
+      - name: Deterministic checks against the profile logs
+        working-directory: apps/zgx/e2e
+        run: node checks/run-deterministic.mjs --skip-cargo
+      - name: Upload screenshots and traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-pre-release-${{ github.run_id }}
+          path: |
+            apps/zgx/e2e/.e2e/results
+            apps/zgx/e2e/test-results
+          if-no-files-found: ignore
