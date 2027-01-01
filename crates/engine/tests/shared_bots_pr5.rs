@@ -127,6 +127,7 @@ async fn shared_bot_outbox_survives_offline_owner_and_flushes_once_with_quoted_l
                 id: "team".into(),
                 title: "Team bot".into(),
                 owner_member_id: "owner".into(),
+                owner_device_id: "device-owner".into(),
                 status: SharedBotStatus::Active,
                 share_messages: true,
                 share_memory: true,

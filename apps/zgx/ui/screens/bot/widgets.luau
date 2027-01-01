@@ -897,6 +897,8 @@ local SharedMembersWidget = ui.component(function(props: {
 	local show_revoked = ui.use_state(false)
 	local draft = ui.use_state("")
 	local room_error = ui.use_state("")
+	local device_error = ui.use_state("")
+	local device_busy = ui.use_state("")
 	-- Explicit post/confirm: the engine's redaction preview, then the person's
 	-- confirmation. A blocked draft never queues and consumes no key.
 	local preview_open = ui.use_state(false)
@@ -937,33 +939,151 @@ local SharedMembersWidget = ui.component(function(props: {
 		return id
 	end
 
-	local function member_row(row: SharedBotsStore.Row, is_revoked: boolean): Node
-		local badges: { Node } = {}
-		if row.owner then
-			table.insert(badges, badge.Badge {
-				locale.s("bot_dashboard.widgets.shared_members.owner"),
+	local function revoke_device(member_id: string, device_id: string)
+		local d = doc:peek()
+		if d == nil then
+			return
+		end
+		local key = member_id .. "\0" .. device_id
+		if device_busy:peek() == key then
+			return
+		end
+		device_busy:set(key)
+		device_error:set("")
+		local ok, promise = pcall(SharedBotsStore.revoke_device, d.id, member_id, device_id)
+		if not ok then
+			device_busy:set("")
+			device_error:set(shared_error_text(promise))
+			return
+		end
+		shared_track(promise, function()
+			device_busy:set("")
+		end, function(err: any)
+			device_busy:set("")
+			device_error:set(shared_error_text(err))
+		end)
+	end
+
+	local function device_row(
+		member_id: string,
+		device_id: string,
+		row_live: () -> SharedBotsStore.Row,
+		device_live: () -> SharedBotsStore.MemberDevice,
+		inline: boolean
+	): Node
+		local key = member_id .. "\0" .. device_id
+		local function current(): SharedBotsStore.MemberDevice
+			return device_live()
+		end
+		local function authoritative(): boolean
+			return SharedBotsStore.is_authoritative_owner_device(doc:get(), current())
+		end
+		local function label(): string
+			local text = if inline then device_id else SharedBotsStore.device_name(device_id)
+			if not inline and text ~= device_id then
+				text = `{text} · {device_id}`
+			end
+			return text
+		end
+		local function short_user(): string?
+			return SharedBotsStore.short_user_id(current().userId)
+		end
+		local function can_revoke(): boolean
+			return SharedBotsStore.can_revoke_device(doc:get(), current())
+		end
+		local function revoked(): boolean
+			return current().state == "revoked"
+		end
+		return ui.row {
+			id = `bot-dashboard-shared-member-device-{member_id}-{device_id}`,
+			class = "bot-dashboard-shared-member-device",
+			w_full = not inline,
+			shrink = if inline then 0 else nil,
+			h = if inline then 24 else 20,
+			px = if inline then 0 else "$space.2",
+			items = "center",
+			gap = "$space.1",
+			ui.text {
+				label,
+				class = "bot-dashboard-shared-member-device-name",
+				shrink = 1,
+				min_w = 0,
+				truncate = true,
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = function(): string
+					return if revoked() then "$text.tertiary" else "$text.secondary"
+				end,
+			},
+			ui.show(authoritative, badge.Badge {
+				locale.s("bot_dashboard.widgets.shared_members.authoritative_owner"),
 				tone = "accent",
 				size = "sm",
 				shape = "pill",
-				class = "bot-dashboard-shared-member-owner",
-			})
-		end
-		if row.stale and not is_revoked then
-			table.insert(badges, badge.Badge {
-				locale.s("bot_dashboard.widgets.shared_members.stale"),
-				tone = "warning",
+				class = "bot-dashboard-shared-member-device-owner",
+			}),
+			ui.show(function(): boolean
+				return not authoritative() and row_live().owner
+			end, badge.Badge {
+				locale.s("bot_dashboard.widgets.shared_members.read_only_replica"),
+				tone = "neutral",
 				size = "sm",
 				shape = "pill",
-				class = "bot-dashboard-shared-member-stale",
-				tooltip = if row.offline
-					then locale.s("bot_dashboard.widgets.shared_members.offline")
-					else nil,
-			})
+				class = "bot-dashboard-shared-member-device-replica",
+			}),
+			ui.show(function(): boolean
+				return current().legacy == true
+			end, badge.Badge {
+				locale.s("bot_dashboard.widgets.shared_members.legacy_device"),
+				tone = "neutral",
+				size = "sm",
+				shape = "pill",
+				class = "bot-dashboard-shared-member-device-legacy-badge",
+			}),
+			ui.show(revoked, badge.Badge {
+				locale.s("bot_dashboard.widgets.shared_members.revoked_device"),
+				tone = "danger",
+				size = "sm",
+				shape = "pill",
+				class = "bot-dashboard-shared-member-device-revoked-badge",
+			}),
+			ui.show(function(): boolean
+				return short_user() ~= nil and not inline
+			end, ui.text {
+				function(): string
+					return short_user() or ""
+				end,
+				class = "bot-dashboard-shared-member-device-user",
+				shrink = 0,
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
+			ui.show(can_revoke, ds.Button {
+				locale.t("bot_dashboard.widgets.shared_members.revoke_device"),
+				id = `bot-dashboard-shared-member-device-revoke-{member_id}-{device_id}`,
+				class = "bot-dashboard-shared-member-device-revoke",
+				tone = "ghost",
+				size = "xs",
+				shrink = 0,
+				disabled = function(): boolean
+					return device_busy:get() == key
+				end,
+				on_click = function()
+					revoke_device(member_id, device_id)
+				end,
+			}),
+		}
+	end
+
+	local function member_row(row_state: State<SharedBotsStore.Row>, is_revoked: boolean): Node
+		local function row(): SharedBotsStore.Row
+			return row_state:get()
 		end
-		local model = shared_model_text(row)
-		local timestamp: Node? = nil
-		if row.updatedAt ~= nil then
-			timestamp = ui.row {
+		local member_id = row().memberId
+		local initial = row()
+		local function timestamp_node(): Node
+			local at = row().updatedAt
+			return ui.row {
 				class = "bot-dashboard-shared-member-updated",
 				items = "center",
 				gap = ui.raw(3, "a timestamp's label and its relative words"),
@@ -973,53 +1093,117 @@ local SharedMembersWidget = ui.component(function(props: {
 					color = "$text.tertiary",
 					opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
 				},
-				people.Timestamp { at = row.updatedAt :: number, compact = false, size = "xs", tone = "tertiary" },
+				if at ~= nil then
+					people.Timestamp { at = at :: number, compact = false, size = "xs", tone = "tertiary" }
+				else nil,
 			}
 		end
-		return ui.row {
-			id = `bot-dashboard-shared-member-{row.memberId}`,
+		local member_devices = ui.computed(function(): { SharedBotsStore.MemberDevice }
+			return SharedBotsStore.devices(doc:get(), member_id)
+		end)
+		local inline_device = ui.computed(function(): SharedBotsStore.MemberDevice?
+			local list = member_devices:get()
+			return if #list == 1 then list[1] else nil
+		end)
+		local function inline_row(): Node
+			local device = inline_device:get()
+			if device == nil then
+				return ui.row { h = 0 }
+			end
+			return device_row(member_id, device.deviceId, row, function(): SharedBotsStore.MemberDevice
+				return inline_device:get() :: SharedBotsStore.MemberDevice
+			end, true)
+		end
+		return ui.column {
+			id = `bot-dashboard-shared-member-{member_id}`,
 			class = if is_revoked
 				then "bot-dashboard-shared-member bot-dashboard-shared-member-revoked"
 				else "bot-dashboard-shared-member",
 			w_full = true,
-			min_h = 44,
+			min_h = 24,
 			px = "$space.2",
-			py = "$space.1",
-			items = "center",
-			gap = "$space.2",
+			py = ui.raw(0, "member name, model and devices share the compact rows"),
+			gap = ui.raw(0, "device lines sit flush under the member row"),
+			ui.row {
+				w_full = true,
+				h = 24,
+				items = "center",
+				gap = "$space.1",
+				ui.text {
+					function(): string
+						return row().displayName
+					end,
+					shrink = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+				},
+				ui.show(function(): boolean
+					return row().owner
+				end, badge.Badge {
+					locale.s("bot_dashboard.widgets.shared_members.owner"),
+					tone = "accent",
+					size = "sm",
+					shape = "pill",
+					class = "bot-dashboard-shared-member-owner",
+				}),
+				ui.show(function(): boolean
+					return row().stale and not is_revoked
+				end, badge.Badge {
+					locale.s("bot_dashboard.widgets.shared_members.stale"),
+					tone = "warning",
+					size = "sm",
+					shape = "pill",
+					class = "bot-dashboard-shared-member-stale",
+					tooltip = if initial.offline
+						then locale.s("bot_dashboard.widgets.shared_members.offline")
+						else nil,
+				}),
+				ui.text {
+					function(): string
+						return shared_model_text(row())
+					end,
+					class = "bot-dashboard-shared-member-model",
+					shrink = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.show(function(): boolean
+					return row().updatedAt ~= nil
+				end, ui.text { "·", text_size = SUB, color = "$text.tertiary" }),
+				ui.show(function(): boolean
+					return row().updatedAt ~= nil
+				end, timestamp_node),
+				ui.show(function(): boolean
+					return inline_device:get() ~= nil
+				end, inline_row),
+			},
 			ui.column {
-				grow = 1,
-				min_w = 0,
-				gap = "$zeron.space.hair",
-				ui.row {
-					items = "center",
-					gap = "$space.1",
-					ui.text {
-						row.displayName,
-						shrink = 1,
-						min_w = 0,
-						truncate = true,
-						text_size = "$font.size.sm",
-						weight = "$font.weight.medium",
-						color = "$text.primary",
-					},
-					table.unpack(badges),
-				},
-				ui.row {
-					items = "center",
-					gap = "$space.1",
-					ui.text {
-						model,
-						class = "bot-dashboard-shared-member-model",
-						shrink = 1,
-						min_w = 0,
-						truncate = true,
-						text_size = SUB,
-						color = "$text.tertiary",
-					},
-					if timestamp then ui.text { "·", text_size = SUB, color = "$text.tertiary" } else nil,
-					timestamp,
-				},
+				id = `bot-dashboard-shared-member-devices-{member_id}`,
+				class = "bot-dashboard-shared-member-devices",
+				w_full = true,
+				gap = ui.raw(0, "device lines sit flush under the member row"),
+				ui.show(function(): boolean
+					local list = member_devices:get()
+					return #list > 0 and #list ~= 1
+				end, ui.each(member_devices, function(
+					device: SharedBotsStore.MemberDevice,
+					_i: number,
+					device_state: State<SharedBotsStore.MemberDevice>
+				): Node
+					return device_row(member_id, device.deviceId, row, function(): SharedBotsStore.MemberDevice
+						return device_state:get()
+					end, false)
+				end, {
+					key = function(device: SharedBotsStore.MemberDevice): string
+						return device.deviceId
+					end,
+					w_full = true,
+				})),
 			},
 		}
 	end
@@ -1769,16 +1953,6 @@ local SharedMembersWidget = ui.component(function(props: {
 				locale.s("bot_dashboard.widgets.shared_members.empty")
 			))),
 			ui.show(function(): boolean
-				return #active:get() > 0
-			end, ui.each(active, function(row: SharedBotsStore.Row): Node
-				return member_row(row, false)
-			end, {
-				key = function(row: SharedBotsStore.Row): string
-					return row.memberId
-				end,
-				w_full = true,
-			})),
-			ui.show(function(): boolean
 				return #revoked:get() > 0
 			end, ui.column {
 				w_full = true,
@@ -1819,15 +1993,54 @@ local SharedMembersWidget = ui.component(function(props: {
 				},
 				ui.show(function(): boolean
 					return show_revoked:get()
-				end, ui.each(revoked, function(row: SharedBotsStore.Row): Node
-					return member_row(row, true)
+				end, ui.each(revoked, function(row: SharedBotsStore.Row, _i: number, now: State<SharedBotsStore.Row>): Node
+					return member_row(now, true)
 				end, {
-					key = function(row: SharedBotsStore.Row): string
-						return row.memberId
+					key = function(r: SharedBotsStore.Row): string
+						return r.memberId
 					end,
 					w_full = true,
 				})),
 			}),
+			ui.show(function(): boolean
+				return doc:get() ~= nil
+			end, ui.text {
+				id = "bot-dashboard-shared-devices-note",
+				class = "bot-dashboard-shared-devices-note",
+				locale.t("bot_dashboard.widgets.shared_members.device_revoke_note"),
+				w_full = true,
+				px = "$space.2",
+				pb = "$space.1",
+				wrap = true,
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
+			ui.show(function(): boolean
+				return device_error:get() ~= ""
+			end, ui.text {
+				id = "bot-dashboard-shared-device-error",
+				class = "bot-dashboard-shared-device-error",
+				function(): string
+					return device_error:get()
+				end,
+				literal = true,
+				wrap = true,
+				w_full = true,
+				px = "$space.2",
+				pb = "$space.2",
+				text_size = SUB,
+				color = "$danger",
+			}),
+			ui.show(function(): boolean
+				return #active:get() > 0
+			end, ui.each(active, function(row: SharedBotsStore.Row, _i: number, now: State<SharedBotsStore.Row>): Node
+				return member_row(now, false)
+			end, {
+				key = function(r: SharedBotsStore.Row): string
+					return r.memberId
+				end,
+				w_full = true,
+			})),
 			ui.show(function(): boolean
 				return doc:get() ~= nil
 			end, ui.column {

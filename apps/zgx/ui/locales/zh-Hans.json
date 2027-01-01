@@ -4633,7 +4633,14 @@
         "updated": "更新于",
         "revoked": "已失效（{n}）",
         "show_revoked": "显示已失效",
-        "hide_revoked": "隐藏已失效"
+        "hide_revoked": "隐藏已失效",
+        "devices_heading": "端末",
+        "authoritative_owner": "所有者端末",
+        "read_only_replica": "只读副本",
+        "legacy_device": "旧版端末",
+        "revoked_device": "已失效",
+        "revoke_device": "撤销共享访问",
+        "device_revoke_note": "撤销端末只停止 Shared Bot 访问；直连配对的撤销是另一项操作。"
       },
       "shared_room": {
         "log_heading": "共享日志",

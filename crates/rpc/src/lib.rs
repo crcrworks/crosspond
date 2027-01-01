@@ -498,6 +498,27 @@ pub mod methods {
     /// `SharedBotMember`. Owner-side: future pulls and submissions from the
     /// revoked device are refused.
     pub const REVOKE_SHARED_BOT_MEMBER: &str = "RevokeSharedBotMember";
+    /// `RevokeSharedBotMemberDevice {sharedBotId, memberId, deviceId}` →
+    /// the revoked `SharedBotMemberDevice`. Owner-side only (Shared Bot v2
+    /// §3.5); distinct from direct-pairing bearer revocation. Other active
+    /// devices of the member keep working and the last device revokes the
+    /// member row too. The authoritative `ownerDeviceId` cannot be revoked.
+    pub const REVOKE_SHARED_BOT_MEMBER_DEVICE: &str = "RevokeSharedBotMemberDevice";
+    /// `LinkSharedBotDevice {sharedBotId, memberId, userId, deviceId,
+    /// devicePublicKey, nonce, existingDeviceId, existingDeviceSignature,
+    /// deviceSignature, grant}` → the active `SharedBotMemberDevice`. The
+    /// authenticated peer must be the device row being added, and both the
+    /// existing active device and the new device key must sign.
+    pub const LINK_SHARED_BOT_DEVICE: &str = "LinkSharedBotDevice";
+    /// Alias for [`LINK_SHARED_BOT_DEVICE`] named after the member operation.
+    pub const ADD_SHARED_BOT_MEMBER_DEVICE: &str = "AddSharedBotMemberDevice";
+    /// `ApproveSharedBotMemberDevice {sharedBotId, memberId, deviceId, grant}`
+    /// → the bound `SharedBotMemberDevice`. Local owner approval binding a v1
+    /// legacy device row to a verified DeviceGrant (§3.7).
+    pub const APPROVE_SHARED_BOT_MEMBER_DEVICE: &str = "ApproveSharedBotMemberDevice";
+    /// `ListSharedBotMemberDevices {sharedBotId, memberId?}` → `{devices}`:
+    /// this device's view of a Shared Bot's member device rows.
+    pub const LIST_SHARED_BOT_MEMBER_DEVICES: &str = "ListSharedBotMemberDevices";
     /// `UpdateMySharedMemberProfile {sharedBotId, memberId?, displayName?, model?,
     /// harness?, reasoning?, updatedAt?, profile?}` → the updated
     /// `SharedMemberProfile`. The owner verifies the authenticated peer device
@@ -2191,6 +2212,10 @@ pub fn local_only(method: &str) -> bool {
             | methods::APPROVE_DEVICE_LINK_OFFER
             | methods::ACCEPT_DEVICE_LINK_ANSWER
             | methods::LIST_DEVICE_GRANTS
+            // Shared Bot v2 PR 2: legacy device grant binding is local owner
+            // approval, and the device list read is this device's own view.
+            | methods::APPROVE_SHARED_BOT_MEMBER_DEVICE
+            | methods::LIST_SHARED_BOT_MEMBER_DEVICES
     )
 }
 
@@ -2254,6 +2279,13 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             | methods::SUBMIT_SHARED_MESSAGE
             | methods::PULL_SHARED_BOT_DOCUMENT
             | methods::PULL_SHARED_MEMORY_DOCUMENT
+            // Shared Bot v2 PR 2: add-device carries both device-key
+            // signatures and a DeviceGrant; device revocation travels as the
+            // owner's notice to the revoked device. The engine still checks
+            // the authenticated peer against the device row and owner device.
+            | methods::REVOKE_SHARED_BOT_MEMBER_DEVICE
+            | methods::LINK_SHARED_BOT_DEVICE
+            | methods::ADD_SHARED_BOT_MEMBER_DEVICE
     )
 }
 

@@ -22,9 +22,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
-    DEFAULT_SHARED_ROOM_ID, KIND_SHARED_BOT_MEMBERS, KIND_SHARED_BOTS,
-    KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES, KIND_SHARED_MEMORY_REVISIONS,
-    KIND_SHARED_MESSAGES, SharedBot, SharedBotMember, SharedMemberProfile, SharedMemberState,
+    DEFAULT_SHARED_ROOM_ID, KIND_SHARED_BOT_MEMBER_DEVICES, KIND_SHARED_BOT_MEMBERS,
+    KIND_SHARED_BOTS, KIND_SHARED_MEMBER_PROFILES, KIND_SHARED_MEMORY_ENTRIES,
+    KIND_SHARED_MEMORY_REVISIONS, KIND_SHARED_MESSAGES, SharedBot, SharedBotMember,
+    SharedBotMemberDevice, SharedMemberProfile, SharedMemberState,
     SharedMemoryEntry, SharedMemoryRevision, SharedMessage, SharedOutboxState,
 };
 use zeron_rpc::methods;
@@ -92,6 +93,14 @@ pub fn snapshot_to_document(
             member,
         )?;
     }
+    for device in &snapshot.devices {
+        put_row(
+            &mut doc,
+            KIND_SHARED_BOT_MEMBER_DEVICES,
+            &format!("{}:{}", device.member_id, device.device_id),
+            device,
+        )?;
+    }
     for profile in &snapshot.profiles {
         put_row(
             &mut doc,
@@ -118,6 +127,11 @@ pub fn snapshot_from_document(doc: &RegistryDoc) -> Result<SharedBotSnapshot, En
         .into_iter()
         .map(|(_, fields)| row_entity::<SharedBotMember>(fields))
         .collect::<Result<Vec<_>, _>>()?;
+    let devices = doc
+        .rows_of_kind(KIND_SHARED_BOT_MEMBER_DEVICES)
+        .into_iter()
+        .map(|(_, fields)| row_entity::<SharedBotMemberDevice>(fields))
+        .collect::<Result<Vec<_>, _>>()?;
     let profiles = doc
         .rows_of_kind(KIND_SHARED_MEMBER_PROFILES)
         .into_iter()
@@ -131,6 +145,7 @@ pub fn snapshot_from_document(doc: &RegistryDoc) -> Result<SharedBotSnapshot, En
     Ok(SharedBotSnapshot {
         bot,
         members,
+        devices,
         profiles,
         messages,
     })

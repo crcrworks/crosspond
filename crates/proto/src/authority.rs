@@ -30,6 +30,9 @@ pub const KIND_SPAWN_RECEIPTS: &str = "spawnReceipts";
 /// (`shared_bot::check_shared_acl`), not by the per-device authority below.
 pub const KIND_SHARED_BOTS: &str = "sharedBots";
 pub const KIND_SHARED_BOT_MEMBERS: &str = "sharedBotMembers";
+/// Per-device rows under a Shared Bot member (Shared Bot v2 §3.4). These
+/// live in the owner's shared document, not in the personal device registry.
+pub const KIND_SHARED_BOT_MEMBER_DEVICES: &str = "sharedBotMemberDevices";
 pub const KIND_SHARED_MEMBER_PROFILES: &str = "sharedMemberProfiles";
 pub const KIND_SHARED_MESSAGES: &str = "sharedMessages";
 pub const KIND_SHARED_MEMORY_ENTRIES: &str = "sharedMemoryEntries";
@@ -140,6 +143,7 @@ mod tests {
         for kind in [
             KIND_SHARED_BOTS,
             KIND_SHARED_BOT_MEMBERS,
+            KIND_SHARED_BOT_MEMBER_DEVICES,
             KIND_SHARED_MEMBER_PROFILES,
             KIND_SHARED_MESSAGES,
             KIND_SHARED_MEMORY_ENTRIES,
