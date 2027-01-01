@@ -865,6 +865,8 @@ return ui.component(function(props: Props): Node
 
 		return ui.div {
 			id = "message-rail",
+			-- Pointer-only: Tab goes through the messages, never the rail.
+			focusable = false,
 			absolute = true,
 			right = SIDE_INSET,
 			top = function(): number
