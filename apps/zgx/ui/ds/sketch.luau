@@ -210,7 +210,12 @@ end
 local M = {}
 
 export type Props = {
+	-- Cancel/Escape: discard the drawing and close the session.
 	on_close: () -> (),
+	-- Minimize: hide the pad, keeping its drawing, history and view in memory.
+	on_minimize: () -> (),
+	-- Whether the pad is put away (it stays mounted while minimized).
+	minimized: () -> boolean,
 	on_attach: (png: string) -> (),
 	class: string?,
 }
@@ -475,7 +480,7 @@ function M.Sketch(props: Props): Node
 	end
 
 	local function key(e: KeyEvent): boolean
-		if e.editing then
+		if props.minimized() or e.editing then
 			return false
 		end
 		if e.key == "Escape" then
@@ -527,12 +532,22 @@ function M.Sketch(props: Props): Node
 	end
 
 	local function key_up(k: string): boolean
+		if props.minimized() then
+			return false
+		end
 		if k == " " and space then
 			space = false
 			cursor:set(if gesture and gesture.kind == "pan" then "grabbing" else idle_cursor(tool:peek()))
 			return true
 		end
 		return false
+	end
+
+	local function minimize()
+		gesture = nil
+		space = false
+		cursor:set(idle_cursor(tool:peek()))
+		props.on_minimize()
 	end
 
 	local function attach()
@@ -659,6 +674,7 @@ function M.Sketch(props: Props): Node
 		rounded = "$radius.sm",
 	}
 
+	local board_el: any = nil
 	local board_node = ui.overlay {
 		id = "composer-sketch-board",
 		grow = 1,
@@ -672,6 +688,7 @@ function M.Sketch(props: Props): Node
 			return cursor:get()
 		end,
 		on_mount = function(el: any)
+			board_el = el
 			cursor:set(idle_cursor(tool:peek()))
 			-- (The menu that opened the pad takes focus back as it closes; try
 			-- again over the next frames until the board has the keys.)
@@ -716,6 +733,21 @@ function M.Sketch(props: Props): Node
 		marks,
 	}
 
+	-- Restored from its chip: the board takes the keys again.
+	ui.effect(function()
+		if props.minimized() then
+			return
+		end
+		local el = board_el
+		if el then
+			ui.after(0, function()
+				if alive and not props.minimized() then
+					el:focus()
+				end
+			end)
+		end
+	end)
+
 	return ui.column {
 		id = "composer-sketch",
 		class = props.class,
@@ -726,6 +758,9 @@ function M.Sketch(props: Props): Node
 		bottom = 0,
 		bg = chrome,
 		overflow = "hidden",
+		hidden = function(): boolean
+			return props.minimized()
+		end,
 		-- Keys bubble here from the board and the toolbar alike: they are the
 		-- open pad's only while focus is in it, never the window's behind it.
 		on_key = key,
@@ -786,11 +821,11 @@ function M.Sketch(props: Props): Node
 			},
 			ui.div { grow = 1, min_w = 0 },
 			IconButton {
-				icon = "close",
-				label = locale.t("common.close"),
+				icon = "alt-arrow-down",
+				label = locale.t("ds.composer.sketch.minimize"),
 				size = "md",
 				tone = "quiet",
-				on_click = props.on_close,
+				on_click = minimize,
 			},
 		},
 		board_node,

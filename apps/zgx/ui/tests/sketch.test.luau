@@ -25,6 +25,16 @@ local function open_sketch(app: any)
 	app:frames(30)
 end
 
+-- Whether a node is on screen: a minimized Sketch pad and a folded tray keep
+-- their nodes in the tree, marked hidden and laid out 0x0.
+local function shown(app: any, sel: string): boolean
+	if not app:has(sel) then
+		return false
+	end
+	local first = string.match(app:tree(sel), "[^\n]+") or ""
+	return first ~= "" and string.find(first, " hidden", 1, true) == nil and string.find(first, " 0x0", 1, true) == nil
+end
+
 local function tool_pressed(app: any, label: string): boolean
 	local tree = app:tree(`role:button "{label}"`)
 	return string.find(tree, " pressed", 1, true) ~= nil and string.find(tree, "not-pressed", 1, true) == nil
@@ -69,16 +79,17 @@ test("sketch: + offers Sketch, opening it grows the pill and keeps a roomy new c
 	expect(after[4] >= 440).to_be(true)
 	expect(math.abs(after[2] - before[2]) <= 1).to_be(true)
 	-- Its confirm waits for a mark; the toolbar has no zoom controls, and its
-	-- top-right corner is the close button instead.
+	-- top-right corner is the minimize chevron instead of a close button.
 	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
 	local toolbar = app:tree("#composer-sketch-toolbar")
 	expect(toolbar).never.to_contain("100%")
 	expect(app:has('role:button "Zoom in"')).to_be(false)
 	expect(app:has('role:button "Zoom out"')).to_be(false)
-	expect(app:has('#composer-sketch-toolbar >> role:button "Close"')).to_be(true)
+	expect(app:has('#composer-sketch-toolbar >> role:button "Close"')).to_be(false)
+	expect(app:has('#composer-sketch-toolbar >> role:button "Minimize"')).to_be(true)
 	local bar_box = box(app, "#composer-sketch-toolbar")
-	local close_box = box(app, '#composer-sketch-toolbar >> role:button "Close"')
-	expect(close_box[1] + close_box[3] > bar_box[1] + bar_box[3] / 2).to_be(true)
+	local minimize_box = box(app, '#composer-sketch-toolbar >> role:button "Minimize"')
+	expect(minimize_box[1] + minimize_box[3] > bar_box[1] + bar_box[3] / 2).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -102,14 +113,23 @@ test("sketch: drawing, undo/redo/clear, and attaching the sketch as an image chi
 	app:click('role:button "Clear"')
 	app:frames(10)
 	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
-	-- Draw again and attach: the host writes the rendered PNG, the composer
-	-- carries it as an image named Sketch.png.
+	-- Draw again, minimize and restore from the chip, then attach: the host
+	-- writes the rendered PNG, the composer carries it as Sketch.png, and the
+	-- session (chip included) is gone.
 	app:drag("#composer-sketch-board", "#composer-sketch-actions")
 	app:frames(20)
+	app:click('role:button "Minimize"')
+	app:frames(30)
+	expect(shown(app, "#composer-sketch")).to_be(false)
+	expect(shown(app, "#composer-pill-sketch")).to_be(true)
+	app:click('#composer-pill-sketch')
+	app:frames(30)
+	expect(shown(app, "#composer-sketch")).to_be(true)
 	app:click('role:button "Attach sketch"')
 	expect(app:wait("#composer-sketch", { gone = true, timeout_ms = 3000 })).to_be(true)
 	app:frames(30)
 	expect(app:has("#composer-sketch")).to_be(false)
+	expect(shown(app, "#composer-pill-sketch")).to_be(false)
 	expect(app:has('#chat-composer >> "Sketch.png"')).to_be(true)
 	local calls = tostring(app:state("calls") or "")
 	expect(calls).to_contain("sketch_save:iVBORw0KGgo")
@@ -139,16 +159,75 @@ test("sketch: Escape cancels without attaching, and the draft takes focus again"
 	expect(app:error()).to_be(nil)
 end)
 
-test("sketch: the close button cancels without attaching, and the draft takes focus again", function()
+test("sketch: minimize hides the pad, leaves the chip beside tasks, and restores drawing and history", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("child_chats")
+	app:command("tasks")
+	app:frames(30)
+	open_sketch(app)
+	app:click('role:button "Line"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	expect(shown(app, "#composer-pill-sketch")).to_be(false)
+
+	app:click('role:button "Minimize"')
+	app:frames(30)
+	-- The pad is hidden, not unmounted; the Sketch chip joins the waiting
+	-- tasks' row and the draft takes focus again.
+	expect(shown(app, "#composer-sketch")).to_be(false)
+	expect(shown(app, "#composer-pill-sketch")).to_be(true)
+	expect(app:has('#composer-pill-sketch >> ~"Sketch"')).to_be(true)
+	expect(app:has('role:button "Open Tasks"')).to_be(true)
+	local tasks_y = box(app, "#composer-pill-work")[2]
+	local sketch_y = box(app, "#composer-pill-sketch")[2]
+	expect(math.abs(sketch_y - tasks_y) <= 1).to_be(true)
+	local focused = nil
+	for _, line in string.split(app:tree(), "\n") do
+		if string.find(line, " focused", 1, true) then
+			focused = line
+			break
+		end
+	end
+	expect(focused).never.to_be_nil()
+	expect(focused).to_contain('textbox "Message"')
+
+	-- Its chip restores the pad with the mark and its undo/redo history.
+	app:click('role:button "Open Sketch"')
+	app:frames(30)
+	expect(shown(app, "#composer-sketch")).to_be(true)
+	expect(shown(app, "#composer-pill-sketch")).to_be(false)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	app:click('role:button "Undo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
+	app:click('role:button "Redo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: Cancel discards the drawing, clears the minimized session and returns focus", function()
 	local app = chat(1000, 900)
 	open_sketch(app)
 	app:click('role:button "Line"')
 	app:frames(10)
 	app:drag("#composer-sketch-board", "#composer-sketch-actions")
 	app:frames(20)
-	app:click('#composer-sketch-toolbar >> role:button "Close"')
+	app:click('role:button "Minimize"')
+	app:frames(30)
+	expect(shown(app, "#composer-pill-sketch")).to_be(true)
+	app:click('role:button "Open Sketch"')
+	app:frames(30)
+	app:click('role:button "Cancel"')
 	app:frames(40)
 	expect(app:has("#composer-sketch")).to_be(false)
+	expect(shown(app, "#composer-pill-sketch")).to_be(false)
 	expect(app:has('#chat-composer >> "Sketch.png"')).to_be(false)
 	local focused = nil
 	for _, line in string.split(app:tree(), "\n") do
@@ -159,6 +238,10 @@ test("sketch: the close button cancels without attaching, and the draft takes fo
 	end
 	expect(focused).never.to_be_nil()
 	expect(focused).to_contain('textbox "Message"')
+	-- The discarded session left nothing behind: a fresh pad starts empty.
+	open_sketch(app)
+	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
+	expect(shown(app, "#composer-pill-sketch")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -334,5 +417,16 @@ test("sketch: the selection box stays on the selected shape across pan", functio
 	expect(math.abs(moved[2] - (panned[2] + 15)) <= 1.5).to_be(true)
 	expect(math.abs(moved[3] - panned[3]) <= 1.5).to_be(true)
 	expect(math.abs(moved[4] - panned[4]) <= 1.5).to_be(true)
+
+	-- Minimizing and restoring from the chip keeps the pan and the selection.
+	app:click('role:button "Minimize"')
+	app:frames(30)
+	app:click('role:button "Open Sketch"')
+	app:frames(30)
+	local restored = box(app, "#composer-sketch-selection")
+	expect(math.abs(restored[1] - moved[1]) <= 1.5).to_be(true)
+	expect(math.abs(restored[2] - moved[2]) <= 1.5).to_be(true)
+	expect(math.abs(restored[3] - moved[3]) <= 1.5).to_be(true)
+	expect(math.abs(restored[4] - moved[4]) <= 1.5).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
