@@ -211,6 +211,9 @@ end
 local M = {}
 
 export type Props = {
+	-- The chat whose pad this is: its drawing, history, tool and view are kept
+	-- per chat, so switching away and back preserves this session alone.
+	chat: string?,
 	-- Cancel/Escape: discard the drawing and close the session.
 	on_close: () -> (),
 	-- Minimize: hide the pad, keeping its drawing, history and view in memory.
@@ -222,15 +225,42 @@ export type Props = {
 }
 
 function M.Sketch(props: Props): Node
-	local items = ui.use_state({} :: { Stroke })
-	local past = ui.use_state({} :: { { Stroke } })
-	local future = ui.use_state({} :: { { Stroke } })
-	local tool = ui.use_state("pen" :: Tool)
-	local selected = ui.use_state(0 :: number)
-	local view = ui.use_state({ x = 0, y = 0, zoom = 1 })
+	-- A chat's drawing outlives this component being put away for another chat
+	-- (the composer swaps nodes by chat), so its signals are keyed by chat.
+	-- A finished session (Cancel, Escape, Attach) resets them below.
+	local chat = props.chat or ""
+	local owner = if chat == "" then "new" else "chat:" .. chat
+	local function kept<T>(key: string, initial: T): State<T>
+		return ui.state(`composer_sketch:{owner}:{key}`, initial)
+	end
+	local items = kept("items", {} :: { Stroke })
+	local past = kept("past", {} :: { { Stroke } })
+	local future = kept("future", {} :: { { Stroke } })
+	local tool = kept("tool", "pen" :: Tool)
+	local selected = kept("selected", 0 :: number)
+	local view = kept("view", { x = 0, y = 0, zoom = 1 })
 	local board = ui.use_state({ w = 640, h = 360 })
 	local generating = ui.use_state(false)
 	local alive = true
+
+	local function reset_session()
+		ui.batch(function()
+			items:set({})
+			past:set({})
+			future:set({})
+			tool:set("pen")
+			selected:set(0)
+			view:set({ x = 0, y = 0, zoom = 1 })
+		end)
+		gesture = nil
+		space = false
+		cursor:set(idle_cursor("pen"))
+	end
+
+	local function close()
+		reset_session()
+		props.on_close()
+	end
 
 	ui.on_cleanup(function()
 		alive = false
@@ -485,7 +515,7 @@ function M.Sketch(props: Props): Node
 			return false
 		end
 		if e.key == "Escape" then
-			props.on_close()
+			close()
 			return true
 		end
 		if e.key == " " then
@@ -591,6 +621,7 @@ function M.Sketch(props: Props): Node
 			end
 			generating:set(false)
 			if ok and type(result) == "string" and result ~= "" then
+				reset_session()
 				props.on_attach(result)
 			end
 		end)
@@ -865,7 +896,7 @@ function M.Sketch(props: Props): Node
 				locale.t("ds.composer.sketch.cancel"),
 				tone = "ghost",
 				size = "sm",
-				on_click = props.on_close,
+				on_click = close,
 			},
 			Button {
 				id = "composer-sketch-attach",

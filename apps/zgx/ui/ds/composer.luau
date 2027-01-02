@@ -1132,6 +1132,12 @@ fn fill(input: FillInput) -> vec4<f32> {
 -- Composers' lightbox groups, each its own.
 local lightboxes = 0
 
+-- Sketch sessions by draft key: whether a pad exists (open or minimized) and
+-- whether it is open. The composer is one node moving between chats, so its
+-- pad state is per chat rather than local to the node.
+local sketch_live_by_chat = ui.state("composer_sketch_live", {} :: { [string]: boolean })
+local sketch_open_by_chat = ui.state("composer_sketch_open", {} :: { [string]: boolean })
+
 return ui.component(function(props: Props): Node
 	-- On the tray, the step under the pill and above the tray's foot (one
 	-- token: the footer's margins and the tray's height both read it), and
@@ -1434,9 +1440,48 @@ return ui.component(function(props: Props): Node
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
 	-- The pad is visible while open; minimizing hides it without unmounting,
 	-- so its strokes, undo/redo history and view stay in memory until Cancel,
-	-- Escape or Attach clears the session.
-	local sketch_open = ui.use_state(false)
-	local sketch_live = ui.use_state(false)
+	-- Escape or Attach clears the session. Both states are per chat, as the
+	-- composer moves between them without remounting.
+	local function sketch_chat(): string
+		local key = if props.draft_key then props.draft_key() else nil
+		return if key == nil then "" else tostring(key)
+	end
+	local function sketch_live_at(key: string): boolean
+		return sketch_live_by_chat:get()[key] == true
+	end
+	local function sketch_open_at(key: string): boolean
+		return sketch_live_at(key) and sketch_open_by_chat:get()[key] == true
+	end
+	local function set_sketch(key: string, live: boolean, open: boolean)
+		local lives, opens = sketch_live_by_chat:peek(), sketch_open_by_chat:peek()
+		local want_live = live == true
+		local want_open = want_live and open == true
+		local live_changed = (lives[key] == true) ~= want_live
+		local open_changed = (opens[key] == true) ~= want_open
+		if not live_changed and not open_changed then
+			return
+		end
+		ui.batch(function()
+			if live_changed then
+				local next_lives = table.clone(lives)
+				if want_live then
+					next_lives[key] = true
+				else
+					next_lives[key] = nil
+				end
+				sketch_live_by_chat:set(next_lives)
+			end
+			if open_changed then
+				local next_opens = table.clone(opens)
+				if want_open then
+					next_opens[key] = true
+				else
+					next_opens[key] = nil
+				end
+				sketch_open_by_chat:set(next_opens)
+			end
+		end)
+	end
 	local attach_menu = ui.use_state(false)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
@@ -1453,7 +1498,7 @@ return ui.component(function(props: Props): Node
 			asking = asking(),
 			dictating = dictating(),
 			multiline = Draft.multiline(value),
-			sketch = sketch_open:get(),
+			sketch = sketch_open_at(sketch_chat()),
 		}
 	end
 	local target_geometry = ui.use_state(Layout.calculate(layout_input(), previous_text_expanded:peek()))
@@ -1535,7 +1580,8 @@ return ui.component(function(props: Props): Node
 	local function refocus_draft()
 		local tries = 0
 		local function again()
-			if sketch_open:peek() then
+			local key = sketch_chat()
+			if sketch_open_by_chat:peek()[key] == true then
 				return
 			end
 			local el = field:peek()
@@ -1613,8 +1659,7 @@ return ui.component(function(props: Props): Node
 						label = locale.t("ds.composer.sketch.open"),
 						on_click = function()
 							attach_menu:set(false)
-							sketch_live:set(true)
-							sketch_open:set(true)
+							set_sketch(sketch_chat(), true, true)
 						end,
 					},
 				}
@@ -2728,24 +2773,31 @@ return ui.component(function(props: Props): Node
 			else nil,
 		-- The sketch pad, over everything in the pill while chosen from +.
 		-- Minimized, it stays mounted (hidden) so its drawing survives; Cancel,
-		-- Escape and Attach end the session and unmount it.
-		ui.show(sketch_live, function(): Node
+		-- Escape and Attach end the session and unmount it. Keyed by chat, so
+		-- moving chats puts this pad away and takes out the next chat's own,
+		-- with no drawing or session carried across.
+		ui.presence(function(): string?
+			if not sketch_live_at(sketch_chat()) then
+				return nil
+			end
+			return "sketch:" .. sketch_chat()
+		end, function(id: string): Node
+			local chat = string.sub(id, 8)
 			return Sketch.Sketch {
+				chat = chat,
 				minimized = function(): boolean
-					return not sketch_open:get()
+					return not sketch_open_at(chat)
 				end,
 				on_minimize = function()
-					sketch_open:set(false)
+					set_sketch(chat, true, false)
 					refocus_draft()
 				end,
 				on_close = function()
-					sketch_open:set(false)
-					sketch_live:set(false)
+					set_sketch(chat, false, false)
 					refocus_draft()
 				end,
 				on_attach = function(png: string)
-					sketch_open:set(false)
-					sketch_live:set(false)
+					set_sketch(chat, false, false)
 					if props.on_sketch then
 						props.on_sketch(png)
 					end
@@ -3115,10 +3167,14 @@ return ui.component(function(props: Props): Node
 			end,
 			-- Minimized Sketch: its chip shares the folded row with the trays.
 			sketch = function(): boolean
-				return sketch_live:get() and not sketch_open:get()
+				local key = sketch_chat()
+				return sketch_live_at(key) and not sketch_open_at(key)
 			end,
 			on_open_sketch = function()
-				sketch_open:set(true)
+				local key = sketch_chat()
+				if sketch_live_at(key) then
+					set_sketch(key, true, true)
+				end
 			end,
 			on_pill_width = props.on_pill_width,
 		}
