@@ -174,6 +174,9 @@ test("choosing a session moves the route; back and forward move the choice", fun
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/settings/general")
 	expect(app:has('#settings-nav >> "Devices"')).to_be(true)
+	-- (Projects stands down the list, past its fold at this window's size.)
+	app:scroll("#settings-nav", 400)
+	app:frames(10)
 	app:click('#settings-nav >> "Projects"')
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/settings/projects")
@@ -683,12 +686,12 @@ test("signed out, the foot says this machine's name; Star on GitHub shows over i
 	local app = open()
 	-- (Signed out, the foot says this machine's name, never "Local":
 	-- issue #436 §4.)
-	expect(app:has(`{SIDE} >> "MacBook Pro"`)).to_be(true)
+	expect(app:has(`{SIDE} >> "Mac Studio"`)).to_be(true)
 	expect(app:has(`{SIDE} >> "Local"`)).to_be(false)
 	expect(app:has(`{SIDE} >> #star-banner`)).to_be(true)
 	-- (Over you at the foot. The foot's own button: a chat's row may name the
 	-- same machine under its lines.)
-	local foot = top_of(app, `{SIDE} >> role:button "MacBook Pro"`, "MacBook Pro")
+	local foot = top_of(app, `{SIDE} >> role:button "Mac Studio"`, "Mac Studio")
 	expect(top_of(app, SIDE, "Star on GitHub") < foot).to_be(true)
 	app:click(`#star-banner >> role:button "Dismiss"`)
 	app:frames(20)
@@ -1096,7 +1099,7 @@ test("the foot's this computer opens Devices, and its settings button toggles se
 	-- This computer: the foot's row opens the device switcher (issue #812);
 	-- its Devices… row opens its Devices page (there is no account page any
 	-- more).
-	app:click('#shell-sidebar >> role:button "MacBook Pro"')
+	app:click('#shell-sidebar >> role:button "Mac Studio"')
 	app:frames(20)
 	expect(app:has("#sidebar-devices-menu")).to_be(true)
 	app:click('#sidebar-devices-menu >> role:menuitem "Devices…"')
@@ -1122,10 +1125,56 @@ test("a settings search keeps the foot's you and settings at the foot", function
 		end
 		return nil
 	end
-	local before = y_of("MacBook Pro")
+	local before = y_of("Mac Studio")
 	expect(before ~= nil).to_be(true)
 	app:type("#settings-search >> role:textbox", "theme")
 	app:frames(30)
-	expect(y_of("MacBook Pro")).to_be(before)
+	expect(y_of("Mac Studio")).to_be(before)
+	expect(app:error()).to_be_nil()
+end)
+
+-- Issue #1043: a chat whose own status is idle but which still has a thread
+-- running must be guarded from archive just as a working chat is: in the
+-- sidebar's menu, the shortcut and the command palette.
+local function running_thread_parent(): any
+	local app = open()
+	app:command("fixture.bot_chats")
+	app:frames(30)
+	-- Sora's conversation is at rest while one of its threads still works.
+	app:command("fixture.sora_resting_threads")
+	app:frames(30)
+	return app
+end
+
+test("archive guard: the menu refuses a chat running a thread", function()
+	local app = running_thread_parent()
+	app:right_click("#bot-chat-bot-sora")
+	app:wait('role:menuitem "Archive"', { timeout_ms = 3000 })
+	app:frames(10)
+	expect(app:tree('role:menuitem "Archive"')).to_contain("disabled")
+	expect(app:error()).to_be_nil()
+end)
+
+test("archive guard: the shortcut leaves a chat running a thread where it is", function()
+	local app = running_thread_parent()
+	app:click("#bot-chat-bot-sora")
+	app:frames(20)
+	expect(app:state("shell_route_path")).to_be("/session/bot-sora")
+	app:command("shell.archive")
+	app:frames(30)
+	expect(app:state("calls")).never.to_contain("archive:bot-sora")
+	expect(app:state("shell_route_path")).to_be("/session/bot-sora")
+	expect(app:error()).to_be_nil()
+end)
+
+test("archive guard: the palette offers no archive for a chat running a thread", function()
+	local app = running_thread_parent()
+	app:click("#bot-chat-bot-sora")
+	app:frames(20)
+	app:command("shell.palette")
+	app:frames(20)
+	app:type('role:textbox "Search"', "archive")
+	app:frames(20)
+	expect(node(app, "#palette-list", "option", "Archive session")).to_be_nil()
 	expect(app:error()).to_be_nil()
 end)

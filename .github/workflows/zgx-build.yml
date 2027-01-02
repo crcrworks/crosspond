@@ -18,7 +18,9 @@ name: zgx build
 # save only on `main` (`save-if`), where every ref can restore them, and the
 # weekly zgx-cache-seed.yml run from `main` is what seeds them. Tag runs
 # restore that cache and save nothing back. `cache-on-failure` keeps a failed
-# macOS packaging step from discarding the compile it already paid for.
+# release job from discarding the compile it already paid for; zgx-cache-seed
+# passes false so a failed seed does not save an artifact-free cache into the
+# 10 GB quota. Hosted runners also skip `CARGO_HOME/bin` (`cache-bin: false`).
 
 on:
   workflow_call:
@@ -35,6 +37,10 @@ on:
         description: zeron-update.json's releases_url for Windows installs (GitHub Releases latest/download).
         type: string
         required: true
+      cache-on-failure:
+        description: Save compile caches even when a job fails. The cache seed disables it.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -180,7 +186,7 @@ jobs:
           # registry/git and the target dirs are restored and saved.
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          cache-on-failure: ${{ inputs.cache-on-failure }}
       - name: the engine, from this commit
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
@@ -268,13 +274,14 @@ jobs:
           PYTHONUSERBASE: ${{ github.workspace }}/.cache/python-user
           PIP_CACHE_DIR: ${{ github.workspace }}/.cache/pip
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
-      # After the compile that fills them, and even when it (or signing)
-      # failed: a failed run must leave a cache the next run can restore.
-      # Main only, like the rust caches above — a tag-scoped entry restores
-      # nowhere. The `cache-hit` guard keeps save from failing on a
-      # (restored-from-another-job) key that already exists.
+      # After the compile that fills them. Main only, like the rust caches
+      # above — a tag-scoped entry restores nowhere. Release runs keep saving
+      # after a failed signing/package step (inputs.cache-on-failure), while
+      # the seed run saves only on success so a failed seed cannot spend quota
+      # on an incomplete cache. The `cache-hit` guard keeps save from failing
+      # on a (restored-from-another-job) key that already exists.
       - name: save the Ghostty cache
-        if: ${{ always() && github.ref == 'refs/heads/main' && steps.zgx-ghostty-cache.outputs.cache-hit != 'true' }}
+        if: ${{ (success() || inputs.cache-on-failure) && github.ref == 'refs/heads/main' && steps.zgx-ghostty-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ github.workspace }}/.cache/zgx-ghostty
@@ -389,8 +396,9 @@ jobs:
           workspaces: |
             . -> target
             apps/zgx -> target
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          cache-on-failure: ${{ inputs.cache-on-failure }}
       - name: the engine, from this commit
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
@@ -440,10 +448,12 @@ jobs:
           path: target/package/*.tar.gz
           if-no-files-found: error
 
-  windows:
+  # The engine and the zgx app are separate Rust workspaces; building them in
+  # parallel jobs cuts the Windows critical path, and packaging consumes both
+  # artifacts without compiling anything.
+  windows-engine:
     if: contains(inputs.platforms, 'windows')
-    # windows-2025 (issue #865): the current standard image; the steps below
-    # glob the SDK/fxc paths, so nothing here pins the 2022 image's layout.
+    # windows-2025 (issue #865): the current standard image.
     runs-on: windows-2025
     timeout-minutes: 150
     defaults:
@@ -451,6 +461,44 @@ jobs:
         shell: pwsh
     env:
       ZGX_VERSION: ${{ inputs.version }}
+    steps:
+      # The scripts ship as they are on the other platforms: no CRLF.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: zgx-beta-engine
+          workspaces: |
+            . -> target
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: ${{ inputs.cache-on-failure }}
+      # (A Windows release has no separate engine: it runs as `zeron.exe engine`.)
+      - name: the engine, from this commit
+        env:
+          ZERON_ENGINE_VERSION: ${{ inputs.version }}
+          # Luau without its asserts (a fifth of script time). Here, not in a
+          # root .cargo/config.toml, so test builds keep them; the package
+          # refuses an engine that has them.
+          LUAU_CXXFLAGS: -DNDEBUG
+        run: |
+          cargo build --release --locked -p zeron --bin zeron
+          if ($LASTEXITCODE -ne 0) { throw 'the engine failed to build' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zgx-windows-engine-${{ runner.arch }}
+          path: target/release/zeron.exe
+          if-no-files-found: error
+
+  windows-zgx:
+    if: contains(inputs.platforms, 'windows')
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
     steps:
       # The scripts ship as they are on the other platforms: no CRLF.
       - run: git config --global core.autocrlf false
@@ -465,28 +513,57 @@ jobs:
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: zgx-beta
+          key: zgx-beta-zgx
           workspaces: |
-            . -> target
             apps/zgx -> target
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      # (A Windows release has no separate engine: it runs as `zeron.exe engine`.)
-      - name: the engine, from this commit
+          cache-on-failure: ${{ inputs.cache-on-failure }}
+      - name: build the zgx app
         env:
-          ZERON_ENGINE_VERSION: ${{ inputs.version }}
-          # Luau without its asserts (a fifth of script time). Here, not in a
-          # root .cargo/config.toml, so test builds keep them; the package
-          # refuses an engine that has them.
-          LUAU_CXXFLAGS: -DNDEBUG
+          ZERON_BETA_VERSION: ${{ inputs.version }}
+        # Built from its folder so apps/zgx/.cargo/config.toml reaches it
+        # (Luau's NDEBUG and the allocator flags), as package-windows.ps1 did.
+        working-directory: apps/zgx
         run: |
-          cargo build --release --locked -p zeron
-          if ($LASTEXITCODE -ne 0) { throw 'the engine failed to build' }
-          "ZGX_ENGINE=$((Resolve-Path -LiteralPath './target/release/zeron.exe').Path)" >> $env:GITHUB_ENV
+          cargo build --release --locked --features beta --manifest-path Cargo.toml --target-dir target
+          if ($LASTEXITCODE -ne 0) { throw 'the zgx app failed to build' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zgx-windows-zgx-${{ runner.arch }}
+          path: apps/zgx/target/release/zeron-zgx.exe
+          if-no-files-found: error
+
+  windows:
+    if: contains(inputs.platforms, 'windows')
+    needs: [windows-engine, windows-zgx]
+    # windows-2025 (issue #865): the current standard image.
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ZGX_VERSION: ${{ inputs.version }}
+    steps:
+      # The scripts ship as they are on the other platforms: no CRLF.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: zgx-windows-engine-${{ runner.arch }}
+          path: artifacts/engine
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: zgx-windows-zgx-${{ runner.arch }}
+          path: artifacts/zgx
       - name: package installer and portable app
         env:
           FEED: ${{ inputs.windows-feed }}
-        run: ./scripts/package-windows.ps1 -ReleasesUrl $env:FEED -ZgxVersion $env:ZGX_VERSION -ZgxEngine $env:ZGX_ENGINE
+        run: |
+          $engine = (Resolve-Path -LiteralPath 'artifacts/engine/zeron.exe').Path
+          $app = (Resolve-Path -LiteralPath 'artifacts/zgx/zeron-zgx.exe').Path
+          ./scripts/package-windows.ps1 -ReleasesUrl $env:FEED -ZgxVersion $env:ZGX_VERSION -ZgxEngine $engine -ZgxApp $app
       - name: inspect the package
         env:
           FEED: ${{ inputs.windows-feed }}

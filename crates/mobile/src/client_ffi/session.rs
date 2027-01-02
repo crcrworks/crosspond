@@ -440,24 +440,31 @@ impl From<&zc::ComposerState> for ComposerState {
                 degraded: c.room.degraded,
             },
             transfer_progress: c.transfer_progress,
-            open_input: c.open_input.as_ref().map(|i| InputRequest {
-                is_approval: zeron_proto::is_approval(&i.questions),
-                entry_id: i.entry_id.clone(),
-                request_id: i.request_id.clone(),
-                questions: i
-                    .questions
-                    .iter()
-                    .map(|q| UserInputQuestion {
-                        id: q.id.clone(),
-                        header: q.header.clone(),
-                        question: q.question.clone(),
-                        options: q.options.clone(),
-                        multi_select: q.multi_select,
-                        prefill: q.prefill.clone(),
-                        multiline: q.multiline,
-                    })
-                    .collect(),
-            }),
+            open_input: c
+                .open_input
+                .as_ref()
+                .filter(|i| {
+                    !zeron_proto::is_vault_secret(&i.questions)
+                        && !zeron_proto::is_privileged_command(&i.questions)
+                })
+                .map(|i| InputRequest {
+                    is_approval: zeron_proto::is_approval(&i.questions),
+                    entry_id: i.entry_id.clone(),
+                    request_id: i.request_id.clone(),
+                    questions: i
+                        .questions
+                        .iter()
+                        .map(|q| UserInputQuestion {
+                            id: q.id.clone(),
+                            header: q.header.clone(),
+                            question: q.question.clone(),
+                            options: q.options.clone(),
+                            multi_select: q.multi_select,
+                            prefill: q.prefill.clone(),
+                            multiline: q.multiline,
+                        })
+                        .collect(),
+                }),
             queue_error: c.queue_error.clone(),
             last_submitted_message_id: c.last_submitted_message_id.clone(),
             context_usage: c.context_usage.map(|u| ContextUsage {
@@ -826,5 +833,95 @@ impl SessionHandle {
     /// when it already went.
     pub fn remove_send(&self, message_id: String) -> CoreResult<bool> {
         Ok(self.inner.remove_send(&message_id)?)
+    }
+}
+
+#[cfg(test)]
+mod open_input_tests {
+    use super::*;
+
+    fn question(kind: zeron_proto::UserInputKind) -> zeron_proto::UserInputQuestion {
+        zeron_proto::UserInputQuestion {
+            id: "q".into(),
+            header: if kind == zeron_proto::UserInputKind::VaultSecret {
+                "Vault secret".into()
+            } else {
+                "Question".into()
+            },
+            question: "Enter a value".into(),
+            kind,
+            ..Default::default()
+        }
+    }
+
+    fn composer(input: Option<zc::InputRequest>) -> zc::ComposerState {
+        zc::ComposerState {
+            chat_id: "chat".into(),
+            revision: 1,
+            title: "Chat".into(),
+            host: zc::HostInfo {
+                device_id: "host".into(),
+                name: None,
+                online: true,
+                capabilities: zc::HostCapabilities::default(),
+            },
+            live: zc::LiveStatus {
+                indicator: zeron_proto::ChatIndicator::AwaitingInput,
+                turn_running: false,
+                working_since_ms: None,
+                streaming: false,
+                can_interrupt: false,
+            },
+            queue: Vec::new(),
+            pending_sends: Vec::new(),
+            send_state: None,
+            delivery_degraded: false,
+            room: zc::RoomState::default(),
+            transfer_progress: None,
+            open_input: input,
+            queue_error: None,
+            last_submitted_message_id: None,
+            context_usage: None,
+            transcript_load: zc::TranscriptLoad::Ready,
+        }
+    }
+
+    #[test]
+    fn a_vault_secret_request_never_crosses_ffi_as_a_plain_question_card() {
+        let vault = composer(Some(zc::InputRequest {
+            entry_id: "e-vault".into(),
+            request_id: "r-vault".into(),
+            questions: vec![question(zeron_proto::UserInputKind::VaultSecret)],
+        }));
+        assert!(
+            ComposerState::from(&vault).open_input.is_none(),
+            "iOS and Android must never receive a VaultSecret as a plain RespondInput card"
+        );
+    }
+
+    #[test]
+    fn a_privileged_command_request_never_crosses_ffi_as_a_plain_question_card() {
+        let privileged = composer(Some(zc::InputRequest {
+            entry_id: "e-privileged".into(),
+            request_id: "r-privileged".into(),
+            questions: vec![question(zeron_proto::UserInputKind::PrivilegedCommand)],
+        }));
+        assert!(
+            ComposerState::from(&privileged).open_input.is_none(),
+            "iOS and Android must never receive a PrivilegedCommand as a plain RespondInput card"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_question_still_crosses_ffi() {
+        let ordinary = composer(Some(zc::InputRequest {
+            entry_id: "e-question".into(),
+            request_id: "r-question".into(),
+            questions: vec![question(zeron_proto::UserInputKind::Question)],
+        }));
+        let open = ComposerState::from(&ordinary)
+            .open_input
+            .expect("ordinary question card");
+        assert_eq!(open.request_id, "r-question");
     }
 }

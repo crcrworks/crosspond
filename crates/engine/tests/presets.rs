@@ -228,7 +228,7 @@ async fn the_default_preset_is_seeded_editable_and_what_a_new_bot_is_born_from()
             json!({
                 "presetId": copy_id,
                 "backend": { "harness": "mock", "model": "mock-narrow" },
-                "threads": { "readOnly": true },
+                "threads": { "model": { "harness": "mock", "model": "mock-narrow" } },
                 "roles": [
                     { "role": "implementer", "subbotId": "implementer" },
                     { "role": "reviewer", "subbotId": "reviewer", "model": { "harness": "mock", "model": "mock-1" } }
@@ -238,7 +238,10 @@ async fn the_default_preset_is_seeded_editable_and_what_a_new_bot_is_born_from()
         .await
         .expect("updatePreset");
     assert_eq!(updated["backend"]["model"], "mock-narrow", "{updated}");
-    assert_eq!(updated["threads"]["readOnly"], true, "{updated}");
+    assert_eq!(
+        updated["threads"]["model"]["model"], "mock-narrow",
+        "{updated}"
+    );
 
     // Clearing an item undeclares it rather than setting it to a default.
     let cleared = rig
@@ -465,7 +468,6 @@ async fn applying_a_preset_touches_only_what_it_declares_and_previews_first() {
         Some("mock-narrow"),
         "threads setting was not declared and must not change"
     );
-    assert!(ada.threads.read_only, "threads read-only was not declared and must not change");
     let critic = rig
         .roles("ada")
         .into_iter()
@@ -482,8 +484,7 @@ async fn applying_a_preset_touches_only_what_it_declares_and_previews_first() {
                 "name": "Full Recipe",
                 "backend": { "harness": "mock", "model": "mock-1" },
                 "threads": {
-                    "model": { "harness": "mock", "model": "mock-narrow" },
-                    "readOnly": false
+                    "model": { "harness": "mock", "model": "mock-1" }
                 },
                 "roles": [
                     { "role": "implementer", "subbotId": "implementer" },
@@ -522,8 +523,7 @@ async fn applying_a_preset_touches_only_what_it_declares_and_previews_first() {
     .expect("apply full");
     let ada = rig.bot_row("ada");
     assert_eq!(ada.backend.model.as_deref(), Some("mock-1"));
-    assert_eq!(ada.threads.model.as_ref().and_then(|m| m.model.as_deref()), Some("mock-narrow"));
-    assert!(!ada.threads.read_only);
+    assert_eq!(ada.threads.model.as_ref().and_then(|m| m.model.as_deref()), Some("mock-1"));
     let roles = rig.roles("ada");
     let implementer = roles
         .iter()
@@ -557,6 +557,68 @@ async fn applying_a_preset_touches_only_what_it_declares_and_previews_first() {
     rig.core.shutdown().await;
 }
 
+/// A payload saved by an older peer with only `threads.readOnly` declares no
+/// threads setting: bot-level read-only was removed, so the preset must not wipe
+/// the bot's thread model when applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_preset_readonly_payload_declares_no_threads_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot(
+        "ada",
+        "Ada",
+        json!({ "harness": "mock", "model": "mock-1" }),
+    )
+    .await;
+    rig.rpc(
+        methods::SET_BOT_THREADS,
+        json!({
+            "botId": "ada",
+            "model": { "harness": "mock", "model": "mock-narrow" },
+        }),
+    )
+    .await
+    .expect("setThreads");
+
+    let preset = rig
+        .rpc(
+            methods::CREATE_PRESET,
+            json!({
+                "name": "Old read-only recipe",
+                "threads": { "readOnly": true },
+            }),
+        )
+        .await
+        .expect("createPreset ignores the removed field");
+    assert!(
+        preset.get("threads").is_none() || preset["threads"].is_null(),
+        "the removed field declares nothing: {preset}"
+    );
+    let preset_id = preset["id"].as_str().unwrap().to_string();
+
+    let preview = rig
+        .rpc(
+            methods::PREVIEW_PRESET_APPLY,
+            json!({ "presetId": preset_id, "botId": "ada" }),
+        )
+        .await
+        .expect("preview");
+    assert_eq!(preview["hasChanges"], false, "{preview}");
+    rig.rpc(
+        methods::APPLY_PRESET,
+        json!({ "presetId": preset_id, "botId": "ada" }),
+    )
+    .await
+    .expect("apply");
+    let ada = rig.bot_row("ada");
+    assert_eq!(
+        ada.threads.model.as_ref().and_then(|m| m.model.as_deref()),
+        Some("mock-narrow"),
+        "the bot's thread model is untouched"
+    );
+    rig.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_bot_can_be_born_from_a_preset() {
     let dir = tempfile::tempdir().unwrap();
@@ -571,8 +633,7 @@ async fn a_new_bot_can_be_born_from_a_preset() {
                 "name": "Starter",
                 "backend": { "harness": "mock", "model": "mock-narrow" },
                 "threads": {
-                    "model": { "harness": "mock", "model": "mock-1" },
-                    "readOnly": true
+                    "model": { "harness": "mock", "model": "mock-1" }
                 },
                 "roles": [
                     { "role": "implementer", "subbotId": "implementer" },
@@ -597,11 +658,11 @@ async fn a_new_bot_can_be_born_from_a_preset() {
         .await
         .expect("createBot with preset");
     assert_eq!(created["backend"]["model"], "mock-narrow", "{created}");
-    assert_eq!(created["threads"]["readOnly"], true, "{created}");
+    assert_eq!(created["threads"]["model"]["model"], "mock-1", "{created}");
+    assert!(created["threads"].get("readOnly").is_none(), "{created}");
     let bo = rig.bot_row("bo");
     assert_eq!(bo.backend.model.as_deref(), Some("mock-narrow"));
     assert_eq!(bo.threads.model.as_ref().and_then(|m| m.model.as_deref()), Some("mock-1"));
-    assert!(bo.threads.read_only);
     let roles = rig.roles("bo");
     assert_eq!(
         roles

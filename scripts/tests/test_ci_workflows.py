@@ -66,6 +66,10 @@ def spec(name):
     return yaml_module().safe_load((WORKFLOWS / name).read_text())
 
 
+def files(*paths, patch=""):
+    return [{"filename": p, "patch": patch} for p in paths]
+
+
 def jobs(name):
     return spec(name)["jobs"]
 
@@ -348,6 +352,62 @@ class ZgxBuildMacSelfHostedTests(unittest.TestCase):
         self.assertEqual(jobs_["windows"]["runs-on"], "windows-2025")
 
 
+class ZgxBuildWindowsTests(unittest.TestCase):
+    """Windows builds the two workspaces in parallel jobs and packages both."""
+
+    def setUp(self):
+        self.workflow = spec("zgx-build.yml")
+        self.jobs = self.workflow["jobs"]
+
+    def _step(self, job, name):
+        matches = [step for step in self.jobs[job]["steps"] if step.get("name") == name]
+        self.assertEqual(len(matches), 1, f"{job}: {name}")
+        return matches[0]
+
+    def test_engine_and_zgx_build_in_parallel_and_package_consumes_both(self):
+        self.assertEqual(self.jobs["windows"]["needs"], ["windows-engine", "windows-zgx"])
+        engine = self._step("windows-engine", "the engine, from this commit")["run"]
+        self.assertIn("cargo build --release --locked -p zeron --bin zeron", engine)
+        app = self._step("windows-zgx", "build the zgx app")
+        self.assertEqual(app["working-directory"], "apps/zgx")
+        self.assertEqual(app["env"]["ZERON_BETA_VERSION"], "${{ inputs.version }}")
+        self.assertIn("--features beta", app["run"])
+        uploads = {step["with"]["name"]: step["with"]["path"]
+                   for new_job in ("windows-engine", "windows-zgx")
+                   for step in self.jobs[new_job]["steps"]
+                   if step.get("uses", "").startswith("actions/upload-artifact")}
+        self.assertEqual(uploads["zgx-windows-engine-${{ runner.arch }}"], "target/release/zeron.exe")
+        self.assertEqual(uploads["zgx-windows-zgx-${{ runner.arch }}"],
+                         "apps/zgx/target/release/zeron-zgx.exe")
+        downloads = {step["with"]["name"]
+                     for step in self.jobs["windows"]["steps"]
+                     if step.get("uses", "").startswith("actions/download-artifact")}
+        self.assertEqual(downloads, {"zgx-windows-engine-${{ runner.arch }}",
+                                     "zgx-windows-zgx-${{ runner.arch }}"})
+        package = self._step("windows", "package installer and portable app")["run"]
+        self.assertIn("-ZgxEngine $engine -ZgxApp $app", package)
+
+    def test_hosted_rust_caches_skip_cargo_bin_and_follow_the_seed_input(self):
+        for job in ("linux", "windows-engine", "windows-zgx"):
+            rust_cache = next(step for step in self.jobs[job]["steps"]
+                              if step.get("uses", "").startswith("Swatinem/rust-cache"))
+            with self.subTest(job=job):
+                self.assertIs(rust_cache["with"]["cache-bin"], False)
+                self.assertEqual(rust_cache["with"]["cache-on-failure"],
+                                 "${{ inputs.cache-on-failure }}")
+
+
+class CacheSeedTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = spec("zgx-cache-seed.yml")
+
+    def test_lockfile_drift_is_checked_before_any_build_or_cache_save(self):
+        runs = "\n".join(step.get("run", "") for step in self.workflow["jobs"]["version"]["steps"])
+        self.assertIn("cargo metadata --locked --format-version 1 >/dev/null", runs)
+        self.assertIn("cargo metadata --locked --format-version 1 --manifest-path apps/zgx/Cargo.toml >/dev/null", runs)
+        self.assertIs(self.workflow["jobs"]["zgx"]["with"]["cache-on-failure"], False)
+
+
 class TestFlightRunnerTests(unittest.TestCase):
     """The TestFlight job runs on the dedicated self-hosted Mac.
 
@@ -430,6 +490,69 @@ class UiParallelTests(unittest.TestCase):
         self.assertRegex(parallel, r'"-j", "--jobs"')
 
 
+class PostMergeIntegrationTests(unittest.TestCase):
+    """Issue #1146: direct ff-only main push is the internal path.
+
+    External pull requests keep the fast pre-merge gate; main pushes run CI
+    asynchronously after landing and supersede their own older runs. Release
+    verification still gates publishing, and the trusted-only self-hosted Mac
+    guards stay in place (MacosSelfHostedTests / TestFlightRunnerTests above).
+    """
+
+    def _eval_condition(self, condition, event_name, ref):
+        expr = condition
+        expr = expr.replace("github.event_name", repr(event_name))
+        expr = expr.replace("github.ref", repr(ref))
+        expr = expr.replace("&&", " and ").replace("||", " or ")
+        return eval(expr, {"__builtins__": {}}, {})
+
+    def test_ci_has_both_integration_entry_points(self):
+        triggers = spec("ci.yml").get("on", spec("ci.yml").get(True))
+        self.assertIn("pull_request", triggers)
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertIn("merge_group", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("schedule", triggers)
+
+    def test_a_new_main_push_cancels_the_superseded_main_run(self):
+        condition = spec("ci.yml")["concurrency"]["cancel-in-progress"]
+        if not isinstance(condition, str):
+            self.fail(f"unexpected concurrency expression: {condition!r}")
+        text = condition[len("${{"):-len("}}")].strip() if condition.startswith("${{") else condition
+        cases = [
+            ("pull_request", "refs/pull/1/merge", True),
+            ("push", "refs/heads/main", True),
+            ("push", "refs/heads/feature", False),
+            ("schedule", "refs/heads/main", False),
+            ("workflow_dispatch", "refs/heads/main", False),
+        ]
+        for event_name, ref, expected in cases:
+            with self.subTest(event_name=event_name, ref=ref):
+                self.assertIs(self._eval_condition(text, event_name, ref), expected)
+
+    def test_main_push_ci_is_post_merge_full_tier(self):
+        # The push trigger is on main and plan.py gives push runs the full tier;
+        # the PR path keeps the fast tier.
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        self.assertIn("push:\n    branches: [main]", ci)
+        self.assertIn("scripts/ci/land.py", ci)
+        self.assertTrue(plan.plan(files("crates/mcp/src/server.rs", patch="+let x = 1;"), "full")["windows"])
+        self.assertFalse(plan.plan(files("crates/mcp/src/server.rs", patch="+let x = 1;"), "fast")["windows"])
+
+    def test_release_verifies_rust_core_before_publishing(self):
+        release = spec("release.yml")["jobs"]
+        self.assertEqual(release["cursor-compatibility"]["uses"], "./.github/workflows/cursor-compatibility.yml")
+        self.assertEqual(release["cursor-compatibility"]["with"], {"rust-tests": True})
+        self.assertIn("cursor-compatibility", release["publish"]["needs"])
+        self.assertIn("zgx", release["publish"]["needs"])
+
+    def test_self_hosted_trust_guard_keeps_untrusted_events_out(self):
+        # The post-merge main push is trusted; fork PRs and the merge queue are not.
+        self.assertTrue(plan.self_hosted_runners_admitted("push", "refs/heads/main"))
+        self.assertFalse(plan.self_hosted_runners_admitted("pull_request", "refs/pull/1/merge", fork=True))
+        self.assertFalse(plan.self_hosted_runners_admitted("merge_group", "refs/heads/gh-readonly-queue/main/1"))
+
+
 class TestFlightWorkflowTests(unittest.TestCase):
     """Release tags upload internal TestFlight builds via workflow_call; manual
     dispatches stay main-only for external testers and ad-hoc builds."""
@@ -475,9 +598,11 @@ class TestFlightWorkflowTests(unittest.TestCase):
         self.assertEqual(concurrency["group"], "testflight-release")
         self.assertIs(concurrency["cancel-in-progress"], False)
 
-    def test_release_calls_internal_testflight_after_publish(self):
+    def test_release_calls_internal_testflight_in_parallel(self):
         job = jobs("release.yml")["testflight"]
-        self.assertEqual(job["needs"], "publish")
+        self.assertEqual(job["needs"], ["version", "cursor-compatibility"])
+        self.assertEqual(" ".join(job["if"].split()),
+                         "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')")
         self.assertEqual(job["uses"], "./.github/workflows/testflight.yml")
         self.assertEqual(job["secrets"], "inherit")
         self.assertEqual(job["with"], {"audience": "internal"})

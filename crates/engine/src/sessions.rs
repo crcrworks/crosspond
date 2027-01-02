@@ -31,7 +31,7 @@ use zeron_doc::{
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, InputActor, InputGrantSpec, InputRequestRecord,
-    InputRequestMetadata, RunRequest, Session, SessionStatus, UserInputAnswer,
+    InputRequestMetadata, RunRequest, Session, SessionStatus, UserInputAnswer, UserInputKind,
     UserInputQuestion,
 };
 use zeron_proto::collaboration::TurnFailureKind;
@@ -163,6 +163,10 @@ impl RuntimeConfig {
     ) -> bool {
         self.harness_id == harness_id
             && self.mcp == *mcp
+            // The timeout context is stamped into the harness and MCP server
+            // environments at launch, so a runtime is never shared across it.
+            && zeron_proto::ToolTimeoutContext::from_env_map(&self.request.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&request.env)
             && self.harness.same_runtime(
                 &self.with_mcp(&self.request, &self.mcp),
                 &self.with_mcp(request, mcp),
@@ -184,11 +188,34 @@ impl RuntimeConfig {
         if self.can_route(harness_id, request, mcp) {
             Some(false)
         } else if self.harness_id == harness_id
+            // The timeout context is stamped into the harness and MCP server
+            // environments at launch, so it cannot be adopted in place.
+            && zeron_proto::ToolTimeoutContext::from_env_map(&self.request.env)
+                == zeron_proto::ToolTimeoutContext::from_env_map(&request.env)
             && self.harness.reconfigures_in_place(&self.request, request)
         {
             Some(true)
         } else {
             None
+        }
+    }
+}
+
+/// Stamp the host's tool-timeout context onto a run request. It is part of the
+/// launch identity (the harness and MCP server environments are set from it),
+/// but `RunRequest::env` is `serde(skip)` so a command read back from the
+/// durable queue arrives without it. Routing restamps from the chat row first
+/// so the parked runtime and the next turn are compared on the same value.
+fn stamp_timeout_context(request: &mut RunRequest, context: zeron_proto::ToolTimeoutContext) {
+    match context.as_str() {
+        Some(value) => {
+            request.env.insert(
+                zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(),
+                value.to_owned(),
+            );
+        }
+        None => {
+            request.env.remove(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV);
         }
     }
 }
@@ -398,6 +425,9 @@ struct Inner {
     /// Where a run's token file goes (`{data_dir}`), for a `zeron mcp` that
     /// reads its bearer from `$ZERON_IPC_TOKEN_FILE`.
     run_token_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Where oversized tool results are persisted whole
+    /// (`{data_dir}/tool-outputs`); previews point here.
+    tool_output_dir: Mutex<Option<std::path::PathBuf>>,
     /// Each chat's current stdio run token: its file is held here so the
     /// bearer it names stays valid; a new run of the same chat replaces it
     /// (revoking the old file and token). A leftover token names only its own
@@ -664,6 +694,7 @@ impl SessionsEngine {
                 ipc_token_file: Mutex::new(None),
                 run_tokens: Mutex::new(None),
                 run_token_dir: Mutex::new(None),
+                tool_output_dir: Mutex::new(None),
                 run_token_files: Mutex::new(Vec::new()),
                 mcp_endpoint: Mutex::new(None),
                 viewers: Arc::default(),
@@ -824,6 +855,18 @@ impl SessionsEngine {
         *lock(&self.inner.run_token_dir) = Some(dir);
     }
 
+    /// Record where oversized tool results are persisted whole and where the
+    /// injected MCP server and harness previews point.
+    pub fn set_tool_output_dir(&self, dir: std::path::PathBuf) {
+        *lock(&self.inner.tool_output_dir) = Some(dir);
+    }
+
+    /// The tool-output store root, defaulting beside the run journal when the
+    /// engine was assembled without an explicit data dir.
+    fn tool_output_dir(&self) -> std::path::PathBuf {
+        self.inner.tool_output_dir()
+    }
+
     /// Serve Crosspond's MCP tools to this engine's agents from the engine itself
     /// ([`zeron_mcp::http`]), over `service` (the engine's RPC, reached as
     /// each run's agent: [`zeron_rpc::agent_service`]). Runs started after
@@ -850,12 +893,16 @@ impl SessionsEngine {
         service: Arc<dyn zeron_rpc::RpcService>,
         external: Option<Arc<dyn zeron_mcp::http::ExternalMcpProxy>>,
     ) -> std::io::Result<()> {
+        let output_dir = self.tool_output_dir();
         let factory: zeron_mcp::http::ToolsFactory = Arc::new(move |origin: &zeron_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
-            Arc::new(zeron_mcp::Tools::new(Arc::new(zeron_mcp::Crosspond::with_client(
-                zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
-                origin.clone(),
-            ))))
+            Arc::new(zeron_mcp::Tools::new(Arc::new(
+                zeron_mcp::Crosspond::with_client(
+                    zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
+                    origin.clone(),
+                )
+                .with_output_dir(output_dir.clone()),
+            )))
         });
         let endpoint = zeron_mcp::http::McpHttpServer::bind_with_external(factory, external).await?;
         *lock(&self.inner.mcp_endpoint) = Some(Arc::new(endpoint));
@@ -1319,11 +1366,19 @@ impl SessionsEngine {
             return false;
         }
         let mcp = self.inner.mcp_runtime_config(chat_id);
+        let timeout_context = self.inner.tool_timeout_context(chat_id);
+        let request = request.map(|(harness, request)| {
+            let mut request = request.clone();
+            stamp_timeout_context(&mut request, timeout_context);
+            (harness, request)
+        });
         let live = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.runtime_config.harness_id,
                 h.steerable
-                    && request.is_none_or(|(id, r)| h.runtime_config.route(id, r, &mcp).is_some()),
+                    && request
+                        .as_ref()
+                        .is_none_or(|(id, r)| h.runtime_config.route(*id, r, &mcp).is_some()),
             )
         });
         live.is_some_and(|(harness, routable)| routable && !self.steers_mid_turn(harness))
@@ -1632,6 +1687,9 @@ impl SessionsEngine {
         // guards go through `code_mode_changed`.
         request.code_mode = false;
         request.zeron_mcp_only = false;
+        // Part of the launch identity, so routing sees it before a parked
+        // runtime is compared or `RuntimeConfig::new` records the request.
+        stamp_timeout_context(&mut request, self.inner.tool_timeout_context(chat_id));
         let mcp = self.inner.mcp_runtime_config(chat_id);
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
@@ -2918,6 +2976,16 @@ impl SessionsEngine {
                         return Ok(RespondInputOutcome::Unknown);
                     }
                     target_chat = row.chat_id.clone();
+                    if row.kind == UserInputKind::VaultSecret {
+                        return Ok(RespondInputOutcome::Rejected(
+                            "a Vault secret request is answered only through RespondVaultSecret in this device's app".into(),
+                        ));
+                    }
+                    if row.kind == UserInputKind::PrivilegedCommand {
+                        return Ok(RespondInputOutcome::Rejected(
+                            "a privileged command request is answered only through RespondPrivilegedCommand in this device's app".into(),
+                        ));
+                    }
                     match ledger.resolve(request_id, answers.clone(), actor, grant, now) {
                         Ok(row) => resolved = Some(row),
                         Err(crate::input_ledger::LedgerError::NotFound) => {}
@@ -2989,7 +3057,6 @@ impl SessionsEngine {
     /// message) gets an entry of its own, as does a revival that fails to start.
     pub fn recover_stale(&self) -> Result<usize, EngineError> {
         const MAX_AUTO_RESUME: u32 = 3;
-        const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
 
         // chat → `Some(shutdown time)` for a shutdown's mark, `None` for a
         // crash. A stale journal wins: the engine died before its shutdown
@@ -3180,10 +3247,10 @@ impl SessionsEngine {
             else {
                 continue;
             };
-            let attempt =
-                self.inner
-                    .journal
-                    .note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS);
+            // The try is only recorded once a launch actually starts (see
+            // `drive_run`'s started-ok arm), so a start failure does not spend
+            // the revival budget before it ever reached the provider.
+            let attempt = attempts + 1;
             // The provider's resumed session already holds this turn when it
             // streamed output for it and the transcript kept that output
             // under this message (an unconfirmed steer below a streaming
@@ -3423,6 +3490,18 @@ fn tool_image_id(chat_id: &str, bytes: &[u8]) -> String {
 }
 
 impl Inner {
+    /// The tool-output store root, defaulting beside the run journal when the
+    /// engine was assembled without an explicit data dir.
+    fn tool_output_dir(&self) -> std::path::PathBuf {
+        lock(&self.tool_output_dir).clone().unwrap_or_else(|| {
+            self.journal
+                .dir()
+                .parent()
+                .map(|parent| parent.join("tool-outputs"))
+                .unwrap_or_else(|| self.journal.dir().join("tool-outputs"))
+        })
+    }
+
     /// Store image bytes a tool result already carried. The model-supplied
     /// path is never opened. A bad payload leaves no preview and does not
     /// fail the turn. Each file is named by its chat (a subagent's results
@@ -4149,6 +4228,33 @@ impl Inner {
         }
     }
 
+    /// Which timeout context a chat row is: a bot's own user-facing
+    /// conversation is `Main`; any child, side chat, collaboration or thread
+    /// is `Thread`. A missing row falls back to `Main`, the stricter 30-second
+    /// default rather than the long Thread timeout.
+    fn tool_timeout_context_of(
+        chat: Option<&zeron_proto::Chat>,
+    ) -> zeron_proto::ToolTimeoutContext {
+        let Some(chat) = chat else {
+            return zeron_proto::ToolTimeoutContext::Main;
+        };
+        if chat.parent_chat_id.is_some()
+            || chat.child_kind.is_some()
+            || chat.bot_chat_kind == Some(zeron_proto::BotChatKind::Thread)
+        {
+            zeron_proto::ToolTimeoutContext::Thread
+        } else {
+            zeron_proto::ToolTimeoutContext::Main
+        }
+    }
+
+    fn tool_timeout_context(&self, chat_id: &str) -> zeron_proto::ToolTimeoutContext {
+        let chat = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten());
+        Self::tool_timeout_context_of(chat.as_ref())
+    }
+
     /// The bot whose own conversation `chat_id` is, when it is one: the
     /// identity behind `message_bot` and `create_thread`, given to the run's
     /// MCP server. Read from the chat's own `botId` and then the bot's row, so
@@ -4406,6 +4512,7 @@ impl Inner {
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
+            timeout_context: self.tool_timeout_context(chat_id),
             side_chats_only,
             waits_on_background: waits,
             delegation: self.delegation(chat_id),
@@ -4477,6 +4584,13 @@ impl Inner {
                 "1".to_owned(),
             );
         }
+        let timeout_context = self.tool_timeout_context(chat_id);
+        if let Some(value) = timeout_context.as_str() {
+            env.insert(
+                zeron_proto::McpServer::TOOL_TIMEOUT_CONTEXT_ENV.to_owned(),
+                value.to_owned(),
+            );
+        }
         // The runtime reading these declarations: a harness that drops one it
         // finds too large (Antigravity, issue #107) is handed the compact form
         // of the same tools, and the surface recorded below is that one.
@@ -4503,6 +4617,13 @@ impl Inner {
                 categories,
             );
         }
+        // Oversized tool results are saved here whole and previews point at
+        // this directory. Both the stdio server and Pi's output-cap extension
+        // read it from the injected server's env.
+        env.insert(
+            zeron_proto::McpServer::TOOL_OUTPUT_DIR_ENV.to_owned(),
+            self.tool_output_dir().to_string_lossy().into_owned(),
+        );
         // What that server will offer this run's agent: returned so the session
         // record names the surface it was really handed (issue #99), not a set
         // computed somewhere else.
@@ -5880,6 +6001,9 @@ fn revival_prompt(original: &str) -> String {
 /// The note a turn the engine's own shutdown cut off ends with.
 const SHUTDOWN_NOTE: &str = "Run interrupted by engine shutdown";
 
+/// How recent a revival chain must be to count against the auto-resume budget.
+const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
+
 /// The note a reply opens with when the provider no longer had the session
 /// the run asked to resume.
 const FRESH_START_NOTICE: &str = "The provider no longer has this chat's earlier session, \
@@ -5907,7 +6031,8 @@ fn transient_start_failure(err: &zeron_harness::HarnessError, cli_just_replaced:
     };
     match err.kind() {
         ErrorKind::PermissionDenied => cli_just_replaced,
-        ErrorKind::ResourceBusy
+        ErrorKind::NotFound
+        | ErrorKind::ResourceBusy
         | ErrorKind::ExecutableFileBusy
         | ErrorKind::WouldBlock
         | ErrorKind::Interrupted => true,
@@ -7089,6 +7214,7 @@ async fn drive_run(
                     zeron_proto::ORIGIN_ENV.into(),
                     zeron_proto::chat_origin(&chat_id),
                 );
+                stamp_timeout_context(&mut wire_request, inner.tool_timeout_context(&chat_id));
                 // A bot's shell may call `zeron vm` (issue #1098): give the
                 // run its chat-bound token and loopback port. The CLI dials
                 // as an agent, never with the app's full token; a human shell
@@ -7194,8 +7320,18 @@ async fn drive_run(
         }
         _ => false,
     };
+    let revival_turn = resume_state.revival.is_some();
     let mut stream = match started {
         Ok(stream) => {
+            if !resume_state.idle
+                && revival_turn
+                && !resume_state.startup_retry
+            {
+                let now = now_ms();
+                inner
+                    .journal
+                    .note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS);
+            }
             resume_state
                 .started
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -7212,7 +7348,7 @@ async fn drive_run(
         Err(err)
             if !resume_state.idle
                 && usize::from(resume_state.spawn_attempt) < SPAWN_RETRY_DELAYS.len()
-                && transient_start_failure(&err, cli_just_replaced) =>
+                && (transient_start_failure(&err, cli_just_replaced) || revival_turn) =>
         {
             let delay = SPAWN_RETRY_DELAYS[usize::from(resume_state.spawn_attempt)];
             tracing::warn!(
@@ -7223,6 +7359,13 @@ async fn drive_run(
                 delay_ms = delay.as_millis() as u64,
                 "run failed to start; retrying (transient)"
             );
+            // A revived turn that has not started yet still needs picking up
+            // if this engine goes away during the backoff: keep (or restore)
+            // its shutdown mark until the retry starts, without spending its
+            // attempt budget.
+            if revival_turn {
+                inner.journal.note_shutdown_interrupt(&chat_id, now_ms());
+            }
             let stopped = *cancel_rx.borrow()
                 || tokio::select! {
                     _ = tokio::time::sleep(delay) => false,
@@ -7265,6 +7408,11 @@ async fn drive_run(
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
             inner.remove_run(&chat_id, &run_id);
             if stopped {
+                if revival_turn && !cut {
+                    // A user Stop cancels the revival for good: drop the mark
+                    // added for the backoff.
+                    inner.journal.clear_shutdown_interrupt(&chat_id);
+                }
                 inner.publish(
                     &chat_id,
                     &AgentEvent::Done {
@@ -7318,8 +7466,15 @@ async fn drive_run(
             return;
         }
         Err(err) => {
-            let message = err.to_string();
-            tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
+            let message = if revival_turn {
+                format!(
+                    "Run interrupted by engine restart, and couldn't be resumed ({err}). \
+                     Send a message to continue."
+                )
+            } else {
+                err.to_string()
+            };
+            tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %err, "run failed to start");
             // The journal alone is live-only: without an entry the transcript
             // shows "Run failed" with no reason (an OpenCode server that never
             // booted looked exactly like that).
@@ -7350,23 +7505,51 @@ async fn drive_run(
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "start failure entry failed");
             }
-            inner.publish(
-                &chat_id,
-                &AgentEvent::Error {
-                    message: message.clone(),
-                },
-            );
-            inner.publish(
-                &chat_id,
-                &AgentEvent::Done {
-                    status: DoneStatus::Errored,
-                    result: None,
-                    error: Some(message),
-                    session_id: None,
-                },
-            );
-            inner.remove_run(&chat_id, &run_id);
-            inner.set_status(&chat_id, SessionStatus::Errored, false);
+            if revival_turn {
+                // Out of retries: end as an interrupted revive, with the way
+                // forward in the transcript instead of a bare os error.
+                inner.journal.clear_shutdown_interrupt(&chat_id);
+                inner.publish(
+                    &chat_id,
+                    &AgentEvent::Done {
+                        status: DoneStatus::Interrupted,
+                        result: None,
+                        error: Some(message.clone()),
+                        session_id: None,
+                    },
+                );
+                inner.remove_run(&chat_id, &run_id);
+                inner.set_status_with_completion(
+                    &chat_id,
+                    SessionStatus::Idle,
+                    false,
+                    None,
+                    Some(DoneStatus::Interrupted),
+                );
+                SessionsEngine { inner: inner.clone() }.note_collaboration_turn_failure(
+                    &chat_id,
+                    TurnFailureKind::Failed,
+                    &message,
+                );
+            } else {
+                inner.publish(
+                    &chat_id,
+                    &AgentEvent::Error {
+                        message: message.clone(),
+                    },
+                );
+                inner.publish(
+                    &chat_id,
+                    &AgentEvent::Done {
+                        status: DoneStatus::Errored,
+                        result: None,
+                        error: Some(message),
+                        session_id: None,
+                    },
+                );
+                inner.remove_run(&chat_id, &run_id);
+                inner.set_status(&chat_id, SessionStatus::Errored, false);
+            }
             return;
         }
     };
@@ -8739,6 +8922,7 @@ async fn drive_run(
                 // A cleanly completed turn resets the auto-resume revival
                 // budget: only consecutive crash-revive-crash cycles spend it.
                 inner.journal.clear_resume_attempts(&chat_id);
+                inner.journal.clear_shutdown_interrupt(&chat_id);
             }
             // Exchange completed on an untitled chat → name it (fire-and-forget;
             // interrupted/errored turns never trigger naming).
@@ -9927,6 +10111,25 @@ mod tests {
         attached.attached.push("linear".into());
         assert!(!config.can_route(HarnessId::Grok, &initial, &attached));
         assert_eq!(config.route(HarnessId::Grok, &initial, &attached), None);
+
+        // The timeout context is stamped at launch too, so main and thread
+        // never share a runtime that was built for the other default.
+        let mut main = initial.clone();
+        main.env
+            .insert(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.into(), "main".into());
+        let mut thread = main.clone();
+        thread
+            .env
+            .insert(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV.into(), "thread".into());
+        let config = RuntimeConfig::new(
+            HarnessId::Grok,
+            &main,
+            mcp.clone(),
+            Arc::new(zeron_harness::AcpHarness::grok()),
+        );
+        assert!(!config.can_route(HarnessId::Grok, &thread, &mcp));
+        assert_eq!(config.route(HarnessId::Grok, &thread, &mcp), None);
+        assert!(config.can_route(HarnessId::Grok, &main, &mcp));
     }
 
     /// Recording the host-stamped launch request must not change how routing
@@ -10075,6 +10278,127 @@ mod tests {
         // holds the run loop's commit guard open on a past deadline.
         sink.flush("dev-test");
         assert!(!sink.dirty);
+    }
+
+    /// Issues #1184 / #1185 / #1186: live streaming events must not pass
+    /// through a stateful known-secret holdback. With a 1-byte secret
+    /// registered (the #1185 shape: `holdback_bytes() == 0`), parent and
+    /// tagged-subagent reasoning/text deltas reach their docs without being
+    /// held for `Done`; reasoning stays in `MessagePart::Reasoning` and
+    /// visible text in `MessagePart::Text`; and `Done` settles the turn without
+    /// looping.
+    #[tokio::test]
+    async fn streaming_events_pass_through_with_known_secret_registered() {
+        use super::*;
+        struct UnregisterKnownSecret;
+        impl Drop for UnregisterKnownSecret {
+            fn drop(&mut self) {
+                crate::secret_redaction::unregister_known_secret("\u{1}");
+            }
+        }
+        // A one-byte value is exactly the holdback==0 shape from #1185. The
+        // control byte won't collide with unrelated tests running in parallel.
+        let secret = "\u{1}";
+        assert_eq!(secret.len(), 1);
+        crate::secret_redaction::register_known_secret(secret);
+        let _unregister = UnregisterKnownSecret;
+
+        let (feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-stream-no-holdback";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let call = |id: &str, name: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            call: zeron_proto::ToolCall::Unknown {
+                name: name.into(),
+                input: None,
+            },
+        };
+        let tagged = |parent: &str, event: AgentEvent| AgentEvent::Subagent {
+            parent_tool_use_id: parent.into(),
+            event: Box::new(event),
+        };
+        for event in [
+            started(),
+            AgentEvent::ReasoningDelta {
+                text: "thought-live".into(),
+            },
+            text("visible-live"),
+            call("sub-1", "Agent: probe"),
+            tagged("sub-1", AgentEvent::UserMessage { text: "go".into() }),
+            tagged(
+                "sub-1",
+                AgentEvent::ReasoningDelta {
+                    text: "sub-thought-live".into(),
+                },
+            ),
+            tagged("sub-1", text("sub-visible-live")),
+        ] {
+            feed.send(event).unwrap();
+        }
+        let parts_of = |doc_id: &str| -> Vec<MessagePart> {
+            core.doc_host
+                .open(doc_id)
+                .ok()
+                .and_then(|h| h.doc().read_entries().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|e| e.parts)
+                .collect()
+        };
+        let sub_doc = subagent_doc_id(chat, "sub-1");
+        let has_kinds = |doc_id: &str, reasoning: &str, visible: &str| {
+            let parts = parts_of(doc_id);
+            let one_reasoning = parts
+                .iter()
+                .filter(|p| matches!(p, MessagePart::Reasoning { text, .. } if text == reasoning))
+                .count();
+            let one_text = parts
+                .iter()
+                .filter(|p| matches!(p, MessagePart::Text { text, .. } if text == visible))
+                .count();
+            one_reasoning == 1
+                && one_text == 1
+                && !parts.iter().any(
+                    |p| matches!(p, MessagePart::Text { text, .. } if text.contains(reasoning)),
+                )
+        };
+        let deliver_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Both streams must commit their deltas while the turn is still open:
+        // a holdback would keep the text pending until Done.
+        while !has_kinds(chat, "thought-live", "visible-live")
+            || !has_kinds(&sub_doc, "sub-thought-live", "sub-visible-live")
+        {
+            assert!(
+                tokio::time::Instant::now() < deliver_deadline,
+                "streamed deltas arrived before Done without holdback"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        feed.send(tagged("sub-1", done(DoneStatus::Completed)))
+            .unwrap();
+        feed.send(done(DoneStatus::Completed)).unwrap();
+        let settle_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.sessions.session_status(chat).map(|s| s.status) != Some(SessionStatus::Idle) {
+            assert!(
+                tokio::time::Instant::now() < settle_deadline,
+                "Done settled the turn once"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(has_kinds(chat, "thought-live", "visible-live"));
+        assert!(has_kinds(&sub_doc, "sub-thought-live", "sub-visible-live"));
+        core.sessions.shutdown().await;
     }
 
     /// Feed-by-hand harness: the test pushes wire events through a channel
@@ -10804,6 +11128,20 @@ mod tests {
             &HarnessError::Protocol("bad frame".into()),
             true
         ));
+        // A temp/scratch parent that vanished surfaces as Io(NotFound) (raw
+        // ENOENT); retry it. A missing executable is NotInstalled and final.
+        assert!(transient_start_failure(
+            &HarnessError::Io(Error::from_raw_os_error(2)),
+            false
+        ));
+        assert!(transient_start_failure(
+            &HarnessError::Io(Error::from(ErrorKind::NotFound)),
+            false
+        ));
+        assert!(!transient_start_failure(
+            &HarnessError::NotInstalled("claude".into()),
+            false
+        ));
         // A sharing violation (antivirus scanning a just-updated CLI).
         assert_eq!(
             transient_start_failure(&HarnessError::Io(Error::from_raw_os_error(32)), false),
@@ -11381,5 +11719,51 @@ mod tests {
             assert!(row.unseen());
             core.sessions.shutdown().await;
         }
+    }
+
+    #[test]
+    fn tool_timeout_context_follows_the_chat_row() {
+        use zeron_proto::ToolTimeoutContext;
+        let chat = |extra: serde_json::Value| -> zeron_proto::Chat {
+            let mut row = serde_json::json!({
+                "id": "c",
+                "deviceId": "dev",
+                "archived": false,
+                "botId": "ada",
+                "botChatKind": "chat",
+                "createdAt": "2026-01-01T00:00:00Z",
+            });
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().cloned().unwrap_or_default());
+            serde_json::from_value(row).unwrap()
+        };
+        assert_eq!(
+            Inner::tool_timeout_context_of(None),
+            ToolTimeoutContext::Main,
+            "a missing row takes the stricter main timeout"
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(serde_json::json!({})))),
+            ToolTimeoutContext::Main
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(
+                serde_json::json!({"botChatKind": "thread"})
+            ))),
+            ToolTimeoutContext::Thread
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(
+                serde_json::json!({"parentChatId": "ada-main"})
+            ))),
+            ToolTimeoutContext::Thread
+        );
+        assert_eq!(
+            Inner::tool_timeout_context_of(Some(&chat(
+                serde_json::json!({"childKind": "subagent"})
+            ))),
+            ToolTimeoutContext::Thread
+        );
     }
 }

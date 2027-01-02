@@ -265,7 +265,7 @@ fun SessionScreen(
 
     val project = row?.project?.name ?: "No project"
     val parentTitle = remember(workspace, parentId) { parentId?.let { model.row(it)?.title } }
-    // A side chat (or a chat its parent delegated to) heads itself as one, under its parent's title.
+    // A child chat heads itself by how it was made, under its parent's title.
     val headerTitle = if (parentId != null) childHeading(row) else composer.title
     val subtitle = parentTitle ?: composer.host.name?.let { "$project @ $it" } ?: project
     var overflow by remember { mutableStateOf(false) }
@@ -492,8 +492,8 @@ fun SessionScreen(
     }
 }
 
-/** A child chat's heading: a subagent when its parent's agent delegated to it, else a side chat. */
-internal fun childHeading(row: uniffi.zeron_core.SessionRow?): String = if (row?.delegated == true) "Subagent" else "Side chat"
+/** A child chat's heading: a thread when its parent's agent delegated to it, else a side chat. */
+internal fun childHeading(row: uniffi.zeron_core.SessionRow?): String = if (row?.delegated == true) "Thread" else "Side chat"
 
 /** How far above the chips and composer the transcript starts to fade. */
 private val FADE = 44.dp

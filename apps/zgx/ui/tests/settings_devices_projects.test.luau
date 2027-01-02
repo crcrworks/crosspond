@@ -187,7 +187,7 @@ test("a project is removed after a confirm that says its folder stays, its runni
 	expect(app:has(dialog)).to_be(true)
 	expect(app:has(`{dialog} >> ~"Its 4 sessions are deleted for good, on every device."`)).to_be(true)
 	expect(app:has(`{dialog} >> ~"One of them is running now and is stopped first."`)).to_be(true)
-	expect(app:has(`{dialog} >> ~"The folder /work/atlas stays on MacBook Pro with all its files. Crosspond just forgets it."`)).to_be(true)
+	expect(app:has(`{dialog} >> ~"The folder /work/atlas stays on MacBook Pro with all its files; Crosspond just forgets it."`)).to_be(true)
 	app:click(`{dialog} >> role:button "Remove project"`)
 	app:frames(30)
 	local calls = said(app)

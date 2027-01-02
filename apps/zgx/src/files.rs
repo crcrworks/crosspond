@@ -1369,9 +1369,13 @@ fn make(root: &Path, relative: &str, dir: bool) -> Result<(), String> {
         return Err("This session's folder isn't known".into());
     }
     let rel = Path::new(relative);
+    let git_component = rel.components().any(|c| {
+        matches!(c, Component::Normal(name) if name.to_string_lossy().eq_ignore_ascii_case(".git"))
+    });
     let plain = !relative.is_empty()
         && rel.components().all(|c| matches!(c, Component::Normal(_)))
-        && !rel.components().any(|c| c.as_os_str() == ".git");
+        && !git_component
+        && zeron_plugin_guard::path::problem(relative).is_none();
     if !plain {
         return Err("That name can't be used".into());
     }
@@ -1625,6 +1629,50 @@ mod tests {
         assert!(make(&dir, "/etc/x", false).is_err());
         assert!(make(&dir, ".git/x", false).is_err());
         assert!(make(&dir, "missing/x.rs", false).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_git_in_any_case_and_windows_unsafe_names() {
+        let dir = std::env::temp_dir().join(format!("zgx-files-unsafe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        for name in [
+            ".git",
+            ".GIT",
+            ".Git/x",
+            "src/.gIt",
+            "CON",
+            "nul.txt",
+            "Aux.tar.gz",
+            "PRN.log",
+            "COM1",
+            "com1.txt",
+            "LPT9",
+            "lpt9.tar.gz",
+            "COM\u{00b9}",
+            "CONIN$",
+            "NUL .txt",
+            "name.",
+            "name ",
+            "dir./x",
+            "dir /x",
+        ] {
+            assert_eq!(
+                make(&dir, name, false).unwrap_err(),
+                "That name can't be used",
+                "{name:?} was not refused as an unusable name"
+            );
+            assert_eq!(
+                make(&dir, name, true).unwrap_err(),
+                "That name can't be used",
+                "{name:?} was not refused as an unusable folder name"
+            );
+        }
+        assert!(!dir.join(".GIT").exists(), ".git in another case was created");
+        for name in [".gitignore", "console.txt", "com10.txt", "lpt.txt", "docs", "src/ok.rs"] {
+            assert!(make(&dir, name, false).is_ok(), "{name:?} was refused");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -144,6 +144,46 @@ local function zeron(device: string): any
 	}
 end
 
+local function failed_zeron(device: string, installed: string, latest: string, message: string): any
+	local r = zeron(device)
+	r.phase = "failed"
+	r.installed = installed
+	r.latest = latest
+	r.message = message
+	r.action = "retry"
+	return r
+end
+
+test("an already-current Crosspond failure makes no card and offers no retry", function()
+	local app = open()
+	app:set_state("updates", {
+		rows = { failed_zeron("box-a", "0.3.32", "0.3.32", "already up to date (0.3.32)") },
+	})
+	app:frames(10)
+	expect(app:has(`{SIDE} >> #updates-card`)).to_be(false)
+	expect(app:has('role:button "Retry update · Crosspond"')).to_be(false)
+	expect(app:has("#updates-button")).to_be(false)
+end)
+
+test("dismissing the card skips only real failures, never an already-current one", function()
+	local app = open()
+	app:set_state("updates", {
+		rows = {
+			failed_zeron("box-a", "0.3.32", "0.3.32", "already up to date (0.3.32)"),
+			failed_zeron("box-b", "0.3.32", "0.3.33", "The new version crashed"),
+		},
+	})
+	app:frames(10)
+	expect(app:has(`{SIDE} >> #updates-card >> "already up to date (0.3.32)"`)).to_be(false)
+	expect(app:has(`{SIDE} >> #updates-card >> "The new version crashed"`)).to_be(true)
+	app:click(`{SIDE} >> #updates-card-dismiss`)
+	app:frames(10)
+	local skipped = app:state("shell_updates_skipped") :: any
+	expect(skipped["box-a:zeron"]).to_be(nil)
+	expect(skipped["box-b:zeron"]).to_be("0.3.33")
+	expect(app:has('"Skipped 1 update"')).to_be(true)
+end)
+
 test("agents alone make no card, though the top bar still counts them", function()
 	local app = open()
 	app:set_state("updates", {

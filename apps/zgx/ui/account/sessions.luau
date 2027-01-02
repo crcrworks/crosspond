@@ -125,6 +125,10 @@ export type Chat = {
 	-- bot's own conversation, a side chat, and every thread that runs the
 	-- `worker`, which *is* the bot.
 	subbot: string?,
+	-- The bot whose conversation or thread this is, and its kind ("chat" or
+	-- "thread"); nil for the person's own chats.
+	bot: string?,
+	bot_kind: string?,
 }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
@@ -210,9 +214,9 @@ export type Bot = {
 	-- here is the engine's, unchanged.
 	threadLimits: { openPerBot: number?, maxPerTask: number? }?,
 	-- What its threads run when they run as the bot itself (issue #639): the
-	-- thread model binding (absent: follows `backend`) and whether they are
-	-- read-only. The setting lives on the bot row, not a subbot.
-	threads: { model: BotBinding?, readOnly: boolean? }?,
+	-- thread model binding (absent: follows `backend`). The setting lives on
+	-- the bot row, not a subbot.
+	threads: { model: BotBinding? }?,
 	-- The dedicated model its workflow judged stages decide with (ADR 0091):
 	-- absent means the stage's decision role, else the reviewer role, else the
 	-- bot itself resolves as before.
@@ -298,6 +302,21 @@ end)
 M.here = ui.computed(function(): string?
 	return M.now:get().here
 end)
+-- The device a fresh chat works on: the active paired host when it is a peer
+-- whose engine device is listed, else this machine (issue #1200). Local mode
+-- and a viewer-only pairing always get this machine.
+function M.default_device(devices: { Device }?): string?
+	local direct = require("@account/direct_hosts")
+	local host = direct.engine_device()
+	if host then
+		for _, d in devices or M.now:get().devices or {} do
+			if d.id == host then
+				return host
+			end
+		end
+	end
+	return M.here:get()
+end
 M.state = ui.computed(function(): string
 	return M.now:get().state
 end)
@@ -424,18 +443,32 @@ end
 -- config — the engine validates the model against what the agent declares and
 -- lands the binding on the conversation's row too, so this is the one write.
 -- `model` and `reasoning` left out mean *not pinned*, never a guess.
-function M.set_bot_binding(req: { bot: string, harness: string, model: string?, reasoning: string? }): any
-	return ui.call("sessions.set_bot_binding", req)
+local function bot_device(bot: string?): string?
+	if bot == nil or bot == "" then
+		return nil
+	end
+	for _, b in M.bots:get() do
+		if b.id == bot then
+			return b.device
+		end
+	end
+	return nil
+end
+
+function M.set_bot_binding(req: { bot: string, harness: string, model: string?, reasoning: string?, targetDeviceId: string? }): any
+	local call = table.clone(req) :: any
+	call.targetDeviceId = req.targetDeviceId or bot_device(req.bot)
+	return ui.call("sessions.set_bot_binding", call)
 end
 
 -- What a bot's threads run when they run as the bot itself (issue #639):
--- `{ bot, model?: { inherit, harness?, model?, reasoning? }, readOnly? }`,
--- written through `SetBotThreads`. A model with `inherit = true` clears the
--- thread binding so it follows the bot's own; readOnly sets the clamp.
+-- `{ bot, model?: { inherit, harness?, model?, reasoning? } }`, written
+-- through `SetBotThreads`. A model with `inherit = true` clears the thread
+-- binding so it follows the bot's own.
 function M.set_bot_threads(req: {
 	bot: string,
 	model: { inherit: boolean, harness: string?, model: string?, reasoning: string? }?,
-	readOnly: boolean?,
+	targetDeviceId: string?,
 }): any
 	return ui.call("sessions.set_bot_threads", {
 		bot = req.bot,
@@ -443,7 +476,7 @@ function M.set_bot_threads(req: {
 		harness = if req.model ~= nil then req.model.harness else nil,
 		model = if req.model ~= nil then req.model.model else nil,
 		reasoning = if req.model ~= nil then req.model.reasoning else nil,
-		readOnly = if req.readOnly ~= nil then (if req.readOnly then "true" else "false") else nil,
+		targetDeviceId = req.targetDeviceId or bot_device(req.bot),
 	})
 end
 
@@ -458,6 +491,7 @@ function M.set_bot_decision_model(req: {
 	harness: string?,
 	model: string?,
 	reasoning: string?,
+	targetDeviceId: string?,
 }): any
 	return ui.call("sessions.set_bot_decision_model", {
 		bot = req.bot,
@@ -465,6 +499,7 @@ function M.set_bot_decision_model(req: {
 		harness = req.harness,
 		model = req.model,
 		reasoning = req.reasoning,
+		targetDeviceId = req.targetDeviceId or bot_device(req.bot),
 	})
 end
 
@@ -478,6 +513,7 @@ function M.set_bot_title_model(req: {
 	harness: string?,
 	model: string?,
 	reasoning: string?,
+	targetDeviceId: string?,
 }): any
 	return ui.call("sessions.set_bot_title_model", {
 		bot = req.bot,
@@ -485,6 +521,7 @@ function M.set_bot_title_model(req: {
 		harness = req.harness,
 		model = req.model,
 		reasoning = req.reasoning,
+		targetDeviceId = req.targetDeviceId or bot_device(req.bot),
 	})
 end
 
@@ -541,8 +578,14 @@ end
 -- One more chat with a bot (`NewBotChat`, issue #180): its id. The chat runs
 -- the bot's identity (`SetBotBinding`'s binding), so there is nothing else to
 -- choose; its title is the bot's own name and a number unless `title` says.
-function M.new_bot_chat(bot: string, title: string?): any
-	return ui.call("sessions.new_bot_chat", { bot = bot, title = title })
+function M.new_bot_chat(bot: string, title: string?, targetDeviceId: string?): any
+	return ui.call("sessions.new_bot_chat", {
+		bot = bot,
+		title = title,
+		-- (The bot's own device, so the chat is made by the engine that owns
+		-- the bot rather than the local one — issue #1200.)
+		targetDeviceId = targetDeviceId or bot_device(bot),
+	})
 end
 
 function M.mention(chat: string, text: string, title: string?): any

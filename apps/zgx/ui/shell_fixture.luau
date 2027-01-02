@@ -9,6 +9,64 @@
 ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
+-- Settings' and the terminal's host calls, answered as the host would
+-- (answered at once, as the host's calls do a beat later).
+local function answered(value: any): any
+	return {
+		after = function(_, ok: (any) -> ())
+			ui.after(0, function()
+				ok(value)
+			end)
+		end,
+	}
+end
+-- (The browser host's one-way actions are not registered in this fixture:
+-- stand them in as no-ops, as panel_home_fixture does.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
+-- (A terminal's host and zgx's terminal, stood in for: an engine terminal
+-- a number, its view a column saying which, as ui/panel_fixture's.)
+local tapi = require("@app/screens/panel/terminal_api") :: any
+local terms = ui.state("fixture_terms", 0)
+local term_sessions: { [string]: any } = {}
+tapi.start = function(_target: any): any
+	terms:add(1)
+	return answered({ command = `bridge term-{terms:peek()}`, claim = `claim-{terms:peek()}` })
+end
+tapi.claimed = function(claim: string): any
+	return answered(`term-{string.match(claim, "%d+")}`)
+end
+tapi.command = function(id: string): any
+	return answered(`bridge {id}`)
+end
+tapi.status = function(): any
+	return answered({ busy = false, exited = false })
+end
+tapi.close = function(): any
+	return answered(nil)
+end
+tapi.write = function(): any
+	return answered(nil)
+end
+tapi.term = function(key: string, options: any?): any
+	local s = term_sessions[key]
+	if not s and options then
+		s = { title = nil, close = function()
+			term_sessions[key] = nil
+		end, focus = function() end }
+		term_sessions[key] = s
+	end
+	return s
+end
+tapi.view = function(props: any): Node
+	return ui.column { grow = 1, label = "Terminal", ui.text { `terminal {props.label}`, literal = true } }
+end
+-- (Before Settings' stand-ins, which put theirs over these: the
+-- registry's sign-in terminal, every other one as here.)
+-- Settings' host calls, answered as the host would (settings_stub.luau).
+-- (Loaded before the shell's modules: the sidebar asks for the paired hosts
+-- as it mounts, which is one of these calls.)
+require("./settings_stub")
 -- Addresses plain to start (hiding is the app's default): the tests read
 -- them, and private_text's turn hiding on themselves.
 ds.PrivateText.hidden:set(false)
@@ -83,57 +141,6 @@ ui.effect(function()
 		project(store, id, false)
 	end
 end)
--- Settings' host calls, answered as the host would (settings_stub.luau).
--- (Answered at once, as the host's calls do a beat later.)
-local function answered(value: any): any
-	return {
-		after = function(_, ok: (any) -> ())
-			ui.after(0, function()
-				ok(value)
-			end)
-		end,
-	}
-end
--- (A terminal's host and zgx's terminal, stood in for: an engine terminal
--- a number, its view a column saying which, as ui/panel_fixture's.)
-local tapi = require("@app/screens/panel/terminal_api") :: any
-local terms = ui.state("fixture_terms", 0)
-local term_sessions: { [string]: any } = {}
-tapi.start = function(_target: any): any
-	terms:add(1)
-	return answered({ command = `bridge term-{terms:peek()}`, claim = `claim-{terms:peek()}` })
-end
-tapi.claimed = function(claim: string): any
-	return answered(`term-{string.match(claim, "%d+")}`)
-end
-tapi.command = function(id: string): any
-	return answered(`bridge {id}`)
-end
-tapi.status = function(): any
-	return answered({ busy = false, exited = false })
-end
-tapi.close = function(): any
-	return answered(nil)
-end
-tapi.write = function(): any
-	return answered(nil)
-end
-tapi.term = function(key: string, options: any?): any
-	local s = term_sessions[key]
-	if not s and options then
-		s = { title = nil, close = function()
-			term_sessions[key] = nil
-		end, focus = function() end }
-		term_sessions[key] = s
-	end
-	return s
-end
-tapi.view = function(props: any): Node
-	return ui.column { grow = 1, label = "Terminal", ui.text { `terminal {props.label}`, literal = true } }
-end
--- (Before Settings' stand-ins, which put theirs over these: the
--- registry's sign-in terminal, every other one as here.)
-require("./settings_stub")
 -- The update card's host actions (screens/shell/updates), answered by the
 -- settings stub's host as its own calls are, so they show in
 -- `settings_stub_calls` (tests/updates_card).
@@ -230,12 +237,17 @@ end
 -- (Its open chat shown as the host's chats have it, above.)
 chat_store.open = open_store
 -- A message sent, answered as the host would (taken); each kept in
--- `fixture_sent`, for a test to read.
+-- `fixture_sent`, for a test to read. The engine's unarchive-on-send is
+-- mirrored below once the model is in scope.
 local sent = ui.state("fixture_sent", {} :: { any })
+local revive_on_send: any = nil
 chat_store.send = function(req: any): any
 	local now = table.clone(sent:peek())
 	table.insert(now, req)
 	sent:set(now)
+	if revive_on_send then
+		revive_on_send(req)
+	end
 	return {
 		after = function(_, ok: (any) -> ())
 			ui.after(0, function()
@@ -354,6 +366,60 @@ local function find(id: string): any
 		end
 	end
 	return nil
+end
+
+-- The engine's unarchive-on-send (doc_host::unarchive_on_send): the chat
+-- leaves `archived`, and when it is a bot's own conversation the bot leaves
+-- `archived_bots` too. No calls are noted: this is the host's write, not the
+-- UI's.
+revive_on_send = function(req: any)
+	local id = req.session
+	if not id then
+		return
+	end
+	local changed = false
+	for i, c in model.archived do
+		if c.id == id then
+			table.insert(model.chats, table.remove(model.archived, i))
+			changed = true
+			break
+		end
+	end
+	local chat: any = nil
+	for _, c in model.chats do
+		if c.id == id then
+			chat = c
+			break
+		end
+	end
+	if chat and chat.bot then
+		local is_user = chat.bot_kind == "chat"
+		if chat.bot_kind == nil then
+			for _, list in { model.bots, model.archived_bots or {} } do
+				for _, b in list do
+					if b.id == chat.bot and b.conversation == id then
+						is_user = true
+					end
+				end
+			end
+		end
+		if is_user then
+			for i, b in model.archived_bots or {} do
+				if b.id == chat.bot then
+					local row = table.remove(model.archived_bots, i)
+					row.archived_at = nil
+					table.insert(model.bots, row)
+					changed = true
+					break
+				end
+			end
+		end
+	end
+	-- Only an archived chat or bot changes the snapshot; a plain send in a
+	-- live chat belongs to the fixture that owns that chat's transcript.
+	if changed then
+		publish()
+	end
 end
 
 -- What the shell asked of the host, in order (`calls`).
@@ -621,15 +687,17 @@ end
 -- sidebar's `+`. The chat is the bot's own — its identity, its device — and
 -- its id comes back for the shell to open.
 local bots_chatted = 0
-stub.new_bot_chat = function(bot: string, title: string?): any
+stub.new_bot_chat = function(bot: string, title: string?, targetDeviceId: string?): any
 	note(`new_bot_chat:{bot}`)
 	bots_chatted += 1
 	local id = `bot-{bot}-new-{bots_chatted}`
 	-- (Named as the engine names it: the bot's own name and which chat it is.)
 	local name = bot
+	local device: string? = targetDeviceId
 	for _, b in model.bots do
 		if b.id == bot then
 			name = b.name or bot
+			device = device or b.device
 			break
 		end
 	end
@@ -637,7 +705,7 @@ stub.new_bot_chat = function(bot: string, title: string?): any
 		id = id,
 		title = if title and title ~= "" then title else `{name} {bots_chatted + 1}`,
 		project = "atlas",
-		device = "mac",
+		device = device or "mac",
 		updated = NOW,
 		created = NOW,
 		agent = "claude",
@@ -821,6 +889,29 @@ ui.command {
 		publish()
 	end,
 }
+-- A live bot beside an archived one whose own chat is itself archived:
+-- choosing that chat (from the palette, a link) reveals the archived bot
+-- and the chat in the Bots tab until the chat is left, without restoring
+-- either (the bot stays in `archived_bots`, the chat in `archived`).
+ui.command {
+	id = "fixture.archived_bot_chat",
+	title = "Fixture: an archived bot's archived chat beside a live bot",
+	run = function()
+		model.bots = {
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+		}
+		if not find("bot-umi") then
+			table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", updated = NOW, created = NOW, agent = "claude", bot = "umi", bot_kind = "chat" })
+		end
+		model.archived_bots = {
+			{ id = "oldbot", name = "Old bot", handle = "oldbot", device = "mac", here = true, conversation = "bot-old" },
+		}
+		if not find("bot-old") then
+			table.insert(model.archived, { id = "bot-old", title = "Old draft", project = "atlas", device = "mac", updated = NOW - HOUR, created = NOW - 2 * HOUR, agent = "claude", bot = "oldbot", bot_kind = "chat" })
+		end
+		publish()
+	end,
+}
 -- The built-in Settings bot beside the ordinary ones (issue #666): id
 -- `settings` on every device, named as the engine names it. Its row's menu
 -- is the one bot menu with no Archive.
@@ -906,7 +997,7 @@ ui.command {
 		})
 	end,
 }
--- A task whose triage reviewer thread still stands in the project's shared
+-- A task whose reviewer thread still stands in the project's shared
 -- checkout (its own branch has an unrelated PR), beside the implementer
 -- thread on the task's branch (issue #950).
 ui.command {
@@ -924,7 +1015,7 @@ ui.command {
 				child_kind = "subagent", bot = "sora", subbot = "s1", since = at - 10,
 			},
 			{
-				id = "t-review", parent = "t-work", title = "Review · triage · Ship the task PR", device = "mac",
+				id = "t-review", parent = "t-work", title = "Review · review · Ship the task PR", device = "mac",
 				project = "atlas", branch = "zeron/shared-checkout", source_branch = "zeron/shared-checkout",
 				cwd = "/work/atlas", status = "working",
 				updated = at - 5, created = at - 5, agent = "claude",
@@ -943,15 +1034,15 @@ ui.command {
 				status = "inProgress",
 				open = true,
 				workflow = "development",
-				stage = "triage",
+				stage = "review",
 				run = {
 					id = "workflow-tk-pr",
 					chatId = "t-work",
-					stage = "triage",
-					summary = "triage (development)",
+					stage = "review",
+					summary = "review (development)",
 					mergeMode = "auto",
 					terminal = "done",
-					nextStages = { "implement" },
+					nextStages = { "merge-proposal" },
 					decisions = { advance = false, loopBack = false, escalate = false },
 					certification = nil,
 					decision = nil,
@@ -959,7 +1050,7 @@ ui.command {
 					proposal = nil,
 					threads = {
 						{ role = "implementer", chatId = "t-work" },
-						{ role = "triage", chatId = "t-review" },
+						{ role = "reviewer", chatId = "t-review" },
 					},
 				},
 				criteria = {},
@@ -1085,6 +1176,342 @@ ui.command {
 	run = function()
 		page_state:set("ready")
 		page_published("ready", 3 + page_rev)
+	end,
+}
+-- Shared Bot v1 (PR 4): the local replica of a Shared Bot linked to Umi,
+-- with active, invited, and revoked members, one member whose model has not
+-- been reported, and one profile old enough to be marked stale. The engine's
+-- `WatchSharedBots` stream would publish this same shape.
+ui.command {
+	id = "fixture.shared_members",
+	title = "Fixture: Umi's Shared Bot members and profiles",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		local owner_user = "uid:" .. string.rep("1", 64)
+		local mei_user = "uid:" .. string.rep("2", 64)
+		local ren_user = "uid:" .. string.rep("3", 64)
+		shared_bots.seed({
+			{
+				id = "team-notes",
+				title = "Team notes",
+				ownerMemberId = "owner",
+				ownerDeviceId = "mac",
+				status = "active",
+				shareMessages = true,
+				shareMemory = true,
+				members = {
+					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", userId = owner_user, role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", userId = mei_user, role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "ren", peerDeviceId = "studio", userId = ren_user, role = "member", state = "active", joinedAt = stamp(at - 12 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "newbie", peerDeviceId = "pending", role = "member", state = "invited" },
+					{ sharedBotId = "team-notes", memberId = "old", peerDeviceId = "old-box", role = "member", state = "revoked", revokedAt = stamp(at - 2 * 24 * HOUR) },
+				},
+				devices = {
+					{ sharedBotId = "team-notes", memberId = "owner", userId = owner_user, deviceId = "mac", state = "active", linkedAt = stamp(at - 30 * 24 * HOUR), approvedByDeviceId = nil, legacy = false },
+					{ sharedBotId = "team-notes", memberId = "owner", userId = owner_user, deviceId = "mac-mini", state = "active", linkedAt = stamp(at - 10 * 24 * HOUR), approvedByDeviceId = "mac", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "mei", userId = mei_user, deviceId = "box", state = "active", linkedAt = stamp(at - 5 * 24 * HOUR), approvedByDeviceId = "mac", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "mei", userId = mei_user, deviceId = "mei-laptop", state = "active", linkedAt = stamp(at - 3 * 24 * HOUR), approvedByDeviceId = "box", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "ren", userId = ren_user, deviceId = "studio", state = "active", linkedAt = stamp(at - 12 * 24 * HOUR), approvedByDeviceId = "mac", legacy = false },
+					{ sharedBotId = "team-notes", memberId = "newbie", deviceId = "pending", state = "invited", legacy = true },
+					{ sharedBotId = "team-notes", memberId = "old", deviceId = "old-box", state = "revoked", linkedAt = stamp(at - 20 * 24 * HOUR), revokedAt = stamp(at - 2 * 24 * HOUR), legacy = true },
+				},
+				rooms = {
+					{ id = "shared", sharedBotId = "team-notes", title = "Shared", createdAt = stamp(at - 30 * 24 * HOUR), updatedAt = stamp(at - 30 * 24 * HOUR) },
+				},
+				profiles = {
+					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
+					{ memberId = "mei", displayName = "Mei", model = "gpt-5.1", harness = "codex", updatedAt = stamp(at - 2 * HOUR) },
+					{ memberId = "ren", displayName = "Ren", updatedAt = stamp(at - 10 * 24 * HOUR) },
+					{ memberId = "old", displayName = "Old member", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - 20 * 24 * HOUR) },
+				},
+				links = {
+					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
+				},
+				memoryEntries = {
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryRevisions = {
+					{ key = "notes", body = "Owner guidance v1\nDecisions start here.", revision = 1, updatedAt = stamp(at - 2 * HOUR) },
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryProposals = {
+					{
+						id = "shared-proposal-1",
+						key = "notes",
+						body = "Owner guidance v3\nDecisions and links live together.\nSee https://example.com for the template.",
+						baseRevision = 1,
+						note = "Keep the template link next to the decision log.",
+						authorMemberId = "mei",
+						authorDeviceId = "box",
+						state = "open",
+						createdAt = stamp(at - 30 * 60),
+					},
+				},
+				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "owner", deviceId = "mac", userId = owner_user, state = "active" },
+				replica = false,
+			},
+		})
+	end,
+}
+-- Shared Bot v1 (PR 6): the owner's Shared Bot with shared memory entries and
+-- retained revision history, so the owner diff-approval and rollback UI can be
+-- exercised. The same document shape `WatchSharedBots` publishes.
+ui.command {
+	id = "fixture.shared_memory",
+	title = "Fixture: an owner's editable Shared Bot memory with history",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		shared_bots.seed({
+			{
+				id = "team-notes",
+				title = "Team notes",
+				ownerMemberId = "owner",
+				status = "active",
+				shareMessages = true,
+				shareMemory = true,
+				members = {
+					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
+				},
+				profiles = {
+					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
+					{ memberId = "mei", displayName = "Mei", model = "gpt-5.1", harness = "codex", updatedAt = stamp(at - 2 * HOUR) },
+				},
+				links = {
+					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
+				},
+				messages = {
+					{
+						id = "shared-message-1",
+						seq = 1,
+						roomId = "shared",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "user",
+						text = "Welcome to the shared room.",
+						createdAt = stamp(at - 3 * HOUR),
+					},
+				},
+				memoryEntries = {
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryRevisions = {
+					{ key = "notes", body = "Owner guidance v1\nDecisions start here.", revision = 1, updatedAt = stamp(at - 2 * HOUR) },
+					{ key = "notes", body = "Owner guidance v2\nKeeps decisions in one shared place.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryProposals = {
+					{
+						id = "shared-proposal-1",
+						key = "notes",
+						body = "Owner guidance v3\nDecisions and links live together.\nSee https://example.com for the template.",
+						baseRevision = 1,
+						note = "Keep the template link next to the decision log.",
+						authorMemberId = "mei",
+						authorDeviceId = "box",
+						state = "open",
+						createdAt = stamp(at - 30 * 60),
+					},
+				},
+				localMembership = { sharedBotId = "team-notes", ownerDeviceId = "mac", memberId = "owner", state = "active" },
+				replica = false,
+			},
+		})
+	end,
+}
+-- Shared Bot v1 (PR 5): a member's local replica with the append-only shared
+-- log already fetched, one pending outbox row from an offline owner, and a
+-- SharedBotLink to Umi. The same document shape `WatchSharedBots` publishes.
+ui.command {
+	id = "fixture.shared_log",
+	title = "Fixture: an append-only Shared Bot log, outbox, and link",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		shared_bots.seed({
+			{
+				id = "team-notes",
+				title = "Team notes",
+				ownerMemberId = "owner",
+				status = "active",
+				shareMessages = true,
+				shareMemory = true,
+				members = {
+					{ sharedBotId = "team-notes", memberId = "owner", peerDeviceId = "mac", role = "owner", state = "active", joinedAt = stamp(at - 30 * 24 * HOUR) },
+					{ sharedBotId = "team-notes", memberId = "mei", peerDeviceId = "box", role = "member", state = "active", joinedAt = stamp(at - 5 * 24 * HOUR) },
+				},
+				profiles = {
+					{ memberId = "owner", displayName = "Mina", model = "claude-sonnet-4", harness = "claude", updatedAt = stamp(at - HOUR) },
+					{ memberId = "mei", displayName = "Mei", model = "gpt-5.1", harness = "codex", updatedAt = stamp(at - 2 * HOUR) },
+				},
+				links = {
+					{ sharedBotId = "team-notes", localBotId = "umi", followedAt = stamp(at - 30 * 24 * HOUR) },
+				},
+				rooms = {
+					{ id = "shared", sharedBotId = "team-notes", title = "Shared", createdAt = stamp(at - 30 * 24 * HOUR), updatedAt = stamp(at - 30 * 24 * HOUR) },
+					{ id = "design", sharedBotId = "team-notes", title = "Design", createdAt = stamp(at - 10 * 24 * HOUR), updatedAt = stamp(at - 10 * 24 * HOUR) },
+				},
+				messages = {
+					{
+						id = "shared-message-1",
+						seq = 1,
+						roomId = "shared",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "user",
+						text = "Welcome to the shared room.",
+						createdAt = stamp(at - 3 * HOUR),
+					},
+					{
+						id = "shared-message-2",
+						seq = 2,
+						roomId = "shared",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "bot_final",
+						text = "Here is the plan: check https://example.com and run ls.",
+						createdAt = stamp(at - 2 * HOUR),
+					},
+					{
+						id = "shared-message-3",
+						seq = 3,
+						roomId = "design",
+						authorMemberId = "owner",
+						authorDeviceId = "mac",
+						kind = "user",
+						text = "Design room note.",
+						createdAt = stamp(at - HOUR),
+					},
+				},
+				outbox = {
+					{
+						idempotencyKey = "key-pending-1",
+						sharedBotId = "team-notes",
+						roomId = "shared",
+						kind = "user",
+						payload = { roomId = "shared", kind = "user", text = "Still waiting to send this note." },
+						state = "pending",
+					},
+				},
+				memoryEntries = {
+					{ key = "notes", body = "Data https://example.com literal.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryRevisions = {
+					{ key = "notes", body = "Shared rule: review before posting.", revision = 1, updatedAt = stamp(at - 2 * HOUR) },
+					{ key = "notes", body = "Data https://example.com literal.", revision = 2, updatedAt = stamp(at - HOUR) },
+				},
+				memoryProposals = {
+					{
+						id = "shared-proposal-1",
+						key = "notes",
+						body = "Data https://example.com literal.\nKeep the shared rule next to it.",
+						baseRevision = 2,
+						note = "Add the rationale to the notes entry.",
+						authorMemberId = "mei",
+						authorDeviceId = "box",
+						state = "open",
+						createdAt = stamp(at - 30 * 60),
+					},
+				},
+				localMembership = {
+					sharedBotId = "team-notes",
+					ownerDeviceId = "mac",
+					memberId = "mei",
+					state = "active",
+					syncSource = "peer",
+					syncPeerDeviceId = "box",
+					lastVerifiedEpoch = 2,
+					lastVerifiedGeneration = 7,
+					lastVerifiedAt = stamp(at - 2 * 60),
+				},
+				replica = true,
+			},
+		})
+	end,
+}
+-- Shared Bot v2 (PR 6): the same member replica after an owner-sourced
+-- verification that is now ten days old, so the sync UI shows the owner as
+-- the source and marks the copy stale.
+ui.command {
+	id = "fixture.shared_sync_stale",
+	title = "Fixture: a stale owner-sourced Shared Bot replica",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local doc = shared_bots.get("team-notes")
+		if doc then
+			local at = NOW
+			local next_doc = {}
+			for key, value in pairs(doc) do
+				next_doc[key] = value
+			end
+			next_doc.localMembership = {
+				sharedBotId = "team-notes",
+				ownerDeviceId = "mac",
+				memberId = "mei",
+				state = "active",
+				syncSource = "owner",
+				lastVerifiedEpoch = 1,
+				lastVerifiedGeneration = 3,
+				lastVerifiedAt = os.date("!%Y-%m-%dT%H:%M:%SZ", at - 10 * DAY),
+			}
+			next_doc.replica = true
+			shared_bots.seed({ next_doc })
+		end
+	end,
+}
+-- Shared Bot v2 (PR 7): an incoming invitation this device has not answered:
+-- the Bot Dashboard shows the owner's short User ID and Accept/Decline.
+ui.command {
+	id = "fixture.shared_invite_incoming",
+	title = "Fixture: an incoming Shared Bot invitation",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		local owner_user = "uid:" .. string.rep("4", 64)
+		shared_bots.seed({
+			{
+				id = "studio-shared",
+				title = "Studio shared",
+				ownerMemberId = "owner",
+				ownerDeviceId = "mac-mini",
+				status = "active",
+				shareMessages = true,
+				shareMemory = false,
+				members = {
+					{ sharedBotId = "studio-shared", memberId = "owner", peerDeviceId = "mac-mini", userId = owner_user, role = "owner", state = "active", joinedAt = stamp(at - 2 * DAY) },
+					{ sharedBotId = "studio-shared", memberId = "me", peerDeviceId = "mac", role = "member", state = "invited" },
+				},
+				devices = {
+					{ sharedBotId = "studio-shared", memberId = "owner", userId = owner_user, deviceId = "mac-mini", state = "active", linkedAt = stamp(at - 2 * DAY), legacy = false },
+					{ sharedBotId = "studio-shared", memberId = "me", deviceId = "mac", state = "invited", legacy = true },
+				},
+				rooms = {
+					{ id = "shared", sharedBotId = "studio-shared", title = "Shared", createdAt = stamp(at - 2 * DAY), updatedAt = stamp(at - 2 * DAY) },
+				},
+				localMembership = {
+					sharedBotId = "studio-shared",
+					ownerDeviceId = "mac-mini",
+					ownerUserId = owner_user,
+					memberId = "me",
+					state = "invited",
+					deviceId = "mac",
+				},
+				replica = true,
+			},
+		})
 	end,
 }
 -- The engine's title for a bot's additional chat lands on its row (issue

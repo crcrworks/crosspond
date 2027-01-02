@@ -35,6 +35,8 @@ mod desktop;
 mod memory;
 mod delegation;
 mod mcp_servers;
+mod vault_secret;
+mod privileged_command;
 mod plugins;
 mod tasks;
 mod themes;
@@ -174,7 +176,7 @@ const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the e
 /// division so a bot never treats the stage as something it remembers.
 const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, each loop edge's count, and the criteria frozen at start — so a restart reads it back. `action: get` answers with the stage, the history, `loopsView` (each loop edge against its limit), the criteria, `issue` (the task's issue, once filed) and `publications` (the forge writes — issue, pull request, reviews and the verified merge receipt — with their URLs, pinned heads, and steps skipped for want of a forge). `action: start` opens a run at the entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (3 rounds) → merge-proposal → merge → done) and files the issue: do not run `gh issue create`; name one (`#292`, `owner/repo#292`, its URL) in the criteria or `note` to have it adopted. A refused start writes no run; no forge, no issue, and the run starts. Start once per task: a task already running is refused by name. Do not start a run until its criteria are confirmed: if you cannot restate them without guessing or the request has more than one plausible reading, ask the person in the conversation first. Read the procedure with `workflow_skill`: the engine takes the declared transitions itself. A chat that holds no task (a plain chat, a collaboration thread) gets this too: a run belongs to a bot's task, which its conversation opens with `start_task` and its thread walks — so ask before doing work a workflow would record; `action: start` there is refused.";
 
-const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. The machine counts loop traversals (name the edge) and validates the move: a declared stage, an unfinished run, not the stage it is in. The template's transitions judge it and the engine takes them — a step it took answers `alreadyMoved`, so `advance` is for one it did not. The stage may publish at its gate (`publish-pr`, `post-review`): a refused step refuses the move; a run with no forge skips unless `on_unavailable: fail`. `note` is history.";
+const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. The machine counts loop traversals (name the edge) and validates the move: a declared stage, an unfinished run, not the stage it is in. The template's transitions judge it and the engine takes them — a step it took answers `alreadyMoved`, so `advance` is for one it did not. For a judged gate the parent may deposit the intended destination instead of naming a stage (`deposit`): the reviewer never sees it, its OK moves the run there, and its NG returns the work to the parent with its notes. The stage may publish at its gate (`publish-pr`, `post-review`): a refused step refuses the move; a run with no forge skips unless `on_unavailable: fail`. `note` is history.";
 
 const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen when this task's run started. They are the standard of done for every stage, so read them before judging. `action: set` freezes them, for a run that started without any: the engine accepts that write once and refuses it afterwards, because a changed goal is a new task, not a rewrite of this one.";
 
@@ -183,9 +185,9 @@ const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach 
 
 const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the reviewer to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
 
-const WORKFLOW_MERGE_DESCRIPTION: &str = "Record the engine-verified merge receipt in the `merge` stage (issue #844): after merging with the forge CLI that matches the checkout's remote (`gh`, `glab`, `tea`, plain `git`), pass `url` (the merged change request, https in this run's repository), optional `head_oid` (the commit merged; must match the checkout HEAD) and optional `method` (which CLI/method). The engine verifies that the run is in `merge`, the verdict that entered it is the approval its `mergeMode` requires, there is no receipt for this visit yet, the URL names the same repository as the checkout remote, and it does not contradict a covering `publish-pr` row; it then records the `merge` publication and `merge-receipt` deliverable and moves the run to `done`. A refusal writes nothing and names the failed check. Already merged is success.";
+const WORKFLOW_MERGE_DESCRIPTION: &str = "Record the engine-verified merge receipt in the `merge` stage (issue #844): after merging with the forge CLI that matches the checkout's remote (`gh`, `glab`, `tea`, plain `git`), pass `url` (the merged change request, https in this run's repository), optional `head_oid` (the commit merged; must match the checkout HEAD) and optional `method` (which CLI/method). With `integration: local-ff` there is no pull request: omit `url` and call this once with `method: \"local-ff\"` — the engine itself rebases the branch onto the default branch and fast-forward pushes it. The engine verifies that the run is in `merge`, the verdict that entered it is the approval its `mergeMode` requires, there is no receipt for this visit yet, and for a pull request the URL names the same repository as the checkout remote and does not contradict a covering `publish-pr` row; it then records the `merge` publication and `merge-receipt` deliverable and moves the run to `done`. A refusal writes nothing and names the failed check. Already merged is success.";
 
-const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete. The thread is the reviewer subbot's: a child of this task, read-only and supervised, given the frozen criteria and deliverables as evidence (never your transcript); its one write is the verdict. It persists across rounds. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role's subbot, else the bot itself. Cannot review your own stage, and has no write tools. A missing deliverable is refused by name; an open review for the stage is returned rather than started twice. The template's `mergeMode` decides whether the reviewer's verdict (`auto`) or the person (`confirm`) is the approval that enters the merge stage.";
+const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete. The thread is the reviewer subbot's: a child of this task following that actor's own read-only setting and normal conversation configuration, given the frozen criteria and deliverables as evidence (never your transcript); its one write in the run is the verdict. It persists across rounds. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role's subbot, else the bot itself. Cannot review your own stage, and has no write tools. A missing deliverable is refused by name; an open review for the stage is returned rather than started twice. The template's `mergeMode` decides whether the reviewer's verdict (`auto`) or the person (`confirm`) is the approval that enters the merge stage.";
 
 const WORKFLOW_VERDICT_DESCRIPTION: &str = "The verdict on the stage this review thread was opened for. `verdict` is `advance` (complete against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable here, or the person decides); a stage that lists `outcomes` also takes `outcome`, one of its declared names, which routes the next step. When a move out of this stage ends the run or enters the `merge` stage, the template's `mergeMode` says who says that word: on `auto` the reviewer's verdict or outcome approves and moves the run into `merge` (where the agent merges and records `workflow_merge`); on `confirm` it certifies the stage and the run waits for the person's own verdict before entering `merge`. Read the deliverables in full first: they are files, not their summaries. `reason` says what you checked and found; `inputs` names the deliverables it rests on; `scores` is one row per criterion (`criterion`, `pass` or a 0-100 `score`, `note`). Leave `scores` out only when the criteria cannot be scored one by one, and say why. A verdict counts only from the run's recorded review thread; one from the chat that did the work is refused by name.";
 
@@ -281,12 +283,11 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // walks a task — and not in the bot's own conversation, which
             // coordinates rather than does (issue #412).
             desktop::DESKTOP => bot_workspace && own.is_none() && in_chat,
-            // A chat's own browser tabs (issue #472): the pages the app shows,
-            // worked one step at a time. A thread's, like a GUI machine's (ADR
-            // 0071): the work is done there, while the bot's own conversation
-            // coordinates it — and the declaration a thread's surface can hold
-            // is the one measured.
-            browser::BROWSER => bot_workspace && own.is_none() && in_chat,
+            // Crosspond's own browser tabs (issue #472): the pages the app
+            // shows, worked one step at a time. Offered in a bot's own
+            // conversation and its threads (issue #1040); a review thread and a
+            // fan-out child read nothing and act on nothing of the window.
+            browser::BROWSER => bot_workspace && in_chat && !workflow_review && !workflow_child,
             WAIT_ON_BACKGROUND => waits,
             // A thread reports back to a bot: only a bot's own
             // conversation can start one (ADR 0006), and any bot may list the
@@ -421,7 +422,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         desktop::DESKTOP => IN_A_THREAD,
-        browser::BROWSER => IN_A_THREAD,
+        browser::BROWSER => IN_BOT_WORKSPACE,
         plugins::CREATE_PLUGIN | plugins::LIST_PLUGINS | plugins::PLUGIN_STATUS
         | plugins::INSTALL_PLUGIN | plugins::UPDATE_PLUGIN | plugins::EXPORT_PLUGIN
         | plugins::DESCRIBE_ELEMENTS => IN_PLUGIN_TOOLS,
@@ -501,7 +502,8 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
                     "memory": { "type": "string", "description": "`off` (none, the default), `inherit` (the bot's own memory), or `own` (a memory of its own)." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "Shared skill ids (list_shared_skills) it holds; the bot's own set is the ceiling." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." },
+                    "readOnly": { "type": "boolean", "description": "A reviewer that cannot write. Default false." }
                 },
                 "required": ["name"]
             }),
@@ -512,7 +514,7 @@ fn subbot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "subbot": { "type": "string", "description": "The subbot to change: its id or unique name (or the legacy `worker` alias for the bot itself, to change its threads model/readOnly)." },
+                    "subbot": { "type": "string", "description": "The subbot to change: its id or unique name (or the legacy `worker` alias for the bot itself, to change its threads model)." },
                     "bot": { "type": "string", "description": "For a bare `worker`: the bot whose worker it is, by id or exact name." },
                     "name": { "type": "string", "description": "A new display name: one line, line breaks collapsed to spaces." },
                     "description": { "type": "string", "description": "When to use it, one sentence and one line (line breaks are collapsed to spaces). Omit to keep the one it has." },
@@ -523,7 +525,8 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "inheritModel": { "type": "boolean", "description": "Hand it back to the bot's model: the bot's binding on every turn. Omit harness, model and reasoning with it." },
                     "memory": { "type": "string", "description": "`off` (none, the default), `inherit` or `own`." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "The shared skills it holds, whole list; empty detaches all." },
-                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." }
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." },
+                    "readOnly": { "type": "boolean", "description": "Whether it may only read." }
                 },
                 "required": ["subbot"]
             }),
@@ -594,14 +597,14 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: CREATE_PRESET,
-            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?, readOnly}`), its optional Crosspond tool profile (`toolProfile`: `{profile?, categories?}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
+            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?}`), its optional Crosspond tool profile (`toolProfile`: `{profile?, categories?}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "Its display name, one line." },
                     "description": { "type": "string", "description": "One line saying what the recipe is for." },
                     "backend": { "type": "object", "description": "The bot's main model to declare: `{harness, model?, reasoning?}`. Omit to leave the bot's backend untouched when applied." },
-                    "threads": { "type": "object", "description": "The bot's Threads setting to declare: `{model?: {harness, model?, reasoning?}, readOnly?: boolean}`. Omit to leave the bot's threads setting untouched when applied." },
+                    "threads": { "type": "object", "description": "The bot's Threads setting to declare: `{model?: {harness, model?, reasoning?}}`. Omit to leave the bot's threads setting untouched when applied." },
                     "toolProfile": { "type": "object", "description": "The optional Crosspond tool categories to declare: `{profile?: \"default\"|\"full\", categories?: [\"plugins\"|\"templates\"|\"themes\"]}`. Omit to leave the bot's profile untouched." },
                     "roles": { "type": "array", "items": { "type": "object" }, "description": "Workflow role bindings to declare: `{role, subbotId?, model?: {harness, model?, reasoning?}}`. Roles not listed are untouched when applied." }
                 },
@@ -620,7 +623,7 @@ fn preset_tools() -> Vec<ToolDef> {
                     "clearDescription": { "type": "boolean", "description": "Take the description away." },
                     "backend": { "type": "object", "description": "Declare/modify the main model `{harness, model?, reasoning?}`." },
                     "clearBackend": { "type": "boolean", "description": "Undeclare the main model." },
-                    "threads": { "type": "object", "description": "Declare/modify the Threads setting `{model?, readOnly?}`." },
+                    "threads": { "type": "object", "description": "Declare/modify the Threads setting `{model?}`." },
                     "clearThreads": { "type": "boolean", "description": "Undeclare the Threads setting." },
                     "toolProfile": { "type": "object", "description": "Declare/modify the Crosspond tool profile `{profile?, categories?}`." },
                     "clearToolProfile": { "type": "boolean", "description": "Undeclare the tool profile." },
@@ -1080,7 +1083,8 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "action": { "type": "string", "enum": ["get", "start"], "description": "`get` (default): the stage this task is in, its loop counts and its frozen criteria. `start`: open a run — the engine writes it at the workflow's entry stage and freezes the criteria you pass." },
                     "workflow": { "type": "string", "description": "For start: the workflow id — `development` (implement → review → fix loop → merge-proposal → merge → done) when omitted, or one this bot offers (see `workflow_templates`). It is copied into the run, so a later edit to its YAML does not move this run." },
-                    "path": { "type": "string", "description": "For start: the named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: see `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; undeclared is refused by name." },
+                    "path": { "type": "string", "description": "For start: the named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: see `workflow_templates` → `paths`). It starts where the route starts; undeclared is refused by name." },
+                    "start": { "type": "string", "description": "For start: the start node the starter names directly (`implement`, `reproduce`, `observe`, …): the stage the run begins in. Omitted is the path's entry or the template's own entry; undeclared is refused by name." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "For start: the task's acceptance criteria as the person stated them, one item each. They are frozen with the run and never rewritten." },
                     "task": { "type": "string", "description": "For start: a task name of your own. Omit it and the task is this chat." },
                     "note": { "type": "string", "description": "For start: one line about why the work starts now." }
@@ -1093,11 +1097,11 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "stage": { "type": "string", "description": "The stage it moves to: one the workflow declares (see `workflow_state` → `nextStages`, or `workflow_skill`)." },
+                    "stage": { "type": "string", "description": "The stage it moves to: one the workflow declares (see `workflow_state` → `nextStages`, or `workflow_skill`). Omitted when `deposit` names the destination of the current judged gate." },
+                    "deposit": { "type": "string", "description": "The destination to deposit with the engine for the current judged gate: the reviewer never sees it; its OK moves the run here, its NG returns the work to you with its notes. A deposit alone moves nothing." },
                     "edge": { "type": "string", "description": "The loop edge the move crosses (`review-fix`, `fix-review`, …): this is what the machine counts, so a fix round survives a restart. Omit it for a straight move." },
                     "note": { "type": "string", "description": "One line about why it moved — what was done, what the review found. Kept in the run's history." }
-                },
-                "required": ["stage"]
+                }
             }),
         },
         ToolDef {
@@ -1150,11 +1154,10 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "The merged change request URL (https, in this run's repository)." },
+                    "url": { "type": "string", "description": "The merged change request URL (https, in this run's repository); omit for local-ff." },
                     "headOid": { "type": "string", "description": "The commit you merged; when given it must match the checkout HEAD." },
                     "method": { "type": "string", "description": "A short line naming the forge CLI/method used." }
-                },
-                "required": ["url"]
+                }
             }),
         },
         ToolDef {
@@ -1259,7 +1262,8 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "What this unit of work is, in one line: the header the person sees in their list." },
                     "brief": { "type": "string", "description": "The whole task for the thread, one paragraph: what to achieve and how it will know it is done. Link state instead of copying it." },
                     "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → merge → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
-                    "path": { "type": "string", "description": "The named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; an undeclared name is refused." },
+                    "path": { "type": "string", "description": "The named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`: `workflow_templates` → `paths`). It starts where the route starts; an undeclared name is refused." },
+                    "start": { "type": "string", "description": "The start node the starter names directly (`implement`, `reproduce`, `observe`, …): the stage the run begins in. Omitted is the path's entry or the template's own entry; an undeclared name is refused by name." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
                     "issue": { "type": "string", "description": "The GitHub issue this task works on: its URL (`https://github.com/owner/repo/issues/N`) or `owner/repo#N`. A workflow's `publish-issue` fills it when omitted." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
@@ -1315,7 +1319,8 @@ fn catalog() -> Vec<ToolDef> {
                     "preset": { "type": "string", "description": "A preset (list_presets) to apply instead of Default at birth: all its declared items apply to the new bot." },
                     "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: a new bot copies the device's shared bot default (see read_bot_model_default) into its own binding at creation, and afterwards the harness's own default applies." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort is copied in at creation, or the harness's own applies afterwards." },
-                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), a folder's absolute path, or a GitHub repository URL (https://github.com/owner/repo or owner/repo), which is registered/cloned and linked in the same breath (see add_project). Omit for a bot that works in its home." }
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), a folder's absolute path, or a GitHub repository URL (https://github.com/owner/repo or owner/repo), which is registered/cloned and linked in the same breath (see add_project). Omit for a bot that works in its home." },
+                    "deviceId": { "type": "string", "description": "The engine that should own the new bot. Bot creation over MCP is local-only: omit it, or name this engine's own device; a bot owned by another computer is created there." }
                 },
                 "required": ["name"]
             }),
@@ -1542,6 +1547,8 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(desktop::catalog());
     tools.extend(browser::catalog());
     tools.extend(mcp_servers::catalog());
+    tools.extend(vault_secret::catalog());
+    tools.extend(privileged_command::catalog());
     tools
 }
 
@@ -1656,16 +1663,16 @@ Create a subbot: an identity a bot's threads may run as, one of the roles a work
 (implementer, reviewer, …). `own` (the default) answers only for the bot named in `owner`; `shared` \
 may be bound by any bot. Say in `description` when to use it, in the person's words: it is the line \
 the bot reads beside the name when it decides which specialist a piece of work belongs to. It runs the bot's own model unless a harness is named, keeps no memory unless \
-`memory` says otherwise, and its skills and MCP servers are clamped to the bot's at run time. \
+`memory` says otherwise, and its skills and MCP servers are clamped to the bot's at run time — `readOnly` narrows further, which is what a reviewer wants. \
 Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
 person before making it, and never make a second subbot to correct the first.";
 
 const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
 Change a subbot: its name, description (`clearDescription` takes it away), model (harness/model/\
-reasoning, or `inheritModel`), memory policy, skills or MCP servers. Only named fields \
-change. A running thread keeps its identity; the next runs this. Its skills and servers stay \
-clamped to the bot's. Naming the legacy `worker` alias configures the bot's threads model/readOnly \
-instead.";
+reasoning, or `inheritModel`), memory policy, skills, MCP servers or readOnly. Only named \
+fields change. A running thread keeps its identity; the next runs this. Its skills and servers \
+stay clamped to the bot's. Naming the legacy `worker` alias configures the bot's threads model \
+instead; readOnly belongs to a named subbot.";
 
 const SET_ROLE_BINDING_DESCRIPTION: &str = "\
 Say who fills a workflow role (`implementer`, `reviewer`, …) and what it runs. Without `bot` the \
@@ -1682,11 +1689,11 @@ Omitted fields mean inherited, not cleared.";
 
 const GET_SUBBOT_DESCRIPTION: &str = "\
 Read one named subbot's row (id, name, description, scope, owner, device, model, memory, skills, \
-MCP servers, retired) by id or unique name. Read-only.";
+MCP servers, readOnly, retired) by id or unique name. Read-only.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 A bot's named subbots, own then shared (id, name, description, scope, owner, device, model, \
-memory, skills, MCP servers, retired). Omitted `bot`: the caller's list, or Settings' \
+memory, skills, MCP servers, readOnly, retired). Omitted `bot`: the caller's list, or Settings' \
 profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
@@ -1700,7 +1707,7 @@ Every bot's model binding in one light read: id, name, archived, deviceId, backe
 pinned:false lets its harness choose (the shared bot default was copied only at birth).";
 
 const READ_BOT_SETTINGS_DESCRIPTION: &str = "\
-One bot's configuration, light by default: binding, threads (model and readOnly for threads running \
+One bot's configuration, light by default: binding, threads (the model for threads running \
 as the bot itself), toolProfile (which optional plugin/template/theme categories it is offered), \
 projects, threadLimits (bot overrides, device defaults and resolved numbers), \
 sendMode (bot, device and resolved), archived/archivedAt, skills and MCP servers it holds. Thread limits, send mode and archive are read-only here — they are the \
@@ -2520,6 +2527,20 @@ impl Tools {
         self.zeron.origin().side_chats_only
     }
 
+    /// Where oversized tool results are persisted whole.
+    pub fn output_dir(&self) -> std::path::PathBuf {
+        self.zeron.output_dir()
+    }
+
+    /// The chat this server speaks for, or `local` for a hand-run server.
+    pub fn chat_id(&self) -> String {
+        self.zeron
+            .origin()
+            .chat_id
+            .clone()
+            .unwrap_or_else(|| "local".to_owned())
+    }
+
     /// The harness this server was injected into, when the engine launched it:
     /// `initialize` names the runtime's own delegation tools where Crosspond
     /// cannot launch that harness without them (issue #283).
@@ -2709,6 +2730,12 @@ impl Tools {
             }
             tool if mcp_servers::NAMES.contains(&tool) => {
                 return self.mcp_servers(tool, args).await;
+            }
+            tool if vault_secret::NAMES.contains(&tool) => {
+                return self.vault_secret(tool, args).await;
+            }
+            tool if privileged_command::NAMES.contains(&tool) => {
+                return self.privileged_command(tool, args).await;
             }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;
@@ -4918,7 +4945,7 @@ mod tests {
                       "description": "Reviews a diff, never the author.",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
-                    { "id": "ada:worker", "name": "Worker", "scope": "own",
+                    { "id": "sub-worker", "name": "Worker", "scope": "own",
                       "ownerBotId": "ada", "skills": [], "readOnly": false,
                       "mcpServers": [], "doneAt": null },
                     ]}))
@@ -5088,7 +5115,7 @@ mod tests {
                         "local": true,
                         "settings": id == "settings",
                         "backend": { "harness": "mock", "model": "mock-1" },
-                        "threads": { "model": null, "readOnly": false },
+                        "threads": { "model": null },
                         "toolProfile": { "profile": "default", "categories": [] },
                         "conversationChatId": format!("{id}-chat"),
                         "projects": [],
@@ -5140,7 +5167,6 @@ mod tests {
                             } else {
                                 params.get("model").cloned().unwrap_or(Value::Null)
                             },
-                            "readOnly": params.get("readOnly").cloned().unwrap_or(json!(false)),
                         },
                     }))
                 }
@@ -5287,6 +5313,64 @@ mod tests {
                         .push((method.into(), params.clone()));
                     RpcReply::Value(self.stats.clone().unwrap_or_default())
                 }
+                methods::REQUEST_VAULT_SECRET => {
+                    let service = params["service"].as_str().unwrap_or("chat");
+                    let label = params["label"].as_str().unwrap_or("Secret");
+                    RpcReply::Value(json!({
+                        "request": {
+                            "id": "vault-req-1",
+                            "chatId": "chat-alpha-1",
+                            "kind": "vault_secret",
+                            "status": "pending",
+                            "service": service,
+                            "secretKind": params["kind"].as_str().unwrap_or("api_key"),
+                            "label": label,
+                            "reason": params["reason"],
+                            "requiresHuman": true,
+                        }
+                    }))
+                }
+                methods::GET_VAULT_SECRET_REQUEST => RpcReply::Value(json!({
+                    "request": {
+                        "id": params["requestId"].clone(),
+                        "kind": "vault_secret",
+                        "status": "answered",
+                        "vaultSecretRef": "chat-input-vault-req-1",
+                    },
+                    "status": "answered",
+                    "vaultSecretRef": "chat-input-vault-req-1",
+                })),
+                methods::REQUEST_PRIVILEGED_COMMAND => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "request": {
+                            "id": "sudo-req-1",
+                            "chatId": "chat-alpha-1",
+                            "kind": "privileged_command",
+                            "status": "pending",
+                            "command": params["command"],
+                            "cwd": params["cwd"],
+                            "reason": params["reason"],
+                            "requiresHuman": true,
+                        }
+                    }))
+                }
+                methods::GET_PRIVILEGED_COMMAND_REQUEST => RpcReply::Value(json!({
+                    "request": {
+                        "id": params["requestId"].clone(),
+                        "kind": "privileged_command",
+                        "status": "answered",
+                        "result": {
+                            "exitCode": 0,
+                            "output": "restarted nginx\n",
+                            "timedOut": false,
+                        },
+                    },
+                    "status": "answered",
+                })),
                 methods::LIST_AUTOMATIONS => {
                     self.reads
                         .lock()
@@ -6636,6 +6720,7 @@ mod tests {
                     "name": "Reviewer",
                     "owner": "Ada",
                     "description": "Reviews a diff, never the author.",
+                    "readOnly": true,
                     "skills": ["review"],
                 }),
             )
@@ -6654,6 +6739,7 @@ mod tests {
                 "the tool mints the id the engine reads: {params}"
             );
             assert_eq!(params["scope"], json!("own"));
+            assert_eq!(params["readOnly"], json!(true));
             assert_eq!(
                 params["description"],
                 json!("Reviews a diff, never the author."),
@@ -6689,7 +6775,11 @@ mod tests {
         tools
             .call(
                 CONFIGURE_SUBBOT,
-                json!({ "subbot": "Tester", "description": "Checks a patch." }),
+                json!({
+                    "subbot": "Tester",
+                    "description": "Checks a patch.",
+                    "readOnly": false,
+                }),
             )
             .await
             .expect("configure_subbot");
@@ -6701,7 +6791,7 @@ mod tests {
                 .expect("ConfigureSubbot");
             assert_eq!(params["subbotId"], json!("sub-reviewer"));
             assert_eq!(params["description"], json!("Checks a patch."));
-            assert!(params.get("readOnly").is_none(), "{params}");
+            assert_eq!(params["readOnly"], json!(false));
         }
         let error = tools
             .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester" }))
@@ -6746,14 +6836,27 @@ mod tests {
             .expect("its own name, in another case");
 
         // Naming the legacy `worker` alias configures the bot's own threads
-        // setting instead of a subbot row (issue #639).
-        tools
+        // model instead of a subbot row (issue #639). Bot-level read-only was
+        // removed: the alias refuses a readOnly request rather than routing it.
+        let refused = tools
             .call(
                 CONFIGURE_SUBBOT,
                 json!({ "subbot": "Ada:worker", "readOnly": true }),
             )
             .await
-            .expect("configure the bot's threads through the legacy alias");
+            .unwrap_err();
+        assert!(refused.to_string().contains("named subbot"), "{refused}");
+        tools
+            .call(
+                CONFIGURE_SUBBOT,
+                json!({
+                    "subbot": "Ada:worker",
+                    "harness": "mock",
+                    "model": "mock-narrow",
+                }),
+            )
+            .await
+            .expect("configure the bot's threads model through the legacy alias");
         {
             let writes = world.writes.lock().unwrap();
             let (method, params) = writes
@@ -6763,7 +6866,8 @@ mod tests {
                 .expect("SetBotThreads");
             assert_eq!(method, methods::SET_BOT_THREADS);
             assert_eq!(params["botId"], json!("ada"), "{params}");
-            assert_eq!(params["readOnly"], json!(true), "{params}");
+            assert_eq!(params["model"]["model"], json!("mock-narrow"), "{params}");
+            assert!(params.get("readOnly").is_none(), "{params}");
         }
 
         // Bind a role by the name the person uses; naming a bot's `worker` (its
@@ -7012,6 +7116,35 @@ mod tests {
             assert_eq!(params["purpose"], "You look after the pond site.");
             assert_eq!(params["harness"], "mock");
         }
+
+        // Issue #1200: MCP bot creation is local-only and says so by name
+        // instead of quietly creating on the local engine a caller named for
+        // another host; naming this engine's own device still works.
+        let writes_before = world.writes.lock().unwrap().len();
+        let refused = settings
+            .call(
+                CREATE_BOT_TOOL,
+                json!({ "name": "Remote", "deviceId": "dev-remote" }),
+            )
+            .await
+            .expect_err("MCP cannot create a bot owned by another engine");
+        assert!(
+            refused.to_string().contains("local-only") && refused.to_string().contains("dev-remote"),
+            "{refused}"
+        );
+        assert_eq!(
+            world.writes.lock().unwrap().len(),
+            writes_before,
+            "the refused create wrote nothing"
+        );
+        let local = settings
+            .call(
+                CREATE_BOT_TOOL,
+                json!({ "name": "Local", "deviceId": "dev-local" }),
+            )
+            .await
+            .expect("the local device id is accepted");
+        assert_eq!(local["bot"]["name"], "Local", "{local}");
 
         // Configure: no harness reads and changes nothing; one applies the
         // binding to that bot, by the id the read answered with.
@@ -10488,4 +10621,117 @@ mod tests {
             "dev-local"
         );
     }
+
+    #[tokio::test]
+    async fn request_vault_secret_opens_a_card_and_returns_only_its_reference() {
+        let world = Arc::new(World::default());
+        let agent = agent_tools(world.clone(), origin("chat-alpha-1"));
+        let asked = agent
+            .call(
+                "request_vault_secret",
+                json!({
+                    "service": "openrouter",
+                    "label": "API key",
+                    "kind": "api_key",
+                    "reason": "Call the model"
+                }),
+            )
+            .await
+            .expect("ask for a secret");
+        assert_eq!(asked["request"]["id"], "vault-req-1");
+        assert_eq!(asked["status"], "pending");
+        assert_eq!(asked["request"]["kind"], "vault_secret");
+        assert!(asked["vaultSecretRef"].is_null());
+        assert!(!asked.to_string().contains("secret value"));
+
+        // Waiting polls GetVaultSecretRequest and returns only the created
+        // reference — never the secret that the person typed in the card.
+        let waited = agent
+            .call(
+                "request_vault_secret",
+                json!({ "service": "openrouter", "label": "API key", "wait_secs": 5 }),
+            )
+            .await
+            .expect("wait for the card");
+        assert_eq!(waited["status"], "answered");
+        assert_eq!(waited["vaultSecretRef"], "chat-input-vault-req-1");
+        assert_eq!(waited["vault_secret_ref"], "chat-input-vault-req-1");
+        assert!(waited.get("secret").is_none());
+
+        // The tool declaration promises masking and a reference-only return.
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == "request_vault_secret")
+            .expect("offered in a bot's conversation");
+        assert!(def.description.contains("never enters the chat"), "{}", def.description);
+        assert!(def.description.contains("vault_secret_ref"), "{}", def.description);
+        // A tool connection with no chat cannot show a card.
+        let chatless = tools(world, Origin::default());
+        let refused = chatless
+            .call("request_vault_secret", json!({ "service": "openrouter" }))
+            .await
+            .expect_err("no chat to show a card in");
+        assert!(refused.contains("names no chat"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn run_privileged_command_opens_a_card_and_returns_only_outcome() {
+        let world = Arc::new(World::default());
+        let agent = agent_tools(world.clone(), origin("chat-alpha-1"));
+        let asked = agent
+            .call(
+                "run_privileged_command",
+                json!({
+                    "command": "systemctl restart nginx",
+                    "cwd": "/tmp",
+                    "reason": "Apply the new site config"
+                }),
+            )
+            .await
+            .expect("ask to run a privileged command");
+        assert_eq!(asked["requestId"], "sudo-req-1");
+        assert_eq!(asked["status"], "pending");
+        assert!(asked["result"].is_null());
+        assert!(!asked.to_string().contains("password"));
+        let reads = world.reads.lock().unwrap();
+        let (_, params) = reads
+            .iter()
+            .find(|(name, _)| name == methods::REQUEST_PRIVILEGED_COMMAND)
+            .expect("request sent to the engine");
+        assert_eq!(params["chatId"], "chat-alpha-1");
+        assert_eq!(params["command"], "systemctl restart nginx");
+        assert_eq!(params["cwd"], "/tmp");
+        drop(reads);
+
+        // Waiting polls GetPrivilegedCommandRequest and returns only the
+        // command's exit status and output — never a password.
+        let waited = agent
+            .call(
+                "run_privileged_command",
+                json!({ "command": "systemctl restart nginx", "wait_secs": 5 }),
+            )
+            .await
+            .expect("wait for the command");
+        assert_eq!(waited["status"], "answered");
+        assert_eq!(waited["result"]["exitCode"], 0);
+        assert_eq!(waited["result"]["output"], "restarted nginx\n");
+        assert!(waited.get("secret").is_none());
+
+        // The tool declaration promises the one-shot mask and outcome-only
+        // return.
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == "run_privileged_command")
+            .expect("offered in a bot's conversation");
+        assert!(def.description.contains("only the person"), "{}", def.description);
+        assert!(def.description.contains("exit status and output"), "{}", def.description);
+        // A tool connection with no chat cannot show a card.
+        let chatless = tools(world, Origin::default());
+        let refused = chatless
+            .call("run_privileged_command", json!({ "command": "true" }))
+            .await
+            .expect_err("no chat to show a card in");
+        assert!(refused.contains("names no chat"), "{refused}");
+    }
+
 }

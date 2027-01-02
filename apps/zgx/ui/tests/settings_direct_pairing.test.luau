@@ -43,6 +43,21 @@ local function asked(app: any, entry: string): boolean
 end
 
 -- The host's own name: its machine name, never "Local".
+-- Issue #1200: a viewer-only paired host offers an explicit host-approved
+-- peer enrollment, and after approval the row becomes the engine peer.
+test("a viewer-only host offers enrolling it as a peer", function()
+	local app = open("Devices", { "settings_stub.viewer_host" })
+	app:scroll(PAGE, 1200)
+	expect(shows(app, PAGE, "Viewer pairing")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Enroll as peer"`)).to_be(true)
+	app:click(`{PAGE} >> role:button "Enroll as peer"`)
+	app:frames(20)
+	expect(asked(app, "settings.enroll_direct_peer:studio.example.ts.net:47821")).to_be(true)
+	expect(shows(app, PAGE, "Runs an engine")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Enroll as peer"`)).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
 test("the host's name is the machine's, and the pairing sections are there", function()
 	local app = open("Devices")
 	expect(asked(app, "settings.direct_devices")).to_be(true)

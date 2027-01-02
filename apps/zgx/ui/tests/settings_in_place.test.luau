@@ -44,6 +44,11 @@ local function open(page: string?): any
 	app:command("shell.settings")
 	app:frames(20)
 	if page then
+		-- (About stands at the list's foot, past its fold at this window's size.)
+		if page == "About & updates" then
+			app:scroll(NAV, 400)
+			app:frames(10)
+		end
 		app:click(`{NAV} >> role:tab "{page}"`)
 		app:frames(30)
 	end
@@ -363,7 +368,7 @@ test("About says which Crosspond this is, and that this app isn't what updates",
 	expect(shows(app, PAGE, '"0.2.131"')).to_be(true)
 	expect(shows(app, PAGE, "abcdef1 · ")).to_be(true)
 	expect(shows(app, PAGE, "Not packaged yet")).to_be(true)
-	expect(shows(app, PAGE, "Updates go to the engine on this computer")).to_be(true)
+	expect(shows(app, PAGE, "Updates the engine, like the Crosspond app")).to_be(true)
 	-- Copied for a bug report.
 	app:click(`{PAGE} >> role:button "Copy"`)
 	app:frames(6)
@@ -431,9 +436,9 @@ test("updating the engine says so, then that it runs the new version; the app's 
 	app:frames(6)
 	expect(asked(app, "about.apply")).to_be(true)
 	expect(shows(app, PAGE, "Updated to Crosspond 0.2.140")).to_be(true)
-	expect(shows(app, PAGE, "The engine is starting again on it")).to_be(true)
+	expect(shows(app, PAGE, "Engine restarting on it.")).to_be(true)
 	about(app, { engine_version = "0.2.140", latest = "0.2.140", available = false })
-	expect(shows(app, PAGE, "The engine is running the new version")).to_be(true)
+	expect(shows(app, PAGE, "Engine running the new version.")).to_be(true)
 	-- The Crosspond app's own engine: updated from the app.
 	app:set_state("about_doing", "")
 	about(app, { engine_version = "0.2.131", latest = "0.2.140", available = true })

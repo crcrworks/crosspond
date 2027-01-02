@@ -420,7 +420,7 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match tools.call(name, arguments).await {
+            let response = match tools.call(name, arguments).await {
                 // A tool whose reply carries images (the `desktop` tool's
                 // screenshot, issue #412) says so in the result itself: MCP's
                 // image content block is what a harness turns into something
@@ -452,7 +452,8 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                         "isError": true,
                     }),
                 ),
-            }
+            };
+            cap_tool_result_response(tools, name, response)
         }
         // Optional capabilities we do not advertise; answer empty rather
         // than erroring so permissive clients do not log noise.
@@ -499,6 +500,91 @@ fn drop_images(response: &mut Value) {
         return;
     };
     blocks.retain(|block| block.get("type").and_then(Value::as_str) != Some("image"));
+}
+
+/// Apply the entry cap to one `tools/call` reply before it reaches the
+/// harness: an oversized text result is persisted whole under this server's
+/// tool-output store and replaced by a head/tail preview with a file pointer.
+/// Normal results come back byte-for-byte unchanged.
+fn cap_tool_result_response(tools: &Tools, name: &str, response: Value) -> Value {
+    cap_tool_result_value(response, &tools.output_dir(), &tools.chat_id(), name)
+}
+
+/// [`cap_tool_result_response`] with the store location and identity explicit
+/// (tests and embedded callers).
+pub(crate) fn cap_tool_result_value(
+    response: Value,
+    output_dir: &std::path::Path,
+    chat_id: &str,
+    tool_name: &str,
+) -> Value {
+    use zeron_proto::tool_output as store;
+
+    let Some(result) = response.get("result").and_then(Value::as_object) else {
+        return response;
+    };
+    let blocks = result.get("content").and_then(Value::as_array);
+    let texts: Vec<&str> = blocks
+        .into_iter()
+        .flatten()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect();
+    let joined = if texts.len() == 1 {
+        texts[0].to_owned()
+    } else {
+        texts.join("\n")
+    };
+    let structured = result.get("structuredContent").map(pretty);
+    let text_oversized = store::is_oversized(&joined);
+    let structured_oversized = structured
+        .as_deref()
+        .is_some_and(store::is_oversized);
+    if !text_oversized && !structured_oversized {
+        return response;
+    }
+    // The text is normally `pretty(value)` already; only pull the structured
+    // copy in when a tool sent its size there beside a short text block.
+    let full = if text_oversized {
+        joined
+    } else {
+        let structured = structured.unwrap_or_default();
+        if joined.trim().is_empty() {
+            structured
+        } else {
+            format!("{joined}\n\n{structured}")
+        }
+    };
+    let stored = match store::store_output(output_dir, chat_id, tool_name, &full) {
+        Ok(stored) => stored,
+        Err(err) => {
+            // Never drop output without a pointer: if the store cannot write,
+            // leave the result for the emergency `cap_reply` guard instead.
+            tracing::warn!(chat = %chat_id, tool = %tool_name, error = %err, "tool result store failed");
+            return response;
+        }
+    };
+    let preview = store::cap_text(&full, &stored)
+        .map(|capped| capped.text)
+        .unwrap_or(full);
+    let mut replacement = vec![json!({ "type": "text", "text": preview })];
+    if let Some(blocks) = blocks {
+        // Images are content, not a long text payload: keep them after the
+        // preview so screenshots still reach the model.
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) == Some("image") {
+                replacement.push(block.clone());
+            }
+        }
+    }
+    let mut response = response;
+    if let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) {
+        result.insert("content".into(), Value::Array(replacement));
+        // The structured copy would only repeat the full payload (or no longer
+        // match the preview), as in `cap_reply`.
+        result.remove("structuredContent");
+    }
+    response
 }
 
 /// `response`, cut down to [`MAX_REPLY_BYTES`] when it is bigger: the
@@ -872,6 +958,77 @@ mod tests {
         assert_eq!(cut["id"], 2);
         assert!(cut["result"].get("structuredContent").is_none());
         assert!(cut["result"]["content"][0]["text"].as_str().unwrap().ends_with("`offset`.)"));
+    }
+
+    #[test]
+    fn an_oversized_tool_result_is_previewed_with_a_pointer_and_keeps_the_full_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = ok_response(
+            json!(1),
+            json!({
+                "content": [{ "type": "text", "text": "short output" }],
+                "structuredContent": { "ok": true },
+                "isError": false,
+            }),
+        );
+        assert_eq!(
+            cap_tool_result_value(small.clone(), dir.path(), "chat-1", "read_chat"),
+            small,
+            "a normal result is untouched"
+        );
+
+        let full: String = (0..1_500)
+            .map(|i| format!("row {i:04} {}\n", "x".repeat(20)))
+            .collect();
+        let big = ok_response(
+            json!(2),
+            json!({
+                "content": [{ "type": "text", "text": full }],
+                "structuredContent": { "text": full },
+                "isError": false,
+            }),
+        );
+        let capped = cap_tool_result_value(big, dir.path(), "chat-1", "read_chat");
+        assert!(capped["result"].get("structuredContent").is_none());
+        let preview = capped["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(preview.contains("row 0000"));
+        assert!(preview.contains("row 1499"));
+        assert!(preview.contains("saved at"));
+        assert!(preview.contains("do not re-run the tool"));
+        assert!(preview.len() < zeron_proto::tool_output::TOOL_RESULT_CAP_CHARS);
+        // The pointer in the preview names a file holding the whole output,
+        // and paging that stored output returns it intact.
+        let pointer = preview
+            .split("saved at ")
+            .nth(1)
+            .and_then(|rest| rest.split(" (").next())
+            .expect("preview pointer");
+        let path = std::path::Path::new(pointer);
+        assert!(path.starts_with(dir.path()));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), full);
+        let id = path.file_stem().unwrap().to_str().unwrap();
+        let (round_trip, last) =
+            zeron_proto::tool_output::read_output_all(dir.path(), "chat-1", id).unwrap();
+        assert_eq!(round_trip, full);
+        assert!(last.done && !last.trimmed);
+    }
+
+    #[test]
+    fn an_oversized_tool_error_is_capped_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = "E".repeat(zeron_proto::tool_output::TOOL_RESULT_CAP_CHARS + 100);
+        let big = ok_response(
+            json!(3),
+            json!({
+                "content": [{ "type": "text", "text": full }],
+                "isError": true,
+            }),
+        );
+        let capped = cap_tool_result_value(big, dir.path(), "chat-1", "whoami");
+        assert_eq!(capped["result"]["isError"], true);
+        let preview = capped["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(preview.contains("chars omitted"));
+        assert!(preview.len() < full.len());
     }
 
     #[test]

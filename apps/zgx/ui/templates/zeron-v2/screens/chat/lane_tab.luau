@@ -28,6 +28,7 @@ local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
+local TabLinks = require("@app/screens/chat/tab_links")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Shared = require("@app/screens/chat/shared")
 local boundary = require("@app/screens/shell/boundary")
@@ -746,7 +747,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local left = table.clone(lanes.take_keys:peek())
 			left[chat] = nil
 			lanes.take_keys:set(left)
-			focus:add(1)
+			-- (A tick later: the composer's masked-field `ui.show` mounts its
+			-- editor after this component's mount, so the focus effect runs
+			-- once the editor's ref is there.)
+			ui.after(0, function()
+				focus:add(1)
+			end)
 		end)
 	end
 	-- What `@`, `/` and `$` offer, as the chat page's.
@@ -801,7 +807,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return `{chat}|{name}|{if edit then edit.item else ""}`
 	end, function(): boolean
 		local current = session:get()
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or asks.vault:get() ~= nil or asks.privileged:get() ~= nil
 			or (current ~= nil and (current.state == "missing" or current.state == "offline"))
 	end, name)
 	-- What the conversation is achieving (issue #162): a Tasks tab of the
@@ -1063,6 +1069,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_close_question = asks.on_close_question,
 		on_back = asks.on_back,
 		approval = asks.approval,
+		vault = asks.vault,
+		on_vault_answer = asks.on_vault_answer,
+		on_vault_close = asks.on_vault_close,
+		privileged = asks.privileged,
+		on_privileged_answer = asks.on_privileged_answer,
+		on_privileged_close = asks.on_privileged_close,
 		ask_counts = asks.ask_counts,
 		on_prev_ask = asks.on_prev_ask,
 		on_next_ask = asks.on_next_ask,
@@ -1224,6 +1236,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end
 	end
 	local function open_link(target: string)
+		local tab = TabLinks.parse(target)
+		if tab then
+			local panel: any = boundary.load("@app/screens/panel")
+			local home = home_session()
+			if panel and panel.focus_browser_tab and home then
+				(panel.focus_browser_tab :: any)(home, tab)
+			end
+			return
+		end
 		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if other then
 			route.open_session(other)
@@ -1276,6 +1297,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			-- reviewer says itself, issue #385 — and a side chat is one of the
 			-- person's, whose bot the row names as ever.)
 			return sessions.chat_speaker(if s then s.bot else nil, if s then s.subbot else nil)
+		end,
+		host = function(): string?
+			local s = view.session:get()
+			return if s then s.bot else nil
 		end,
 		speaker_of = sessions.speaker_by_id,
 		draft = view.draft,

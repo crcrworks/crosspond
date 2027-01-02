@@ -361,8 +361,8 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
         app.tree()
     );
     assert!(
-        app.tree().contains("Apply to 2 selected"),
-        "{}",
+        !app.tree().contains("Apply to 2 selected"),
+        "the redundant bulk action label is still there: {}",
         app.tree()
     );
     app.click("#settings-bots-bulk");
@@ -757,7 +757,7 @@ fn a_bot_with_no_workflow_shows_no_role_rows() {
         "the Workflow roles part is missing: {}",
         app.tree()
     );
-    for role in ["implementer", "reviewer", "triage"] {
+    for role in ["implementer", "reviewer", "decision"] {
         assert!(
             app.find(&format!("#panel-bot-info-role-{role}")).is_none(),
             "workflow-less bot shows role {role}: {}",

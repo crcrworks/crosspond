@@ -79,7 +79,9 @@ mod input_requests;
 mod reply_expectations;
 mod rows;
 mod settings_bot;
+mod shared_bots;
 mod spawn;
+mod user_identity;
 mod subbots;
 mod tasks;
 pub(crate) mod browser;
@@ -566,7 +568,7 @@ fn canvas_space_id(chat_id: &str) -> Option<&str> {
 /// The portable `~` marker is a fallback, not an override — otherwise a
 /// canvas OpenTerminal that still says `~` (spaces watch not landed in the
 /// UI) would ignore the selected project encoded in `chatId`.
-fn resolve_open_terminal_cwd(
+pub(super) fn resolve_open_terminal_cwd(
     explicit: Option<String>,
     chat_cwd: Option<String>,
     space_cwd: Option<String>,
@@ -1061,6 +1063,12 @@ pub struct EngineRpc {
     /// The durable workflow wait service (issue #845): status reads its
     /// cache, and event intake hands posted events to open waits.
     workflow_waits: Option<crate::WorkflowWaits>,
+    /// Owner/member Shared Bot persistence (Shared Bot v1, PR 3).
+    shared_bots: crate::shared_bots::SharedBotStore,
+    /// Member-side pull-only Shared Bot replica sync, when peer links exist.
+    shared_bot_sync: Option<std::sync::Arc<crate::shared_bots_sync::SharedBotSync>>,
+    /// Local identity keys and device grants (Shared Bot v2, PR 1).
+    user_identity: crate::user_identity::UserIdentityStore,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1080,6 +1088,9 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// Device-local Vault (Settings → Vault); absent in bare test assemblies
+    /// until a handler attaches or opens `settings_dir/vault/`.
+    local_vault: Option<std::sync::Arc<crate::local_vault::LocalVault>>,
     /// The GUI machines this engine holds (issue #412); absent in bare test
     /// assemblies.
     desktops: Option<std::sync::Arc<zeron_desktop::Supervisor>>,
@@ -1142,6 +1153,8 @@ impl EngineRpc {
         let usage = sessions
             .usage_store()
             .unwrap_or_else(|| crate::usage::UsageStore::new(repos.data_dir()));
+        let shared_bots = crate::shared_bots::SharedBotStore::new(repos.data_dir());
+        let user_identity = crate::user_identity::UserIdentityStore::new(repos.data_dir());
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1166,6 +1179,9 @@ impl EngineRpc {
                 crate::workflow_publish::PublishRetryPolicy::default(),
             )),
             workflow_waits: None,
+            shared_bots,
+            shared_bot_sync: None,
+            user_identity,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1179,6 +1195,7 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            local_vault: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             bot_dashboards,
@@ -1213,8 +1230,20 @@ impl EngineRpc {
         dir: std::path::PathBuf,
         hosts_file: Option<std::path::PathBuf>,
     ) -> Self {
+        if !dir.as_os_str().is_empty() {
+            self.user_identity = crate::user_identity::UserIdentityStore::new(&dir);
+        }
         self.settings_dir = dir;
         self.direct_hosts_file = hosts_file;
+        self
+    }
+
+    /// Attach a specific identity store (tests and alternate data roots).
+    pub fn with_user_identity(
+        mut self,
+        user_identity: crate::user_identity::UserIdentityStore,
+    ) -> Self {
+        self.user_identity = user_identity;
         self
     }
 
@@ -1250,6 +1279,345 @@ impl EngineRpc {
     ) -> Self {
         self.mcp_servers = Some(mcp_servers);
         self
+    }
+
+    /// Attach the device-local Vault service.
+    pub fn with_local_vault(
+        mut self,
+        vault: std::sync::Arc<crate::local_vault::LocalVault>,
+    ) -> Self {
+        self.local_vault = Some(vault);
+        self
+    }
+
+    fn local_vault(&self) -> Result<std::sync::Arc<crate::local_vault::LocalVault>, RpcError> {
+        if let Some(vault) = self.local_vault.clone() {
+            return Ok(vault);
+        }
+        if self.settings_dir.as_os_str().is_empty() {
+            return Err(RpcError::Failed("Local Vault unavailable".into()));
+        }
+        crate::local_vault::LocalVault::open(&self.settings_dir)
+            .map(std::sync::Arc::new)
+            .map_err(|err| RpcError::Failed(format!("Local Vault unavailable: {err}")))
+    }
+
+    async fn local_vault_rpc(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let vault = self.local_vault()?;
+        match method {
+            methods::LOCAL_VAULT_STATUS => RpcReply::value(
+                &vault
+                    .status()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?,
+            ),
+            methods::LOCAL_VAULT_LIST => {
+                let status = vault
+                    .status()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let records = vault
+                    .list_views()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let connections = vault
+                    .connection_views()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "status": status,
+                    "records": records,
+                    "connections": connections,
+                }))
+            }
+            methods::LOCAL_VAULT_REVEAL => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    id: String,
+                    #[serde(default)]
+                    connection_id: Option<String>,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let material = match p.connection_id.as_deref() {
+                    Some(connection) => vault.material_for_use(&p.id, "reveal", Some(connection)),
+                    None => vault.reveal_material(&p.id),
+                }
+                .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "value": material.expose_for_grant() }))
+            }
+            methods::LOCAL_VAULT_DELETE => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let connections = vault
+                    .list_connections()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                for connection in connections {
+                    if connection.auth_ref.as_deref() == Some(p.id.as_str()) {
+                        let _ = vault.delete_connection(&connection.id);
+                    }
+                }
+                let deleted = vault
+                    .delete_secret(&p.id)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::LOCAL_VAULT_DELETE_CONNECTION => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {id}".into()))?;
+                let deleted = vault
+                    .delete_connection(&p.id)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+            }
+            methods::LOCAL_VAULT_SET_KILL_SWITCH => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    enabled: bool,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {enabled}".into()))?;
+                vault
+                    .set_kill_switch(p.enabled)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(
+                    &vault
+                        .status()
+                        .map_err(|err| RpcError::Failed(err.to_string()))?,
+                )
+            }
+            methods::LOCAL_VAULT_AUDIT => {
+                let entries = vault
+                    .audit()
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "entries": entries }))
+            }
+            methods::BROWSER_LOGIN_APPROVE => {
+                crate::rpc::browser::approve_login(self, &vault, params).await
+            }
+            methods::BROWSER_LOGIN_PENDING => RpcReply::value(&serde_json::json!({
+                "requests": crate::rpc::browser::pending_login_requests(),
+            })),
+            methods::PLUGIN_VAULT_ALLOW => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                    connection_id: String,
+                    #[serde(default)]
+                    actions: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId, actions}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let grant = host
+                    .allow_connection(&p.plugin_id, &p.connection_id, &p.actions)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({
+                    "pluginId": grant.plugin_id,
+                    "connectionId": grant.connection_id,
+                    "actions": grant.actions,
+                }))
+            }
+            methods::PLUGIN_VAULT_REVOKE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                    connection_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId, connectionId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                host.revoke_connection(&p.plugin_id, &p.connection_id)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "revoked": true }))
+            }
+            methods::PLUGIN_VAULT_CONNECTIONS => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    plugin_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {pluginId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let connections = host.connections_for_plugin(&p.plugin_id);
+                RpcReply::value(&serde_json::json!({ "connections": connections }))
+            }
+            methods::VAULT_ACTION_GET => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    confirmation_id: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {confirmationId}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let info = host
+                    .confirmation(&p.confirmation_id)
+                    .ok_or_else(|| RpcError::Failed("There is no pending confirmation".into()))?;
+                RpcReply::value(&info)
+            }
+            methods::VAULT_ACTION_CONFIRM => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    confirmation_id: String,
+                    allow: bool,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {confirmationId, allow}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                // The token stays inside the engine; only the decision is
+                // reported. A cancelled action discards the pending entry.
+                match host.decide_confirmation(&p.confirmation_id, p.allow) {
+                    Ok(_) => RpcReply::value(&serde_json::json!({
+                        "confirmationId": p.confirmation_id,
+                        "confirmed": true,
+                    })),
+                    Err(why) if !p.allow => RpcReply::value(&serde_json::json!({
+                        "confirmationId": p.confirmation_id,
+                        "confirmed": false,
+                        "cancelled": true,
+                        "said": why,
+                    })),
+                    Err(why) => Err(RpcError::Failed(why)),
+                }
+            }
+            methods::VAULT_OAUTH_START => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    service: String,
+                    #[serde(default)]
+                    account_label: Option<String>,
+                    #[serde(default)]
+                    scopes: Vec<String>,
+                    client_id: String,
+                    #[serde(default)]
+                    client_secret: Option<String>,
+                    authorization_endpoint: String,
+                    token_endpoint: String,
+                    redirect_uri: String,
+                    #[serde(default)]
+                    allowed_endpoints: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params).map_err(|_| {
+                    RpcError::BadParams(
+                        "expected {service, scopes, clientId, authorizationEndpoint, tokenEndpoint, redirectUri, allowedEndpoints}"
+                            .into(),
+                    )
+                })?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let started = host
+                    .start_oauth(
+                        &p.service,
+                        p.account_label.as_deref(),
+                        &p.scopes,
+                        &p.client_id,
+                        p.client_secret.as_deref(),
+                        &p.authorization_endpoint,
+                        &p.token_endpoint,
+                        &p.redirect_uri,
+                        &p.allowed_endpoints,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&started)
+            }
+            methods::VAULT_OAUTH_COMPLETE => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    state: String,
+                    code: String,
+                }
+                let p: Params = serde_json::from_value(params)
+                    .map_err(|_| RpcError::BadParams("expected {state, code}".into()))?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let view = host
+                    .complete_oauth(&p.state, &p.code)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "connection": view }))
+            }
+            methods::VAULT_CONNECTION_SAVE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    service: String,
+                    #[serde(default)]
+                    account_label: Option<String>,
+                    #[serde(default)]
+                    username: Option<String>,
+                    #[serde(default)]
+                    email: Option<String>,
+                    secret: String,
+                    #[serde(default)]
+                    totp_secret: Option<String>,
+                    #[serde(default)]
+                    allowed_endpoints: Vec<String>,
+                }
+                let p: Params = serde_json::from_value(params).map_err(|_| {
+                    RpcError::BadParams(
+                        "expected {service, secret, allowedEndpoints}".into(),
+                    )
+                })?;
+                let host = self
+                    .plugins
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Plugins aren't available here".into()))?
+                    .vault_host();
+                let view = host
+                    .save_password_connection(
+                        &p.service,
+                        p.account_label.as_deref(),
+                        p.username.as_deref(),
+                        p.email.as_deref(),
+                        &p.secret,
+                        p.totp_secret.as_deref(),
+                        &p.allowed_endpoints,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "connection": view }))
+            }
+            _ => Err(RpcError::Failed("unknown Local Vault method".into())),
+        }
     }
 
     /// What `GetDirectSync` answers: the runtime's live listener (or off).
@@ -1316,6 +1684,17 @@ impl EngineRpc {
     /// Attach the pinned peer dialer (ADR 0084 §1).
     pub fn with_peer_links(mut self, links: std::sync::Arc<crate::peer_links::PeerLinks>) -> Self {
         self.peer_links = Some(links);
+        self
+    }
+
+    /// Attach the engine's Shared Bot store and member sync loop.
+    pub fn with_shared_bots(
+        mut self,
+        shared_bots: crate::shared_bots::SharedBotStore,
+        shared_bot_sync: Option<std::sync::Arc<crate::shared_bots_sync::SharedBotSync>>,
+    ) -> Self {
+        self.shared_bots = shared_bots;
+        self.shared_bot_sync = shared_bot_sync;
         self
     }
 
@@ -3168,6 +3547,43 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_BROWSER_DECISION_MODEL
             | methods::GET_TITLE_MODEL
             | methods::SET_TITLE_MODEL
+            | methods::GET_BOT_MODEL_DEFAULT
+            | methods::SET_BOT_MODEL_DEFAULT
+            // Bot, subbot, role-binding and preset settings may name a model
+            // that belongs to a remote device. They travel to that device so
+            // its own harness catalog validates the binding, instead of the
+            // caller's local binary being demanded (issue #1180).
+            | methods::CREATE_BOT
+            | methods::SET_BOT_BINDING
+            | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
+            | methods::SET_BOT_TITLE_MODEL
+            | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
+            | methods::SET_BOT_TOOL_PROFILE
+            | methods::SET_BOT_THREAD_LIMITS
+            | methods::SET_BOT_SEND_MODE
+            | methods::SET_BOT_INSTRUCTIONS
+            | methods::SET_BOT_MEMORY
+            | methods::RENAME_BOT
+            | methods::SET_BOT_ARCHIVED
+            | methods::DELETE_BOT
+            | methods::NEW_BOT_CHAT
+            | methods::OPEN_BOT_CONVERSATION
+            | methods::CREATE_SUBBOT
+            | methods::CONFIGURE_SUBBOT
+            | methods::SET_SUBBOT_DONE
+            | methods::SET_ROLE_BINDING
+            | methods::LIST_PRESETS
+            | methods::CREATE_PRESET
+            | methods::UPDATE_PRESET
+            | methods::LIST_SUBBOTS
+            | methods::LIST_ROLE_BINDINGS
+            | methods::DUPLICATE_PRESET
+            | methods::DELETE_PRESET
+            | methods::PREVIEW_PRESET_APPLY
+            | methods::APPLY_PRESET
             | methods::GET_COMMIT_CREDIT
             | methods::SET_COMMIT_CREDIT
             | methods::GET_ASYNC_DELEGATION
@@ -4132,16 +4548,144 @@ impl EngineRpc {
     }
 }
 
+impl EngineRpc {
+    /// The device that owns the row a settings call edits, when the call
+    /// names one (a bot id, a subbot id, or the device a new subbot is made
+    /// on). `None` leaves the call on this device.
+    fn settings_device_for(&self, method: &str, params: &serde_json::Value) -> Option<String> {
+        let id = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| params.get(*key).and_then(|value| value.as_str()))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        match method {
+            methods::SET_BOT_BINDING
+            | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
+            | methods::SET_BOT_TITLE_MODEL
+            | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_MCP_SERVERS
+            | methods::SET_BOT_DEVELOPMENT_WORKFLOW
+            | methods::SET_BOT_TOOL_PROFILE
+            | methods::SET_BOT_THREAD_LIMITS
+            | methods::SET_BOT_SEND_MODE
+            | methods::SET_BOT_INSTRUCTIONS
+            | methods::SET_BOT_MEMORY
+            | methods::RENAME_BOT
+            | methods::SET_BOT_ARCHIVED
+            | methods::DELETE_BOT
+            | methods::NEW_BOT_CHAT
+            | methods::OPEN_BOT_CONVERSATION
+            | methods::PREVIEW_PRESET_APPLY
+            | methods::APPLY_PRESET => {
+                let bot_id = id(&["botId", "bot"])?;
+                self.workspace.bot(bot_id).ok().flatten().map(|bot| bot.device_id)
+            }
+            // A new bot is made where its home and row live: the caller may
+            // name that device directly (issue #1200).
+            methods::CREATE_BOT => id(&["deviceId", "targetDeviceId"]).map(str::to_owned),
+            methods::CREATE_SUBBOT => id(&["deviceId"]).map(str::to_owned),
+            methods::CONFIGURE_SUBBOT | methods::SET_SUBBOT_DONE => {
+                let subbot_id = id(&["subbotId", "subbot"])?;
+                self.workspace
+                    .subbot(subbot_id)
+                    .ok()
+                    .flatten()
+                    .map(|subbot| subbot.device_id)
+            }
+            methods::SET_ROLE_BINDING => {
+                if let Some(bot_id) = id(&["botId", "bot"]) {
+                    self.workspace.bot(bot_id).ok().flatten().map(|bot| bot.device_id)
+                } else {
+                    let subbot_id = id(&["subbotId", "subbot"])?;
+                    self.workspace
+                        .subbot(subbot_id)
+                        .ok()
+                        .flatten()
+                        .map(|subbot| subbot.device_id)
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         // An agent's chats: capped at its own access, runs as the chat is
         // set, attributed by Crosspond (rpc/agent_gate.rs). Before forwarding.
-        let params = self.agent_gate(method, params)?;
+        let mut params = self.agent_gate(method, params)?;
+        // A settings call whose row lives on another device goes to that
+        // device even when the caller named only the bot or subbot: its own
+        // catalog is the one that can check the model binding (issue #1180).
+        if params
+            .get("targetDeviceId")
+            .and_then(|v| v.as_str())
+            .is_none()
+            && let Some(device) = self.settings_device_for(method, &params)
+            && device != self.doc_host.device_id()
+        {
+            params["targetDeviceId"] = serde_json::Value::String(device);
+        }
         // Machine stats: answered here, or asked of another of the
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
+        }
+        // Shared Bot v1 PR 3: invites, revocation, owner-verified profiles and
+        // idempotent submissions, and pull-only replica documents. These run
+        // only over local app IPC or authenticated pinned direct peer links.
+        if matches!(
+            method,
+            methods::CREATE_USER_ID
+                | methods::GET_USER_ID
+                | methods::CREATE_DEVICE_LINK_OFFER
+                | methods::APPROVE_DEVICE_LINK_OFFER
+                | methods::ACCEPT_DEVICE_LINK_ANSWER
+                | methods::LIST_DEVICE_GRANTS
+        ) {
+            return self.handle_user_identity(method, params);
+        }
+        if matches!(
+            method,
+            methods::SHARED_BOT_INVITE
+                | methods::ACCEPT_SHARED_BOT_INVITE
+                | methods::REVOKE_SHARED_BOT_MEMBER
+                | methods::REVOKE_SHARED_BOT_MEMBER_DEVICE
+                | methods::LINK_SHARED_BOT_DEVICE
+                | methods::ADD_SHARED_BOT_MEMBER_DEVICE
+                | methods::APPROVE_SHARED_BOT_MEMBER_DEVICE
+                | methods::LIST_SHARED_BOT_MEMBER_DEVICES
+                | methods::UPDATE_MY_SHARED_MEMBER_PROFILE
+                | methods::SUBMIT_SHARED_MESSAGE
+                | methods::SUBMIT_SHARED_MEMORY_PROPOSAL
+                | methods::DECLINE_SHARED_MEMORY_PROPOSAL
+                | methods::WITHDRAW_SHARED_MEMORY_PROPOSAL
+                | methods::PULL_SHARED_BOT_DOCUMENT
+                | methods::PULL_SHARED_MEMORY_DOCUMENT
+                | methods::PULL_SHARED_BOT_REPLICA
+                | methods::CREATE_SHARED_ROOM
+                | methods::UPDATE_SHARED_ROOM
+                | methods::SET_SHARED_ROOM_ARCHIVED
+                | methods::CREATE_SHARED_BOT
+                | methods::GET_SHARED_BOTS
+                | methods::WATCH_SHARED_BOTS
+                | methods::PREVIEW_SHARED_MESSAGE
+                | methods::ENQUEUE_SHARED_OUTBOX_ITEM
+                | methods::LIST_SHARED_OUTBOX
+                | methods::FLUSH_SHARED_OUTBOX
+                | methods::DISCARD_SHARED_OUTBOX_ITEM
+                | methods::LINK_SHARED_BOT
+                | methods::UNLINK_SHARED_BOT
+                | methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT
+                | methods::PREVIEW_SHARED_MEMORY_EDIT
+                | methods::APPLY_SHARED_MEMORY_EDIT
+                | methods::ROLLBACK_SHARED_MEMORY_ENTRY
+                | methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT
+        ) {
+            return self.handle_shared_bots(method, params).await;
         }
         // Discovery, a pasted string, and a host added from one (issue #436
         // §2 and §3): the client half of direct sync, answered here because
@@ -4163,6 +4707,9 @@ impl RpcService for EngineRpc {
             }
             if method == methods::ADD_DIRECT_HOST {
                 return self.add_direct_host(params).await;
+            }
+            if method == methods::ENROLL_DIRECT_PEER {
+                return self.enroll_direct_peer(params).await;
             }
         }
         // Device-addressed routing: forward calls that target another device over its
@@ -4305,6 +4852,28 @@ impl RpcService for EngineRpc {
                 params,
             ))
             .await;
+        }
+        if matches!(
+            method,
+            methods::LOCAL_VAULT_STATUS
+                | methods::LOCAL_VAULT_LIST
+                | methods::LOCAL_VAULT_REVEAL
+                | methods::LOCAL_VAULT_DELETE
+                | methods::LOCAL_VAULT_DELETE_CONNECTION
+                | methods::LOCAL_VAULT_SET_KILL_SWITCH
+                | methods::LOCAL_VAULT_AUDIT
+                | methods::BROWSER_LOGIN_APPROVE
+                | methods::BROWSER_LOGIN_PENDING
+                | methods::PLUGIN_VAULT_ALLOW
+                | methods::PLUGIN_VAULT_REVOKE
+                | methods::PLUGIN_VAULT_CONNECTIONS
+                | methods::VAULT_ACTION_GET
+                | methods::VAULT_ACTION_CONFIRM
+                | methods::VAULT_OAUTH_START
+                | methods::VAULT_OAUTH_COMPLETE
+                | methods::VAULT_CONNECTION_SAVE
+        ) {
+            return Box::pin(self.local_vault_rpc(method, params)).await;
         }
         if crate::cloud_client::handles(method) {
             // The person wakes a chat's machine (a size picked, a fresh one):
@@ -4493,6 +5062,7 @@ impl RpcService for EngineRpc {
                 )
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let models = self.agent_accounts.models_for_listing(p.harness, models);
                 // A catalog that changed is told to plugins (models.updated).
                 if let Some(plugins) = &self.plugins {
                     plugins.agents().observe_models(p.harness, &models);
@@ -4586,6 +5156,14 @@ impl RpcService for EngineRpc {
                 self.list_input_requests(params)
             }
             methods::RESPOND_INPUT => Box::pin(self.respond_input_rpc(params)).await,
+            methods::REQUEST_VAULT_SECRET => self.request_vault_secret(params),
+            methods::GET_VAULT_SECRET_REQUEST => self.get_vault_secret_request(params),
+            methods::RESPOND_VAULT_SECRET => self.respond_vault_secret(params),
+            methods::REQUEST_PRIVILEGED_COMMAND => self.request_privileged_command(params),
+            methods::GET_PRIVILEGED_COMMAND_REQUEST => {
+                self.get_privileged_command_request(params)
+            }
+            methods::RESPOND_PRIVILEGED_COMMAND => self.respond_privileged_command(params),
             methods::CANCEL_INPUT_REQUEST => self.cancel_input_request(params),
             methods::LIST_INPUT_GRANTS => self.list_input_grants(params),
             methods::REVOKE_INPUT_GRANT => self.revoke_input_grant(params),
@@ -6915,10 +7493,13 @@ impl RpcService for EngineRpc {
                     Some(space_id) => {
                         let space = self.local_project_action_space(space_id)?;
                         let space_root = std::fs::canonicalize(&space.path)
+                            .and_then(|path| zeron_harness::process::plain_current_dir(&path))
                             .map_err(|_| RpcError::Failed("Project root is unavailable".into()))?;
-                        let repo_root = std::fs::canonicalize(&p.repo_path).map_err(|_| {
-                            RpcError::Failed("Worktree repository is unavailable".into())
-                        })?;
+                        let repo_root = std::fs::canonicalize(&p.repo_path)
+                            .and_then(|path| zeron_harness::process::plain_current_dir(&path))
+                            .map_err(|_| {
+                                RpcError::Failed("Worktree repository is unavailable".into())
+                            })?;
                         if space_root != repo_root {
                             return Err(RpcError::Failed(
                                 "Worktree repository does not match project space".into(),
@@ -6945,6 +7526,9 @@ impl RpcService for EngineRpc {
                     {
                         Ok(Some(action)) => {
                             let worktree_root = std::fs::canonicalize(&outcome.worktree.path)
+                                .and_then(|path| {
+                                    zeron_harness::process::plain_current_dir(&path)
+                                })
                                 .unwrap_or_else(|_| outcome.worktree.path.clone().into());
                             match crate::project_actions::launch_project_setup_action(
                                 &self.terminals,
@@ -7063,7 +7647,11 @@ impl RpcService for EngineRpc {
                     .ok_or_else(|| {
                         RpcError::Failed("Project chat checkout is unavailable".into())
                     })?;
+                let checkout = zeron_harness::process::plain_current_dir(&checkout).map_err(
+                    |_| RpcError::Failed("Project chat checkout is unavailable".into()),
+                )?;
                 let project_root = std::fs::canonicalize(&space.path)
+                    .and_then(|path| zeron_harness::process::plain_current_dir(&path))
                     .map_err(|_| RpcError::Failed("Project root is unavailable".into()))?;
                 let action = self
                     .project_actions
@@ -8529,6 +9117,45 @@ mod tests {
             methods::GET_WORKFLOW_SKILL,
             methods::LIST_WORKFLOW_TEMPLATES,
             methods::RECORD_WORKFLOW_VERDICT,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
+        // Bot, subbot, role-binding and preset settings travel to the device
+        // whose catalog can validate the model binding (issue #1180).
+        for method in [
+            methods::GET_BOT_MODEL_DEFAULT,
+            methods::SET_BOT_MODEL_DEFAULT,
+            methods::SET_BOT_BINDING,
+            methods::SET_BOT_THREADS,
+            methods::SET_BOT_DECISION_MODEL,
+            methods::SET_BOT_TITLE_MODEL,
+            methods::SET_BOT_SKILLS,
+            methods::SET_BOT_MCP_SERVERS,
+            methods::SET_BOT_DEVELOPMENT_WORKFLOW,
+            methods::SET_BOT_TOOL_PROFILE,
+            methods::SET_BOT_THREAD_LIMITS,
+            methods::SET_BOT_SEND_MODE,
+            methods::SET_BOT_INSTRUCTIONS,
+            methods::SET_BOT_MEMORY,
+            methods::RENAME_BOT,
+            methods::SET_BOT_ARCHIVED,
+            methods::DELETE_BOT,
+            methods::NEW_BOT_CHAT,
+            methods::OPEN_BOT_CONVERSATION,
+            methods::CREATE_SUBBOT,
+            methods::CONFIGURE_SUBBOT,
+            methods::SET_SUBBOT_DONE,
+            methods::SET_ROLE_BINDING,
+            methods::LIST_PRESETS,
+            methods::LIST_SUBBOTS,
+            methods::LIST_ROLE_BINDINGS,
+            methods::CREATE_PRESET,
+            methods::UPDATE_PRESET,
+            methods::DUPLICATE_PRESET,
+            methods::DELETE_PRESET,
+            methods::PREVIEW_PRESET_APPLY,
+            methods::APPLY_PRESET,
         ] {
             assert!(forwardable(method), "{method}");
             assert!(!is_stream_method(method), "{method}");

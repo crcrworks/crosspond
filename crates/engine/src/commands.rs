@@ -337,6 +337,200 @@ impl Commands {
         })
     }
 
+    /// Run one command with administrator privileges for the person who just
+    /// authorised it in a masked card. The password is held only in host
+    /// memory, handed to sudo through a private one-shot askpass socket, and
+    /// overwritten before this returns; it never enters argv, the
+    /// environment, a file, or the output. `sudo -k` clears any timestamp
+    /// before and after, so the elevation cannot be reused.
+    pub async fn run_privileged(
+        &self,
+        cwd: &str,
+        command: &str,
+        timeout: Duration,
+        secret: String,
+    ) -> Result<RunOutcome, String> {
+        let sudo = if std::path::Path::new("/usr/bin/sudo").exists() {
+            std::path::PathBuf::from("/usr/bin/sudo")
+        } else {
+            std::path::PathBuf::from("sudo")
+        };
+        self.run_privileged_with(cwd, command, timeout, secret, sudo, None)
+            .await
+    }
+
+    async fn run_privileged_with(
+        &self,
+        cwd: &str,
+        command: &str,
+        timeout: Duration,
+        secret: String,
+        sudo: std::path::PathBuf,
+        exe: Option<std::path::PathBuf>,
+    ) -> Result<RunOutcome, String> {
+        #[cfg(not(unix))]
+        {
+            let _ = (cwd, command, timeout, secret, sudo, exe);
+            return Err("Administrator elevation is available on macOS and Linux only".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+            let mut secret = secret;
+            if command.trim().is_empty() {
+                crate::privileged::zeroize_string(&mut secret);
+                return Err("The command is empty".into());
+            }
+            if !std::fs::metadata(cwd).is_ok_and(|m| m.is_dir()) {
+                crate::privileged::zeroize_string(&mut secret);
+                return Err(format!("No folder {cwd} on this device"));
+            }
+            let _slot = match self.inner.running.try_acquire() {
+                Ok(slot) => slot,
+                Err(_) => {
+                    crate::privileged::zeroize_string(&mut secret);
+                    return Err(format!(
+                        "{MAX_RUNNING} commands are already running on this device: wait for one to finish"
+                    ));
+                }
+            };
+            let timeout = timeout.min(MAX_TIMEOUT);
+            let started = Instant::now();
+            let secret = crate::privileged::SharedSecret::new(secret);
+            let socket_path = std::env::temp_dir().join(format!(
+                "zeron-sudo-{}.sock",
+                uuid::Uuid::new_v4().simple()
+            ));
+            let _ = std::fs::remove_file(&socket_path);
+            let listener = tokio::net::UnixListener::bind(&socket_path)
+                .map_err(|e| format!("Couldn't start the elevation helper: {e}"))?;
+            let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
+            let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+            let helper_socket = socket_path.to_string_lossy().into_owned();
+            let helper_token = token.clone();
+            let env_token = token.clone();
+            let server_secret = secret.clone();
+            let server = tokio::spawn(async move {
+                let mut served = 0usize;
+                while served < 3 {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let token = helper_token.clone();
+                    let secret = server_secret.clone();
+                    tokio::spawn(async move {
+                        let (reader, mut writer) = tokio::io::split(&mut stream);
+                        let mut reader = tokio::io::BufReader::new(reader);
+                        let mut line = String::new();
+                        let read = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            reader.read_line(&mut line),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or(0);
+                        let valid = read > 0 && line.trim_end_matches(['\r', '\n']) == token;
+                        let answer: &[u8] = if valid { secret.as_bytes() } else { b"" };
+                        if valid {
+                            let _ = writer.write_all(answer).await;
+                            let _ = writer.write_all(b"\n").await;
+                        } else {
+                            let _ = writer.write_all(b"\n").await;
+                        }
+                        let _ = writer.flush().await;
+                        valid
+                    });
+                    served += 1;
+                }
+            });
+
+            let exe = match exe {
+                Some(exe) => exe,
+                None => std::env::current_exe()
+                    .map_err(|e| format!("Couldn't find this executable for elevation: {e}"))?,
+            };
+            let shell = self.inner.shell.clone();
+            let mut cmd = tokio::process::Command::new(&sudo);
+            cmd.arg("-k")
+                .arg("-A")
+                .arg("--")
+                .arg(&shell)
+                .arg("-c")
+                .arg(command);
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("ZERON_") {
+                    cmd.env_remove(key);
+                }
+            }
+            cmd.env("SUDO_ASKPASS", &exe)
+                .env(crate::privileged::ASKPASS_ENV, "1")
+                .env(crate::privileged::SOCKET_ENV, &helper_socket)
+                .env(crate::privileged::TOKEN_ENV, &env_token)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("PAGER", "cat")
+                .env("GIT_PAGER", "cat")
+                .env("GIT_TERMINAL_PROMPT", "0");
+            zeron_harness::compose_user_path(&mut cmd);
+            owned::configure(&mut cmd);
+
+            let spawned = cmd.spawn();
+            let mut child = match spawned {
+                Ok(child) => owned::Child::new(child),
+                Err(e) => {
+                    server.abort();
+                    let _ = std::fs::remove_file(&socket_path);
+                    let _ = run_sudo_cleanup(&sudo).await;
+                    return Err(format!("Couldn't start sudo: {e}"));
+                }
+            };
+            let (sender, mut chunks) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+            let readers = pumps(&mut child, sender);
+            let mut output = Capped::default();
+            let deadline = tokio::time::Instant::now() + timeout;
+            let mut status = None;
+            let timed_out = loop {
+                tokio::select! {
+                    exited = child.wait() => {
+                        status = exited.ok();
+                        break false;
+                    }
+                    Some(chunk) = chunks.recv() => output.push(&chunk),
+                    () = tokio::time::sleep_until(deadline) => break true,
+                }
+            };
+            if timed_out {
+                child.shutdown(GRACE).await;
+            }
+            drain(&mut chunks, |chunk| output.push(chunk)).await;
+            for reader in readers {
+                reader.abort();
+            }
+            drop(child);
+            server.abort();
+            let _ = std::fs::remove_file(&socket_path);
+            // Clear the timestamp sudo created after authenticating, so the
+            // elevation cannot be reused by a later command.
+            let _ = run_sudo_cleanup(&sudo).await;
+
+            let (output, omitted_bytes) = output.finish();
+            let output = secret.redact(output);
+            Ok(RunOutcome {
+                exit_code: if timed_out { None } else { status.and_then(|s| s.code()) },
+                output,
+                omitted_bytes,
+                timed_out,
+                duration_ms: started.elapsed().as_millis() as u64,
+                cwd: None,
+            })
+        }
+    }
+
     /// Start `command` in `cwd` and leave it running, for `chat`.
     pub fn start(
         &self,
@@ -718,6 +912,24 @@ impl ShellKind {
 /// The variable naming the file a command writes the folder it ended in to
 /// ([`ShellKind::script`]).
 const FOLDER_FILE_ENV: &str = "ZERON_COMMAND_FOLDER_FILE";
+
+/// Clear sudo's cached timestamp without a password, with a short bound.
+async fn run_sudo_cleanup(sudo: &std::path::Path) -> Result<(), String> {
+    let mut cmd = Command::new(sudo);
+    cmd.arg("-k")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("ZERON_") {
+            cmd.env_remove(key);
+        }
+    }
+    zeron_harness::compose_user_path(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    Ok(())
+}
 
 /// Start the shell on `script` in `cwd` as an owned process. Crosspond's own
 /// variables (its edge token, a Cloud machine's enrollment code, its ports)
@@ -1388,6 +1600,123 @@ mod tests {
         );
         assert_eq!(CommandTask::parse("cmd-1"), Some(("cmd-1".into(), None)));
         assert_eq!(CommandTask::parse("bash_1"), None);
+    }
+
+    fn write_executable(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// A stand-in for `sudo` and its askpass program: it checks that the
+    /// password is neither in argv nor the environment, fetches it through
+    /// the one-shot askpass socket protocol, and runs the shell command.
+    /// It also prints the fetched password once to prove output redaction.
+    fn fake_sudo(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let log = dir.join("sudo.log");
+        let sudo = dir.join("sudo");
+        let askpass = dir.join("askpass.py");
+        let log_q = log.to_string_lossy().replace('\'', "'\\''");
+        let sudo_script = format!(
+            "#!/bin/sh\nLOG='{log_q}'\n\
+             if [ \"$1\" = \"-k\" ] && [ $# -eq 1 ]; then echo cleanup >> \"$LOG\"; exit 0; fi\n\
+             echo \"args:$*\" >> \"$LOG\"\n\
+             if env | grep -q 'hunter2-sudo-secret'; then echo LEAK_ENV >> \"$LOG\"; exit 91; fi\n\
+             for a in \"$@\"; do case \"$a\" in *hunter2*) echo LEAK_ARGV >> \"$LOG\"; exit 92;; esac; done\n\
+             if [ \"$1 $2 $3\" != \"-k -A --\" ]; then echo BAD_ARGS >> \"$LOG\"; exit 93; fi\n\
+             pw=\"$(\"$SUDO_ASKPASS\")\" || exit 94\n\
+             if [ \"$pw\" = \"hunter2-sudo-secret\" ]; then echo password-ok >> \"$LOG\"; else echo password-bad >> \"$LOG\"; exit 95; fi\n\
+             echo \"askpass-said:$pw\"\n\
+             shift 3\n\
+             shell=\"$1\"; shift\n\
+             exec \"$shell\" \"$@\"\n"
+        );
+        let askpass_script = r#"#!/usr/bin/env python3
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(os.environ['ZERON_SUDO_ASKPASS_SOCKET'])
+s.sendall((os.environ['ZERON_SUDO_ASKPASS_TOKEN'] + '\n').encode())
+data = b''
+while not data.endswith(b'\n'):
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    data += chunk
+sys.stdout.write(data.decode())
+"#;
+        write_executable(&sudo, &sudo_script);
+        write_executable(&askpass, askpass_script);
+        (sudo, askpass, log)
+    }
+
+    #[tokio::test]
+    async fn a_privileged_command_uses_askpass_once_clears_sudo_and_redacts_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sudo, askpass, log) = fake_sudo(dir.path());
+        let commands = sh();
+        let ran = commands
+            .run_privileged_with(
+                dir.path().to_str().unwrap(),
+                "echo ran-in-command",
+                Duration::from_secs(20),
+                "hunter2-sudo-secret".into(),
+                sudo,
+                Some(askpass),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ran.exit_code, Some(0), "{ran:?}");
+        assert!(!ran.timed_out);
+        assert!(ran.output.contains("ran-in-command"), "{ran:?}");
+        assert!(
+            ran.output.contains("askpass-said:[password]"),
+            "{ran:?}"
+        );
+        assert!(!ran.output.contains("hunter2-sudo-secret"), "{ran:?}");
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(logged.contains("password-ok"), "{logged}");
+        assert!(logged.contains("cleanup"), "{logged}");
+        assert!(
+            logged.contains("args:-k -A -- /bin/sh -c echo ran-in-command"),
+            "{logged}"
+        );
+        assert!(!logged.contains("hunter2-sudo-secret"), "{logged}");
+        assert!(!logged.contains("LEAK_ENV"), "{logged}");
+        assert!(!logged.contains("LEAK_ARGV"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn a_privileged_command_times_out_and_still_clears_sudo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sudo, askpass, log) = fake_sudo(dir.path());
+        let started = Instant::now();
+        let ran = sh()
+            .run_privileged_with(
+                dir.path().to_str().unwrap(),
+                "sleep 30",
+                Duration::from_millis(300),
+                "hunter2-sudo-secret".into(),
+                sudo,
+                Some(askpass),
+            )
+            .await
+            .unwrap();
+        assert!(ran.timed_out, "{ran:?}");
+        assert!(ran.exit_code.is_none());
+        assert!(started.elapsed() < Duration::from_secs(8));
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(logged.contains("cleanup"), "{logged}");
+        let empty = sh()
+            .run_privileged_with(
+                dir.path().to_str().unwrap(),
+                "   ",
+                Duration::from_secs(5),
+                "hunter2-sudo-secret".into(),
+                dir.path().join("sudo"),
+                Some(dir.path().join("askpass.py")),
+            )
+            .await;
+        assert_eq!(empty.unwrap_err(), "The command is empty");
     }
 
     #[test]

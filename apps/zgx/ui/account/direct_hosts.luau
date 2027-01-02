@@ -9,6 +9,7 @@
 --   direct.validate(text)  what a pasted string claims: a promise of
 --                        {name?, host, port, reachable, problem?}
 --   direct.add(text, name?, platform?)  pair with it: a promise of its row
+--   direct.enroll_peer(id)  ask the host to approve this engine as a peer
 --   direct.activate(id)  use it from now on
 --   direct.use_local()   work on this machine, keeping every paired host
 --                        (issue #826)
@@ -35,8 +36,12 @@ export type PairedHost = {
 	-- The peer's own engine device id, when it answered `/direct/self`
 	-- (ADR 0084 §1). A host without one is an edge or a viewer string.
 	deviceId: string?,
-	-- Whether it runs a Crosspond engine, and whether this device's listener
-	-- also lets it in, so the link works both ways (S7).
+	-- The host machine's engine device id, even when this row is only a
+	-- viewer pairing whose own `deviceId` is `host` (ADR 0084 §1).
+	hostDeviceId: string?,
+	-- Whether it is an engine peer (a direct link a spawn may use), and
+	-- whether this device's listener also lets it in (S7).
+	peer: boolean?,
 	runsEngine: boolean?,
 	pairedBack: boolean?,
 }
@@ -73,10 +78,40 @@ M.scanning = ui.state("direct_scanning", false)
 M.scan_error = ui.state("direct_scan_error", nil :: string?)
 
 local function word(err: any): string
-	if type(err) == "table" or type(err) == "userdata" then
-		return err.message or "failed"
+	if type(err) == "string" then
+		return err
 	end
-	return tostring(err)
+	if type(err) == "table" then
+		local ok, message = pcall(function(): any
+			return err.message
+		end)
+		if ok and type(message) == "string" and message ~= "" then
+			return message
+		end
+	end
+	local ok, text = pcall(tostring, err)
+	if ok and type(text) == "string" and text ~= "" then
+		return text
+	end
+	return "failed"
+end
+
+-- The engine device id of the active paired host, when this engine works
+-- through one: a peer row's own engine id (ADR 0084 §1). A viewer-only row
+-- has no engine to run a chat on, so it is not a device context.
+function M.engine_device(): string?
+	if M.local_mode:get() then
+		return nil
+	end
+	local active = M.active:get()
+	for _, h in M.hosts:get() or {} do
+		if (active ~= nil and h.id == active) or (active == nil and h.active == true) then
+			if h.peer == true then
+				return h.hostDeviceId or h.deviceId
+			end
+		end
+	end
+	return nil
 end
 
 -- In use first, then by name: the row a person reaches for is at the top.
@@ -93,34 +128,49 @@ end
 
 -- Each load's answer counts only while it is the latest.
 local asked = 0
+local function failed(mine: number, err: any)
+	if mine ~= asked then
+		return
+	end
+	local why = word(err)
+	M.status:set("failed")
+	M.error:set(why)
+end
 function M.load(visit: boolean?)
 	asked += 1
 	local mine = asked
 	if visit and #M.hosts:peek() == 0 then
 		M.status:set("loading")
 	end
-	host.call("settings.direct_hosts"):after(function(answer: any)
-		if mine ~= asked then
-			return
-		end
-		ui.batch(function()
-			M.hosts:set(ordered(answer.hosts or {}))
-			M.active:set(answer.active)
-			-- (An older engine has no `local` field; no active host still means
-			-- this machine is what it works as.)
-			M.local_mode:set(if answer["local"] ~= nil then answer["local"] == true else answer.active == nil)
-			M.applies:set(answer.applies ~= false)
-			M.status:set("ready")
-			M.error:set(nil)
+	-- (A host without this action throws synchronously, and a stand-in may
+	-- answer with nil: either way the list falls into its error state instead
+	-- of breaking the shell's mount.)
+	local ok, err = pcall(function()
+		host.call("settings.direct_hosts"):after(function(answer: any)
+			if mine ~= asked then
+				return
+			end
+			if type(answer) ~= "table" then
+				failed(mine, "failed")
+				return
+			end
+			ui.batch(function()
+				M.hosts:set(ordered(answer.hosts or {}))
+				M.active:set(answer.active)
+				-- (An older engine has no `local` field; no active host still means
+				-- this machine is what it works as.)
+				M.local_mode:set(if answer["local"] ~= nil then answer["local"] == true else answer.active == nil)
+				M.applies:set(answer.applies ~= false)
+				M.status:set("ready")
+				M.error:set(nil)
+			end)
+		end, function(err: any)
+			failed(mine, err)
 		end)
-	end, function(err: any)
-		if mine ~= asked then
-			return
-		end
-		local why = word(err)
-		M.status:set(why)
-		M.error:set(why)
 	end)
+	if not ok then
+		failed(mine, err)
+	end
 end
 
 -- Who is out there, not paired yet. A sweep is the tailnet's, so it costs a
@@ -196,6 +246,17 @@ function M.activate(id: string)
 		return
 	end
 	switched("settings.activate_direct_host", { id = id })
+end
+
+-- Ask the host `id` to approve this engine as a peer (ADR 0084 §1, issue
+-- #1200): the person at that machine answers in its Settings → Devices, and
+-- the next load shows the row as a peer a thread can be placed on.
+function M.enroll_peer(id: string): any
+	local promise = host.call("settings.enroll_direct_peer", { id = id })
+	promise:after(function()
+		M.load()
+	end)
+	return promise
 end
 
 -- Work on this machine again without forgetting the hosts paired with it

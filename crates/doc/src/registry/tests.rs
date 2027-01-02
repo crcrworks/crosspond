@@ -1214,6 +1214,7 @@ fn subbot(id: &str, name: &str, scope: zeron_proto::SubbotScope) -> zeron_proto:
         memory: zeron_proto::SubbotMemory::Inherit,
         skills: Vec::new(),
         mcp_servers: Vec::new(),
+        read_only: false,
         done_at: None,
         created_at: ts(1_000),
         updated_at: None,
@@ -1229,6 +1230,7 @@ fn subbots_round_trip_through_every_mutator() {
     let mut ws = RegistryDoc::new(device);
     let mut row = subbot("ada-reviewer", "reviewer", zeron_proto::SubbotScope::Own);
     row.owner_bot_id = Some("ada".into());
+    row.read_only = true;
     ws.upsert_subbot(&row).unwrap();
 
     let read = ws.subbot("ada-reviewer").unwrap().expect("the row");
@@ -1238,6 +1240,7 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(read.owner_bot_id.as_deref(), Some("ada"));
     assert_eq!(read.device_id, device);
     assert!(read.model.inherit_parent);
+    assert!(read.read_only);
     assert_eq!(read.memory, zeron_proto::SubbotMemory::Inherit);
     assert!(read.done_at.is_none());
     assert_eq!(ws.read_subbots().unwrap().len(), 1);
@@ -1284,6 +1287,7 @@ fn subbots_round_trip_through_every_mutator() {
         ws.set_subbot_memory("ada-reviewer", zeron_proto::SubbotMemory::Own)
             .unwrap()
     );
+    assert!(ws.set_subbot_read_only("ada-reviewer", false).unwrap());
     assert!(
         ws.set_subbot_home("ada-reviewer", "/home/u/.zeron/bots/ada-reviewer")
             .unwrap()
@@ -1300,6 +1304,7 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(read.skills, vec!["review".to_string()]);
     assert_eq!(read.mcp_servers, vec!["github".to_string()]);
     assert_eq!(read.memory, zeron_proto::SubbotMemory::Own);
+    assert!(!read.read_only);
     assert_eq!(
         read.home.as_deref(),
         Some("/home/u/.zeron/bots/ada-reviewer")
@@ -1318,9 +1323,11 @@ fn subbots_round_trip_through_every_mutator() {
     assert!(ws.subbot("nope").unwrap().is_none());
 }
 
-/// Issue #639: a stored legacy `worker` row's model and read-only flag move
-/// onto its bot's `threads` setting, and the row is tombstoned. A bot row that
-/// already carries a newer `threads` field keeps it.
+/// Issue #639: a stored legacy `worker` row's model moves onto its bot's
+/// `threads` setting, and the row is tombstoned. Its old read-only flag is
+/// dropped because bot-level read-only was removed. A bot row that already
+/// carries a newer `threads` field keeps it; a stale `readOnly` in an older
+/// peer's row is ignored rather than refusing the row.
 #[test]
 fn legacy_worker_rows_move_to_bot_threads_once() {
     let mut doc = RegistryDoc::new("dev-a");
@@ -1350,7 +1357,7 @@ fn legacy_worker_rows_move_to_bot_threads_once() {
             ("backend", json!({ "harness": "mock", "model": "mock-1" })),
             (
                 "threads",
-                json!({ "model": { "harness": "mock", "model": "mock-narrow" }, "readOnly": false }),
+                json!({ "model": { "harness": "mock", "model": "mock-narrow" }, "readOnly": true }),
             ),
             ("createdAt", json!(1_000)),
         ])),
@@ -1362,8 +1369,8 @@ fn legacy_worker_rows_move_to_bot_threads_once() {
         vec![applied(None, &legacy_bot), applied(None, &newer_bot)],
     );
 
-    // Legacy rows still carry `readOnly` in their raw fields: the migration is
-    // the one place it is still read, and only to move it onto the bot.
+    // Legacy rows still carry `readOnly` in their raw fields: the migration
+    // drops it (bot-level read-only was removed) and moves only the model.
     for (id, owner, model) in [
         ("ada:worker", "ada", Some("mock-thread")),
         ("bo:worker", "bo", None),
@@ -1401,16 +1408,26 @@ fn legacy_worker_rows_move_to_bot_threads_once() {
         ada.threads.model.as_ref().and_then(|b| b.model.as_deref()),
         Some("mock-thread")
     );
-    assert!(ada.threads.read_only);
+    assert_eq!(
+        ada.threads,
+        zeron_proto::BotThreads {
+            model: Some(zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: Some("mock-thread".into()),
+                reasoning: None,
+            }),
+        },
+        "the worker's read-only flag is not migrated"
+    );
 
     // Bo already had a newer threads setting: the row is removed but the
-    // setting it carries is not overwritten.
+    // setting it carries is not overwritten, and the stale `readOnly` in the
+    // stored row is ignored on load.
     let bo = doc.bot("bo").unwrap().expect("Bo");
     assert_eq!(
         bo.threads.model.as_ref().and_then(|b| b.model.as_deref()),
         Some("mock-narrow")
     );
-    assert!(!bo.threads.read_only);
 }
 
 #[test]
@@ -5221,6 +5238,61 @@ fn a_non_peer_foreign_row_is_still_written_as_before() {
 }
 
 #[test]
+fn legacy_preset_threads_rows_read_as_undeclared_and_ignore_readonly() {
+    let mut doc = RegistryDoc::new("dev-a");
+    let legacy = RowOp {
+        kind: KIND_PRESETS.into(),
+        id: "legacy".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("legacy")),
+            ("name", json!("Legacy")),
+            ("threads", json!({ "readOnly": true })),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let with_model = RowOp {
+        kind: KIND_PRESETS.into(),
+        id: "with-model".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("with-model")),
+            ("name", json!("With model")),
+            (
+                "threads",
+                json!({ "model": { "harness": "mock", "model": "mock-thread" }, "readOnly": true }),
+            ),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let _ = doc.apply_rows(
+        1,
+        vec![applied(None, &legacy), applied(None, &with_model)],
+    );
+
+    let legacy = doc.preset("legacy").unwrap().expect("Legacy preset");
+    assert_eq!(
+        legacy.threads, None,
+        "a preset declaring only the removed readOnly field declares no threads setting"
+    );
+    let with_model = doc.preset("with-model").unwrap().expect("With model preset");
+    assert_eq!(
+        with_model.threads,
+        Some(zeron_proto::BotThreads {
+            model: Some(zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: Some("mock-thread".into()),
+                reasoning: None,
+            }),
+        })
+    );
+}
+
+#[test]
 fn presets_are_synced_rows_seeded_once_and_deletable() {
     let mut doc = RegistryDoc::new("device-a");
     assert_eq!(doc.seed_bundled_presets().unwrap(), 1);
@@ -5260,8 +5332,11 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
             reasoning: None,
         }),
         threads: Some(zeron_proto::BotThreads {
-            model: None,
-            read_only: true,
+            model: Some(zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: Some("mock-thread".into()),
+                reasoning: None,
+            }),
         }),
         tool_profile: Some(zeron_proto::BotToolProfile::full()),
         roles: vec![zeron_proto::PresetRoleBinding {

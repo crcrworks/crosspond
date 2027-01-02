@@ -8,8 +8,9 @@
 //!
 //! - **No synthetic `worker` identity** (issue #639). When a spawn names no
 //!   subbot, or a workflow role binds none, the thread runs as the bot itself.
-//!   What its threads run — the thread model binding and whether they are
-//!   read-only — is the bot's own `threads` setting (`Bot.threads`).
+//!   What its threads run — the thread model binding — is the bot's own
+//!   `threads` setting (`Bot.threads`). Bot-level read-only was removed; a
+//!   named subbot still carries `readOnly`.
 //! - **A chat carries the subbot it runs as** ([`zeron_proto::Chat::subbot_id`]),
 //!   absent meaning the bot itself. That row is what a thread placed on another
 //!   device resolves its actor from ([`resolve_chat`]).
@@ -30,8 +31,8 @@
 //! The parent bot stays the ceiling. A subbot's skills and MCP servers are
 //! intersected with the acting bot's ([`Subbot::skills_for`],
 //! [`Subbot::mcp_servers_for`]) so a shared subbot can never reach past the bot
-//! it runs for, and a bot whose threads are configured read-only has every run
-//! clamped to `SandboxLevel::ReadOnly` at every dispatch
+//! it runs for, and a read-only subbot's runs are clamped to
+//! `SandboxLevel::ReadOnly` at every dispatch
 //! (`DocHost::harness_for_turn`), so the capability is enforced rather than
 //! described.
 
@@ -429,10 +430,10 @@ pub fn actor_binding(
     }
 }
 
-/// Whether the resolved actor's runs are clamped read-only: the bot's thread
-/// setting, whichever identity (the bot itself or a named subbot) acts.
-pub fn actor_read_only(_subbot: Option<&Subbot>, bot: &Bot) -> bool {
-    bot.threads.read_only
+/// Whether the resolved actor's runs are clamped read-only: a named
+/// subbot's own flag. The bot's own threads carry no read-only capability.
+pub fn actor_read_only(subbot: Option<&Subbot>) -> bool {
+    subbot.is_some_and(|subbot| subbot.read_only)
 }
 
 /// The folder a run of this subbot works in when it works in no project: its
@@ -573,6 +574,7 @@ mod tests {
             memory: zeron_proto::SubbotMemory::Inherit,
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            read_only: false,
             done_at: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -599,7 +601,7 @@ mod tests {
                 .as_deref(),
             Some("mock-1")
         );
-        assert!(!actor_read_only(None, &bot));
+        assert!(!actor_read_only(None));
     }
 
     #[test]
@@ -739,11 +741,11 @@ mod tests {
     }
 
     /// Issue #639's migration equivalence: a legacy configured `worker` row's
-    /// model and read-only flag, resolved before the migration exactly as it
-    /// was, equal the bot-itself resolution after moving them to
-    /// `Bot.threads`.
+    /// model, resolved before the migration exactly as it was, equals the
+    /// bot-itself resolution after moving it to `Bot.threads`. The row's old
+    /// read-only flag is not migrated: bot-level read-only was removed.
     #[test]
-    fn migrating_a_worker_rows_settings_preserves_identity_model_and_read_only() {
+    fn migrating_a_worker_rows_settings_preserves_identity_and_model() {
         let mut old_bot = bot();
         // A configured worker row: its own model and read-only flag.
         let mut legacy_worker = subbot("ada:worker", "worker", SubbotScope::Own, Some("ada"));
@@ -751,7 +753,7 @@ mod tests {
             inherit_parent: false,
             binding: Some(model("thread-model")),
         };
-        let legacy_read_only = true;
+        legacy_worker.read_only = true;
         let default = model("device-default");
 
         // Before migration: the old resolution ignored the worker's row as an
@@ -764,16 +766,16 @@ mod tests {
             .cloned()
             .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
             .unwrap();
-        let old_read_only = legacy_read_only;
+        assert!(legacy_worker.read_only);
 
-        // Migration moves the row's model/readOnly to the bot's threads setting.
+        // Migration moves the row's model to the bot's threads setting; the
+        // removed read-only capability is dropped.
         old_bot.threads = BotThreads {
             model: if legacy_worker.model.inherit_parent {
                 None
             } else {
                 legacy_worker.model.binding.clone()
             },
-            read_only: legacy_read_only,
         };
 
         // After migration: no subbot acts; the bot itself does, with its
@@ -782,18 +784,19 @@ mod tests {
         assert!(new_actor.is_none());
         let new_identity = effective_bot(new_actor.as_ref(), &old_bot).unwrap();
         let new_binding = actor_binding(new_actor.as_ref(), &old_bot, Some(&default)).unwrap();
-        let new_read_only = actor_read_only(new_actor.as_ref(), &old_bot);
+        let new_read_only = actor_read_only(new_actor.as_ref());
 
         assert_eq!(new_identity.id, old_identity.id);
         assert_eq!(new_identity.name, old_identity.name);
         assert_eq!(new_identity.home, old_identity.home);
         assert_eq!(new_binding, old_binding);
-        assert_eq!(new_read_only, old_read_only);
+        assert!(!new_read_only, "a bot's own threads are not read-only");
 
         // And an inheriting worker row migrates to no model binding and keeps
         // following the bot's backend through the shared default.
         let mut inheriting = legacy_worker.clone();
         inheriting.model = SubbotModel::default();
+        inheriting.read_only = false;
         let mut per_bot = bot();
         per_bot.threads = BotThreads {
             model: if inheriting.model.inherit_parent {
@@ -801,7 +804,6 @@ mod tests {
             } else {
                 inheriting.model.binding.clone()
             },
-            read_only: false,
         };
         assert_eq!(
             bot_threads_binding(&per_bot, Some(&default)),
@@ -810,11 +812,11 @@ mod tests {
     }
 
     /// End-to-end migration equivalence (issue #639): a workspace whose bot
-    /// predates `threads` and whose legacy `worker` row carries a model and
-    /// read-only flag resolves to the same identity, model and capability
-    /// before the migration and after it.
+    /// predates `threads` and whose legacy `worker` row carries a model resolves
+    /// to the same identity and model before the migration and after it; the
+    /// removed read-only flag is dropped and a bot's own thread stays writable.
     #[test]
-    fn legacy_worker_migration_keeps_the_resolved_identity_model_and_read_only() {
+    fn legacy_worker_migration_keeps_the_resolved_identity_and_model() {
         use std::collections::BTreeMap;
         use zeron_doc::{RegistryDoc, RegistryRow};
 
@@ -844,8 +846,9 @@ mod tests {
             inherit_parent: false,
             binding: Some(model("mock-narrow")),
         };
-        // A stored row from before the capability flag was removed: its raw
-        // `readOnly` is what the one-time worker migration carries onto the bot.
+        legacy_worker.read_only = true;
+        // A stored legacy worker row carrying its own `readOnly`: the one-time
+        // migration moves only its model and drops that flag with the row.
         let mut worker_fields = BTreeMap::new();
         worker_fields.insert("id".to_string(), serde_json::json!("ada:worker"));
         worker_fields.insert("name".to_string(), serde_json::json!("worker"));
@@ -881,7 +884,7 @@ mod tests {
             .cloned()
             .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
             .unwrap();
-        let old_read_only = true;
+        assert!(legacy_worker.read_only);
 
         assert_eq!(doc.migrate_worker_subbots(), 1);
         assert_eq!(doc.migrate_worker_subbots(), 0, "idempotent");
@@ -893,12 +896,13 @@ mod tests {
         assert!(actor.is_none(), "the legacy alias is the bot itself");
         let identity = effective_bot(actor.as_ref(), &bot).unwrap();
         let binding = actor_binding(actor.as_ref(), &bot, Some(&default)).unwrap();
-        let read_only = actor_read_only(actor.as_ref(), &bot);
+        let read_only = actor_read_only(actor.as_ref());
 
         assert_eq!(identity.id, "ada");
         assert_eq!(identity.name, old_bot.name);
         assert_eq!(binding, old_binding);
-        assert_eq!(read_only, old_read_only);
+        assert!(!read_only, "migration drops the removed bot read-only flag");
+        assert!(bot.threads.model.is_some());
     }
 
     #[test]

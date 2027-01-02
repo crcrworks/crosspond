@@ -2650,6 +2650,31 @@ impl DocHost {
         }
     }
 
+    /// Settle what a closed task's workflow run still holds (issue #1041): drop
+    /// its person-facing attention and cancel pending workflow cards. Shared by
+    /// an explicit status move and the automatic close when a chat is archived.
+    pub fn settle_closed_task(&self, task: &zeron_proto::task::Task) {
+        if !task.status.is_closed() {
+            return;
+        }
+        let Some(workflows) = self.workflows() else {
+            return;
+        };
+        let run = task
+            .workflow_run_id
+            .as_deref()
+            .and_then(|id| workflows.get(id))
+            .or_else(|| workflows.of_task(&task.task_id));
+        let Some(run) = run else {
+            return;
+        };
+        if let Err(error) = workflows.clear_attention(&run.id, chrono::Utc::now()) {
+            tracing::warn!(run = %run.id, task = %task.task_id, %error,
+                "a closed task's workflow attention was not cleared");
+        }
+        self.cancel_workflow_input_requests(&run.id, zeron_proto::InputActor::system());
+    }
+
     /// Hand a resolved workflow approval card to the RPC service's person
     /// verdict path. The verdict word is `advance`/`loopBack`/`escalate`.
     async fn consume_input_request(
@@ -6649,7 +6674,9 @@ impl DocHost {
         }
     }
 
-    /// A send revives an archived chat on every device (best-effort).
+    /// A send revives an archived chat on every device (best-effort), and an
+    /// archived bot when the chat is its own user-facing conversation: sending
+    /// in it puts the bot back in the Bots list with the chat.
     fn unarchive_on_send(&self, chat_id: &str) {
         let Some(workspace) = self.workspace() else {
             return;
@@ -6661,6 +6688,12 @@ impl DocHost {
                 }
             }
             _ => {}
+        }
+        if let Some(bot) = crate::bots::user_chat_bot(workspace, chat_id)
+            && bot.is_archived()
+            && let Err(err) = workspace.set_bot_archived(&bot.id, false)
+        {
+            tracing::warn!(chat = %chat_id, bot = %bot.id, error = %err, "unarchive bot on send failed");
         }
     }
 
@@ -8456,12 +8489,12 @@ impl DocHost {
         self.harness_for_request(chat_id, request)
     }
 
-    /// A bot whose threads are read-only has every run narrowed, whatever the
-    /// chat row or the call asked for (ADR 0046, issue #239): the sandbox is
-    /// `ReadOnly` for the bot itself and for any named subbot that acts for it.
-    /// The level only ever moves toward less capability: nothing here can widen
-    /// a run, and a chat whose row was later loosened is narrowed again on its
-    /// next turn.
+    /// A read-only subbot's run is narrowed, whatever the chat row or the call
+    /// asked for (ADR 0046, issue #239): `readOnly` is a capability of the
+    /// identity — a reviewer is least-capable by construction — so the sandbox
+    /// of every run that resolves to such a subbot is `ReadOnly`. The level only
+    /// ever moves toward less capability: nothing here can widen a run, and a
+    /// chat whose row was later loosened is narrowed again on its next turn.
     ///
     /// This is where the clamp holds for every dispatch site (first turn, steer,
     /// a run rebuilt from the row after a restart), because they all resolve
@@ -8492,7 +8525,7 @@ impl DocHost {
         else {
             return;
         };
-        if crate::subbots::actor_read_only(subbot.as_ref(), &bot) {
+        if crate::subbots::actor_read_only(subbot.as_ref()) {
             request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         }
     }
@@ -9943,8 +9976,10 @@ impl DocHost {
                 "Project belongs to another device".into(),
             ));
         }
-        let project_root = std::fs::canonicalize(&space.path)?;
-        let requested_root = std::fs::canonicalize(&spec.repo_path)?;
+        let project_root = std::fs::canonicalize(&space.path)
+            .and_then(|path| zeron_harness::process::plain_current_dir(&path))?;
+        let requested_root = std::fs::canonicalize(&spec.repo_path)
+            .and_then(|path| zeron_harness::process::plain_current_dir(&path))?;
         if project_root != requested_root {
             return Err(EngineError::Other(
                 "Project path does not match worktree repository".into(),

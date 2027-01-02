@@ -14,7 +14,6 @@ local host = require("@app/screens/settings/host")
 local wallpaper = require("@app/screens/settings/wallpaper")
 local plugin_settings = require("@app/screens/plugins/settings")
 local motion = require("@ds/motion")
-local prefers = require("@ds/prefers")
 local themes = require("@app/screens/themes/state")
 local route = require("@app/screens/shell/route")
 
@@ -367,7 +366,6 @@ function M.view(): Node
 				-- The accent in more places (ds.look `accented`).
 				row("accented", {
 					label = ui.t("settings.appearance.accented.label"),
-					description = ui.t("settings.appearance.accented.description"),
 					control = ds.Switch { value = ds.look.accented, label = ui.t("settings.appearance.accented.label") },
 				}),
 			},
@@ -378,12 +376,7 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("reduce_motion", {
 					label = ui.t("settings.appearance.reduce_motion.label"),
-					description = function(): string
-						if prefers.reduced_motion:get() then
-							return ui.t("settings.appearance.reduce_motion.system_on"):get()
-						end
-						return ui.t("settings.appearance.reduce_motion.description"):get()
-					end,
+					description = ui.t("settings.appearance.reduce_motion.description"),
 					control = ds.Switch { value = motion.reduce, label = ui.t("settings.appearance.reduce_motion.label") },
 				}),
 			},

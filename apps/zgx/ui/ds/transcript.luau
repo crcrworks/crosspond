@@ -67,6 +67,7 @@ local ThreadChip = require("@self/thread_chip")
 local SelectionMenu = require("@self/selection_menu")
 local MenuAt = require("@self/menu_at")
 local Rail = require("@self/rail")
+local MessageRail = require("@self/message_rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
 local Dialog = require("@self/dialog").Dialog
@@ -201,11 +202,24 @@ export type Message = {
 
 export type Props = {
 	messages: State<{ Message }>,
+	-- Which of `messages` show, decided by the host per list: a fork lane
+	-- hides its copied prefix (chat/forks' `display_messages`, which
+	-- returns the list itself when there is nothing to hide). Applied
+	-- only when it would change the list (see `List`), so a conversation
+	-- with nothing to hide keeps `messages` itself as its data state:
+	-- an intermediary state between the host's list and this one flickers
+	-- `at_end` for a frame on a send, putting `Jump to latest` up in a
+	-- bot conversation that should simply append (#1143 follow-up).
+	filter_messages: ((list: { any }) -> { any })?,
 	-- The bot whose own conversation this is (the chat row's `botId`, resolved
 	-- to its name and handle), nil in the person's own chat: its replies are
 	-- speaker cards (ds/speaker_card), and the machinery that wakes it is a
 	-- quiet seam rather than something the person said (issue #55).
 	speaker: (() -> Speaker?)?,
+	-- The chat row's own bot id (the host, for a collaboration thread): a
+	-- thread that runs as a subbot has this bot's id stamped on its rows too,
+	-- and the thread's speaker wins over that host stamp (issue #1134).
+	host: (() -> string?)?,
 	-- A bot by id, named (and given a handle) from the host's bot rows
 	-- (issue #159): a collaboration thread's entries name the member who
 	-- spoke, and the transcript cannot know names by itself.
@@ -339,10 +353,11 @@ export type Props = {
 	-- Fork this chat from a message (the message menu's Fork): the message's
 	-- entry id. Without it, no message offers Fork.
 	on_fork: ((id: string) -> ())?,
-	-- Where each mounted message row lies inside the viewport (its top and
-	-- height), as the view lays out and scrolls: the horizontal fork lanes
-	-- align their branch to the fork-point message's height.
-	on_row_pos: ((id: string, y: number, h: number) -> ())?,
+	-- Where each mounted message row lies inside the viewport (its outer top
+	-- and height, plus its inner message card's top and height), as the view
+	-- lays out and scrolls: the horizontal fork lanes anchor their branch arrow
+	-- at the fork-point card's vertical center.
+	on_row_pos: ((id: string, y: number, h: number, card_y: number, card_h: number) -> ())?,
 	-- The threads a turn started (issue #234, #256): a chip each, at the foot
 	-- of the bot's own message — the turn's reply (`turn` is the entry that
 	-- reply answers, as a thread's `parentTurnId` is the turn it was spawned
@@ -466,9 +481,10 @@ local function trace(what: string, ...: any)
 	end
 end
 
--- A message reserves no bottom lane: its time (and, while a reply is being
--- written, its compact working state) sits in the header, and its actions are
--- in the right-click menu.
+-- A reply keeps its working line under its words in a reserved lane, so the
+-- end of a turn moves nothing; its time sits in the header on hover, and its
+-- actions are in the right-click menu.
+local LANE = 32
 
 -- The entry a reply just took the reader back to, marked a moment so it's
 -- found as it comes into view: one map, as the copied one, not a state per
@@ -511,11 +527,12 @@ local function unread_separator(): Node
 	}
 end
 
--- A message's time, quiet, where the message's header carries it.
-local function stamp(time: () -> string?): Node
+-- A message's time, quiet beside its name, shown only while the message is
+-- under the pointer.
+local function stamp(time: () -> string?, hovered: (() -> boolean)?): Node
 	return ui.show(function(): boolean
 		local at = time()
-		return at ~= nil and at ~= ""
+		return at ~= nil and at ~= "" and (hovered == nil or hovered())
 	end, ui.text {
 		function(): string
 			local at = time()
@@ -686,7 +703,7 @@ end
 -- over its bubble (Crosspond's `render_agent_sender`). The chat's title as it is
 -- now, and a click opens it in the panel; one that isn't listed reads as it
 -- did when sent.
-local function sender_line(m: Message, props: Props, time: () -> string?): Node
+local function sender_line(m: Message, props: Props, time: () -> string?, hovered: () -> boolean): Node
 	local from = m.sender :: { chat: string, title: string }
 	local function now(): { title: string, mark: Mark.Name? }?
 		return if props.chat_of then props.chat_of(from.chat) else nil
@@ -744,9 +761,9 @@ local function sender_line(m: Message, props: Props, time: () -> string?): Node
 					props.open_link(`zeron-chat:{from.chat}`)
 				end
 			end
-			return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.button(line), stamp(time) }
+			return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.button(line), stamp(time, hovered) }
 		end
-		return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.row(line), stamp(time) }
+		return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.row(line), stamp(time, hovered) }
 	end, { w_full = true, pb = ui.raw(6, "Crosspond's USER_CAPTION_GAP") })
 end
 
@@ -934,11 +951,10 @@ local function turn_line(line: () -> TurnLine?, compact: boolean?): Node
 	}
 end
 
--- While a reply is being written, its header row carries the compact working
--- state in the time's place: the lane under the words is gone, and the row
--- keeps the same height when the turn settles and the time appears, so the
--- words never move as a turn ends.
-local function working_in_header(row: State<Message>, view: View?, seed: string): Node
+-- While a reply is being written, its working state sits under its words in
+-- the reserved lane, as before: the lane keeps its height when the turn
+-- settles, so the words never move as a turn ends.
+local function working_foot(row: State<Message>, view: View?, seed: string): Node
 	return ui.show(function(): boolean
 		return row:get().streaming == true
 	end, ui.presence(function()
@@ -946,17 +962,24 @@ local function working_in_header(row: State<Message>, view: View?, seed: string)
 		return if said then "said" else "working"
 	end, function(kind: string): Node
 		if kind == "said" then
-			return turn_line(function(): TurnLine?
-				return view and view.turn_state and view.turn_state(row:get(), false)
-			end, true)
+			return ui.column {
+				mt = ui.raw(8, "the block gap less the indicator's own line spacing"),
+				turn_line(function(): TurnLine?
+					return view and view.turn_state and view.turn_state(row:get(), false)
+				end),
+			}
 		end
-		return Working {
-			compact = true,
-			since = function(): number
-				local m = row:get()
-				return m.turn_from or m.started or ui.now() / 1000
-			end,
-			seed = seed_of(seed),
+		return ui.column {
+			-- (Where it stood as a slot of its own: the block gap less
+			-- the 4 its own line height already gives.)
+			mt = ui.raw(8, "the block gap less the indicator's own line spacing"),
+			Working {
+				since = function(): number
+					local m = row:get()
+					return m.turn_from or m.started or ui.now() / 1000
+				end,
+				seed = seed_of(seed),
+			},
 		}
 	end, { exit = { opacity = 0, duration = 160 } }))
 end
@@ -980,13 +1003,18 @@ type View = {
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
 	-- When it was said, for a message that is not drawn as a speaker card (an
-	-- ordinary chat's reply): shown above its words at its right.
+	-- ordinary chat's reply): shown above its words at its right on hover.
 	time: (() -> string?)?,
+	-- Whether the row is under the pointer: its time shows only then.
+	hovered: (() -> boolean)?,
 	-- A message text's find (its key: `<id>:u`, `<id>:<block>`, `<id>:r`).
 	find: ((key: string) -> any)?,
 	-- What stands at the reply's foot, inside its own box: the threads its turn
 	-- handed out (issue #256).
 	footer: Node?,
+	-- Whether this reply showed a working lane in this view: its lane stays
+	-- reserved after the turn settles, so the end of a turn moves nothing.
+	lane_kept: (() -> boolean)?,
 	-- The row answered from its own lane (issue #64), and from a tool's or a
 	-- thought's line inside it (issue #293: the entry that line stands in,
 	-- quoted as the line that was answered).
@@ -1548,12 +1576,12 @@ local function reply(
 			then ui.row {
 				class = "message-actions",
 				w_full = true,
+				h = 16,
 				justify = "end",
 				items = "center",
 				gap = "$space.2",
 				selectable = false,
-				working_in_header(row, view, m.id),
-				stamp(view.time),
+				stamp(view.time, view.hovered),
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 			else nil,
@@ -1628,6 +1656,24 @@ local function reply(
 		-- (The threads its turn handed out (issue #256): at the foot of the
 		-- reply's words, where the bot announced the work.)
 		if view then view.footer else nil,
+		-- Its working line, in the lane under the words. A reply that showed
+		-- the lane keeps its height after settling, so the end of a turn moves
+		-- nothing; a reply opened from history reserves no empty lane, and a
+		-- speaker card shows the lane only while streaming and reclaims it.
+		ui.show(function(): boolean
+			if row:get().streaming == true then
+				return true
+			end
+			if card then
+				return false
+			end
+			return view ~= nil and view.lane_kept ~= nil and view.lane_kept()
+		end, ui.overlay {
+			w_full = true,
+			h = LANE,
+			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
+			working_foot(row, view, m.id),
+		}),
 	}
 end
 
@@ -1675,7 +1721,27 @@ local named_sending: { [string]: (push: () -> (), landing: string?) -> () } = {}
 
 local function Transcript(props: Props): Node
 	opened_at = ui.now()
+	-- The host's list as handed over; `messages` is it, unless `List`
+	-- finds this showing needs the host's `filter_messages` applied.
+	local all_messages = props.messages
 	local messages = props.messages
+	-- The list this showing renders: the host's own state whenever its
+	-- filter would leave the list untouched (the common case, and the one
+	-- a send's append-in-place depends on), a computed over it only when
+	-- the filter actually hides rows (a fork lane's copied prefix).
+	local function effective_messages(): State<{ Message }>
+		local filter = props.filter_messages
+		if not filter then
+			return all_messages
+		end
+		local raw = all_messages:peek()
+		if filter(raw) == raw then
+			return all_messages
+		end
+		return ui.computed(function(): { Message }
+			return filter(all_messages:get()) :: any
+		end)
+	end
 	-- (Its own kept states, by its name: a side chat's beside the chat
 	-- page's never shares the chat page's glide, runway or hover.)
 	local kept = if props.name then `.{props.name}` else ""
@@ -1765,6 +1831,20 @@ local function Transcript(props: Props): Node
 		local last = if n > 0 then messages:at(n) else nil
 		return last ~= nil and last.streaming == true
 	end)
+	-- Replies that have shown their working lane in this view (by message id):
+	-- a reply that settles keeps the lane, a history row opened settled does
+	-- not reserve an empty one.
+	local laned = ui.state(`transcript_laned{kept}`, {} :: { [string]: boolean })
+	ui.effect(function()
+		local n = messages:len()
+		local m = if n > 0 then messages:at(n) else nil
+		local seen = laned:peek()
+		if m and m.streaming == true and not seen[m.id] then
+			local all = table.clone(seen)
+			all[m.id] = true
+			laned:set(all)
+		end
+	end)
 	local count = ui.computed(function(): number
 		return messages:len()
 	end)
@@ -1829,7 +1909,13 @@ local function Transcript(props: Props): Node
 		for id, r in rows do
 			local el = r.outer:peek()
 			if el and el.y ~= nil and el.height ~= nil then
-				report(id, (el.y :: number) - top, el.height)
+				local inner = r.inner:peek()
+				local row_y, row_h = (el.y :: number) - top, el.height
+				local card_y, card_h = row_y, row_h
+				if inner and inner.y ~= nil and inner.height ~= nil then
+					card_y, card_h = (inner.y :: number) - top, inner.height
+				end
+				report(id, row_y, row_h, card_y, card_h)
 			end
 		end
 	end
@@ -2873,6 +2959,9 @@ local function Transcript(props: Props): Node
 		local row_w: number? = nil
 		-- (`state`: the message as it is now; `m`, as the row was made.)
 		rows[m.id] = { outer = outer, inner = inner, index = index, m = m, state = state }
+		ui.on_mount(function()
+			sized:set(sized:peek() + 1)
+		end)
 		ui.on_cleanup(function()
 			rows[m.id] = nil
 		end)
@@ -2882,6 +2971,12 @@ local function Transcript(props: Props): Node
 		-- seam are not cards.)
 		local function speech(): boolean
 			return m.role == "bot" or m.role == "assistant" or (mine and m.speaker ~= nil and m.speaker.kind == "bot")
+		end
+		-- Whether this row is a bordered card of its own, so it keeps a card's
+		-- rhythm even inside a turn (ADR 0024): a bot's speech and an
+		-- automation's card.
+		local function card(): boolean
+			return speech() or m.role == "automation"
 		end
 		-- Crosspond's gaps: a message opens 16 under the message before it;
 		-- a prompt sits 6 under the switch seam over it.
@@ -2899,7 +2994,7 @@ local function Transcript(props: Props): Node
 			if m.turn ~= nil and index:get() > 1 then
 				local prev = messages:at(index:get() - 1)
 				if prev and prev.turn == m.turn then
-					return if speech() then CONTINUATION_GAP else 0
+					return if card() then CONTINUATION_GAP else 0
 				end
 			end
 			return TURN_GAP
@@ -2908,6 +3003,12 @@ local function Transcript(props: Props): Node
 		local function when(): string?
 			local now = state:get()
 			return if now.streaming then nil else now.at
+		end
+		local function hovered(): boolean
+			return hover:get() == m.id
+		end
+		local function lane_kept(): boolean
+			return laned:get()[m.id] == true
 		end
 		-- (A prompt still on its way isn't offered: it hasn't failed, and
 		-- deleting its local copy would only hide a send that still goes.)
@@ -3096,8 +3197,18 @@ local function Transcript(props: Props): Node
 		-- subbot catalog that loads after the row was built renames it in place
 		-- (issue #717).
 		local function says_now(): Speaker?
+			local own = if props.speaker then props.speaker() else nil
 			if m.speaker ~= nil and m.speaker.kind == "bot" and (m.speaker.id or "") ~= "" then
 				local id = m.speaker.id :: string
+				-- (The engine stamps every assistant row of a bot chat with the chat's
+				-- own bot id. In a thread running as a subbot that is only the host,
+				-- so the thread's speaker wins over its host stamp (issue #1134); a
+				-- collaboration member's stamp is not the host and stays the row's
+				-- speaker, issue #159.)
+				local host = if props.host then props.host() else nil
+				if own ~= nil and id == host then
+					return own
+				end
 				-- (Named from the bot rows the screen holds, when it holds them.)
 				local named = if props.speaker_of then props.speaker_of(id) else nil
 				if named then
@@ -3105,13 +3216,12 @@ local function Transcript(props: Props): Node
 				end
 				-- (The conversation's own bot, when the row is its speech: that
 				-- speaker is already named.)
-				local own = if props.speaker then props.speaker() else nil
 				if own and own.id == id and (own.name or "") ~= "" then
 					return own
 				end
 				return { kind = "bot", id = id, name = m.speaker.name, handle = m.speaker.handle }
-			elseif props.speaker then
-				return props.speaker()
+			elseif own then
+				return own
 			end
 			return nil
 		end
@@ -3315,6 +3425,7 @@ local function Transcript(props: Props): Node
 					elseif m.role == "bot" then BotMessage {
 						m = m,
 						time = when,
+						hovered = hovered,
 						open_chat = props.open_sender,
 					}
 					-- (The machinery that woke it: backstage coordination, a compact
@@ -3323,7 +3434,11 @@ local function Transcript(props: Props): Node
 					elseif m.role == "notice" then Backstage { m = m, open_thread = open_thread }
 					elseif m.role == "automation" then AutomationCard {
 						m = m,
+						now = function(): any
+							return state:get()
+						end,
 						time = when,
+						hovered = hovered,
 					}
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
@@ -3343,6 +3458,7 @@ local function Transcript(props: Props): Node
 						BotMessage {
 							m = m,
 							time = when,
+							hovered = hovered,
 							open_chat = props.open_sender,
 						},
 						-- (Until its reply begins, the only word on the turn.)
@@ -3355,7 +3471,7 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
-						if m.sender then sender_line(m, props, when) else nil,
+						if m.sender then sender_line(m, props, when, hovered) else nil,
 						-- (A prompt with no words has no bubble to hold its
 						-- reference (issue #111): it stands over the row.)
 						if m.text == "" then reference() else nil,
@@ -3372,6 +3488,7 @@ local function Transcript(props: Props): Node
 								return state:get()
 							end,
 							time = if m.sender then nil else when,
+							hovered = hovered,
 							open = props.open_link,
 							link_menu = props.link_menu,
 							pictures = props.sent_pictures,
@@ -3395,15 +3512,13 @@ local function Transcript(props: Props): Node
 						speaker = says_now,
 						id = m.id,
 						time = when,
-						working = function(): Node
-							return working_in_header(state, { turn_state = props.turn_state }, m.id)
-						end,
+						hovered = hovered,
 						-- (Still a reply to a plugin's selector: the card is what a
 						-- reply is now.)
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, props.compact, { time = when, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }, true)
+							return reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips, lane_kept = lane_kept }, true)
 						end,
 						},
 					}
@@ -3411,7 +3526,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, props.compact, { time = when, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }),
+						reply(m, state, props.draft, props.compact, { time = when, hovered = hovered, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips, lane_kept = lane_kept }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it
@@ -3443,6 +3558,7 @@ local function Transcript(props: Props): Node
 	-- for each chat shown (`fresh` first), the rest of the transcript staying.
 	local list_id = props.id or "transcript"
 	local function List(): Node
+		messages = effective_messages()
 		return ui.list {
 			id = list_id,
 			ref = list,
@@ -3645,6 +3761,52 @@ local function Transcript(props: Props): Node
 		placed:set(placed:peek() + 1)
 	end
 
+	local function rail_view(): { y: number?, w: number?, h: number? }
+		local el = list:get()
+		return { y = if el then el.y else nil, w = list.width, h = list.height }
+	end
+	local function rail_row_span(id: string): (number?, number?)
+		local r = rows[id]
+		if not r then
+			return nil, nil
+		end
+		local outer = r.outer:get()
+		if not outer or not outer.y or not outer.height then
+			return nil, nil
+		end
+		return outer.y, outer.y + outer.height
+	end
+	-- The row crossing the reading line (the top of the list under its fade):
+	-- the tick for the turn it belongs to is the active one.
+	local function rail_top_row(): number
+		local el = list:get()
+		local y = if el then el.y else nil
+		local h = list.height
+		if not y or not h or h <= 0 then
+			return 1
+		end
+		local read_top = y + 24 + 0.5
+		local best = 1
+		for _, r in rows do
+			local outer = r.outer:get()
+			local ry = outer and outer.y
+			if ry and ry <= read_top then
+				local i = r.index:get()
+				if i > best then
+					best = i
+				end
+			end
+		end
+		return best
+	end
+	local function rail_jump(id: string)
+		local i = messages:index_of("id", id)
+		local el = list:peek()
+		if i and el then
+			el:scroll_to_row(i, { align = "start" })
+		end
+	end
+
 	return ui.overlay {
 		w_full = true,
 		h_full = true,
@@ -3680,6 +3842,26 @@ local function Transcript(props: Props): Node
 					end, { w_full = true, h_full = true })
 					else List(),
 			},
+		},
+		-- The prompts' minimap, at the trailing edge just inboard of the
+		-- scrollbar.
+		MessageRail {
+			messages = messages,
+			offset = offset,
+			sized = function(): number
+				return sized:get()
+			end,
+			view = rail_view,
+			band_top = function(): number
+				return 24
+			end,
+			band_bottom = function(): number
+				return math.max(24, foot_target())
+			end,
+			row_span = rail_row_span,
+			top_row = rail_top_row,
+			chat_of = props.chat_of,
+			jump = rail_jump,
 		},
 		-- The scrollbar, over the list and never faded, running its whole
 		-- height: at the window's edge, beside the composer rather than

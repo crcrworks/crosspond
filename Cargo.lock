@@ -8487,6 +8487,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zeron-doc",
+ "zeron-fs",
  "zeron-preview",
  "zeron-proto",
  "zeron-rpc",
@@ -8539,6 +8540,7 @@ dependencies = [
 name = "zeron-engine"
 version = "0.3.29"
 dependencies = [
+ "aes-gcm",
  "alacritty_terminal",
  "anyhow",
  "async-trait",
@@ -8552,6 +8554,7 @@ dependencies = [
  "flate2",
  "futures",
  "gethostname",
+ "hmac",
  "http-body-util",
  "hyper",
  "ignore",
@@ -8570,6 +8573,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha1",
  "sha2",
  "similar",
  "sysinfo",
@@ -8604,6 +8608,10 @@ dependencies = [
  "zeron-visual",
  "zip",
 ]
+
+[[package]]
+name = "zeron-fs"
+version = "0.3.29"
 
 [[package]]
 name = "zeron-harness"
@@ -8738,8 +8746,10 @@ version = "0.3.29"
 name = "zeron-plugin-guard"
 version = "0.3.29"
 dependencies = [
+ "libc",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8786,6 +8796,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "tempfile",
  "uuid",
 ]
 
@@ -8806,6 +8817,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zeron-doc",
+ "zeron-fs",
  "zeron-proto",
  "zeron-sync",
 ]

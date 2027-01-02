@@ -1266,6 +1266,21 @@ pub(crate) fn delete_action_for_tests(host: &ScriptHost) {
     delete_action(host, SESSIONS.with(Rc::clone));
 }
 
+/// Copy an explicit target device from a host call's args into its RPC params
+/// when the caller selected one (issue #1180). The engine also derives a bot's
+/// or subbot's device from its row; this lets a caller name the device whose
+/// catalog it is showing.
+fn with_target_device(mut params: Json, args: &Value) -> Json {
+    if let Some(device) = args
+        .field("targetDeviceId")
+        .map(text)
+        .filter(|device| !device.trim().is_empty())
+    {
+        params["targetDeviceId"] = Json::from(device);
+    }
+    params
+}
+
 /// `SetBotDevelopmentWorkflow`'s params from the bot settings switch: the bot
 /// and whether it offers the engine's `development` workflow.
 fn bot_development_workflow_params(args: &Value) -> Json {
@@ -1507,7 +1522,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // always did and never makes one (the engine refuses a bot with none).
     // Kept beside `sessions.new_bot_chat` so an older page's link keeps working.
     host.async_action("sessions.open_bot", move |args| async move {
-        let params = json!({ "botId": args.field("id").map(text).unwrap_or_default() });
+        let params = with_target_device(
+            json!({ "botId": args.field("id").map(text).unwrap_or_default() }),
+            &args,
+        );
         let answer = engine::get().call("OpenBotConversation", params).await?;
         Ok(Value::from(answer["chatId"].as_str().unwrap_or_default()))
     });
@@ -1516,7 +1534,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // is all the scripts open — the chat runs the bot's identity, so nothing
     // else about it is chosen here but, when a caller names it, its title.
     host.async_action("sessions.new_bot_chat", move |args| async move {
-        let mut params = json!({ "botId": args.field("bot").map(text).unwrap_or_default() });
+        let mut params = with_target_device(
+            json!({ "botId": args.field("bot").map(text).unwrap_or_default() }),
+            &args,
+        );
         if let Some(title) = args
             .field("title")
             .map(text)
@@ -1545,17 +1566,23 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 backend.insert(key.into(), Json::from(v));
             }
         }
-        let params = json!({
-            "botId": args.field("bot").map(text).unwrap_or_default(),
-            "backend": Json::Object(backend),
-        });
+        let params = with_target_device(
+            json!({
+                "botId": args.field("bot").map(text).unwrap_or_default(),
+                "backend": Json::Object(backend),
+            }),
+            &args,
+        );
         let answer = engine::get().call("SetBotBinding", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
-    // The model binding and read-only flag a bot's threads run with when they
-    // run as the bot itself (issue #639): `SetBotThreads`.
+    // The model binding a bot's threads run with when they run as the bot
+    // itself (issue #639): `SetBotThreads`. Bot-level read-only was removed.
     host.async_action("sessions.set_bot_threads", move |args| async move {
-        let mut params = json!({ "botId": args.field("bot").map(text).unwrap_or_default() });
+        let mut params = with_target_device(
+            json!({ "botId": args.field("bot").map(text).unwrap_or_default() }),
+            &args,
+        );
         match args.field("modelInherit").map(text).as_deref() {
             Some("true") => {
                 params["clearModel"] = Json::from(true);
@@ -1575,9 +1602,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             _ => {}
         }
-        if let Some(read_only) = args.field("readOnly").map(text) {
-            params["readOnly"] = Json::from(read_only == "true");
-        }
         let answer = engine::get().call("SetBotThreads", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -1585,14 +1609,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // 0091): `SetBotDecisionModel`. A pick names the harness/model/effort; a
     // clear takes it back to the stage's decision role or reviewer fallback.
     host.async_action("sessions.set_bot_decision_model", move |args| async move {
-        let params = bot_decision_model_params(&args);
+        let params = with_target_device(bot_decision_model_params(&args), &args);
         let answer = engine::get().call("SetBotDecisionModel", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
     // The bot's own title harness/model override. A pick pins it; a clear
     // removes it so the device's title settings then Auto apply.
     host.async_action("sessions.set_bot_title_model", move |args| async move {
-        let params = bot_title_model_params(&args);
+        let params = with_target_device(bot_title_model_params(&args), &args);
         let answer = engine::get().call("SetBotTitleModel", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -1602,7 +1626,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // number — so a bot follows a change to the device's defaults instead of
     // pinning a copy of what they were the day it was configured.
     host.async_action("sessions.set_bot_thread_limits", move |args| async move {
-        let mut params = json!({ "botId": args.field("bot").map(text).unwrap_or_default() });
+        let mut params = with_target_device(
+            json!({ "botId": args.field("bot").map(text).unwrap_or_default() }),
+            &args,
+        );
         for key in ["openPerBot", "maxPerTask"] {
             match args.field(key).and_then(Value::as_f64) {
                 Some(n) if n >= 1.0 => params[key] = Json::from(n.round() as u64),
@@ -1618,13 +1645,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // device's default instead of pinning a copy of it.
     host.async_action("sessions.set_bot_send_mode", move |args| async move {
         let mode = args.field("mode").map(text).unwrap_or_default();
-        let params = json!({
-            "botId": args.field("bot").map(text).unwrap_or_default(),
-            "mode": match mode.as_str() {
-                "queue" | "steer" => Json::from(mode.as_str()),
-                _ => Json::Null,
-            },
-        });
+        let params = with_target_device(
+            json!({
+                "botId": args.field("bot").map(text).unwrap_or_default(),
+                "mode": match mode.as_str() {
+                    "queue" | "steer" => Json::from(mode.as_str()),
+                    _ => Json::Null,
+                },
+            }),
+            &args,
+        );
         let answer = engine::get().call("SetBotSendMode", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -1633,10 +1663,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // bots through its own tools). The bot's conversation is a chat of its
     // own, and its tab shows the chat's title: a rename does not touch it.
     host.async_action("sessions.rename_bot", move |args| async move {
-        let params = json!({
-            "botId": args.field("bot").map(text).unwrap_or_default(),
-            "name": args.field("name").map(text).unwrap_or_default(),
-        });
+        let params = with_target_device(
+            json!({
+                "botId": args.field("bot").map(text).unwrap_or_default(),
+                "name": args.field("name").map(text).unwrap_or_default(),
+            }),
+            &args,
+        );
         let answer = engine::get().call("RenameBot", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -1646,10 +1679,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // (issue #612).
     host.async_action("sessions.set_bot_archived", move |args| async move {
         let archived = args.field("archived").map(text).as_deref() == Some("true");
-        let params = json!({
-            "botId": args.field("bot").map(text).unwrap_or_default(),
-            "archived": archived,
-        });
+        let params = with_target_device(
+            json!({
+                "botId": args.field("bot").map(text).unwrap_or_default(),
+                "archived": archived,
+            }),
+            &args,
+        );
         let answer = engine::get().call("SetBotArchived", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -1657,7 +1693,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // settings pane writes the whole set through `SetBotMcpServers`, and the
     // updated row arrives through `WatchBots`.
     host.async_action("sessions.set_bot_mcp_servers", move |args| async move {
-        let params = bot_mcp_servers_params(&args);
+        let params = with_target_device(bot_mcp_servers_params(&args), &args);
         let answer = engine::get().call("SetBotMcpServers", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -1665,7 +1701,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // the bot settings switch writes `SetBotDevelopmentWorkflow`, and the
     // updated row arrives through `WatchBots`.
     host.async_action("sessions.set_bot_development_workflow", move |args| async move {
-        let params = bot_development_workflow_params(&args);
+        let params = with_target_device(bot_development_workflow_params(&args), &args);
         let answer = engine::get().call("SetBotDevelopmentWorkflow", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -1673,7 +1709,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // `SetBotToolProfile` takes a profile word, a whole category list, or
     // the whole `toolProfile` object, and validates every word.
     host.async_action("sessions.set_bot_tool_profile", move |args| async move {
-        let params = bot_tool_profile_params(&args);
+        let params = with_target_device(bot_tool_profile_params(&args), &args);
         let answer = engine::get().call("SetBotToolProfile", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
@@ -2936,9 +2972,9 @@ impl Sessions {
                 // (an empty record when nothing is overridden), so the
                 // pane's steppers read one thing.
                 ("threadLimits", thread_limits_of(&b["threadLimits"])),
-                // The model and read-only flag its threads run with when they
-                // run as the bot itself (issue #639). Nil on a row before the
-                // setting existed, which means "follow the bot and write".
+                // The model its threads run with when they run as the bot
+                // itself (issue #639). Nil on a row before the setting existed,
+                // which means "follow the bot".
                 (
                     "threads",
                     if b["threads"].is_object() {
@@ -5045,9 +5081,9 @@ mod tests {
         done["path"] = json!("feature");
         done["history"] = json!([{ "from": "implement", "to": "review", "verdict": "verdict-1" }]);
         done["template"]["id"] = json!("development");
-        done["template"]["stages"] = json!(["triage", "implement", "review", "done"]);
+        done["template"]["stages"] = json!(["implement", "review", "done"]);
         done["template"]["paths"] = json!([
-            { "name": "feature", "entry": "triage", "stages": ["triage", "implement", "review", "done"] }
+            { "name": "feature", "entry": "implement", "stages": ["implement", "review", "done"] }
         ]);
         let finished = super::task_run(&done, &secs);
         assert_eq!(read(&finished, "finished"), json!(true));
@@ -5056,7 +5092,7 @@ mod tests {
         assert_eq!(read(&finished, "template")["id"], json!("development"));
         assert_eq!(
             read(&finished, "template")["stages"],
-            json!(["triage", "implement", "review", "done"])
+            json!(["implement", "review", "done"])
         );
         assert_eq!(
             read(&finished, "template")["paths"][0]["name"],

@@ -18,6 +18,7 @@ members = [
     "crates/harness",
     "crates/engine",
     "crates/rpc",
+    "crates/fs",
     "crates/update",
     "crates/cli",
     "crates/launch",
@@ -63,6 +64,7 @@ zeron-sync = { path = "crates/sync" }
 zeron-harness = { path = "crates/harness" }
 zeron-engine = { path = "crates/engine" }
 zeron-rpc = { path = "crates/rpc" }
+zeron-fs = { path = "crates/fs" }
 zeron-update = { path = "crates/update" }
 zeron-cli = { path = "crates/cli" }
 zeron-launch = { path = "crates/launch" }

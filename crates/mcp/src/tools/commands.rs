@@ -18,6 +18,10 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zeron_proto::{
+    FALLBACK_TOOL_TIMEOUT_SECS, MAIN_CHAT_TIMEOUT_NOTICE, MAIN_CHAT_TOOL_TIMEOUT_SECS,
+    THREAD_TOOL_TIMEOUT_SECS, ToolTimeoutContext,
+};
 use zeron_rpc::{RpcError, methods};
 
 use super::{ToolDef, Tools};
@@ -28,8 +32,17 @@ pub(super) const STOP_COMMAND: &str = "stop_command";
 pub(super) const LIST_COMMANDS: &str = "list_commands";
 pub(super) const NAMES: [&str; 4] = [RUN_COMMAND, COMMAND_OUTPUT, STOP_COMMAND, LIST_COMMANDS];
 
-const DEFAULT_TIMEOUT_SECS: u64 = 120;
-const MAX_TIMEOUT_SECS: u64 = 600;
+/// Main chat 30 s, a thread 600 s, and 120 s only when no context is known
+/// (a person running `zeron mcp` outside a chat).
+fn default_timeout_secs(context: ToolTimeoutContext) -> u64 {
+    match context {
+        ToolTimeoutContext::Main => MAIN_CHAT_TOOL_TIMEOUT_SECS,
+        ToolTimeoutContext::Thread => THREAD_TOOL_TIMEOUT_SECS,
+        ToolTimeoutContext::Unknown => FALLBACK_TOOL_TIMEOUT_SECS,
+    }
+}
+
+const MAX_TIMEOUT_SECS: u64 = THREAD_TOOL_TIMEOUT_SECS;
 /// How long `command_output` may wait for a background command to end.
 const MAX_WAIT_SECS: u64 = 600;
 
@@ -51,14 +64,14 @@ pub(super) fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: RUN_COMMAND,
-            description: "Run a shell command on this device or on any other of the person's online devices (see list_devices; a Cloud machine must be awake), exactly as you would with your own shell tool: builds, tests, git, package managers, scripts, servers. It runs in the user's shell there (PowerShell on Windows) with the PATH and variables their login shell sets, and no input or terminal. The working directory carries over between commands on the same device (`cd` sticks; environment variables don't); the first command on a device starts in `cwd`, or your chat's folder on its own device, or home. Returns `output` (stdout and stderr together; long output keeps its start and end), `exitCode`, and `timedOut`: a command still running at `timeout_secs` (default 120, at most 600) is killed with everything it started, and anything a command leaves running (`server &`) ends with it. For something that keeps running — a dev server, a watcher, a long build — pass `background: true`: it returns an `id` at once; read what it prints with command_output and stop it with stop_command. Background commands stop on their own when this chat is archived or deleted. Only a chat with full access may use this.",
+            description: "Run a shell command on this device or on any other of the person's online devices (see list_devices; a Cloud machine must be awake), exactly as you would with your own shell tool: builds, tests, git, package managers, scripts, servers. It runs in the user's shell there (PowerShell on Windows) with the PATH and variables their login shell sets, and no input or terminal. The working directory carries over between commands on the same device (`cd` sticks; environment variables don't); the first command on a device starts in `cwd`, or your chat's folder on its own device, or home. Returns `output` (stdout and stderr together; long output keeps its start and end), `exitCode`, and `timedOut`: a command still running at `timeout_secs` (default 30 in the bot's main conversation and 600 in a thread; 120 outside a chat; at most 600) is killed with everything it started, and anything a command leaves running (`server &`) ends with it. Move repeated or long work (and periodic monitoring) to a thread or an existing automation (`thread: child`) instead of blocking the main conversation. For something that keeps running — a dev server, a watcher, a long build — pass `background: true`: it returns an `id` at once; read what it prints with command_output and stop it with stop_command. Background commands stop on their own when this chat is archived or deleted. Only a chat with full access may use this.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "The command, as you'd type it in a terminal there." },
                     "device": device_schema(),
                     "cwd": { "type": "string", "description": "Folder on that device to run it in (sets where later commands there start, too)." },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECS, "default": DEFAULT_TIMEOUT_SECS },
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECS },
                     "background": { "type": "boolean", "default": false, "description": "Leave it running and return its id at once." }
                 },
                 "required": ["command"]
@@ -167,10 +180,10 @@ impl Tools {
             Some(_) => None,
             None => self.command_state.cwd.lock().await.get(&device_id).cloned(),
         };
-        let timeout = args
-            .timeout_secs
-            .unwrap_or(DEFAULT_TIMEOUT_SECS)
-            .clamp(1, MAX_TIMEOUT_SECS);
+        let context = self.zeron.origin().timeout_context;
+        let default_timeout = default_timeout_secs(context);
+        let timeout = args.timeout_secs.unwrap_or(default_timeout).clamp(1, MAX_TIMEOUT_SECS);
+        let was_defaulted = args.timeout_secs.is_none();
         let mut params = json!({ "command": args.command, "timeoutMs": timeout * 1000 });
         if args.background {
             params["background"] = json!(true);
@@ -212,6 +225,22 @@ impl Tools {
         } else if let Some(asked) = asked {
             // A shell that doesn't say where it ended: where it was asked.
             self.command_state.cwd.lock().await.insert(device_id, asked);
+        }
+        if !args.background
+            && context == ToolTimeoutContext::Main
+            && was_defaulted
+            && outcome["timedOut"] == true
+        {
+            // The model reads this result itself: one message explains what
+            // happened, includes the partial output the command produced
+            // before the kill, and tells the model to check side effects and
+            // move long work to a thread or an existing automation instead of
+            // retrying here.
+            outcome["notice"] = json!(MAIN_CHAT_TIMEOUT_NOTICE);
+            if let Some(output) = outcome.get_mut("output") {
+                let existing = output.as_str().unwrap_or_default().to_owned();
+                *output = json!(format!("{existing}\n\n{MAIN_CHAT_TIMEOUT_NOTICE}").trim_start().to_owned());
+            }
         }
         outcome["device"] = device;
         Ok(outcome)
@@ -330,7 +359,14 @@ mod tests {
                         .map(str::to_owned)
                         .or_else(|| params["cwd"].as_str().map(str::to_owned))
                         .unwrap_or_else(|| "/home/me".into());
-                    RpcReply::Value(json!({ "exitCode": 0, "output": "hi\n", "timedOut": false, "durationMs": 5, "cwd": cwd }))
+                    let timed_out = params["command"] == "slow";
+                    RpcReply::Value(json!({
+                        "exitCode": if timed_out { 143 } else { 0 },
+                        "output": if timed_out { "partial\n" } else { "hi\n" },
+                        "timedOut": timed_out,
+                        "durationMs": 5,
+                        "cwd": cwd
+                    }))
                 }
                 methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND => {
                     RpcReply::Value(json!({ "id": params["id"], "status": "running", "output": "listening\n" }))
@@ -342,14 +378,77 @@ mod tests {
     }
 
     fn tools(engine: Arc<Engine>) -> Tools {
+        tools_with_context(engine, ToolTimeoutContext::Unknown)
+    }
+
+    fn tools_with_context(engine: Arc<Engine>, timeout_context: ToolTimeoutContext) -> Tools {
         let origin = Origin {
             chat_id: Some("chat-1".into()),
+            timeout_context,
             ..Default::default()
         };
         Tools::new(Arc::new(Crosspond::with_client(
             zeron_rpc::memory_client(engine),
             origin,
         )))
+    }
+
+    #[tokio::test]
+    async fn default_timeout_depends_on_the_chat_context() {
+        for (context, expected_secs) in [
+            (ToolTimeoutContext::Main, 30),
+            (ToolTimeoutContext::Thread, 600),
+            (ToolTimeoutContext::Unknown, 120),
+        ] {
+            let engine = Arc::new(Engine {
+                calls: Default::default(),
+                old_remote: false,
+            });
+            let tools = tools_with_context(engine.clone(), context);
+            tools
+                .call(RUN_COMMAND, json!({ "command": "ls" }))
+                .await
+                .unwrap();
+            assert_eq!(last(&engine).1["timeoutMs"], expected_secs * 1000);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_main_chat_timeout_returns_guidance_without_touching_threads_or_background() {
+        let engine = Arc::new(Engine {
+            calls: Default::default(),
+            old_remote: false,
+        });
+        let main = tools_with_context(engine.clone(), ToolTimeoutContext::Main);
+        let timed_out = main
+            .call(RUN_COMMAND, json!({ "command": "slow" }))
+            .await
+            .unwrap();
+        assert_eq!(timed_out["timedOut"], true);
+        assert_eq!(timed_out["notice"], MAIN_CHAT_TIMEOUT_NOTICE);
+        let output = timed_out["output"].as_str().unwrap();
+        assert!(output.contains("partial"), "{output}");
+        assert!(output.contains(MAIN_CHAT_TIMEOUT_NOTICE), "{output}");
+        assert!(output.contains("thread: child"), "{output}");
+        assert!(output.contains("automation"), "{output}");
+
+        // A thread keeps the long timeout and no main-chat notice.
+        let thread = tools_with_context(engine.clone(), ToolTimeoutContext::Thread);
+        let timed_out = thread
+            .call(RUN_COMMAND, json!({ "command": "slow" }))
+            .await
+            .unwrap();
+        assert_eq!(timed_out["timedOut"], true);
+        assert!(timed_out.get("notice").is_none());
+        assert_eq!(timed_out["output"], "partial\n");
+
+        // A background launch is not killed at 30 s and gets no timeout notice.
+        let background = main
+            .call(RUN_COMMAND, json!({ "command": "slow", "background": true }))
+            .await
+            .unwrap();
+        assert_eq!(background["id"], "cmd-1@dev-local");
+        assert!(background.get("notice").is_none());
     }
 
     fn last(engine: &Engine) -> (String, Value) {

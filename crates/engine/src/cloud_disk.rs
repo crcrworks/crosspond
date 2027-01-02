@@ -344,7 +344,13 @@ fn is_cargo_target(path: &Path) -> bool {
 
 /// When in doubt (no repository, git failing): yes.
 fn git_tracks_anything_in(checkout: &Path, dir: &Path) -> bool {
-    let listed = std::process::Command::new("git")
+    let mut cmd = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let listed = cmd
         .arg("-C")
         .arg(checkout)
         .args(["ls-files", "--"])

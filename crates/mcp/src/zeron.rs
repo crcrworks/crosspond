@@ -43,6 +43,9 @@ const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct Origin {
     pub chat_id: Option<String>,
     pub device_id: Option<String>,
+    /// Whether this run is the bot's main conversation or a thread, so tool
+    /// defaults can be 30 s here and 600 s there.
+    pub timeout_context: zeron_proto::ToolTimeoutContext,
     /// The host launched the agent without its own subagent tools
     /// ([`zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV`]).
     pub side_chats_only: bool,
@@ -137,6 +140,9 @@ impl Origin {
         Self {
             chat_id: read("ZERON_CHAT_ID"),
             device_id: read("ZERON_DEVICE_ID"),
+            timeout_context: zeron_proto::ToolTimeoutContext::parse(
+                read(zeron_proto::TOOL_TIMEOUT_CONTEXT_ENV).as_deref(),
+            ),
             side_chats_only: read(zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV).as_deref()
                 == Some("1"),
             waits_on_background: read(zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
@@ -241,6 +247,9 @@ pub struct Crosspond {
     port: Option<u16>,
     /// Data dir whose `ipc-token` authenticates each (re)dial.
     data_dir: Option<std::path::PathBuf>,
+    /// Where oversized tool results are persisted whole; defaulted under
+    /// `data_dir` or the system temporary directory when unset.
+    output_dir: Option<std::path::PathBuf>,
     origin: Origin,
     rpc: Mutex<Option<Arc<RpcClient>>>,
 }
@@ -254,6 +263,7 @@ impl Crosspond {
         Self {
             port: Some(port),
             data_dir,
+            output_dir: None,
             origin,
             rpc: Mutex::new(None),
         }
@@ -264,13 +274,30 @@ impl Crosspond {
         Self {
             port: None,
             data_dir: None,
+            output_dir: None,
             origin,
             rpc: Mutex::new(Some(Arc::new(client))),
         }
     }
 
+    /// Persist oversized tool results under `dir` instead of the default.
+    pub fn with_output_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.output_dir = Some(dir);
+        self
+    }
+
     pub fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    /// The directory where oversized tool results are persisted whole.
+    pub fn output_dir(&self) -> std::path::PathBuf {
+        self.output_dir
+            .clone()
+            .or_else(|| self.data_dir.as_ref().map(|dir| dir.join("tool-outputs")))
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join("crosspond-tool-outputs")
+            })
     }
 
     async fn client(&self) -> anyhow::Result<Arc<RpcClient>> {

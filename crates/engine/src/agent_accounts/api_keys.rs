@@ -866,6 +866,13 @@ impl AgentAccounts {
             }
             HarnessId::Hermes => {
                 self.add_hermes_key(provider, key, name.as_deref()).await?;
+                self.store_api_key_in_vault(
+                    HarnessId::Hermes,
+                    provider,
+                    &label,
+                    key,
+                    name.as_deref(),
+                )?;
                 let _ops = self.inner.ops.lock().await;
                 self.list_locked(false).await
             }
@@ -1034,7 +1041,7 @@ impl AgentAccounts {
             .rev()
             .find(|l| !l.trim().is_empty() && !l.contains("GetPassWarning"))
             .unwrap_or("hermes refused the key");
-        Err(EngineError::Other(zeron_harness::redact::redact_output(
+        Err(EngineError::Other(crate::secret_redaction::redact_output(
             &without(last.trim(), key),
         )))
     }

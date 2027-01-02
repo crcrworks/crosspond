@@ -2025,8 +2025,14 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
         ],
     )
     .await;
-    let canonical_repo = std::fs::canonicalize(&repo).expect("canonical repo");
-    let canonical_worktree = std::fs::canonicalize(&worktree).expect("canonical worktree");
+    let canonical_repo = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&repo).expect("canonical repo"),
+    )
+    .expect("plain repo");
+    let canonical_worktree = zeron_harness::process::plain_current_dir(
+        &std::fs::canonicalize(&worktree).expect("canonical worktree"),
+    )
+    .expect("plain worktree");
 
     let core = assemble(&tmp.path().join("data"));
     core.workspace

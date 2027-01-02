@@ -63,8 +63,12 @@ test("Workflow lists templates and role names, and no subbot or model control", 
 	expect(app:tree(PAGE)).to_contain("implementer")
 	expect(app:tree(PAGE)).to_contain("reviewer")
 	expect(app:tree(PAGE)).to_contain("from development")
-	-- Ownership is readable: workflow owns templates and role names only.
-	expect(app:tree(PAGE)).to_contain("Templates and role names only")
+	-- Ownership is only in the page's short line, not repeated above each
+	-- template or role section.
+	expect(app:tree(PAGE)).to_contain("Templates and the roles their stages name.")
+	expect(app:tree(PAGE)).never.to_contain("Templates and role names only")
+	expect(app:tree(PAGE)).never.to_contain("A workflow owns neither")
+	expect(app:tree("#settings-workflow-template-development")).to_contain("implement")
 	-- No binding controls on the Workflow page: no select/model picker in a
 	-- role row.
 	local role = app:tree("#settings-workflow-role-implementer")
@@ -192,8 +196,8 @@ test("a preset's declared items are editable with pickers, and save through pres
 	app:frames(10)
 	app:click('#settings-preset-model-my-recipe >> role:option ~"Opus 4.5"')
 	app:frames(20)
-	-- Threads: read-only off (the model stays declared).
-	app:click("#settings-preset-threads-readonly-my-recipe >> role:switch")
+	-- Threads: the model stays declared; bot-level read-only has no switch.
+	expect(app:has("#settings-preset-threads-readonly-my-recipe")).to_be(false)
 	app:frames(10)
 	-- Workflow roles: give reviewer a subbot from the picker's Subbot tab.
 	app:click("#settings-preset-role-model-my-recipe-reviewer >> role:button")

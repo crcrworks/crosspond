@@ -10,6 +10,8 @@
 use zeron_cli::{Engines, Launch};
 
 fn main() -> anyhow::Result<()> {
+    // Sudo's askpass helper: first, before any setup.
+    zeron_engine::privileged::run_if_askpass();
     // The engine runs its own executable as an agent's stdio MCP forwarder
     // (`zeron headless`'s agents): first, before any setup, to stay tiny.
     if std::env::args().nth(1).as_deref() == Some("mcp-proxy") {

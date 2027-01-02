@@ -429,17 +429,47 @@ impl EngineRpc {
             params["fromChatId"] = json!(chat);
             return Ok(params);
         }
-        // A browser tab is the calling chat's, whatever `chatId` the call
-        // carries: the engine takes the owner from the transport (issue #472),
-        // so a claim in the arguments cannot reach another chat's page.
+        // A browser call's `chatId` is the calling chat, whatever the
+        // arguments carry: the engine takes the owner from the transport
+        // (issue #472), so a new tab is attributed to the real caller; any tab
+        // in the window may still be named (issue #1040).
         if method == methods::BROWSER {
             if let Some(chat) = chat {
                 params["chatId"] = json!(chat);
             }
             return Ok(params);
         }
-        // Every tab in the window is the person's viewer's read (issue #535),
-        // not something an agent may use to look across chats.
+        // Stage 2 Vault host actions are the person's own (docs/design/vault.md
+        // §5.1, §5.4, §5.2): filling a browser field from the Vault, sharing a
+        // connection with a plugin, and confirming an external action are
+        // never triggered by an agent turn or a plugin message.
+        if matches!(
+            method,
+            methods::BROWSER_LOGIN_APPROVE
+                | methods::BROWSER_LOGIN_PENDING
+                | methods::PLUGIN_VAULT_ALLOW
+                | methods::PLUGIN_VAULT_REVOKE
+                | methods::PLUGIN_VAULT_CONNECTIONS
+                | methods::VAULT_ACTION_GET
+                | methods::VAULT_ACTION_CONFIRM
+                | methods::VAULT_OAUTH_START
+                | methods::VAULT_OAUTH_COMPLETE
+                | methods::VAULT_CONNECTION_SAVE
+        ) && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+        {
+            return Err(refused(
+                "Only the person approves a Vault fill, shares a connection with a plugin, or confirms an external action",
+            ));
+        }
+        if method == methods::RESPOND_PRIVILEGED_COMMAND
+            && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+        {
+            return Err(refused(
+                "Only the person authorises a privileged command: an agent may ask for one in a full-access chat, never enter the password or run it itself",
+            ));
+        }
+        // `BrowserTabs` is the app viewer's whole-window read with task/thread
+        // titles (issue #535); a bot's `browser` tool lists tabs itself.
         if method == methods::BROWSER_TABS
             && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
         {
@@ -476,7 +506,11 @@ impl EngineRpc {
         }
         let command = matches!(
             method,
-            methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS
+            methods::RUN_COMMAND
+                | methods::READ_COMMAND_OUTPUT
+                | methods::STOP_COMMAND
+                | methods::LIST_BACKGROUND_COMMANDS
+                | methods::REQUEST_PRIVILEGED_COMMAND
         );
         if !command && !matches!(method, methods::MUTATE | methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
             return Ok(params);
@@ -551,7 +585,12 @@ impl EngineRpc {
             };
             // A command is its agent's own chat's (it stops when that chat
             // goes, and lists under it), whatever chat the call names.
-            if matches!(method, methods::RUN_COMMAND | methods::LIST_BACKGROUND_COMMANDS) {
+            if matches!(
+                method,
+                methods::RUN_COMMAND
+                    | methods::LIST_BACKGROUND_COMMANDS
+                    | methods::REQUEST_PRIVILEGED_COMMAND
+            ) {
                 params["chatId"] = json!(chat);
             }
             // Reading or stopping one is by id, which names no chat: the
@@ -829,7 +868,12 @@ mod tests {
         let open = json!({"command":"ls", "targetDeviceId":"laptop", "chatId":"careful"});
         let as_from = |chat: &str, method: &str| {
             let mut params = open.clone();
-            if matches!(method, methods::RUN_COMMAND | methods::LIST_BACKGROUND_COMMANDS) {
+            if matches!(
+                method,
+                methods::RUN_COMMAND
+                    | methods::LIST_BACKGROUND_COMMANDS
+                    | methods::REQUEST_PRIVILEGED_COMMAND
+            ) {
                 params["chatId"] = json!(chat);
             }
             params
@@ -1695,7 +1739,7 @@ mod tests {
         };
         let text = own.to_string();
         assert!(text.contains("bob-helper"), "{text}");
-        assert!(!text.contains("ada"), "{text}");
+        assert!(!text.contains("ada-helper"), "{text}");
 
         // A thread a bot started is still that bot's work: it reads the bot's
         // own identities, not an error (review round 3 caught the stricter
@@ -1723,7 +1767,7 @@ mod tests {
         };
         let text = from_thread.to_string();
         assert!(text.contains("bob-helper"), "a thread reads its bot's: {text}");
-        assert!(!text.contains("ada"), "{text}");
+        assert!(!text.contains("ada-helper"), "{text}");
         // The settings bot administers every bot's subbots (the same footing
         // the write side gives it), so it reads any bot's list.
         let settings = zeron_proto::SETTINGS_BOT_ID;

@@ -1490,7 +1490,7 @@ local function Composer(): Node
 		return `{session_id:get() or ""}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
 	end, function(): boolean
 		local name = route.current:get().name
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil or name == "settings" or name == "plugin" or name == "bot"
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or asks.vault:get() ~= nil or asks.privileged:get() ~= nil or name == "settings" or name == "plugin" or name == "bot"
 	end, "main")
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
@@ -1676,6 +1676,13 @@ local function Composer(): Node
 					end
 				end, function() end)
 			end,
+			on_sketch = function(png: string)
+				store.save_sketch(png):after(function(path: any)
+					if type(path) == "string" and path ~= "" then
+						shared.attach_files({ { name = "Sketch.png", path = path } })
+					end
+				end, function() end)
+			end,
 			-- (A drop on the pill: the chat's overlay goes with it.)
 			on_files = function(files: { any })
 				shared.dropping:set({})
@@ -1832,6 +1839,12 @@ local function Composer(): Node
 			on_close_question = asks.on_close_question,
 			on_back = asks.on_back,
 			approval = asks.approval,
+			vault = asks.vault,
+			on_vault_answer = asks.on_vault_answer,
+			on_vault_close = asks.on_vault_close,
+			privileged = asks.privileged,
+			on_privileged_answer = asks.on_privileged_answer,
+			on_privileged_close = asks.on_privileged_close,
 			ask_counts = asks.ask_counts,
 			on_prev_ask = asks.on_prev_ask,
 			on_next_ask = asks.on_next_ask,

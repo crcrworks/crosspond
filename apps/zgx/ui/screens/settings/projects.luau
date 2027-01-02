@@ -696,7 +696,6 @@ function M.view(): Node
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.projects.title"),
-			description = ui.t("settings.projects.description"),
 			-- The search beside the one action, over the list it filters.
 			trail = ui.row {
 				gap = "$space.2",

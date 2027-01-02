@@ -33844,8 +33844,9 @@ local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 
--- The actions' last width, kept across a reload of the scripts.
-local actions_width = ui.state("shell_titlebar_actions_w", 0)
+-- The actions' last width, kept across a reload of the scripts and shared
+-- with the page, which hands the host's error indicator its place beside them.
+local actions_width = ui.shared("zeron.titlebar_actions_w", 0)
 
 export type Props = {
 	collapsed: State<boolean>,

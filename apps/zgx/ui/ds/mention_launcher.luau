@@ -7,6 +7,7 @@
 -- chat's project, what an attachment is), and ↵ on the lit one; a legend
 -- of the keys at its foot. The menus' glass panel, their row and type.
 
+local Avatar = require("@self/avatar")
 local Icon = require("@self/icon")
 local FileIcon = require("@self/file_icons")
 local Menu = require("@self/menu")
@@ -192,6 +193,18 @@ local function tile(item: any): Node
 	local t = item.tile
 	if t then
 		return Tile { label = t.label, hue = t.hue, src = t.src, emoji = t.emoji, project = t.project, size = 18 }
+	end
+	-- A bot or subbot: its own seeded avatar, as the sidebar and Settings draw it.
+	if item.bot or item.subbot then
+		return ui.div {
+			class = "mention-avatar",
+			w = "$zeron.menu.glyph.box",
+			h = "$zeron.menu.glyph.box",
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			Avatar { seed = item.subbot or item.bot, size = 18, label = item.label },
+		}
 	end
 	local lead: Node
 	if item.file or item.dir or item.file_icon then

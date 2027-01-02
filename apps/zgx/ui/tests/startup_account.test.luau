@@ -25,9 +25,11 @@ end
 
 -- (This machine's name, from its own device row, at every launch: the foot
 -- names the computer you are on, not an account — issue #436 §4, ADR 0083.)
-test("the sidebar's foot says this machine's name", function()
+test("the sidebar's foot names the active computer, never Local", function()
 	local app = open("settings_stub.signed_out")
-	expect(shows(app, FOOT, "MacBook Pro")).to_be(true)
+	-- (The fixture's active paired host is Mac Studio; the foot follows the
+	-- same active-host state the switcher marks — issue #1200.)
+	expect(shows(app, FOOT, "Mac Studio")).to_be(true)
 	expect(shows(app, SIDE, "Local")).to_be(false)
 end)
 

@@ -1,10 +1,13 @@
-# The zgx app (release.yml's stable, zgx-beta.yml's beta), with -ZgxVersion
-# and -ZgxEngine: the zgx interface (apps/zgx, its `beta` feature) as
-# zeron.exe, and beside it beta\<version>\ (the name for every release:
-# crates/update/src/windows.rs `BETA`) with its scripts, plugins and the
-# zeron.exe it's given, built from the same commit, as engine\zeron.exe (a Windows release has no separate engine: it
-# runs as `zeron.exe engine`). Users keep their data and device. The engine
-# must be built with LUAU_CXXFLAGS=-DNDEBUG (checked below).
+# The zgx app (release.yml's stable, zgx-beta.yml's beta), with -ZgxVersion,
+# -ZgxEngine and optionally -ZgxApp: the zgx interface (apps/zgx, its `beta`
+# feature) as zeron.exe, and beside it beta\<version>\ (the name for every
+# release: crates/update/src/windows.rs `BETA`) with its scripts, plugins and
+# the zeron.exe it's given, built from the same commit, as engine\zeron.exe (a
+# Windows release has no separate engine: it runs as `zeron.exe engine`).
+# Users keep their data and device. The engine must be built with
+# LUAU_CXXFLAGS=-DNDEBUG (checked below). With -ZgxApp the script packages
+# that prebuilt zeron-zgx.exe instead of compiling apps/zgx itself; the
+# Windows release workflow builds it in a parallel job and passes it here.
 #
 # A stable release also gets the standalone .exe, which is all the old app's
 # updater installs: that zeron.exe brings in its folder from the zip when it
@@ -15,12 +18,17 @@
 param(
     [Parameter(Mandatory)][string]$ReleasesUrl,
     [string]$ZgxVersion,
-    [string]$ZgxEngine
+    [string]$ZgxEngine,
+    [string]$ZgxApp
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
 if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
     throw "-ZgxEngine: the engine's zeron.exe"
+}
+if ($ZgxApp -and -not $ZgxVersion) { throw '-ZgxApp needs -ZgxVersion' }
+if ($ZgxApp -and -not (Test-Path -LiteralPath $ZgxApp -PathType Leaf)) {
+    throw "-ZgxApp: the zgx app's zeron.exe"
 }
 $beta = $ZgxVersion -match '-beta\.\d+$'
 
@@ -97,21 +105,25 @@ function Copy-Scripts([string]$From, [string]$To) {
 Push-Location $root
 try {
     if ($ZgxVersion) {
-        # A workspace of its own (its own lock, patches). Built from its
-        # folder: cargo reads .cargo/config.toml by where it runs, not by the
-        # manifest, and the build's flags are there (Luau's NDEBUG), as
-        # scripts/package-zgx-macos.sh. Its target stays apps/zgx/target.
-        $env:ZERON_BETA_VERSION = $ZgxVersion
-        Push-Location (Join-Path $root 'apps/zgx')
-        try {
-            cargo build --release --locked --features beta --manifest-path Cargo.toml --target-dir target
-        } finally { Pop-Location }
-        if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-        $built = (Resolve-Path -LiteralPath './apps/zgx/target/release/zeron-zgx.exe').Path
+        if ($ZgxApp) {
+            $built = (Resolve-Path -LiteralPath $ZgxApp).Path
+        } else {
+            # A workspace of its own (its own lock, patches). Built from its
+            # folder: cargo reads .cargo/config.toml by where it runs, not by the
+            # manifest, and the build's flags are there (Luau's NDEBUG), as
+            # scripts/package-zgx-macos.sh. Its target stays apps/zgx/target.
+            $env:ZERON_BETA_VERSION = $ZgxVersion
+            Push-Location (Join-Path $root 'apps/zgx')
+            try {
+                cargo build --release --locked --features beta --manifest-path Cargo.toml --target-dir target
+            } finally { Pop-Location }
+            if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+            $built = (Resolve-Path -LiteralPath './apps/zgx/target/release/zeron-zgx.exe').Path
+        }
     } else {
         # Luau (the engine's visuals and plugin services) without its asserts.
         $env:LUAU_CXXFLAGS = '-DNDEBUG'
-        cargo build --release --locked -p zeron
+        cargo build --release --locked -p zeron --bin zeron
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
         $built = (Resolve-Path -LiteralPath './target/release/zeron.exe').Path
     }

@@ -25,6 +25,16 @@ pub enum UserInputKind {
     WorkflowEscalate,
     /// A person's authorisation to force-advance a stuck run (issue #638).
     WorkflowForceAdvance,
+    /// A secret typed by the person into a Vault card (docs/design/vault.md):
+    /// the host writes it straight into the Local Vault and returns only the
+    /// created `vault_secret_ref`. Never an approval, never answered by a bot.
+    VaultSecret,
+    /// A command the person authorises to run once with administrator
+    /// privileges: the host asks for the password in a masked card, hands it
+    /// straight to its one-shot sudo executor in memory, and returns only the
+    /// command's exit status and output. Never stored in the Vault, never an
+    /// approval, never answered by a bot.
+    PrivilegedCommand,
     /// A kind written by a newer engine this build does not know: never
     /// treated as an approval.
     #[serde(other)]
@@ -48,6 +58,7 @@ impl UserInputKind {
     /// Whether a request of this kind defaults to requiring a human answer.
     pub fn requires_human_by_default(self) -> bool {
         self.is_approval()
+            || matches!(self, UserInputKind::VaultSecret | UserInputKind::PrivilegedCommand)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -57,6 +68,8 @@ impl UserInputKind {
             UserInputKind::WorkflowConfirm => "workflow_confirm",
             UserInputKind::WorkflowEscalate => "workflow_escalate",
             UserInputKind::WorkflowForceAdvance => "workflow_force_advance",
+            UserInputKind::VaultSecret => "vault_secret",
+            UserInputKind::PrivilegedCommand => "privileged_command",
             UserInputKind::Unknown => "unknown",
         }
     }
@@ -143,6 +156,12 @@ pub struct InputRequestMetadata {
     pub cwd: Option<String>,
     /// Actions offered, in display order (not fixed to Yes/No).
     pub actions: Vec<InputAction>,
+    /// For a Vault card: the service the secret is for (e.g. `openai`).
+    pub vault_service: Option<String>,
+    /// For a Vault card: `api_key`, `password`, `oauth_bundle`, ….
+    pub vault_kind: Option<String>,
+    /// For a Vault card: the human-readable label the Vault list shows.
+    pub vault_label: Option<String>,
 }
 
 impl InputRequestMetadata {

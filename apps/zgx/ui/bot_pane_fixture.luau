@@ -20,6 +20,9 @@ local projects_stub = require("@account/projects")
 local chat_store = require("@app/screens/chat/store")
 local AddProject = require("@app/screens/shell/add_project")
 local Panel = require("@app/screens/panel")
+-- (No Rust host here: the browser host's one-way actions are no-ops.)
+local browser_api = require("@app/screens/panel/browser_api") :: any
+browser_api.host_call = function(_name: string, _arg: any) end
 local desktop_api = require("@app/screens/panel/desktop_api") :: any
 local desktop_fixture = require("@app/desktop_fixture") :: any
 desktop_api.open, desktop_api.close, desktop_api.status = desktop_fixture.open, desktop_fixture.close, desktop_fixture.status
@@ -51,7 +54,6 @@ local WORKER: any = {
 	deviceId = "mac",
 	model = { inheritParent = true },
 	memory = "inherit",
-	readOnly = false,
 }
 
 ui.actions {
@@ -80,7 +82,7 @@ ui.actions {
 	["sessions.set_bot_threads"] = function(arg: any)
 		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
 		local said = {}
-		for _, field in { "modelInherit", "harness", "model", "reasoning", "readOnly" } do
+		for _, field in { "modelInherit", "harness", "model", "reasoning" } do
 			local value = if type(arg) == "table" then arg[field] else nil
 			if value ~= nil then
 				table.insert(said, `{field}={value}`)
@@ -92,9 +94,6 @@ ui.actions {
 			local row = table.clone(b)
 			if row.id == bot then
 				local t = table.clone(row.threads or {})
-				if arg.readOnly ~= nil then
-					t.readOnly = arg.readOnly == "true"
-				end
 				if arg.modelInherit ~= nil then
 					t.model = if arg.modelInherit == "false"
 						then { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
@@ -808,6 +807,7 @@ ui.command {
 			servers = {
 				{ id = "linear", name = "Linear", preset = "linear", transport = "http", url = "https://mcp.linear.app/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = true, storage = "local", status = "connected", scopes = {}, agentName = "linear", updatedAt = 1 },
 				{ id = "notion", name = "Notion", preset = "notion", transport = "http", url = "https://mcp.notion.com/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = false, storage = "local", status = "disabled", scopes = {}, agentName = "notion", updatedAt = 1 },
+				{ id = "supabase", name = "Supabase", preset = "supabase", transport = "http", url = "https://mcp.supabase.com/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = true, storage = "local", status = "needsAuth", scopes = {}, agentName = "supabase", updatedAt = 1 },
 			},
 		}) :: any)
 		local rows = {}
@@ -1020,21 +1020,19 @@ tasks.seed("z1", {
 			-- stages it may walk, its transitions, and where it has been.)
 			path = "feature",
 			history = {
-				{ to = "triage", at = at - 3600 },
-				{ from = "triage", to = "implement", at = at - 3500 },
+				{ to = "implement", at = at - 3600 },
 				{ from = "implement", to = "review", at = at - 600 },
 			},
 			template = {
 				id = "ship",
 				title = "Ship",
-				entry = "triage",
+				entry = "implement",
 				terminal = "done",
-				stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" },
+				stages = { "implement", "review", "fix", "merge-proposal", "merge", "done" },
 				paths = {
-					{ name = "feature", entry = "triage", stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done" } },
+					{ name = "feature", entry = "implement", stages = { "implement", "review", "fix", "merge-proposal", "merge", "done" } },
 				},
 				transitions = {
-					{ from = "triage", on = "outcome", outcome = "feature", to = "implement", edge = "triage-implement" },
 					{ from = "implement", on = "deliverables", to = "review", edge = "implement-review" },
 					{ from = "review", on = "outcome", outcome = "standard", to = "merge-proposal", edge = "review-merge" },
 					{ from = "review", on = "loopBack", to = "fix", edge = "review-fix" },
@@ -1198,7 +1196,7 @@ tasks.seed("z1", {
 -- Ada's automations: none until a test asks for one (the card's state with
 -- rows — the one a bot's pane mostly shows — is the section under the title's
 -- hairline, and that hairline is the only one the card draws).
--- A task on the real `development` template (28 stages, 10 paths and all
+-- A task on the real `development` template (27 stages, 10 paths and all
 -- their transitions), for the workflow graph test: a path-frozen run still
 -- draws the whole connected template, in columns, with the current stage
 -- marked.
@@ -1206,18 +1204,8 @@ ui.command {
 	id = "test.bot_pane_development_task",
 	title = "A task on the development workflow",
 	run = function()
-		local stages = { "triage", "implement", "review", "fix", "merge-proposal", "merge", "done", "reproduce", "root-cause", "baseline", "change", "measure", "observe", "interrogate", "cause", "decide", "characterize", "restructure", "attempt", "synthesize", "prototype", "prototype-review", "spec", "spec-review", "eval", "eval-review", "parity", "visual-review" }
+		local stages = { "implement", "review", "fix", "merge-proposal", "merge", "done", "reproduce", "root-cause", "baseline", "change", "measure", "observe", "interrogate", "cause", "decide", "characterize", "restructure", "attempt", "synthesize", "prototype", "prototype-review", "spec", "spec-review", "eval", "eval-review", "parity", "visual-review" }
 		local transitions = {
-			{ from = "triage", to = "implement", on = "outcome", outcome = "feature" },
-			{ from = "triage", to = "reproduce", on = "outcome", outcome = "bug-fix" },
-			{ from = "triage", to = "baseline", on = "outcome", outcome = "perf" },
-			{ from = "triage", to = "observe", on = "outcome", outcome = "why" },
-			{ from = "triage", to = "characterize", on = "outcome", outcome = "refactoring" },
-			{ from = "triage", to = "attempt", on = "outcome", outcome = "swarm-race" },
-			{ from = "triage", to = "prototype", on = "outcome", outcome = "prototype" },
-			{ from = "triage", to = "spec", on = "outcome", outcome = "spec" },
-			{ from = "triage", to = "eval", on = "outcome", outcome = "eval" },
-			{ from = "triage", to = "implement", on = "outcome", outcome = "visual-parity" },
 			{ from = "implement", to = "review", on = "deliverables" },
 			{ from = "review", to = "merge", on = "outcome", outcome = "trivial" },
 			{ from = "review", to = "merge-proposal", on = "outcome", outcome = "standard" },
@@ -1294,22 +1282,28 @@ ui.command {
 				nextStages = { "root-cause" },
 				decisions = { advance = false, loopBack = false, escalate = false },
 				history = {
-					{ to = "triage" },
-					{ from = "triage", to = "implement" },
-					{ from = "implement", to = "review" },
-					{ from = "review", to = "fix" },
-					{ from = "fix", to = "review" },
-					{ from = "review", to = "merge-proposal" },
-					{ from = "merge-proposal", to = "fix" },
+					{ to = "reproduce" },
+					{ from = "reproduce", to = "root-cause" },
 					{ from = "root-cause", to = "reproduce" },
 				},
 				template = {
 					id = "development",
 					title = "Development",
-					entry = "triage",
+					entry = "implement",
 					terminal = "done",
 					stages = stages,
-					paths = { { name = "bug-fix", entry = "triage", stages = stages } },
+					paths = {
+						{ name = "feature", entry = "implement", stages = stages },
+						{ name = "bug-fix", entry = "reproduce", stages = stages },
+						{ name = "perf", entry = "baseline", stages = stages },
+						{ name = "why", entry = "observe", stages = stages },
+						{ name = "refactoring", entry = "characterize", stages = stages },
+						{ name = "swarm-race", entry = "attempt", stages = stages },
+						{ name = "prototype", entry = "prototype", stages = stages },
+						{ name = "spec", entry = "spec", stages = stages },
+						{ name = "eval", entry = "eval", stages = stages },
+						{ name = "visual-parity", entry = "implement", stages = stages },
+					},
 					transitions = transitions,
 				},
 			},

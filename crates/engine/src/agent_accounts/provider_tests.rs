@@ -4095,6 +4095,23 @@ async fn a_switch_over_a_login_it_cant_identify_is_refused_and_the_login_kept() 
 }
 
 
+/// The Decision Model catalog as the harness declares it: one row per provider.
+fn decision_model_rows() -> Vec<Model> {
+    zeron_proto::decision::DECISION_PROVIDERS
+        .iter()
+        .map(|provider| Model {
+            kind: zeron_proto::ModelKind::Decision,
+            default: provider.model == zeron_proto::decision::decision_default_model(),
+            id: provider.model.into(),
+            label: provider.model_label.into(),
+            provider: None,
+            description: Some(provider.model_description.into()),
+            reasoning_levels: Vec::new(),
+            options: Vec::new(),
+        })
+        .collect()
+}
+
 /// A decision provider's API key is added under Settings → Providers as its own
 /// provider group, checked with the vendor that issues it, kept in an
 /// owner-only slot, listed as a key row and returned for the provider's API
@@ -4167,6 +4184,92 @@ async fn a_decision_api_key_is_added_listed_and_returned_for_its_provider() {
     assert!(accounts.decision_api_key("gemini").is_none());
     // The selection file is per provider, never the single legacy file.
     assert!(!config.root_dir().join("gemini-decision-active").exists());
+}
+
+/// The model list offers a decision provider's model only while that provider
+/// has a saved API key, and follows the key being added and removed: Gemini's
+/// key alone lists Gemini's model (never Jev's), adding Jev's lists both,
+/// removing each key drops that provider's model, and other harnesses are
+/// untouched.
+#[tokio::test(flavor = "current_thread")]
+async fn decision_models_list_only_providers_with_a_saved_key_and_follow_add_remove() {
+    let server = MockServer::start(|method, path, _| match (method, path) {
+        ("GET", "/v1beta/models") => (200, r#"{"models":[]}"#.into()),
+        ("GET", "/v1/models") => (200, r#"{"models":[]}"#.into()),
+        _ => (404, String::new()),
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, _config) = accounts_with(tmp.path(), mocked(&server.base));
+    let listed = |accounts: &AgentAccounts| -> Vec<String> {
+        accounts
+            .models_for_listing(HarnessId::DecisionModel, decision_model_rows())
+            .into_iter()
+            .map(|model| model.id)
+            .collect()
+    };
+    // No key: no decision model to pick. Another harness's models pass through.
+    assert!(listed(&accounts).is_empty());
+    let mock = Model {
+        id: "mock-1".into(),
+        label: "Mock 1".into(),
+        description: None,
+        provider: None,
+        kind: Default::default(),
+        reasoning_levels: Vec::new(),
+        options: Vec::new(),
+        default: true,
+    };
+    assert_eq!(
+        accounts
+            .models_for_listing(HarnessId::Mock, vec![mock])
+            .len(),
+        1
+    );
+    // Gemini's key only: Jev's model is not listed.
+    accounts
+        .add_api_key(
+            HarnessId::DecisionModel,
+            "gemini",
+            "AIza-test-GEMINIDECISIONKEY-1234",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed(&accounts), ["gemini-decision-2"]);
+    // Adding Jev's key lists both providers.
+    accounts
+        .add_api_key(
+            HarnessId::DecisionModel,
+            "jev",
+            "apikey_jev_TESTKEY_1234",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed(&accounts), ["gemini-decision-2", "jev-latest"]);
+    // Removing Gemini's key leaves only Jev's model.
+    let snapshot = accounts.list(false).await.unwrap();
+    let gemini_row = rows(&snapshot, HarnessId::DecisionModel)
+        .into_iter()
+        .find(|account| account.provider.as_deref() == Some("gemini"))
+        .expect("Gemini's key row");
+    accounts
+        .forget(HarnessId::DecisionModel, &gemini_row.id)
+        .await
+        .unwrap();
+    assert_eq!(listed(&accounts), ["jev-latest"]);
+    // Removing Jev's key leaves no decision model.
+    let snapshot = accounts.list(false).await.unwrap();
+    let jev_row = rows(&snapshot, HarnessId::DecisionModel)
+        .into_iter()
+        .find(|account| account.provider.as_deref() == Some("jev"))
+        .expect("Jev's key row");
+    accounts
+        .forget(HarnessId::DecisionModel, &jev_row.id)
+        .await
+        .unwrap();
+    assert!(listed(&accounts).is_empty());
 }
 
 /// TypeSafe AI's Jev: its key is checked with the vendor's own account-scoped
@@ -4258,6 +4361,13 @@ async fn the_legacy_decision_selection_is_honoured_then_folded_into_the_json() {
     let legacy = config.root_dir().join("gemini-decision-active");
     std::fs::write(&legacy, format!("{older}\n")).unwrap();
     assert_eq!(accounts.decision_api_key("gemini").as_deref(), Some("AIza-first-0001"));
+    // The legacy selection keeps Gemini's model listed (and Jev has no key).
+    let listed: Vec<String> = accounts
+        .models_for_listing(HarnessId::DecisionModel, decision_model_rows())
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    assert_eq!(listed, ["gemini-decision-2"]);
     assert!(legacy.exists(), "a read must not rewrite the old file");
     // The first write folds it in and drops the old file.
     accounts
@@ -4269,6 +4379,12 @@ async fn the_legacy_decision_selection_is_honoured_then_folded_into_the_json() {
     assert_eq!(json["gemini"], serde_json::json!(older));
     assert_eq!(json["jev"], serde_json::json!("jev:key:cccccccccccccccc"));
     assert!(!legacy.exists(), "the folded file is the only selection left");
+    let listed: Vec<String> = accounts
+        .models_for_listing(HarnessId::DecisionModel, decision_model_rows())
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    assert_eq!(listed, ["gemini-decision-2"]);
     #[cfg(unix)]
     assert_eq!(mode(&path), 0o600);
     // The JSON is authoritative from here.
@@ -4280,4 +4396,81 @@ async fn the_legacy_decision_selection_is_honoured_then_folded_into_the_json() {
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert!(json.get("gemini").is_none(), "{json}");
     assert_eq!(json["jev"], serde_json::json!("jev:key:cccccccccccccccc"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn api_keys_are_sealed_in_local_vault_and_injected_by_the_credential_broker() {
+    use crate::local_vault::{KEY_LEN, LocalCredentialBroker, LocalVault, MemoryKeyProvider};
+    use zeron_proto::RunRequest;
+
+    let server = key_server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    let vault = std::sync::Arc::new(
+        LocalVault::with_provider(
+            &config.data_dir,
+            std::sync::Arc::new(MemoryKeyProvider::new([17u8; KEY_LEN])),
+        )
+        .unwrap(),
+    );
+    accounts.attach_local_vault(vault.clone());
+
+    let snapshot = accounts
+        .add_api_key(HarnessId::Pi, "openrouter", OR_KEY, None)
+        .await
+        .unwrap();
+    // Sealed envelope on disk, no plaintext in the vault store or in anything
+    // under `{data_dir}/agent-accounts/` (including the slot file).
+    let store = std::fs::read_to_string(vault.store_path()).unwrap();
+    assert!(store.contains("v2."), "{store}");
+    assert!(!store.contains(OR_KEY) && !store.contains("ZEROTEST"));
+    let own = every_file(&config.data_dir.join("agent-accounts"));
+    assert!(!own.contains(OR_KEY) && !own.contains("ZEROTEST"), "{own}");
+    assert_eq!(vault.list_views().unwrap().len(), 1);
+    assert_eq!(vault.list_connections().unwrap().len(), 1);
+
+    // Reading the slot hydrates the key for in-process use only.
+    let slot = accounts
+        .read_slots(HarnessId::Pi)
+        .into_iter()
+        .find(|s| s.store_key.as_deref() == Some("openrouter"))
+        .unwrap();
+    assert!(slot.account_key.contains(":key:"));
+    assert_eq!(
+        api_keys::key_entry_secret(HarnessId::Pi, &slot.credentials).as_deref(),
+        Some(OR_KEY)
+    );
+
+    // The local credential broker injects the key into the child environment
+    // and an owner-only managed config file, and registers it for redaction.
+    let broker = LocalCredentialBroker::with_data_dir(vault.clone(), &config.data_dir);
+    let mut request: RunRequest = serde_json::from_str(
+        r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
+    )
+    .unwrap();
+    crate::registry::RunEnvironment::prepare(&broker, HarnessId::Pi, None, &mut request)
+        .await
+        .unwrap();
+    assert_eq!(
+        request.env.get("OPENROUTER_API_KEY").map(String::as_str),
+        Some(OR_KEY)
+    );
+    let managed = config.data_dir.join("managed-credentials/pi/auth.json");
+    let raw = std::fs::read_to_string(&managed).unwrap();
+    assert!(raw.contains(OR_KEY), "{raw}");
+    #[cfg(unix)]
+    assert_eq!(mode(&managed), 0o600);
+    let redacted = crate::secret_redaction::KnownSecretRegistry::global()
+        .redact_output(&format!("tool result: {OR_KEY}"));
+    assert!(!redacted.contains(OR_KEY), "{redacted}");
+    assert!(redacted.contains("[redacted]"), "{redacted}");
+
+    // Forgetting the key removes its vault record and connection.
+    let key_row = rows(&snapshot, HarnessId::Pi)
+        .into_iter()
+        .find(|a| a.provider.as_deref() == Some("openrouter"))
+        .unwrap();
+    accounts.forget(HarnessId::Pi, &key_row.id).await.unwrap();
+    assert!(vault.list_views().unwrap().is_empty());
+    assert!(vault.list_connections().unwrap().is_empty());
 }

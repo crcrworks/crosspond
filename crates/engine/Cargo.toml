@@ -16,6 +16,8 @@ zeron-markdown.workspace = true
 zeron-theme.workspace = true
 zeron-doc.workspace = true
 zeron-sync.workspace = true
+# Asking a paired host to approve this engine as a peer (EnrollDirectPeer, #1200).
+zeron-client.workspace = true
 zeron-harness.workspace = true
 semver = "1"
 zeron-rpc.workspace = true
@@ -53,6 +55,8 @@ chrono-tz.workspace = true
 notify.workspace = true
 portable-pty.workspace = true
 base64 = "0.22"
+# Local Vault envelope (docs/design/vault.md §3.3); already in Cargo.lock via rtc.
+aes-gcm = "0.10"
 # Cloud runner identity: Ed25519 device key (already in the tree via rustls).
 ring = "0.17"
 # Direct sync's pinned TLS config rides `EdgeConfig` (ADR 0017).
@@ -62,6 +66,9 @@ libc.workspace = true
 gethostname.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 sha2.workspace = true
+# RFC 6238 TOTP for Vault-stored one-time-code secrets (never returned to an agent).
+hmac = "0.12"
+sha1 = "0.10"
 similar.workspace = true
 reqwest.workspace = true
 # A large chat2 checkpoint sent in parts, sliced from one buffer.
@@ -90,7 +97,8 @@ core-foundation = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Threading"] }
+
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
@@ -104,5 +112,3 @@ tar = "0.4"
 flate2 = "1"
 # In-process registry server for the two-engine workspace integration tests.
 zeron-sync = { workspace = true, features = ["mock-server"] }
-# The phone client, dialing this engine's direct listener (tests/direct_sync.rs).
-zeron-client.workspace = true

@@ -289,7 +289,6 @@ end
 function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.about.title"),
-		description = ui.t("settings.about.description"),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("version", {
@@ -407,7 +406,6 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("release_notes", {
 					label = ui.t("settings.about.release_notes.label"),
-					description = ui.t("settings.about.release_notes.description"),
 					on_click = function()
 						host.invoke("open_url", release_notes_url(M.now:peek().latest or M.now:peek().engine_version))
 					end,

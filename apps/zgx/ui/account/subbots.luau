@@ -47,7 +47,7 @@
 -- never this store's.
 --
 -- A row: `{ id, name, description, scope, owner?, device, home?, model, memory,
--- done, archived, worker }`. `done` (the engine's `doneAt`) is the
+-- readOnly, done, archived, worker }`. `done` (the engine's `doneAt`) is the
 -- archived state: kept as reference, left out of pickers and lists, restored
 -- from Settings → Archived. `description` is when to use it, in the person's
 -- words (issue #452): the one line a bot reads beside the name when it decides
@@ -55,7 +55,8 @@
 -- `model` is `{ inherit, harness?, model?, reasoning? }` — `inherit` meaning the
 -- parent bot's model, which is what a subbot follows unless told otherwise;
 -- `memory` is "off" (none, the default), "inherit" (the bot's memory) or
--- "own" (a memory of its own).
+-- "own" (a memory of its own); `readOnly` clamps every run of it to read-only,
+-- whatever the chat row says.
 
 local sessions = require("@account/sessions")
 
@@ -78,6 +79,7 @@ export type Subbot = {
 	home: string?,
 	model: Model,
 	memory: string,
+	readOnly: boolean,
 	done: boolean,
 	archived: boolean?,
 	worker: boolean,
@@ -179,6 +181,7 @@ local function subbot(row: any): Subbot
 		home = if type(row.home) == "string" and row.home ~= "" then row.home else nil,
 		model = model_of(row),
 		memory = if type(row.memory) == "string" then row.memory else "off",
+		readOnly = row.readOnly == true,
 		done = type(row.doneAt) == "string",
 		archived = type(row.doneAt) == "string",
 		worker = string.sub(id, -#":worker") == ":worker",
@@ -471,11 +474,11 @@ local function role_row(raw: any): RoleRow
 	if type(raw.decision) == "boolean" then
 		decision = raw.decision
 	else
-		-- (An older host/fixture that does not send the flag: the default judge
-		-- and the bundled entry gate's decision role still offer Decision
-		-- Models, as they may decide a judged stage.)
+		-- (An older host/fixture that does not send the flag: the reviewer and
+		-- decision roles still offer Decision Models, as they may decide a
+		-- judged stage.)
 		local lowered = string.lower(tostring(raw.role or ""))
-		decision = lowered == "reviewer" or lowered == "triage" or lowered == "decision"
+		decision = lowered == "reviewer" or lowered == "decision"
 	end
 	return {
 		role = raw.role,
@@ -525,11 +528,21 @@ function M.set_role(role: string, write: {
 	model: RoleModel?,
 	clear_subbot: boolean?,
 	clear_model: boolean?,
+	targetDeviceId: string?,
 }?): any
 	local w = write or {}
 	local subbot = w.subbot
 	if subbot and string.sub(subbot, -#":worker") == ":worker" then
 		subbot = nil
+	end
+	local target = w.targetDeviceId
+	if (target == nil or target == "") and w.bot then
+		for _, b in sessions.bots:get() do
+			if b.id == w.bot then
+				target = b.device
+				break
+			end
+		end
 	end
 	-- (The host's fields are its own spelling: `clearSubbot` / `clearModel`.)
 	return ui.call("roles.set", {
@@ -541,6 +554,7 @@ function M.set_role(role: string, write: {
 		reasoning = if w.model then w.model.reasoning else nil,
 		clearSubbot = if w.clear_subbot then "true" else nil,
 		clearModel = if w.clear_model then "true" else nil,
+		targetDeviceId = if target ~= nil and target ~= "" then target else nil,
 	})
 end
 
@@ -598,8 +612,8 @@ function M.resolved_model(row: RoleRow): string
 end
 
 -- Make a subbot: `{ name, description?, scope ("own" | "shared"), bot? (its
--- owner), model?, memory? }`. The id is the host's to mint; the engine refuses
--- a name already taken by name, and memory defaults to none.
+-- owner), model?, memory?, readOnly? }`. The id is the host's to mint; the
+-- engine refuses a name already taken by name, and memory defaults to none.
 function M.create(write: {
 	name: string,
 	description: string?,
@@ -607,6 +621,8 @@ function M.create(write: {
 	bot: string?,
 	model: Model?,
 	memory: string?,
+	readOnly: boolean?,
+	targetDeviceId: string?,
 }): any
 	local model = write.model
 	return ui.call("subbots.create", {
@@ -619,6 +635,8 @@ function M.create(write: {
 		model = if model then model.model else nil,
 		reasoning = if model then model.reasoning else nil,
 		memory = write.memory,
+		readOnly = if write.readOnly then "true" else nil,
+		targetDeviceId = write.targetDeviceId,
 	})
 end
 
@@ -630,6 +648,8 @@ function M.configure(id: string, write: {
 	clear_description: boolean?,
 	model: Model?,
 	memory: string?,
+	readOnly: boolean?,
+	targetDeviceId: string?,
 }): any
 	local model = write.model
 	-- The page writes what the person left in the field: an emptied one is "no
@@ -649,6 +669,8 @@ function M.configure(id: string, write: {
 		model = if model then model.model else nil,
 		reasoning = if model then model.reasoning else nil,
 		memory = write.memory,
+		readOnly = if write.readOnly == nil then nil else (if write.readOnly then "true" else "false"),
+		targetDeviceId = write.targetDeviceId,
 	})
 end
 

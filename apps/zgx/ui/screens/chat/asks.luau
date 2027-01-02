@@ -6,8 +6,9 @@
 -- either, and a pane out of focus is as live as the one in it.
 --
 --   local a = Asks.bind { id = fn, session = fn, chosen = state, asked = state }
---   ds.Composer { question = a.question, approval = a.approval, chosen = a.chosen,
---     on_pick = a.on_pick, on_answer = a.on_answer, …, queue = a.queue, todos = a.todos,
+--   ds.Composer { question = a.question, approval = a.approval, vault = a.vault,
+--     chosen = a.chosen, on_pick = a.on_pick, on_answer = a.on_answer,
+--     on_vault_answer = a.on_vault_answer, …, queue = a.queue, todos = a.todos,
 --     tasks = a.tasks }
 --
 -- `session` is the chat's record as the host publishes it (the window's
@@ -175,12 +176,18 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		local list = ask_list()
 		local approvals = 0
+		local vaults = 0
+		local privileged = 0
 		for _, a in list do
 			if a.kind == "approval" then
 				approvals += 1
+			elseif a.kind == "vault" then
+				vaults += 1
+			elseif a.kind == "privileged" then
+				privileged += 1
 			end
 		end
-		return { total = #list, approvals = approvals, questions = #list - approvals }
+		return { total = #list, approvals = approvals, questions = #list - approvals - vaults - privileged, vaults = vaults, privileged = privileged }
 	end)
 	local question = ui.computed(function(): any
 		local a = ask:get()
@@ -189,6 +196,14 @@ function M.bind(b: Bind): { [string]: any }
 	local approval = ui.computed(function(): any
 		local a = ask:get()
 		return if a and a.kind == "approval" then a.approval else nil
+	end)
+	local vault = ui.computed(function(): any
+		local a = ask:get()
+		return if a and a.kind == "vault" then a.vault else nil
+	end)
+	local privileged = ui.computed(function(): any
+		local a = ask:get()
+		return if a and a.kind == "privileged" then a.privileged else nil
 	end)
 	-- (Fresh for another question of the same chat: moving to another
 	-- chat brings its own picks with its draft, screens/chat/shared.)
@@ -224,6 +239,8 @@ function M.bind(b: Bind): { [string]: any }
 		ask = ask,
 		question = question,
 		approval = approval,
+		vault = vault,
+		privileged = privileged,
 		chosen = b.chosen,
 		on_pick = function(value: string)
 			local q = question:peek()
@@ -241,6 +258,20 @@ function M.bind(b: Bind): { [string]: any }
 				store.answer(id, a.request, answer)
 			end
 		end,
+		on_vault_answer = function(answer: any)
+			local id, a = b.id(), ask:peek()
+			if id and a then
+				store.answer_vault(id, a.request, answer.text)
+			end
+		end,
+		on_vault_close = on_ask(store.cancel_vault),
+		on_privileged_answer = function(answer: any)
+			local id, a = b.id(), ask:peek()
+			if id and a then
+				store.answer_privileged(id, a.request, answer.text)
+			end
+		end,
+		on_privileged_close = on_ask(store.cancel_privileged),
 		on_close_question = on_ask(store.deny),
 		-- Back a page: it shows again with what was picked on it.
 		on_back = on_ask(function(id: string, request: string)

@@ -58,11 +58,18 @@ impl EngineRpc {
             #[serde(default)]
             workflow: Option<String>,
             /// The named route the task's run walks (issue #419): `feature`,
-            /// `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
             /// `prototype`, `spec`, `eval`, `visual-parity`.
-            /// Omitted is the template's own default route.
+            /// Omitted is the template's own default route; each path starts
+            /// at its own entry stage (issue #1206).
             #[serde(default)]
             path: Option<String>,
+            /// The start node the starter names directly (issue #1206): the
+            /// stage the run begins in. Omitted is the path's entry (or the
+            /// template's own entry). A name the template does not declare is
+            /// refused by name before any thread starts.
+            #[serde(default, alias = "startNode", alias = "entry")]
+            start: Option<String>,
             #[serde(default)]
             criteria: Option<Vec<String>>,
             /// The GitHub issue this task is linked to up front (issue #861):
@@ -131,6 +138,7 @@ impl EngineRpc {
             title: p.title,
             workflow: p.workflow,
             path: p.path,
+            start: p.start,
             criteria: p.criteria.unwrap_or_default(),
             issue: linked_issue,
             threads: Vec::new(),
@@ -146,11 +154,20 @@ impl EngineRpc {
         // the subbot this bot's binding puts on the entry stage's role
         // (`implementer` for the bundled workflow), else the bot itself. A
         // plain task names no workflow and so no role, and runs as it did.
-        let entry_role = prepared
-            .template
-            .as_ref()
-            .and_then(|template| template.role_of(&template.entry))
-            .map(str::to_string);
+        let entry_role = prepared.template.as_ref().and_then(|template| {
+            let entry = prepared
+                .start
+                .as_deref()
+                .and_then(|stage| template.stage_name(stage))
+                .or_else(|| {
+                    prepared
+                        .path
+                        .as_deref()
+                        .and_then(|path| template.entry_of(Some(path)))
+                })
+                .unwrap_or(&template.entry);
+            template.role_of(entry)
+        }).map(str::to_string);
         // Resolved through the one chain (issue #387, issue #641): this bot's
         // own binding → the bot's thread model, with the acting subbot resolved
         // on its own axis first. The account's shared binding is only a birth
@@ -259,6 +276,7 @@ impl EngineRpc {
                         cwd,
                         workflow: workflow.clone(),
                         path: prepared.path.clone(),
+                        start: prepared.start.clone(),
                         template: prepared.template.clone(),
                         criteria: prepared.criteria.clone(),
                         note: Some(note.clone()),
@@ -389,8 +407,8 @@ impl EngineRpc {
         let task = store
             .create(new, &templates, limits.max_per_task as usize, Utc::now())
             .map_err(RpcError::Failed)?;
-        // An entry stage that is judged (development's `triage` gate, issue
-        // #810) opens its review once the task row exists, so the reviewer
+        // An entry stage that is judged (issue #810) opens its review once the
+        // task row exists, so the reviewer
         // thread joins the task beside the implementer and reads the run's
         // checkout. The entry review waits for the drain to stamp the thread's
         // worktree on the run before building the reviewer (issue #959).
@@ -499,23 +517,7 @@ impl EngineRpc {
         // Closing the task ends the run's wait for a person and its pending
         // workflow cards (issue #1041): the run keeps its history and position,
         // but a closed task's card must not stay answerable.
-        if moved.status.is_closed()
-            && let Some(workflows) = self.doc_host.workflows()
-        {
-            let run = moved
-                .workflow_run_id
-                .as_deref()
-                .and_then(|id| workflows.get(id))
-                .or_else(|| workflows.of_task(&moved.task_id));
-            if let Some(run) = run {
-                if let Err(error) = workflows.clear_attention(&run.id, Utc::now()) {
-                    tracing::warn!(run = %run.id, task = %moved.task_id, %error,
-                        "a closed task's workflow attention was not cleared");
-                }
-                self.doc_host
-                    .cancel_workflow_input_requests(&run.id, zeron_proto::InputActor::system());
-            }
-        }
+        self.doc_host.settle_closed_task(&moved);
         RpcReply::value(&json!({ "task": self.task_view(&moved) }))
     }
 

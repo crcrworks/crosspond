@@ -16,10 +16,13 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use zeron_proto::browser::{BrowserCall, BrowserReply, TabInfo};
+use zeron_proto::browser::{
+    BrowserCall, BrowserHandoffOutcome, BrowserReply, BrowserSecretHandoff, TabInfo,
+};
 
 /// Where the door's port and bearer are written, in the engine's data dir.
 pub const HOST_FILE: &str = "browser-host.json";
@@ -58,12 +61,26 @@ pub struct Request {
     pub call: BrowserCall,
 }
 
+/// A dedicated host-only handoff message carrying one-time Vault value
+/// into an approved browser field. It is never a [`BrowserCall`] and its
+/// reply is never a [`BrowserReply`]: only `succeeded` or `cancelled` crosses
+/// back, and the value never enters snapshots, logs or tool results.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffRequest {
+    pub token: String,
+    pub owner: String,
+    pub handoff: BrowserSecretHandoff,
+}
+
 /// The answer, as it crosses: the host's, or its reason.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ok: Option<BrowserReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<BrowserHandoffOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -72,12 +89,21 @@ impl Response {
     pub fn ok(reply: BrowserReply) -> Self {
         Self {
             ok: Some(reply),
+            outcome: None,
+            error: None,
+        }
+    }
+    pub fn outcome(outcome: BrowserHandoffOutcome) -> Self {
+        Self {
+            ok: None,
+            outcome: Some(outcome),
             error: None,
         }
     }
     pub fn error(why: impl Into<String>) -> Self {
         Self {
             ok: None,
+            outcome: None,
             error: Some(why.into()),
         }
     }
@@ -96,29 +122,104 @@ pub fn host_file(data_dir: &Path) -> PathBuf {
     data_dir.join(HOST_FILE)
 }
 
-/// The door as the app last wrote it, if any (a stale one is the dial's to
-/// discover, and [`serve`] rewrites its own on every start).
-pub fn read(data_dir: &Path) -> Option<Door> {
-    let bytes = std::fs::read(host_file(data_dir)).ok()?;
+/// This host's own door file. Two apps (or two windows) can share one data
+/// dir without one taking the other's door away when it exits.
+fn instance_file(data_dir: &Path, door: &Door) -> PathBuf {
+    data_dir.join(format!("browser-host-{}-{}.json", door.pid, door.port))
+}
+
+fn door_files(data_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name != HOST_FILE && !(name.starts_with("browser-host-") && name.ends_with(".json")) {
+            continue;
+        }
+        let when = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        files.push((when, entry.path()));
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    files.into_iter().map(|(_, path)| path).collect()
+}
+
+fn read_file(path: &Path) -> Option<Door> {
+    let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// The app writes (or, at shutdown, removes) its door.
-pub fn write(data_dir: &Path, door: &Door) -> std::io::Result<()> {
-    let path = host_file(data_dir);
-    let aside = path.with_extension("json.part");
-    std::fs::write(&aside, serde_json::to_vec(door)?)?;
-    std::fs::rename(&aside, &path)
+fn same_door(a: &Door, b: &Door) -> bool {
+    a.pid == b.pid && a.port == b.port && a.token == b.token
 }
 
-/// The app takes its door down (a window that closed): the next launch
-/// writes its own.
+/// Every door written in `data_dir`, newest first. Both the shared legacy
+/// file and each host's own file are read; duplicates of the same door (the
+/// legacy copy and its own file) collapse to one.
+pub fn read_all(data_dir: &Path) -> Vec<Door> {
+    let mut doors: Vec<Door> = Vec::new();
+    for path in door_files(data_dir) {
+        let Some(door) = read_file(&path) else { continue };
+        if !doors.iter().any(|seen| same_door(seen, &door)) {
+            doors.push(door);
+        }
+    }
+    doors
+}
+
+/// The newest door as the app last wrote it, if any (a stale one is the
+/// dial's to discover, and [`serve`] writes its own on every start).
+pub fn read(data_dir: &Path) -> Option<Door> {
+    read_all(data_dir).into_iter().next()
+}
+
+fn write_atomic(path: &Path, door: &Door) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let aside = path.with_extension(format!("json.part-{}-{n}", std::process::id()));
+    std::fs::write(&aside, serde_json::to_vec(door)?)?;
+    if let Err(err) = std::fs::rename(&aside, path) {
+        let _ = std::fs::remove_file(&aside);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Write the shared legacy door path (kept so older engines and readers still
+/// see the most recent host).
+pub fn write(data_dir: &Path, door: &Door) -> std::io::Result<()> {
+    write_atomic(&host_file(data_dir), door)
+}
+
+/// Take down the files belonging to this door only. The shared legacy path is
+/// removed only when it still names this door, so another live host's door
+/// stays discoverable.
+pub fn remove(data_dir: &Path, door: &Door) {
+    let _ = std::fs::remove_file(instance_file(data_dir, door));
+    let legacy = host_file(data_dir);
+    if read_file(&legacy).is_some_and(|current| same_door(&current, door)) {
+        let _ = std::fs::remove_file(legacy);
+    }
+}
+
+/// Take down every door in `data_dir` (a data dir being cleaned up): the next
+/// launch writes its own.
 pub fn forget(data_dir: &Path) {
-    let _ = std::fs::remove_file(host_file(data_dir));
+    for path in door_files(data_dir) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// What runs a call, shared by the door's per-connection threads.
-type Handoff = std::sync::Arc<dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync>;
+type CallHandler = std::sync::Arc<dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync>;
+type HandoffHandler = std::sync::Arc<
+    dyn Fn(&str, BrowserSecretHandoff) -> Result<BrowserHandoffOutcome, String> + Send + Sync,
+>;
 
 /// Bind the door on a free loopback port and serve it from a thread of its
 /// own: `handoff` is what runs a call (on the app's own thread), and it is
@@ -131,6 +232,23 @@ pub fn serve(
     version: impl Into<String>,
     handoff: impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync + 'static,
 ) -> std::io::Result<Door> {
+    serve_with_handoff(data_dir, version, handoff, |_, _| {
+        Err("this browser host does not accept Vault handoffs".into())
+    })
+}
+
+/// Bind the same door and also accept dedicated one-time Vault handoff
+/// messages. The value never travels in a normal [`BrowserCall`], and the
+/// handoff reply carries only the outcome.
+pub fn serve_with_handoff(
+    data_dir: Option<PathBuf>,
+    version: impl Into<String>,
+    call_handler: impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync + 'static,
+    handoff_handler: impl Fn(&str, BrowserSecretHandoff) -> Result<BrowserHandoffOutcome, String>
+        + Send
+        + Sync
+        + 'static,
+) -> std::io::Result<Door> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
     let port = listener.local_addr()?.port();
     let token = zeron_rpc::ipc_auth::generate_token()
@@ -142,26 +260,35 @@ pub fn serve(
         version: version.into(),
     };
     if let Some(dir) = &data_dir {
-        write(dir, &door)?;
+        // (Own file first: it survives another app overwriting the shared
+        // legacy path, and a later exit removes only this host's door.)
+        let own = instance_file(dir, &door);
+        write_atomic(&own, &door)?;
+        if let Err(err) = write(dir, &door) {
+            let _ = std::fs::remove_file(&own);
+            return Err(err);
+        }
     }
     // **One thread per connection.** The door is the way in, not the queue:
     // two chats' pages are two pages, and the per-tab queues in the registry
     // are what order one page's calls. A door that answered one call at a
     // time made every tab wait behind every other tab's script.
-    let handoff: Handoff = std::sync::Arc::new(handoff);
+    let calls: CallHandler = std::sync::Arc::new(call_handler);
+    let handoffs: HandoffHandler = std::sync::Arc::new(handoff_handler);
     std::thread::Builder::new()
         .name("browser-door".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let token = token.clone();
-                let handoff = handoff.clone();
+                let calls = calls.clone();
+                let handoffs = handoffs.clone();
                 // (A connection that cannot be served drops its answer; the
                 // caller reads a closed socket and says so.)
                 let _ = std::thread::Builder::new()
                     .name("browser-call".into())
                     .spawn(move || {
-                        let _ = answer(stream, &token, &*handoff);
+                        let _ = answer(stream, &token, &*calls, &*handoffs);
                     });
             }
         })?;
@@ -171,7 +298,10 @@ pub fn serve(
 fn answer(
     mut stream: TcpStream,
     token: &str,
-    handoff: &(dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync),
+    calls: &(dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync),
+    handoffs: &(dyn Fn(&str, BrowserSecretHandoff) -> Result<BrowserHandoffOutcome, String>
+          + Send
+          + Sync),
 ) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -180,19 +310,39 @@ fn answer(
     if reader.read_line(&mut line)? == 0 {
         return Ok(());
     }
-    let response = match serde_json::from_str::<Request>(line.trim_end()) {
-        Ok(request) if request.token == token => {
-            let owner = request.owner.trim();
-            if owner.is_empty() {
-                Response::error("a call names no conversation: the engine says whose tab it is")
-            } else {
-                match handoff(owner, request.call) {
-                    Ok(reply) => Response::ok(reply),
-                    Err(why) => Response::error(why),
+    let response = match serde_json::from_str::<serde_json::Value>(line.trim_end()) {
+        Ok(value) if value.get("handoff").is_some() => {
+            match serde_json::from_value::<HandoffRequest>(value) {
+                Ok(request) if request.token == token => {
+                    let owner = request.owner.trim();
+                    if owner.is_empty() {
+                        Response::error("a handoff names no conversation")
+                    } else {
+                        match handoffs(owner, request.handoff) {
+                            Ok(outcome) => Response::outcome(outcome),
+                            Err(why) => Response::error(why),
+                        }
+                    }
                 }
+                Ok(_) => Response::error("the door's bearer is not this run's"),
+                Err(err) => Response::error(format!("that isn't a Vault handoff: {err}")),
             }
         }
-        Ok(_) => Response::error("the door's bearer is not this run's"),
+        Ok(value) => match serde_json::from_value::<Request>(value) {
+            Ok(request) if request.token == token => {
+                let owner = request.owner.trim();
+                if owner.is_empty() {
+                    Response::error("a call names no conversation: the engine says whose tab it is")
+                } else {
+                    match calls(owner, request.call) {
+                        Ok(reply) => Response::ok(reply),
+                        Err(why) => Response::error(why),
+                    }
+                }
+            }
+            Ok(_) => Response::error("the door's bearer is not this run's"),
+            Err(err) => Response::error(format!("that isn't a browser call: {err}")),
+        },
         Err(err) => Response::error(format!("that isn't a browser call: {err}")),
     };
     let mut body = serde_json::to_string(&response).unwrap_or_else(|_| "{\"error\":\"unreadable\"}".into());
@@ -200,6 +350,45 @@ fn answer(
     stream.write_all(body.as_bytes())?;
     let _ = stream.flush();
     Ok(())
+}
+
+/// Send a dedicated one-time Vault handoff to the app and wait for its
+/// outcome. The answer is only `succeeded` or `cancelled`; no value returns.
+pub fn ask_handoff(
+    door: &Door,
+    owner: &str,
+    handoff: BrowserSecretHandoff,
+) -> Result<BrowserHandoffOutcome, String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], door.port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+        .map_err(|err| format!("the interface isn't listening for browsers: {err}"))?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let request = HandoffRequest {
+        token: door.token.clone(),
+        owner: owner.to_owned(),
+        handoff,
+    };
+    let mut body = serde_json::to_string(&request).map_err(|err| err.to_string())?;
+    body.push('\n');
+    stream
+        .write_all(body.as_bytes())
+        .map_err(|err| format!("the interface stopped reading: {err}"))?;
+    let mut reader = BufReader::new(stream.take(MAX_LINE));
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|err| format!("the interface stopped answering: {err}"))?;
+    if line.trim().is_empty() {
+        return Err("the interface closed without answering".into());
+    }
+    let response: Response = serde_json::from_str(line.trim_end())
+        .map_err(|err| format!("the interface's answer isn't one: {err}"))?;
+    match (response.outcome, response.error) {
+        (Some(outcome), _) => Ok(outcome),
+        (None, Some(why)) => Err(why),
+        (None, None) => Err("the app answered no handoff outcome".into()),
+    }
 }
 
 /// Every tab the window holds (the app's viewer, issue #535): one `list`
@@ -313,6 +502,47 @@ mod tests {
         assert_eq!(tabs.len(), 2);
         assert_eq!(tabs[0].owner, "chat-a");
         assert_eq!(tabs[1].web.as_deref(), Some("bot-chatb-1"));
+    }
+
+    /// Two app processes share one data dir, so both open a door there. The
+    /// second one's door file is the one the engine reads; when that process
+    /// has gone and the engine removes its stale door, the first process is
+    /// still running and serving calls, but nothing points at it any more.
+    #[test]
+    fn a_live_door_survives_another_hosts_stale_file_being_forgotten() {
+        let dir = std::env::temp_dir().join(format!("zeron-door-repro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = serve(Some(dir.clone()), "test", one_reply).unwrap();
+        // A second app opened its own door in the same data dir, taking the
+        // shared legacy path, and later vanished.
+        let stale = Door {
+            port: 1,
+            token: "gone".into(),
+            pid: 4_194_303,
+            version: "old".into(),
+        };
+        write(&dir, &stale).unwrap();
+        // The engine saw that pid gone and took down that door only.
+        remove(&dir, &stale);
+        assert_eq!(
+            read(&dir).map(|door| door.port),
+            Some(live.port),
+            "the first app is still running and serving, but its door is no longer where the engine looks"
+        );
+        // (It really is still serving, not just a stale struct.)
+        assert!(
+            ask(
+                &live,
+                "chat-a",
+                BrowserCall {
+                    action: "list".into(),
+                    ..Default::default()
+                },
+            )
+            .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

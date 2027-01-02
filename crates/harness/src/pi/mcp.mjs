@@ -1,5 +1,8 @@
 // Per-run Zeron delegation bridge. No global settings or packages are modified.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { createInterface } from "node:readline";
 
 /// Every tool call may name its own `timeout_secs`; the transport must outlast
@@ -334,10 +337,223 @@ function parseCallArguments(args) {
   return { name: rawName.trim(), arguments: value };
 }
 
+/// Entry cap for tool results on their way into Pi's session transcript. A
+/// result over this many characters would be paid for on every later request
+/// (measured: 1,533 results over 20k characters in 48h). Bigger results are
+/// persisted whole by this extension and replaced by a head/tail preview with
+/// a file pointer, so the model can page the file instead of re-running a tool
+/// or re-reading a file into another huge transcript entry.
+export const TOOL_RESULT_CAP_CHARS = 20_000;
+export const TOOL_RESULT_PREVIEW_HEAD_CHARS = 4_000;
+export const TOOL_RESULT_PREVIEW_TAIL_CHARS = 2_000;
+export const TOOL_OUTPUT_DIR_ENV = "ZERON_TOOL_OUTPUT_DIR";
+/// Pi's own read tool already caps at 50KB and has offset/limit continuation;
+/// capping its result again would only make the model re-read the same file.
+const READ_LIKE_TOOLS = new Set(["read", "read_file"]);
+
+/// Stale-result pruning is cache-safe: it runs in one batch only on a cold
+/// cache boundary (session start/resume or after compaction), protects the
+/// newest 40k tokens, ignores tiny results, and only acts when it saves at
+/// least 20k tokens. Between those boundaries the pruned prefix is fixed, so
+/// later requests reuse the provider's prompt cache.
+export const PRUNE_KEEP_RECENT_TOKENS = 40_000;
+export const PRUNE_MIN_SAVINGS_TOKENS = 20_000;
+export const PRUNE_MIN_TOKENS = 50;
+
+function charCount(text) {
+  let count = 0;
+  for (const _ of String(text ?? "")) count += 1;
+  return count;
+}
+
+function headChars(text, limit) {
+  let out = "", index = 0;
+  for (const ch of String(text ?? "")) {
+    if (index++ >= limit) break;
+    out += ch;
+  }
+  return out;
+}
+
+function tailChars(text, limit) {
+  const value = String(text ?? "");
+  const skip = Math.max(0, charCount(value) - limit);
+  let index = 0, out = "";
+  for (const ch of value) {
+    if (index++ < skip) continue;
+    out += ch;
+  }
+  return out;
+}
+
+function lineCount(text) {
+  const value = String(text ?? "");
+  if (!value) return 0;
+  const trimmed = value.endsWith("\n") ? value.slice(0, -1) : value;
+  return trimmed.split("\n").length;
+}
+
+function safeChatDir(chatId) {
+  const raw = String(chatId ?? "");
+  if (!raw) return "_";
+  let out = "";
+  for (const byte of Buffer.from(raw, "utf8")) {
+    const ch = String.fromCharCode(byte);
+    if ((byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || ch === "-" || ch === "_") {
+      out += ch;
+    } else {
+      out += `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    }
+  }
+  return out || "_";
+}
+
+export function storeToolOutput(outputDir, chatId, toolName, text) {
+  const dir = path.join(outputDir, safeChatDir(chatId));
+  mkdirSync(dir, {recursive: true});
+  const id = randomUUID().replaceAll("-", "");
+  const file = path.join(dir, `${id}.txt`);
+  const temp = path.join(dir, `.${id}.tmp`);
+  writeFileSync(temp, text, {encoding: "utf8", mode: 0o600});
+  try { chmodSync(temp, 0o600); } catch {}
+  try {
+    renameSync(temp, file);
+  } catch (error) {
+    try { rmSync(temp, {force: true}); } catch {}
+    throw error;
+  }
+  return {id, path: file, bytes: Buffer.byteLength(text, "utf8"), chars: charCount(text), lines: lineCount(text)};
+}
+
+export function toolResultPreview(text, stored) {
+  const total = charCount(text);
+  const head = headChars(text, TOOL_RESULT_PREVIEW_HEAD_CHARS);
+  const tail = tailChars(text, TOOL_RESULT_PREVIEW_TAIL_CHARS);
+  const omitted = Math.max(0, total - TOOL_RESULT_PREVIEW_HEAD_CHARS - TOOL_RESULT_PREVIEW_TAIL_CHARS);
+  const marker = `… [${omitted} chars omitted: full output saved at ${stored.path} (${stored.bytes} bytes, ${stored.lines} lines). ` +
+    "Read it in chunks with offset/limit; do not re-run the tool or cat the whole file.]";
+  return tail ? `${head}\n${marker}\n${tail}` : `${head}\n${marker}`;
+}
+
+function jsonLength(value) {
+  if (value === undefined) return 0;
+  try { return JSON.stringify(value).length; } catch { return 0; }
+}
+
+/// The `tool_result` patch for one Pi tool call, or `undefined` when the
+/// result is normal (or a read tool result that must not be capped again).
+export function capToolResultPayload(event, outputDir, chatId = "local") {
+  if (!outputDir || !event || READ_LIKE_TOOLS.has(event.toolName)) return undefined;
+  const content = Array.isArray(event.content) ? event.content : [];
+  const texts = content.filter(block => block?.type === "text" && typeof block.text === "string");
+  if (!texts.length) return undefined;
+  const full = texts.map(block => block.text).join("\n");
+  if (charCount(full) <= TOOL_RESULT_CAP_CHARS) return undefined;
+  const stored = storeToolOutput(outputDir, chatId, event.toolName, full);
+  const images = content.filter(block => block?.type === "image");
+  const result = {content: [{type: "text", text: toolResultPreview(full, stored)}, ...images]};
+  if (jsonLength(event.details) <= TOOL_RESULT_CAP_CHARS) {
+    if (event.details !== undefined) result.details = event.details;
+  } else {
+    result.details = {truncated: true, outputPath: stored.path, bytes: stored.bytes, lines: stored.lines};
+  }
+  return result;
+}
+
+function contentChars(content) {
+  if (typeof content === "string") return content.length;
+  if (!Array.isArray(content)) return 0;
+  let chars = 0;
+  for (const part of content) {
+    if (typeof part?.text === "string") chars += part.text.length;
+    else if (typeof part?.thinking === "string") chars += part.thinking.length;
+    else if (part?.type === "toolCall") {
+      try { chars += JSON.stringify(part.arguments ?? {}).length; } catch {}
+    }
+  }
+  return chars;
+}
+
+function messageTokens(message) {
+  return Math.ceil(contentChars(message?.content) / 4);
+}
+
+function toolResultTokens(message) {
+  if (message?.role !== "toolResult") return 0;
+  if (typeof message.content === "string") return Math.ceil(message.content.length / 4);
+  if (!Array.isArray(message.content)) return 0;
+  let chars = 0;
+  for (const part of message.content) {
+    if (part?.type === "text" && typeof part.text === "string") chars += part.text.length;
+  }
+  return Math.ceil(chars / 4);
+}
+
+/// Apply stored `[toolCallId, marker]` replacements to a message list without
+/// touching the persisted session or recent messages.
+export function applyToolResultReplacements(messages, replacements) {
+  if (!Array.isArray(messages)) return {messages, changed: false};
+  const map = replacements instanceof Map ? replacements : new Map(replacements ?? []);
+  if (!map.size) return {messages, changed: false};
+  let changed = false;
+  const next = messages.map(message => {
+    if (message?.role !== "toolResult" || !map.has(message.toolCallId)) return message;
+    const marker = map.get(message.toolCallId);
+    const content = Array.isArray(message.content)
+      ? message.content
+      : typeof message.content === "string" ? [{type: "text", text: message.content}] : [];
+    const images = content.filter(part => part?.type === "image");
+    const text = content.filter(part => part?.type === "text");
+    if (text.length === 1 && text[0].text === marker && images.length === content.length - 1) {
+      return message;
+    }
+    changed = true;
+    return {...message, content: [{type: "text", text: marker}, ...images]};
+  });
+  return {messages: changed ? next : messages, changed};
+}
+
+/// OpenCode-style stale tool-result pruning, batched on cache-cold boundaries.
+/// Returns the transformed messages plus the exact replacements to remember.
+export function pruneStaleToolResults(messages, options = {}) {
+  if (!Array.isArray(messages)) return {messages, changed: false, replacements: [], savedTokens: 0};
+  const keepRecentTokens = options.keepRecentTokens ?? PRUNE_KEEP_RECENT_TOKENS;
+  const minSavingsTokens = options.minSavingsTokens ?? PRUNE_MIN_SAVINGS_TOKENS;
+  const minTokens = options.minTokens ?? PRUNE_MIN_TOKENS;
+  let accumulated = 0;
+  let cutoff = 0;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    accumulated += messageTokens(messages[index]);
+    cutoff = index;
+    if (accumulated >= keepRecentTokens) break;
+  }
+  const replacements = [];
+  let savedTokens = 0;
+  for (let index = 0; index < cutoff; index++) {
+    const message = messages[index];
+    if (message?.role !== "toolResult" || typeof message.toolCallId !== "string") continue;
+    const tokens = toolResultTokens(message);
+    if (tokens < minTokens) continue;
+    replacements.push([message.toolCallId, `[Output truncated - ${tokens} tokens]`]);
+    savedTokens += tokens;
+  }
+  if (savedTokens < minSavingsTokens) {
+    return {messages, changed: false, replacements: [], savedTokens: 0};
+  }
+  const map = new Map(replacements);
+  const applied = applyToolResultReplacements(messages, map);
+  return {messages: applied.messages, changed: applied.changed, replacements, savedTokens};
+}
+
 export default function (pi) {
   const config = JSON.parse(process.env.ZERON_PI_MCP);
   const prefix = config.name;
   const display = BUILTIN_PREFIXES.includes(prefix) ? "Crosspond" : prefix;
+  const outputDir = config.env?.[TOOL_OUTPUT_DIR_ENV] ||
+    (config.env?.ZERON_DATA_DIR ? path.join(config.env.ZERON_DATA_DIR, "tool-outputs") : undefined);
+  const chatId = config.env?.ZERON_CHAT_ID || "local";
+  const pruned = new Map();
+  let coldCache = true;
   let child, lines, nextId = 0, connecting, stopped = false;
   let catalog = [];
   const pending = new Map();
@@ -508,8 +724,40 @@ export default function (pi) {
       },
     });
   }
+  if (outputDir) {
+    pi.on("tool_result", async event => {
+      try {
+        return capToolResultPayload(event, outputDir, chatId);
+      } catch {
+        // Never fail a tool call because the store could not write; fall back
+        // to the result as the tool returned it.
+        return undefined;
+      }
+    });
+    pi.on("context", async event => {
+      if (!Array.isArray(event.messages)) return undefined;
+      const applied = applyToolResultReplacements(event.messages, pruned);
+      let messages = applied.messages;
+      let changed = applied.changed;
+      if (coldCache) {
+        coldCache = false;
+        const now = pruneStaleToolResults(messages);
+        if (now.changed) {
+          messages = now.messages;
+          changed = true;
+          for (const [id, marker] of now.replacements) pruned.set(id, marker);
+        }
+      }
+      return changed ? {messages} : undefined;
+    });
+    pi.on("session_compact", () => {
+      coldCache = true;
+    });
+  }
   pi.on("session_start", async () => {
     stopped = false;
+    pruned.clear();
+    coldCache = true;
     close();
     try {
       await connect();

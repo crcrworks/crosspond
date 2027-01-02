@@ -352,6 +352,7 @@ async fn orphan_and_idle_worktrees_are_reclaimed_while_busy_references_are_kept(
                 cwd: Some(workflow_wt.path.clone()),
                 workflow: "development".into(),
                 path: None,
+                start: None,
                 template: None,
                 criteria: vec!["finish".into()],
                 note: None,

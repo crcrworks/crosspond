@@ -32,7 +32,13 @@ export type Message = {
 	bot_name: string?,
 }
 
-return ui.component(function(props: { m: Message, time: (() -> string?)? }): Node
+return ui.component(function(props: { m: Message, now: (() -> Message)?, time: (() -> string?)?, hovered: (() -> boolean)? }): Node
+	-- (The live row when the transcript keeps it as state: the card follows a
+	-- pause, delete or run the engine patches onto its part in place.)
+	local function message(): Message
+		local live = if props.now then props.now() else nil
+		return live or props.m
+	end
 	local function time(): string?
 		if not props.time then
 			return nil
@@ -41,16 +47,19 @@ return ui.component(function(props: { m: Message, time: (() -> string?)? }): Nod
 		return if at and at ~= "" then at else nil
 	end
 	local function row(): Automation
-		return props.m.automation or {}
+		return message().automation or {}
 	end
 	local function bot(): string
-		local name = props.m.bot_name
+		local name = message().bot_name
 		return if name and name ~= "" then name else "your bot"
 	end
 	-- Whether the card is the one made, one the person paused, or a one-shot's
 	-- "it ran".
 	local function state(): string
 		return row().card or "automation"
+	end
+	local function paused(): boolean
+		return state() == "paused"
 	end
 	-- The row a store call acts on (`AutomationStore.pause`/`delete`), and the
 	-- one its last failure is read from.
@@ -68,7 +77,6 @@ return ui.component(function(props: { m: Message, time: (() -> string?)? }): Nod
 	-- (its id). A one-shot that ran offers neither: there is no row left to
 	-- pause or delete.
 	local function actions(): Node
-		local paused = state() == "paused"
 		local id = row().id or ""
 		local function actionable(): any
 			return actionable_row()
@@ -88,15 +96,20 @@ return ui.component(function(props: { m: Message, time: (() -> string?)? }): Nod
 				focus = control.ring,
 				cursor = "pointer",
 				on_click = function()
-					AutomationStore.pause(actionable(), not paused)
+					AutomationStore.pause(actionable(), not paused())
 				end,
 				ui.row {
 					items = "center",
 					gap = "$zeron.space.tight",
-					Icon { name = if paused then "action-play" else "pause", size = 12 },
+					Icon {
+						name = function(): Icon.Name
+							return if paused() then "action-play" else "pause"
+						end,
+						size = 12,
+					},
 					ui.text {
 						function(): string
-							return if paused
+							return if paused()
 								then locale.s("automations.resume")
 								else locale.s("automations.pause")
 						end,
@@ -170,7 +183,7 @@ return ui.component(function(props: { m: Message, time: (() -> string?)? }): Nod
 				color = "$text.primary",
 			},
 			ui.show(function(): boolean
-				return time() ~= nil
+				return time() ~= nil and (props.hovered == nil or props.hovered())
 			end, ui.text {
 				function(): string
 					return time() or ""
@@ -203,7 +216,7 @@ return ui.component(function(props: { m: Message, time: (() -> string?)? }): Nod
 		ui.text {
 			function(): string
 				local trigger = row().trigger or ""
-				local wakes = locale.t("automations.card.wakes", { bot = bot() })
+				local wakes = locale.s("automations.card.wakes", { bot = bot() })
 				return if trigger == "" then wakes else `{trigger} · {wakes}`
 			end,
 			literal = true,

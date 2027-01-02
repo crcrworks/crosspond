@@ -220,6 +220,9 @@ local function model_picker(id: string): Node
 		return if bot then bot.device else nil
 	end
 	return ds.ModelSetting {
+		-- (The same field-shaped trigger as the sidebar's model settings: a
+		-- setting row one reads as clickable without hovering it.)
+		tone = "field",
 		id = `settings-bots-model-{id}`,
 		model = function(): string
 			return wired(binding())
@@ -303,9 +306,12 @@ local function bot_row(bot: sessions.Bot, now: State<sessions.Bot>): Node
 		end,
 		description = function(): string
 			local live = now:get()
-			local device = device_name(live.device)
+			local device = device_name(live.device) or live.device
 			local where = if device then ` · {device}` else ""
-			return `@{live.handle}{where}`
+			-- (A merged peer row is the peer engine's bot: its settings are
+			-- owned there, so the row says so beside where it runs.)
+			local owned = if live.here == false then ` · {ui.t("settings.bots.owned_by_host"):get()}` else ""
+			return `@{live.handle}{where}{owned}`
 		end,
 		control = ui.row {
 			gap = "$space.2",
@@ -372,14 +378,17 @@ local function trail(): Node
 			function(): string
 				local count = n:get()
 				return if count == 0
-					then ui.t("settings.bots.table.hint"):get()
-					else ui.t("settings.bots.bulk_apply", { n = count }):get()
+					then ""
+					else ui.t("settings.bots.selected", { n = count }):get()
 			end,
 			shrink = 0,
 			text_size = "$font.size.sm",
 			color = "$text.secondary",
 		},
 		ds.ModelSetting {
+			-- (Field-shaped as every model setting is; the trail's own width
+			-- keeps it from crowding the title.)
+			tone = "field",
 			-- (No value of its own: what a pick applies goes to the bots
 			-- chosen, and the picker goes back to saying what it does.)
 			id = "settings-bots-bulk",
@@ -451,7 +460,7 @@ local LimitRows = ui.component(function(): Node
 	-- A row's own number: what the person chose here, or the built-in default
 	-- when they chose nothing (the stepper has no empty state, and a default
 	-- it cannot show is a default nobody can keep).
-	local function row(key: string, id: string, label: string, description: string): Node
+	local function row(key: string, id: string, label: string): Node
 		local range = (limits.range :: any)[key]
 		local value = ui.use_state(range.default)
 		local seen = ui.use_state("")
@@ -466,7 +475,6 @@ local LimitRows = ui.component(function(): Node
 		end)
 		return ds.Settings.Row {
 			label = label,
-			description = description,
 			control = ui.div {
 				id = id,
 				w = 132,
@@ -497,14 +505,12 @@ local LimitRows = ui.component(function(): Node
 		row(
 			"openPerBot",
 			"settings-bots-limits-open",
-			ui.t("settings.bots.limits.open_per_bot"):get(),
-			ui.t("settings.bots.limits.open_per_bot_description"):get()
+			ui.t("settings.bots.limits.open_per_bot"):get()
 		),
 		row(
 			"maxPerTask",
 			"settings-bots-limits-max-task",
-			ui.t("settings.bots.limits.max_per_task"):get(),
-			ui.t("settings.bots.limits.max_per_task_description"):get()
+			ui.t("settings.bots.limits.max_per_task"):get()
 		),
 	}
 end)
@@ -531,10 +537,8 @@ function M.view(): Node
 	-- is each bot's own settings, with its overrides inside its detail card.
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
-		description = ui.t("settings.bots.description"),
 		ds.Settings.Section {
 			title = ui.t("settings.bots.table.title"),
-			description = ui.t("settings.bots.table.description"),
 			trail = trail(),
 			search.anchor(
 				"bots",

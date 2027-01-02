@@ -16,6 +16,7 @@
 use zeron_cli::{Engines, Launch};
 
 fn main() -> anyhow::Result<()> {
+    zeron_engine::privileged::run_if_askpass();
     match std::env::args().nth(1).as_deref() {
         Some("--noop-browser") => Ok(()),
         // An agent's Crosspond MCP tools on stdio, forwarded to the engine's own

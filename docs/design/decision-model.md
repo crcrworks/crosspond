@@ -592,6 +592,18 @@ fixture and test that name the old label move with it:
   and one added assertion that the Jev row is listed and, in the standard
   picker, disabled like the Gemini one.
 
+**Availability follows the saved keys.** The harness still declares one catalog
+row per provider, but `ListModels` (and the engine's other model listings) only
+offers a decision provider's row while that provider has a saved API key on this
+device (`AgentAccounts::decision_api_key`): Gemini's key alone lists
+`gemini-decision-2` and never `jev-latest`; adding Jev's key makes both
+available; removing a provider's key drops its row. The same check reads the
+per-provider selection (`decision-model-active.json`, folding
+`gemini-decision-active`), so an existing install's migrated Gemini key keeps
+its model listed. `crates/engine/tests/workflows.rs` proves this through the
+`ListModels` RPC, and `provider_tests.rs` proves it through the key add/remove
+flow.
+
 ## 7. Migration and compatibility — nothing is orphaned
 
 Every stored thing either keeps its exact value or is read through a union that
@@ -748,7 +760,9 @@ Checks, named, so a reviewer can run each one:
    decision-model tests (typed triage judging; bare `loopBack` on an
    outcomes gate) pass with the renamed harness; a third asserts a `jev-latest`
    binding resolves the Jev key and that a Jev binding with no key is refused
-   before a review chat exists.
+   before a review chat exists; and `decision_model_list_offers_only_providers_with_a_saved_key`
+   proves `ListModels` hides keyless providers and follows key removal and the
+   legacy selection.
 5. `cargo test -p zeron-zgx` — the mono-mark guard (§6.3) passes after the six
    assets change and fails if any future mono mark is authored white.
 6. `apps/zgx` Luau: `model_picker_kinds.test.luau` (tab reads Decision Model, the

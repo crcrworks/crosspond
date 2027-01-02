@@ -719,6 +719,28 @@ return function(props: Props): Node
 	local shown = ui.computed(function(): boolean
 		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
 	end)
+	-- How far in from the window's right the right-hand controls begin (the
+	-- panel toggle, Expand while the panel is open, what there is to update,
+	-- and any of the bar's own actions): where the host's error indicator
+	-- (plugins/errors.rs) stands to their left, as its room.
+	local actions_w = ui.shared("zeron.titlebar_actions_w", 0)
+	local errors_cluster = ui.shared("zeron.titlebar_errors_cluster_left", 0)
+	ui.effect(function()
+		local actions_right = ds.TitleBar.actions_right()
+		local actions = actions_w:get() :: number
+		local left = if actions > 0 then actions_right + actions else 0
+		if shown:get() then
+			left = math.max(left, actions_right + 24 + 8 + EXPAND)
+		end
+		if updates.any_shown() then
+			local toggle = 24 + 8
+			local right = actions_right + toggle + (if shown:get() then EXPAND + 8 else 0) + updates.width()
+			left = math.max(left, right)
+		end
+		if math.abs((errors_cluster:peek() :: number) - left) >= 0.5 then
+			errors_cluster:set(left)
+		end
+	end)
 	-- Where the sidebar settles in the window's fit (its width, or none).
 	local function sidebar_settled(): number
 		local f = fit.current:get()

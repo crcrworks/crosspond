@@ -99,6 +99,9 @@ pub struct NewTask {
     /// The named route the run walks (issue #419), when the task named one:
     /// refused by name at `prepare` when the template does not declare it.
     pub path: Option<String>,
+    /// The start node the starter names (issue #1206), when it names one:
+    /// refused by name at `prepare` when the template does not declare it.
+    pub start: Option<String>,
     /// The acceptance criteria, required with a workflow and frozen with it.
     pub criteria: Vec<String>,
     /// The GitHub issue the task is linked to at birth (issue #861), when one
@@ -213,6 +216,47 @@ impl TaskStore {
             .collect();
         rows.sort_by_key(|task| std::cmp::Reverse(task.created_at));
         rows.first().map(|task| (*task).clone())
+    }
+
+    /// Close every open task tied to a chat that was archived.
+    ///
+    /// A task belongs to its parent conversation (`parent_chat_id`), holds the
+    /// chat of each of its threads, and may walk a workflow run whose own chat,
+    /// recorded role threads, or fan-out children are other chats of the same
+    /// work. Archiving any of them closes the open task as `cancelled`; a task
+    /// already `done` or `cancelled` is left exactly as it was. Only the chat /
+    /// task / thread linkage decides this — the linked GitHub issue is not
+    /// consulted.
+    pub fn cancel_for_archived_chat(
+        &self,
+        chat_id: &str,
+        workflows: Option<&WorkflowStore>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Task>, String> {
+        let chat_id = chat_id.to_string();
+        self.update(move |state| {
+            let mut moved = Vec::new();
+            for task in &mut state.tasks {
+                if task.status.is_closed() {
+                    continue;
+                }
+                let run = workflows.and_then(|store| {
+                    task.workflow_run_id
+                        .as_deref()
+                        .and_then(|id| store.get(id))
+                        .or_else(|| store.of_task(&task.task_id))
+                });
+                if !task_tied_to_chat(task, &chat_id, run.as_ref()) {
+                    continue;
+                }
+                task.status = TaskStatus::Cancelled;
+                task.run_waiting = false;
+                task.closed_at = Some(now);
+                task.updated_at = now;
+                moved.push(task.clone());
+            }
+            Ok(moved)
+        })
     }
 
     /// One task by id, a unique id prefix, or its exact title (a bot that knows
@@ -662,6 +706,9 @@ pub struct Prepared {
     /// The named route's canonical spelling (issue #419), when the task named
     /// one the template declares.
     pub path: Option<String>,
+    /// The named start node's canonical spelling (issue #1206), when the
+    /// task named one the template declares.
+    pub start: Option<String>,
     /// The template itself, frozen into the run when the task starts one: the
     /// copy is taken once, here, so the thread and the run agree (issue #145).
     pub template: Option<WorkflowTemplate>,
@@ -737,6 +784,37 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
         }
         None => None,
     };
+    // The named start node (issue #1206): the starter names where the run
+    // begins rather than routing through a triage gate. Refused by name before
+    // any work exists when the template does not declare the stage.
+    let start = match new
+        .start
+        .as_deref()
+        .map(str::trim)
+        .filter(|stage| !stage.is_empty())
+    {
+        Some(named) => {
+            let Some(template) = template.as_ref() else {
+                return Err(format!(
+                    "`{named}` is a stage of a workflow and this task names none: name the \
+                     workflow it belongs to, or start it without a start stage"
+                ));
+            };
+            Some(
+                template
+                    .stage_name(named)
+                    .ok_or_else(|| {
+                        format!(
+                            "`{named}` is not a stage of the {} workflow: use {}",
+                            template.id,
+                            template.stages.join(", ")
+                        )
+                    })?
+                    .to_string(),
+            )
+        }
+        None => None,
+    };
     let criteria = clean_criteria(&new.criteria);
     if workflow.is_some() && criteria.is_empty() {
         return Err(
@@ -749,6 +827,7 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
         title,
         workflow,
         path,
+        start,
         template,
         criteria,
     })
@@ -781,6 +860,21 @@ fn check_threads(threads: &[TaskThread], max_threads: usize) -> Result<(), Strin
         seen.push(&thread.chat_id);
     }
     Ok(())
+}
+
+/// Whether archiving `chat_id` ends this task's container: it is the task's
+/// parent conversation, one of the task's held threads, or a chat the task's
+/// workflow run works in (the run itself, a role thread, or a fan-out child).
+fn task_tied_to_chat(task: &Task, chat_id: &str, run: Option<&WorkflowRun>) -> bool {
+    task.parent_chat_id == chat_id
+        || task.holds_chat(chat_id)
+        || run.is_some_and(|run| run_touches_chat(run, chat_id))
+}
+
+fn run_touches_chat(run: &WorkflowRun, chat_id: &str) -> bool {
+    run.chat_id.as_deref() == Some(chat_id)
+        || run.thread_of_chat(chat_id).is_some()
+        || run.child_of_chat(chat_id).is_some()
 }
 
 /// Trimmed, non-empty, bounded: what a criterion may be (the same shape the
@@ -851,6 +945,7 @@ mod tests {
             title: title.into(),
             workflow: None,
             path: None,
+            start: None,
             criteria: vec![],
             issue: None,
             threads: vec![thread("child-1")],
@@ -1228,6 +1323,7 @@ stages:
                     cwd: None,
                     workflow: "short".into(),
                     path: None,
+                    start: None,
                     template: templates.get("short").map(|entry| entry.template.clone()),
                     criteria: vec!["tests pass".into()],
                     note: None,
@@ -1491,5 +1587,153 @@ stages:
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn archiving_a_chat_cancels_only_the_open_tasks_it_is_tied_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let open = create(&store, new_task("open"), now).unwrap();
+        let done_new = NewTask {
+            threads: vec![thread("child-done")],
+            ..new_task("done")
+        };
+        let done = create(&store, done_new, now).unwrap();
+        let done = store
+            .set_status(&done.task_id, TaskStatus::Done, now)
+            .unwrap();
+        let cancelled_new = NewTask {
+            threads: vec![thread("child-cancelled")],
+            ..new_task("cancelled")
+        };
+        let cancelled = create(&store, cancelled_new, now).unwrap();
+        let cancelled = store
+            .set_status(&cancelled.task_id, TaskStatus::Cancelled, now)
+            .unwrap();
+        let other_new = NewTask {
+            parent_chat_id: "other-chat".into(),
+            threads: vec![thread("other-child")],
+            ..new_task("other parent")
+        };
+        let other = create(&store, other_new, now).unwrap();
+
+        let later = now + chrono::Duration::seconds(5);
+        let moved = store
+            .cancel_for_archived_chat("ada-chat", None, later)
+            .unwrap();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(moved[0].task_id, open.task_id);
+        let open_after = store.get(&open.task_id).unwrap();
+        assert_eq!(open_after.status, TaskStatus::Cancelled);
+        assert_eq!(open_after.closed_at, Some(later));
+        assert_eq!(open_after.updated_at, later);
+        assert_eq!(store.get(&done.task_id).unwrap(), done);
+        assert_eq!(store.get(&cancelled.task_id).unwrap(), cancelled);
+        assert_eq!(store.get(&other.task_id).unwrap(), other);
+
+        // A held child chat is the other tie: archiving it closes its task
+        // without touching a sibling task under the same parent.
+        let child_task_new = NewTask {
+            threads: vec![thread("task-child")],
+            ..new_task("child archive")
+        };
+        let child_task = create(&store, child_task_new, later).unwrap();
+        let sibling_new = NewTask {
+            threads: vec![thread("sibling-child")],
+            ..new_task("sibling")
+        };
+        let sibling = create(&store, sibling_new, later).unwrap();
+        let moved = store
+            .cancel_for_archived_chat("task-child", None, later)
+            .unwrap();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(moved[0].task_id, child_task.task_id);
+        let stored = TaskStore::open(dir.path());
+        assert_eq!(
+            stored.get(&child_task.task_id).unwrap().status,
+            TaskStatus::Cancelled
+        );
+        assert_eq!(
+            stored.get(&sibling.task_id).unwrap().status,
+            TaskStatus::InProgress
+        );
+    }
+
+    #[test]
+    fn a_workflow_runs_threads_and_fanout_children_tie_their_task_to_the_chat() {
+        use zeron_proto::workflow::{JoinRule, WorkflowChild, WorkflowFanOut, WorkflowThread};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let task = create(&store, new_task("workflow task"), now).unwrap();
+        let mut run = WorkflowRun {
+            id: "workflow-1".into(),
+            task_id: task.task_id.clone(),
+            chat_id: Some("run-chat".into()),
+            cwd: None,
+            workflow: "development".into(),
+            path: None,
+            destination: None,
+            template: None,
+            stage: "review".into(),
+            criteria: vec![],
+            criteria_frozen_at: None,
+            loops: Default::default(),
+            history: vec![],
+            artifacts: vec![],
+            verdicts: vec![],
+            threads: vec![WorkflowThread {
+                role: "reviewer".into(),
+                chat_id: "review-chat".into(),
+                subbot_id: None,
+                started_at: now,
+                sent_at: None,
+                briefed_stage: None,
+                briefed_visit: None,
+                nudged_stage: None,
+                nudged_visit: None,
+                brief_message_id: None,
+            }],
+            fanouts: vec![WorkflowFanOut {
+                id: "fanout-1".into(),
+                stage: "review".into(),
+                visit: 1,
+                join: JoinRule::All,
+                quorum: 0,
+                children: vec![WorkflowChild {
+                    id: "child-1".into(),
+                    slot: 1,
+                    label: "verifier".into(),
+                    chat_id: "fanout-chat".into(),
+                    read_only: true,
+                    cwd: None,
+                    brief: "check it".into(),
+                    started_at: now,
+                    sent_at: None,
+                    outcome: None,
+                }],
+                joined_at: None,
+                abandoned: None,
+                started_at: now,
+            }],
+            publications: vec![],
+            attention: None,
+            waits: vec![],
+            created_at: now,
+            updated_at: now,
+        };
+        for chat in ["run-chat", "review-chat", "fanout-chat"] {
+            assert!(
+                task_tied_to_chat(&task, chat, Some(&run)),
+                "the run ties the task to {chat}"
+            );
+        }
+        assert!(!task_tied_to_chat(&task, "unrelated-chat", Some(&run)));
+        run.threads.clear();
+        run.fanouts.clear();
+        assert!(task_tied_to_chat(&task, "run-chat", Some(&run)));
+        assert!(!task_tied_to_chat(&task, "review-chat", Some(&run)));
     }
 }

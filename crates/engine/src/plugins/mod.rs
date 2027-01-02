@@ -263,6 +263,9 @@ struct Inner {
     /// The agents' usage, accounts and models, as plugins reach them
     /// (plugins/agents), and their events.
     agents: agents::Agents,
+    /// The typed Vault host boundary (vault_host): per-connection plugin
+    /// grants and the Mail/Google/Apple adapters. Plugins never see grants.
+    vault: Arc<crate::vault_host::VaultHost>,
     /// Devices whose windows watch this device's service events, by plugin:
     /// each until it renews.
     watchers: Mutex<HashMap<String, HashMap<String, Instant>>>,
@@ -543,6 +546,7 @@ impl Plugins {
                 builtin_watch: Mutex::new(None),
                 services: Services::new(&storage, config),
                 agents: agents::Agents::default(),
+                vault: Arc::new(crate::vault_host::VaultHost::new(data_dir)),
                 watchers: Mutex::new(HashMap::new()),
                 watching: Mutex::new(HashSet::new()),
                 notifier: Mutex::new(None),
@@ -574,6 +578,11 @@ impl Plugins {
     /// `zeron.folders()` (the engine's workspace; a test's own).
     pub fn set_folders(&self, folders: impl Fn() -> Vec<String> + Send + Sync + 'static) {
         *lock(&self.inner.folders) = Some(Arc::new(folders));
+    }
+
+    /// The typed Vault host: per-connection plugin grants and host adapters.
+    pub fn vault_host(&self) -> Arc<crate::vault_host::VaultHost> {
+        self.inner.vault.clone()
     }
 
     /// Plugins' agent ops and events (the engine sets their host and feeds).
@@ -1877,6 +1886,8 @@ impl Plugins {
                 // be deleted yet goes when the engine next starts).
                 let plugins_dir = self.inner.plugins_dir.clone();
                 let _ = tokio::task::spawn_blocking(move || sweep_removed(&plugins_dir)).await;
+                // Its Vault connection grants become invalid on removal.
+                self.inner.vault.revoke_plugin(&p.id);
                 if builtin {
                     self.rescan().await;
                     return RpcReply::value(&serde_json::json!({}));
@@ -2733,6 +2744,7 @@ fn service_plan(entry: &Entry) -> Option<Plan> {
         allowed: item.allowed.clone(),
         commands: item.commands.clone(),
         hosts: item.network_hosts.clone(),
+        vault: item.vault.clone(),
     })
 }
 
@@ -2785,6 +2797,35 @@ impl service::Hooks for ServiceHooks {
         }
     }
 
+    fn vault(&self, plugin: &str, args: serde_json::Value, done: service::vm::Done) {
+        let Some(inner) = self.inner.upgrade() else {
+            return done(Err("Crosspond is stopping".into()));
+        };
+        let (vault, plugin) = (inner.vault.clone(), plugin.to_owned());
+        let Some(runtime) = tokio::runtime::Handle::try_current().ok() else {
+            return done(Err("Crosspond is stopping".into()));
+        };
+        drop(inner);
+        runtime.spawn_blocking(move || {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let result = if action == "connections" {
+                Ok(serde_json::json!({
+                    "connections": vault.connections_for_plugin(&plugin)
+                }))
+            } else {
+                vault.host_op(&plugin, action, &args).and_then(|result| {
+                    // The plugin gets normalized data only: never a grant,
+                    // token, header or credential.
+                    Ok(redact_host_result(result))
+                })
+            };
+            done(result);
+        });
+    }
+
     /// R11: the snapshot a service loads from is the version allowed, or it
     /// isn't loaded: it's removed, and a rescan makes it again from the
     /// plugin's (checked) folder.
@@ -2799,6 +2840,29 @@ impl service::Hooks for ServiceHooks {
         }
         Err(format!("its files changed since you allowed it ({why}); Crosspond is checking it again"))
     }
+}
+
+/// Normalized host data passes through one more redaction gate before it
+/// reaches a plugin VM (defense in depth; adapters never put credentials in).
+fn redact_host_result(value: serde_json::Value) -> serde_json::Value {
+    fn walk(registry: &crate::secret_redaction::KnownSecretRegistry, value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(text) => {
+                serde_json::Value::String(registry.redact(&text))
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(
+                items.into_iter().map(|item| walk(registry, item)).collect(),
+            ),
+            serde_json::Value::Object(map) => serde_json::Value::Object(
+                map.into_iter()
+                    .map(|(key, item)| (key, walk(registry, item)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+    let registry = crate::secret_redaction::KnownSecretRegistry::global();
+    walk(registry, value)
 }
 
 /// Where plugins' agent events go, and what each plugin was allowed here.

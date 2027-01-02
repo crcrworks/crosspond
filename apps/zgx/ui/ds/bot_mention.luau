@@ -124,7 +124,6 @@ function M.section(
 			value = b.handle,
 			label = "@" .. b.handle,
 			detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
-			icon = "bot",
 			bot = b.id,
 		})
 		if current_bot ~= nil and b.id == current_bot then
@@ -136,7 +135,6 @@ function M.section(
 						value = handle,
 						label = "@" .. s.name,
 						detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
-						icon = "bot",
 						bot = b.id,
 						subbot = s.id,
 					})

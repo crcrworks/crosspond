@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use zeron_browser::{Limits, Page, Pages, Registry};
-use zeron_proto::browser::{BrowserCall, BrowserError, Snapshot, StaleCause};
+use zeron_proto::browser::{
+    BrowserCall, BrowserError, BrowserHandoffOutcome, BrowserSecretHandoff, Snapshot, StaleCause,
+};
 
 /// A page that is what a test says it is: its address, its loading state, the
 /// answers its scripts get, and how many times it was told what to do.
@@ -25,6 +27,10 @@ struct FakePage {
     told: RefCell<Vec<String>>,
     /// The snapshot scripts it was asked to run, in order.
     snapshot_scripts: RefCell<Vec<String>>,
+    /// The handoff scripts it was asked to run, in order.
+    handoff_scripts: RefCell<Vec<String>>,
+    /// What the page answers to a handoff (`{"ok":true}` unless set).
+    handoff_answer: RefCell<Option<String>>,
     /// The page's own generation (`window.__zeronBrowser.generation`), which
     /// a DOM swap there bumps: a snapshot answers with it, and an act whose
     /// armed generation is not it is refused as stale.
@@ -164,6 +170,15 @@ impl Page for FakePage {
     async fn pause(&self, d: Duration) {
         tokio::time::sleep(d).await;
     }
+    async fn handoff(&self, script: &str) -> Result<String, String> {
+        self.handoff_scripts.borrow_mut().push(script.to_owned());
+        self.told.borrow_mut().push("handoff".into());
+        Ok(self
+            .handoff_answer
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| r#"{"ok":true}"#.into()))
+    }
     fn screenshot(&self, _max_side: u32) -> Result<(String, u32, u32), String> {
         Ok(("cG5n".into(), 800, 600))
     }
@@ -225,7 +240,7 @@ fn on(tab: &str, action: &str) -> BrowserCall {
 }
 
 #[tokio::test]
-async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
+async fn every_chat_reaches_every_tab_in_the_window_and_unknown_names_are_refused() {
     let page = FakePage::answering(&two_nodes(1));
     *page.web_id.borrow_mut() = "bot-chata-1".into();
     let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
@@ -235,23 +250,44 @@ async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
     assert_eq!(tab.owner, "chat-a");
     assert_eq!(page.told_by("navigate:https://a.test/"), 1);
 
-    // A list is the caller's tabs: the other chat sees none of them.
+    // The owner-scoped helper still reports attribution, while `list` is the
+    // whole window: another chat sees this tab too (issue #1040).
     assert_eq!(registry.tabs("chat-a").len(), 1);
     assert!(registry.tabs("chat-b").is_empty());
-    // Naming another chat's tab is no tab: the words say so, and the page is
-    // never touched.
-    let refused = registry.call("chat-b", on("tab-1", "snapshot")).await.unwrap_err();
-    assert!(matches!(refused, BrowserError::NoSuchTab { ref tab } if tab == "tab-1"));
-    assert_eq!(page.told_by("evaluate:"), 0);
-    // A call naming no tab, from the chat that has none, is refused too.
-    let refused = registry
+    let listed = registry
+        .call("chat-b", BrowserCall { action: "list".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(listed.tabs.len(), 1);
+    assert_eq!(listed.tabs[0].id, "tab-1");
+    assert_eq!(listed.tabs[0].owner, "chat-a");
+
+    // Another chat may name it (by registry id or page id), inspect it, and
+    // act on it; an unnamed call falls back to the window's tab too.
+    let snapshot = registry
+        .call("chat-b", on("tab-1", "snapshot"))
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_eq!(snapshot.tab, "tab-1");
+    let by_web = registry.call("chat-b", on("bot-chata-1", "status")).await.unwrap();
+    assert_eq!(by_web.tab.unwrap().id, "tab-1");
+    registry.call("chat-b", click(&ref_of(&snapshot, "Go"))).await.unwrap();
+    assert_eq!(page.told_by("evaluate:click"), 1);
+    registry
         .call("chat-b", BrowserCall { action: "snapshot".into(), ..Default::default() })
         .await
-        .unwrap_err();
-    assert!(matches!(refused, BrowserError::NoSuchTab { .. }));
-    // And it cannot close another's.
-    assert!(registry.call("chat-b", on("tab-1", "close")).await.is_err());
-    assert!(!*page.closed.borrow());
+        .unwrap();
+
+    // A name that is no tab in the window is still refused, never a guess.
+    let refused = registry.call("chat-b", on("tab-99", "snapshot")).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::NoSuchTab { ref tab } if tab == "tab-99"));
+
+    // And another chat may close it; the page goes with the tab.
+    registry.call("chat-b", on("tab-1", "close")).await.unwrap();
+    assert!(*page.closed.borrow());
+    assert!(registry.all().is_empty());
 }
 
 /// The ref a snapshot gave the node named `name` (refs carry their snapshot's
@@ -293,8 +329,70 @@ async fn every_chat_s_tabs_are_listed_with_the_page_a_viewer_mounts() {
     assert_eq!(all[0].web.as_deref(), Some("bot-chata-1"));
     assert_eq!(all[1].owner, "chat-b");
     assert_eq!(all[1].web.as_deref(), Some("bot-chatb-1"));
-    // (A bot's own `list` is still only its chat's.)
+    // (The owner-scoped helper still reads attribution; `list` will name both.)
     assert_eq!(registry.tabs("chat-a").len(), 1);
+}
+
+#[tokio::test]
+async fn a_tab_the_person_opened_is_listed_and_acted_on_by_any_chat() {
+    let page = FakePage::answering(&two_nodes(1));
+    *page.web_id.borrow_mut() = "panel-browser-1".into();
+    let (registry, _) = registry(Vec::new());
+    let id = registry.follow_page(zeron_browser::PERSON, page.clone() as Rc<dyn Page>);
+    assert_eq!(id, "tab-1");
+    // (Following the same page again keeps the tab, its refs and its id.)
+    assert_eq!(registry.follow_page(zeron_browser::PERSON, page.clone() as Rc<dyn Page>), id);
+    assert_eq!(registry.all().len(), 1);
+
+    let listed = registry
+        .call("chat-a", BrowserCall { action: "list".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(listed.tabs.len(), 1);
+    assert_eq!(listed.tabs[0].id, "tab-1");
+    assert_eq!(listed.tabs[0].owner, zeron_browser::PERSON);
+    assert_eq!(listed.tabs[0].web.as_deref(), Some("panel-browser-1"));
+
+    // A chat reads and acts on the person's tab, and the person's takeover
+    // still refuses every chat until they let it go.
+    let snapshot = registry
+        .call("chat-a", on("tab-1", "snapshot"))
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let password = ref_of(&snapshot, "Password");
+    let refused = registry
+        .call(
+            "chat-b",
+            BrowserCall {
+                action: "fill".into(),
+                r#ref_id: Some(password),
+                text: Some("hunter2".into()),
+                tab: Some("panel-browser-1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::Sensitive { .. }));
+    assert_eq!(page.told_by("evaluate:fill"), 0);
+
+    registry.take_over_page("panel-browser-1");
+    let refused = registry.call("chat-a", on("tab-1", "click")).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::TakenOver { .. }));
+    registry.release_page("panel-browser-1");
+    registry
+        .call("chat-a", click(&ref_of(&snapshot, "Go")))
+        .await
+        .unwrap();
+
+    // The person closing it drops the tab without closing a page that is
+    // already going.
+    assert!(registry.forget_page("panel-browser-1"));
+    assert!(!registry.forget_page("panel-browser-1"));
+    assert!(registry.all().is_empty());
+    assert!(!*page.closed.borrow());
 }
 
 #[tokio::test]
@@ -874,4 +972,170 @@ async fn snapshot_filters_are_json_quoted_and_a_ref_scope_resolves_to_the_page_r
         .await
         .unwrap_err();
     assert!(matches!(refused, BrowserError::UnknownRef { .. }), "{refused:?}");
+}
+
+
+fn login_call(reference: &str, service: &str, field_kind: &str) -> BrowserCall {
+    BrowserCall {
+        action: "login".into(),
+        tab: Some("tab-1".into()),
+        service: Some(service.into()),
+        field_kind: Some(field_kind.into()),
+        r#ref_id: Some(reference.into()),
+        ..Default::default()
+    }
+}
+
+fn handoff_for(
+    request: &zeron_proto::browser::BrowserLoginRequest,
+    nonce: &str,
+    value: &str,
+) -> BrowserSecretHandoff {
+    BrowserSecretHandoff {
+        request_id: request.request_id.clone(),
+        tab_id: request.tab_id.clone(),
+        generation: request.generation,
+        origin: request.origin.clone(),
+        target_ref: request.target_ref.clone(),
+        field_kind: request.field_kind.clone(),
+        nonce: nonce.into(),
+        expires_at: request.expires_at,
+        value: value.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_login_request_is_metadata_only_and_a_handoff_fills_once() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://example.com/".into(), page.clone())]);
+    registry.call("chat-a", open("https://example.com/")).await.unwrap();
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let password = ref_of(&snapshot, "Password");
+
+    let reply = registry
+        .call("chat-a", login_call(&password, "mail", "password"))
+        .await
+        .unwrap();
+    let request = reply.login.clone().expect("a login request");
+    let wire = serde_json::to_string(&reply).unwrap();
+    assert!(!wire.contains("secret"), "{wire}");
+    assert_eq!(request.origin, "https://example.com");
+    assert_eq!(request.service, "mail");
+    assert_eq!(request.field_kind, "password");
+    assert!(request.accounts.is_empty());
+    assert_eq!(request.target_ref, format!("e3@{}", request.generation));
+
+    // A mismatched origin is refused before the page sees anything.
+    let mut wrong = handoff_for(&request, "nonce-1", "hunter2-value");
+    wrong.origin = "https://evil.example".into();
+    assert!(registry.apply_handoff("chat-a", wrong).await.is_err());
+    assert!(page.handoff_scripts.borrow().is_empty());
+
+    // The approved handoff reaches only the fixed handoff script; the value
+    // is JSON-quoted into it and never returned.
+    let evaluated_before = page.told_by("evaluate:");
+    let good = handoff_for(&request, "nonce-2", "hunter2-value");
+    let outcome = registry.apply_handoff("chat-a", good.clone()).await.unwrap();
+    assert_eq!(outcome, BrowserHandoffOutcome::Succeeded);
+    let script = page.handoff_scripts.borrow().last().cloned().unwrap();
+    assert!(script.contains(r#"value = "hunter2-value""#), "{script}");
+    assert!(script.contains(r#"origin = "https://example.com""#), "{script}");
+    assert_eq!(
+        page.told_by("evaluate:"),
+        evaluated_before,
+        "a handoff is not a generic page call"
+    );
+
+    // The request and nonce are spent: a replay is refused.
+    let replay = registry.apply_handoff("chat-a", good).await;
+    assert!(replay.is_err(), "a handoff must be one-time");
+}
+
+#[tokio::test]
+async fn a_takeover_or_navigation_invalidates_a_pending_handoff() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (reg1, _) = registry(vec![("https://example.com/".into(), page.clone())]);
+    reg1.call("chat-a", open("https://example.com/")).await.unwrap();
+    let snapshot = reg1
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let password = ref_of(&snapshot, "Password");
+    let first = reg1
+        .call("chat-a", login_call(&password, "mail", "password"))
+        .await
+        .unwrap()
+        .login
+        .unwrap();
+    reg1.take_over("tab-1");
+    let refused = reg1
+        .apply_handoff("chat-a", handoff_for(&first, "n1", "value-1"))
+        .await;
+    assert!(refused.is_err(), "a taken-over tab must refuse a handoff");
+    assert!(page.handoff_scripts.borrow().is_empty());
+    reg1.release("tab-1");
+
+    let second = reg1
+        .call("chat-a", login_call(&password, "mail", "password"))
+        .await
+        .unwrap()
+        .login
+        .unwrap();
+    reg1.page_navigated(page.id().as_str(), "https://elsewhere.example/");
+    // No page has this web id in the fake; navigate the tab directly instead.
+    reg1
+        .call("chat-a", BrowserCall { action: "navigate".into(), tab: Some("tab-1".into()), url: Some("https://elsewhere.example/".into()), ..Default::default() })
+        .await
+        .unwrap();
+    let outcome = reg1
+        .apply_handoff("chat-a", handoff_for(&second, "n2", "value-2"))
+        .await;
+    assert!(outcome.is_err(), "navigation invalidates the pending request");
+    assert!(page.handoff_scripts.borrow().is_empty());
+
+    // A cancelled page answer returns Cancelled, never a value.
+    *page.handoff_answer.borrow_mut() = Some(r#"{"ok":false}"#.into());
+    let page2 = FakePage::answering(&two_nodes(1));
+    *page2.handoff_answer.borrow_mut() = Some(r#"{"ok":false}"#.into());
+    let (reg2, _) = registry(vec![("https://example.com/".into(), page2.clone())]);
+    reg2.call("chat-a", open("https://example.com/")).await.unwrap();
+    let snapshot = reg2
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let password = ref_of(&snapshot, "Password");
+    let third = reg2
+        .call("chat-a", login_call(&password, "mail", "password"))
+        .await
+        .unwrap()
+        .login
+        .unwrap();
+    let outcome = reg2
+        .apply_handoff("chat-a", handoff_for(&third, "n3", "value-3"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, BrowserHandoffOutcome::Cancelled);
+}
+
+#[test]
+fn an_origin_is_exact_and_https_only_with_local_dev_exceptions() {
+    use zeron_browser::origin_of;
+    assert_eq!(origin_of("https://Example.com:443/login"), Some("https://example.com".into()));
+    assert_eq!(origin_of("https://example.com:8443/login"), Some("https://example.com:8443".into()));
+    assert_eq!(origin_of("http://localhost:3000/"), Some("http://localhost:3000".into()));
+    assert_eq!(origin_of("http://127.0.0.1/"), Some("http://127.0.0.1".into()));
+    assert_eq!(origin_of("http://example.com/"), None);
+    assert_eq!(origin_of("https://*.example.com/"), None);
+    assert_eq!(origin_of("https://user@example.com/"), None);
+    assert_eq!(origin_of("https://example.com.evil.test/"), Some("https://example.com.evil.test".into()));
+    assert_eq!(origin_of("javascript:alert(1)"), None);
 }

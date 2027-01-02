@@ -96,6 +96,47 @@ async fn a_call_reaches_the_apps_door_as_the_calling_chat() {
     assert_eq!(&*seen.lock().unwrap(), &["chat-a:list".to_string()]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_live_door_is_found_when_another_hosts_stale_door_was_written_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let app = zeron_browser::door::serve(
+        Some(dir.path().to_path_buf()),
+        "test",
+        |owner, call| {
+            Ok(BrowserReply {
+                action: call.verb(),
+                said: Some(format!("hello {owner}")),
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+    let _ = &app;
+    // A second app opened its door in the same data dir, wrote the shared
+    // legacy path, and vanished before this call.
+    zeron_browser::door::write(
+        dir.path(),
+        &zeron_browser::door::Door {
+            port: 1,
+            token: "gone".into(),
+            pid: 4_194_303,
+            version: "old".into(),
+        },
+    )
+    .unwrap();
+    let reply = as_agent(
+        &core,
+        "chat-a",
+        methods::BROWSER,
+        json!({ "action": "list" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["said"], "hello chat-a", "{reply}");
+}
+
 #[tokio::test]
 async fn a_call_that_names_no_chat_has_no_tab() {
     let dir = tempfile::tempdir().unwrap();
@@ -130,7 +171,14 @@ async fn the_browser_tool_is_offered_where_a_bot_works() {
         bot_workspace: true,
         ..Default::default()
     });
-    assert!(!conversation.has("browser"), "a bot's conversation coordinates");
+    assert!(conversation.has("browser"), "the bot's own conversation can use the browser");
+    let review = tools(Origin {
+        chat_id: Some("review-1".into()),
+        bot_workspace: true,
+        workflow_review: Some("run-1".into()),
+        ..Default::default()
+    });
+    assert!(!review.has("browser"), "a review thread reads and judges only");
 }
 
 #[tokio::test]
@@ -195,6 +243,29 @@ async fn an_agent_cannot_list_every_chats_tabs() {
         .await
         .unwrap_err();
     assert!(said.contains("Only the app"), "{said}");
+}
+
+#[tokio::test]
+async fn an_agent_cannot_approve_fills_share_vault_connections_or_confirm_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    for (method, params) in [
+        (methods::BROWSER_LOGIN_APPROVE, json!({ "requestId": "r" })),
+        (methods::BROWSER_LOGIN_PENDING, json!({})),
+        (methods::PLUGIN_VAULT_ALLOW, json!({ "pluginId": "p", "connectionId": "c", "actions": ["mail.list"] })),
+        (methods::PLUGIN_VAULT_REVOKE, json!({ "pluginId": "p", "connectionId": "c" })),
+        (methods::PLUGIN_VAULT_CONNECTIONS, json!({ "pluginId": "p" })),
+        (methods::VAULT_ACTION_GET, json!({ "confirmationId": "c" })),
+        (methods::VAULT_ACTION_CONFIRM, json!({ "confirmationId": "c", "allow": true })),
+        (methods::VAULT_OAUTH_START, json!({ "service": "google" })),
+        (methods::VAULT_OAUTH_COMPLETE, json!({ "state": "s", "code": "c" })),
+        (methods::VAULT_CONNECTION_SAVE, json!({ "service": "mail" })),
+    ] {
+        let said = as_agent(&core, "chat-a", method, params)
+            .await
+            .unwrap_err();
+        assert!(said.contains("Only the person"), "{method}: {said}");
+    }
 }
 
 
@@ -431,40 +502,47 @@ async fn a_goal_runs_through_the_existing_browser_door_and_uses_the_saved_provid
 
     let door_calls: Arc<Mutex<Vec<String>>> = Arc::default();
     let heard = door_calls.clone();
+    let clicked = Arc::new(Mutex::new(false));
+    let page_clicked = clicked.clone();
     let _app = zeron_browser::door::serve(
         Some(dir.path().to_path_buf()),
         "test",
         move |owner, call| {
             heard.lock().unwrap().push(format!("{owner}:{}:{}", call.verb(), call.ref_id.clone().unwrap_or_default()));
-            let (nodes, marker) = if call.verb() == "click" {
-                (
-                    json!([{
-                        "ref": "e4@3",
-                        "role": "link",
-                        "name": "Continue",
-                        "inView": true,
-                        "depth": 1
-                    }]),
-                    "After the click the goal is complete",
-                )
+            let tab = Some(TabInfo {
+                id: "tab-1".into(),
+                owner: owner.to_string(),
+                url: "https://example.test/page".into(),
+                ..Default::default()
+            });
+            if call.verb() == "wait" {
+                return Ok(BrowserReply {
+                    action: "wait".into(),
+                    tab,
+                    said: Some("the page settled".into()),
+                    ..Default::default()
+                });
+            }
+            let after_click = *page_clicked.lock().unwrap() || call.verb() == "click";
+            if call.verb() == "click" {
+                *page_clicked.lock().unwrap() = true;
+            }
+            let marker = if after_click {
+                "After the click the goal is complete"
             } else {
-                (
-                    json!([{
-                        "ref": "e4@3",
-                        "role": "link",
-                        "name": "Continue",
-                        "inView": true,
-                        "depth": 1
-                    }]),
-                    "Before the click",
-                )
+                "Before the click"
             };
+            let nodes = json!([{
+                "ref": "e4@3",
+                "role": "link",
+                "name": "Continue",
+                "inView": true,
+                "depth": 1
+            }]);
             let snapshot: zeron_proto::browser::Snapshot = match call.verb().as_str() {
                 "snapshot" | "click" => {
-                    let snap = snapshot(&owner, marker, nodes);
-                    // The page's generation moves after the click.
-                    let mut snap = snap;
-                    if call.verb() == "click" {
+                    let mut snap = snapshot(&owner, marker, nodes);
+                    if after_click {
                         snap["generation"] = json!(2);
                         snap["pageGeneration"] = json!(2);
                     }
@@ -474,12 +552,7 @@ async fn a_goal_runs_through_the_existing_browser_door_and_uses_the_saved_provid
             };
             Ok(BrowserReply {
                 action: call.verb(),
-                tab: Some(TabInfo {
-                    id: "tab-1".into(),
-                    owner: owner.to_string(),
-                    url: "https://example.test/page".into(),
-                    ..Default::default()
-                }),
+                tab,
                 snapshot: Some(snapshot),
                 said: Some(format!("did {}", call.verb())),
                 changed: call.verb() == "click",
@@ -505,6 +578,8 @@ async fn a_goal_runs_through_the_existing_browser_door_and_uses_the_saved_provid
     let calls = door_calls.lock().unwrap().clone();
     assert_eq!(calls[0], "chat-a:snapshot:", "{calls:?}");
     assert_eq!(calls[1], "chat-a:click:e4@3", "{calls:?}");
+    assert_eq!(calls[2], "chat-a:wait:", "{calls:?}");
+    assert_eq!(calls[3], "chat-a:snapshot:", "{calls:?}");
     let requests = requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2, "{requests:?}");
     assert_eq!(requests[0]["key"], "AIza-test-key", "the Settings → Providers key is used: {requests:?}");

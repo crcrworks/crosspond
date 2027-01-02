@@ -92,7 +92,7 @@ class CompanionsTest {
 
     @Test
     fun a_child_heads_itself_by_how_it_was_made() {
-        assertEquals("Subagent", childHeading(child("audit", delegated = true)))
+        assertEquals("Thread", childHeading(child("audit", delegated = true)))
         assertEquals("Side chat", childHeading(child("side")))
         assertEquals("Side chat", childHeading(null))
     }

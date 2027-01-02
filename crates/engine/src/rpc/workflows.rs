@@ -31,15 +31,15 @@ use serde_json::json;
 use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
 use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, MERGE_RECEIPT, PublicationStep, PublishAvailability,
-    PublishDeclaration, PublishRetry, PublishStep, REVIEWER_ROLE, WaitKind, WaitSubject, Verdict,
-    WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore,
-    WorkflowTemplate, WorkflowThread, WorkflowWait,
+    ChildOutcome, ChildStatus, Integration, JoinRule, MERGE_RECEIPT, PublicationStep,
+    PublishAvailability, PublishDeclaration, PublishRetry, PublishStep, REVIEWER_ROLE, WaitKind,
+    WaitSubject, Verdict, WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun,
+    WorkflowScore, WorkflowTemplate, WorkflowThread, WorkflowWait,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
 use crate::workflow_publish::{
-    PublishFailure, PublishReceipt, PublishRequest, PublishRetryPolicy,
+    LocalIntegrationRequest, PublishFailure, PublishReceipt, PublishRequest, PublishRetryPolicy,
 };
 
 use crate::workflows::{
@@ -86,13 +86,19 @@ impl EngineRpc {
             chat_id: Option<String>,
             #[serde(default)]
             workflow: Option<String>,
-            /// The named route the run walks (issue #419): `feature`, `tiny`,
+            /// The named route the run starts on (issue #419): `feature`,
             /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
-            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is
-            /// the template's own default route; a name it does not declare is
+            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is the
+            /// template's own default route; a name it does not declare is
             /// refused by name.
             #[serde(default)]
             path: Option<String>,
+            /// The start node the starter names directly (issue #1206): the
+            /// stage the run begins in. Omitted is the path's entry (or the
+            /// template's own entry). A name the template does not declare is
+            /// refused by name.
+            #[serde(default, alias = "startNode", alias = "entry")]
+            start: Option<String>,
             #[serde(default)]
             criteria: Option<Vec<String>>,
             #[serde(default)]
@@ -170,6 +176,22 @@ impl EngineRpc {
                 .map(|entry| entry.template.clone())
                 .ok_or_else(|| RpcError::Failed(library.unknown(named)))?
         };
+        // Validate a directly named start stage before any forge step runs
+        // (issue #1206): an unknown start must not file or adopt an issue before
+        // the ledger refuses it.
+        if let Some(named) = p
+            .start
+            .as_deref()
+            .map(str::trim)
+            .filter(|named| !named.is_empty())
+            && template.stage_name(named).is_none()
+        {
+            return Err(RpcError::Failed(format!(
+                "`{named}` is not a stage of the {} workflow: use {}",
+                template.id,
+                template.stages.join(", ")
+            )));
+        }
         // What the entry stage declares runs before the run exists: the task's
         // issue is filed from the words it is about to be started with, so a
         // start the forge refuses leaves no half-open run behind.
@@ -186,6 +208,7 @@ impl EngineRpc {
             cwd: run_cwd,
             workflow: p.workflow.unwrap_or_default(),
             path: p.path,
+            start: p.start,
             template: Some(template.clone()),
             criteria: p.criteria.unwrap_or_default(),
             note: p.note,
@@ -212,9 +235,9 @@ impl EngineRpc {
         {
             tracing::warn!(run = %run.id, %error, "the task's issue could not be recorded");
         }
-        // An entry stage that is judged (development's `triage` gate, issue
-        // #810) opens its review as soon as the run exists: the gate is the
-        // first thing a run needs, not something the work chat has to ask for.
+        // An entry stage that is judged opens its review as soon as the run
+        // exists: the gate is the first thing a run needs, not something the
+        // work chat has to ask for.
         let run = self.open_entry_review(&store, &run).await;
         tracing::info!(run = %run.id, task = %run.task_id, workflow = %run.workflow,
             stage = %run.stage, "a workflow run was started");
@@ -665,22 +688,61 @@ impl EngineRpc {
             run: Option<String>,
             #[serde(default)]
             task: Option<String>,
-            stage: String,
+            #[serde(default)]
+            stage: Option<String>,
             #[serde(default)]
             edge: Option<String>,
             #[serde(default)]
             note: Option<String>,
+            /// The destination the parent work thread deposits with the engine
+            /// for the current judged gate (issue #1206). It is held on the run
+            /// and never shown to the reviewer: an `OK` verdict moves the run
+            /// here, an `NG` returns the work to the parent. A deposit alone
+            /// moves nothing.
+            #[serde(default, alias = "destination", alias = "intended")]
+            deposit: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         let store = self.workflow_store()?;
         let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+        if let Some(destination) = p
+            .deposit
+            .as_deref()
+            .map(str::trim)
+            .filter(|destination| !destination.is_empty())
+        {
+            self.refuse_review_write(&store, "deposit a destination")?;
+            let deposited = store
+                .deposit_destination(&run.id, destination, Utc::now())
+                .map_err(RpcError::Failed)?;
+            return RpcReply::value(&json!({
+                "run": self.workflow_view(&deposited),
+                "deposited": deposited.destination,
+                "note": "Destination deposited with the engine. The reviewer is not told it: it \
+                         judges the criteria and the deliverables alone, and its OK moves the run \
+                         to this stage while NG returns the work to you with its notes.",
+            }));
+        }
+        let stage = p
+            .stage
+            .as_deref()
+            .map(str::trim)
+            .filter(|stage| !stage.is_empty())
+            .ok_or_else(|| {
+                RpcError::BadParams(
+                    "advance needs the `stage` it moves to, or a `deposit` destination for the \
+                     current gate"
+                        .into(),
+                )
+            })?
+            .to_string();
         // The engine already took this step when the write that allowed it
         // landed (issue #301), so a bot that follows the older procedure — read
         // the verdict, then `advance` — finds the run where it meant to put it.
         // The answer is the run, not a refusal, and the edge has to be the one
         // that was crossed: a bare "move it to the stage it is in" is still a
         // caller that has lost its place and is told so by the ledger.
-        if let Some(crossed) = engine_crossed(&run, &p.stage, p.edge.as_deref()) {
+        if let Some(crossed) = engine_crossed(&run, &stage, p.edge.as_deref()) {
             tracing::info!(run = %run.id, stage = %run.stage, edge = %crossed,
                 "an advance asked for a step the engine had already taken");
             return RpcReply::value(&json!({
@@ -704,7 +766,7 @@ impl EngineRpc {
         // then the move is the person's word, already given, and the settlement
         // below records it — the same write `RecordWorkflowVerdict` makes.
         let (planned, trigger) =
-            match store.preview_advance_with_trigger(&run.id, &p.stage, p.edge.as_deref()) {
+            match store.preview_advance_with_trigger(&run.id, &stage, p.edge.as_deref()) {
                 Ok(planned) => planned,
                 Err(refusal) => {
                 let settled = self.settle_merged_pull_request(&store, &run).await;
@@ -713,7 +775,7 @@ impl EngineRpc {
                 // was really given, not a success-shaped reply about a step it
                 // did not name.
                 if !settled.stage.eq_ignore_ascii_case(run.stage.trim())
-                    && settled.stage.eq_ignore_ascii_case(p.stage.trim())
+                    && settled.stage.eq_ignore_ascii_case(stage.trim())
                 {
                     let mut driven = Driven::default();
                     driven.from = Some(run.stage.clone());
@@ -734,7 +796,7 @@ impl EngineRpc {
             &store,
             &planned,
             trigger,
-            &p.stage,
+            &stage,
             p.edge.as_deref(),
             p.note.as_deref(),
         ))
@@ -758,7 +820,7 @@ impl EngineRpc {
         let advanced = store
             .advance(
                 &run.id,
-                &p.stage,
+                &stage,
                 p.edge.as_deref(),
                 p.note.as_deref(),
                 Utc::now(),
@@ -901,7 +963,11 @@ impl EngineRpc {
             run: Option<String>,
             #[serde(default)]
             task: Option<String>,
-            url: String,
+            /// Required for `github-pr` (the merged change request URL);
+            /// omitted for `local-ff`, where the engine performs the local
+            /// rebase and fast-forward push itself (issue #1146).
+            #[serde(default)]
+            url: Option<String>,
             #[serde(default, alias = "head")]
             head_oid: Option<String>,
             /// Free-form merge method/CLI line for the ledger detail (`gh pr
@@ -970,77 +1036,110 @@ impl EngineRpc {
                         .into(),
                 )
             })?;
-        let resolver = crate::source_control::ChangeRequestResolver::new();
-        let remote_url = resolver
-            .checkout_remote_url(&path)
-            .await
-            .ok_or_else(|| {
+        let integration = template.integration_for(run.path.as_deref());
+        let (url, head_oid, method) = if integration == Integration::LocalFastForward {
+            // PR-less landing (issue #1146): the engine rebases the work
+            // branch onto the base branch and fast-forward pushes it, so there
+            // is no change-request URL to verify; the engine's own receipt
+            // pins the integrated head.
+            let request = LocalIntegrationRequest {
+                cwd: Some(path.clone()),
+                run_id: run.id.clone(),
+                workflow: run.workflow.clone(),
+                stage: run.stage.clone(),
+                visit,
+            };
+            let receipt = self.forge.integrate_local(request).await.map_err(|failure| {
                 RpcError::Failed(format!(
-                    "the run's checkout `{}` has no readable Git remote, so its merge \
-                     receipt URL cannot be matched to the repository this run worked in",
-                    path.display()
+                    "local integration in stage `{}` was refused: {failure} — the run stays in \
+                     `{}` rather than recording a receipt for work that did not land",
+                    run.stage, run.stage
                 ))
             })?;
-        let url = resolver
-            .validate_merge_url(&p.url, &remote_url)
-            .await
-            .map_err(RpcError::Failed)?;
-        let checkout_head = self
-            .repos
-            .head_sha(&path)
-            .await
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
-        let head_oid = p
-            .head_oid
-            .as_deref()
-            .map(str::trim)
-            .filter(|head| !head.is_empty())
-            .map(str::to_string);
-        if let Some(head) = head_oid.as_deref() {
-            if !zeron_proto::change_request_assessment::valid_head_oid(head) {
-                return Err(RpcError::Failed(format!(
-                    "the merge receipt's `head_oid` `{head}` is not a full 40-character commit \
-                     hash"
-                )));
+            (
+                receipt.url,
+                receipt.head_oid,
+                Some(
+                    p.method
+                        .clone()
+                        .filter(|method| !method.trim().is_empty())
+                        .unwrap_or_else(|| "local-ff".to_string()),
+                ),
+            )
+        } else {
+            let resolver = crate::source_control::ChangeRequestResolver::new();
+            let remote_url = resolver
+                .checkout_remote_url(&path)
+                .await
+                .ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "the run's checkout `{}` has no readable Git remote, so its merge \
+                         receipt URL cannot be matched to the repository this run worked in",
+                        path.display()
+                    ))
+                })?;
+            let url = resolver
+                .validate_merge_url(p.url.as_deref().unwrap_or_default(), &remote_url)
+                .await
+                .map_err(RpcError::Failed)?;
+            let checkout_head = self
+                .repos
+                .head_sha(&path)
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            let head_oid = p
+                .head_oid
+                .as_deref()
+                .map(str::trim)
+                .filter(|head| !head.is_empty())
+                .map(str::to_string);
+            if let Some(head) = head_oid.as_deref() {
+                if !zeron_proto::change_request_assessment::valid_head_oid(head) {
+                    return Err(RpcError::Failed(format!(
+                        "the merge receipt's `head_oid` `{head}` is not a full 40-character commit \
+                         hash"
+                    )));
+                }
+                let known_head = checkout_head.as_deref().or_else(|| {
+                    run.published_pull_request()
+                        .and_then(|row| row.head_oid.as_deref())
+                });
+                if let Some(current) = known_head
+                    && !head.eq_ignore_ascii_case(current)
+                {
+                    return Err(RpcError::Failed(format!(
+                        "the merge receipt pins head `{head}`, but the run's checkout HEAD (or \
+                         published head) is `{current}`: the merge must be of what the run \
+                         actually reviewed — pin that head, or omit `head_oid`"
+                    )));
+                }
             }
-            let known_head = checkout_head.as_deref().or_else(|| {
-                run.published_pull_request()
-                    .and_then(|row| row.head_oid.as_deref())
-            });
-            if let Some(current) = known_head
-                && !head.eq_ignore_ascii_case(current)
+            if let Some(row) = run.published_pull_request()
+                && let Some(published_url) = row.url.as_deref()
+                && published_url != url
             {
-                return Err(RpcError::Failed(format!(
-                    "the merge receipt pins head `{head}`, but the run's checkout HEAD (or \
-                     published head) is `{current}`: the merge must be of what the run \
-                     actually reviewed — pin that head, or omit `head_oid`"
-                )));
+                let superseded = match (row.head_oid.as_deref(), checkout_head.as_deref()) {
+                    (Some(row_head), Some(current)) => !row_head.eq_ignore_ascii_case(current),
+                    _ => false,
+                };
+                if !superseded {
+                    return Err(RpcError::Failed(format!(
+                        "the merge receipt URL `{url}` contradicts the pull request this run \
+                         published (`{published_url}`) for its covering head: what was merged must \
+                         be what was reviewed — record the published URL, or a head the publication \
+                         was superseded past"
+                    )));
+                }
             }
-        }
-        if let Some(row) = run.published_pull_request()
-            && let Some(published_url) = row.url.as_deref()
-            && published_url != url
-        {
-            let superseded = match (row.head_oid.as_deref(), checkout_head.as_deref()) {
-                (Some(row_head), Some(current)) => !row_head.eq_ignore_ascii_case(current),
-                _ => false,
-            };
-            if !superseded {
-                return Err(RpcError::Failed(format!(
-                    "the merge receipt URL `{url}` contradicts the pull request this run \
-                     published (`{published_url}`) for its covering head: what was merged must \
-                     be what was reviewed — record the published URL, or a head the publication \
-                     was superseded past"
-                )));
-            }
-        }
+            (url, head_oid, p.method.clone())
+        };
         let by = super::bot_threads::calling_chat().or_else(|| run.chat_id.clone());
         let recorded = store
             .record_merge_receipt(
                 &run.id,
                 &url,
                 head_oid.as_deref(),
-                p.method.as_deref(),
+                method.as_deref(),
                 by.as_deref(),
                 Utc::now(),
             )
@@ -1095,7 +1194,7 @@ impl EngineRpc {
     /// issue #240).
     ///
     /// The thread is a chat of the task — a child of the chat that did the work,
-    /// running as the reviewer subbot, read-only and supervised by construction —
+    /// running as the reviewer subbot with that actor's own read-only setting —
     /// and the ledger records it by role before its brief is sent, so a crash in
     /// the window is a brief to send once rather than a thread nothing speaks in.
     /// It persists across review rounds (a reviewer has to remember its own
@@ -1181,10 +1280,10 @@ impl EngineRpc {
             ReviewOpen::Opened { run, thread } => RpcReply::value(&json!({
                 "thread": thread,
                 "run": self.workflow_view(&run),
-                "note": "The review runs in the reviewer subbot's thread, read-only and a child \
-                         of this one: read it back with `workflow_state`, and act on the verdict \
-                         it records. The engine opens it itself when a judged stage's evidence \
-                         is complete, so this path is for a caller that wants it explicitly.",
+                "note": "The review runs in the reviewer subbot's thread, a child of this one: \
+                         read it back with `workflow_state`, and act on the verdict it records. \
+                         The engine opens it itself when a judged stage's evidence is complete, \
+                         so this path is for a caller that wants it explicitly.",
             })),
         }
     }
@@ -1401,8 +1500,8 @@ impl EngineRpc {
     }
 
     /// Tend a run's entry stage as soon as it exists (issue #810): a judged
-    /// entry (`triage`) has no deliverable to wait for, so its reviewer is
-    /// opened and briefed before the work chat does anything else. A task
+    /// entry has no deliverable to wait for, so its reviewer is opened and
+    /// briefed before the work chat does anything else. A task
     /// started through `start_task` is written before its first drain cuts the
     /// worktree, so the reviewer waits for that checkout before it is built
     /// (issue #959).
@@ -1429,7 +1528,7 @@ impl EngineRpc {
     /// review is opened. A failed materialization rejects the thread's Run, and
     /// a repository that cannot cut one (no commits, not git) is not waited on
     /// at all: both open the review in the run's current checkout rather than
-    /// stranding `triage` (issue #959). A slow but successful `git worktree add`
+    /// stranding the entry review (issue #959). A slow but successful `git worktree add`
     /// is not mistaken for failure.
     async fn entry_checkout_ready(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
         const POLL: std::time::Duration = std::time::Duration::from_millis(25);
@@ -1864,12 +1963,13 @@ impl EngineRpc {
         // The thread's construction is what makes it a reviewer: the subbot's
         // binding, the run's own checkout (a review reads the work where it was
         // done — the run's cwd, not the chat row's, which for a bot's
-        // conversation is its home: issue #297), and read-only, supervised
-        // access whatever the subbot's row says — a reviewer that cannot write
-        // is a capability, not a promise.
+        // conversation is its home: issue #297), and the actor's own read-only
+        // capability through the generic subbot setting — a reviewer that cannot
+        // write is a capability, not a promise.
         let mut config = crate::bots::conversation_config(&binding);
-        config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
-        config.access = zeron_proto::AccessMode::Supervised;
+        if crate::subbots::actor_read_only(subbot.as_ref()) {
+            config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        }
         config.plan = false;
         let review_cwd = run.cwd.clone().or_else(|| parent.cwd.clone());
         self.workspace
@@ -2020,6 +2120,85 @@ impl EngineRpc {
         // takes nothing, so a run on such a template cannot stall waiting for a
         // step nobody takes.
         if template.transitions.is_empty() {
+            return driven;
+        }
+        // A deposited destination decides the judged gate's OK move (issue
+        // #1206): the reviewer's brief never carried it, and `OK`/advance goes
+        // to the stage the parent handed the engine. A declared transition to
+        // that stage still supplies its edge and cap; otherwise the move is
+        // dynamic.
+        if on == TransitionOn::Advance
+            && template.is_judged(&run.stage)
+            && let Some(dest) = run
+                .destination
+                .as_deref()
+                .and_then(|stage| template.stage_name(stage))
+            && run
+                .unspent_verdict(&run.stage)
+                .is_some_and(|verdict| verdict.verdict == Verdict::Advance)
+        {
+            let step = template
+                .transitions
+                .iter()
+                .find(|step| {
+                    step.from.eq_ignore_ascii_case(&run.stage)
+                        && step.to.eq_ignore_ascii_case(dest)
+                        && template
+                            .transition_candidates(
+                                &run.stage,
+                                step.on,
+                                run.path.as_deref(),
+                                step.outcome.as_deref(),
+                            )
+                            .iter()
+                            .any(|candidate| std::ptr::eq(*candidate, *step))
+                })
+                .cloned()
+                .unwrap_or_else(|| zeron_proto::workflow::WorkflowTransition {
+                    from: run.stage.clone(),
+                    on: TransitionOn::Advance,
+                    outcome: None,
+                    to: dest.to_string(),
+                    edge: None,
+                    path: None,
+                    when: None,
+                });
+            self.take_step(store, run, &step, TransitionOn::Advance, None, &mut driven)
+                .await;
+            return driven;
+        }
+        // An NG (loopBack) with no declared return edge returns the work to
+        // the parent stage with the reviewer's notes (issue #1206): the parent
+        // thread then decides the next node dynamically.
+        if on == TransitionOn::LoopBack
+            && template.is_judged(&run.stage)
+            && (run.destination.is_some()
+                || matches!(
+                    workflows::select_transition(&template, run, TransitionOn::LoopBack, None),
+                    workflows::TransitionSelection::None
+                ))
+        {
+            let parent = run
+                .history
+                .iter()
+                .rev()
+                .find(|step| {
+                    step.to.eq_ignore_ascii_case(&run.stage) && step.from.is_some()
+                })
+                .and_then(|step| step.from.clone())
+                .or_else(|| template.entry_of(run.path.as_deref()).map(str::to_string))
+                .unwrap_or_else(|| template.entry.clone());
+            let step = zeron_proto::workflow::WorkflowTransition {
+                from: run.stage.clone(),
+                on: TransitionOn::LoopBack,
+                outcome: None,
+                to: parent,
+                edge: None,
+                path: None,
+                when: None,
+            };
+            self.take_step(store, run, &step, TransitionOn::LoopBack, None, &mut driven)
+                .await;
             return driven;
         }
         if on == TransitionOn::Deliverables {
@@ -2237,6 +2416,24 @@ impl EngineRpc {
         let template = workflows::template_of(run);
         if run.live_fanout().is_some() || template.transitions.is_empty() {
             return driven;
+        }
+        // A deposited destination wins over the named outcome on both the OK
+        // (advance) and NG (loopBack) verdicts (issue #1206): the parent chose
+        // where the gate moves, and the reviewer judged only the criteria and
+        // diff. An NG returns to the parent stage even when the verdict also
+        // named an outcome, rather than following that outcome's route.
+        if run.destination.is_some()
+            && let Some(verdict) = run.unspent_verdict(&run.stage)
+        {
+            match verdict.verdict {
+                Verdict::Advance => {
+                    return self.drive(store, run, TransitionOn::Advance).await;
+                }
+                Verdict::LoopBack => {
+                    return self.drive(store, run, TransitionOn::LoopBack).await;
+                }
+                Verdict::Escalate => {}
+            }
         }
         // An entry outcome may name a route (`visual-parity`): select that
         // path now, so its path-qualified gates and merge mode are in force for
@@ -2860,11 +3057,11 @@ impl EngineRpc {
             "You are the reviewer thread for workflow run {} (`{}` workflow), stage `{}` \
              (visit {}).\n\n\
              This thread is yours and persists across this task's review rounds. You did not do \
-             this work and you cannot change it: the sandbox is read-only and your only write is \
-             the verdict below. Your memory does not carry between tasks — this thread is the \
-             continuity, and each brief restates the evidence for the stage under review. Read \
-             the deliverables in full — the whole file, not its summary — then judge whether the \
-             stage is complete against the frozen acceptance criteria.\n\n",
+             this work, and your only write in the run is the verdict below. Your memory does not \
+             carry between tasks — this thread is the continuity, and each brief restates the \
+             evidence for the stage under review. Read the deliverables in full — the whole file, \
+             not its summary — then judge whether the stage is complete against the frozen \
+             acceptance criteria.\n\n",
             run.id,
             run.workflow,
             run.stage,
@@ -2979,8 +3176,9 @@ impl EngineRpc {
         }
         prompt.push_str(
             "\nWhen you have read them, call `workflow_verdict` once:\n\
-             - `verdict`: `advance` (the stage is complete), `loopBack` (it needs another round) \
-             or `escalate` (it cannot be judged here, or the person has to decide);\n\
+             - `verdict`: `OK` / `advance` (the stage is complete), `NG` / `loopBack` (it needs \
+             another round, with your notes) or `escalate` (it cannot be judged here, or the \
+             person has to decide);\n\
              - `outcome`: one of this stage's declared outcomes above, when it lists any;\n\
              - `reason`: what you checked and what you found, in your words;\n\
              - `inputs`: the deliverable names you judged;\n\
@@ -3697,7 +3895,7 @@ impl EngineRpc {
             reasoning: None,
             model_options: Default::default(),
             sandbox: zeron_proto::SandboxLevel::ReadOnly,
-            access: zeron_proto::AccessMode::Supervised,
+            access: Default::default(),
             plan: false,
         });
         let mut slots: Vec<NewChildSlot> = Vec::new();
@@ -3749,7 +3947,6 @@ impl EngineRpc {
             } else {
                 inherited.sandbox
             };
-            config.access = zeron_proto::AccessMode::Supervised;
             config.plan = false;
             let chat_id = crate::new_id();
             // Where this child runs: the checkout the caller named, or the
@@ -3873,6 +4070,7 @@ impl EngineRpc {
         for criterion in &run.criteria {
             prompt.push_str(&format!("- {criterion}\n"));
         }
+        prompt.push_str(&ledger_snapshot(run, &workflows::template_of(run)));
         if run.artifacts.is_empty() {
             prompt.push_str("\nDeliverables handed over so far: none yet.\n");
         } else {
@@ -4492,11 +4690,17 @@ impl EngineRpc {
         // Only the steps that belong to a start run here: a pull request or a
         // review is a stage's gate, and running one before the work exists
         // would publish nothing worth reading.
-        // A start on a path begins where the path begins (issue #419): the
+        // A start on a path begins where the path begins (issue #419), and a
+        // start that names its stage directly begins there (issue #1206): the
         // issue is filed by that stage's `publish-issue`, not by the template's
         // own entry, which the run never visits.
-        let start_stage = template
-            .entry_of(started.path.as_deref())
+        let start_stage = started
+            .start
+            .as_deref()
+            .map(str::trim)
+            .filter(|named| !named.is_empty())
+            .and_then(|named| template.stage_name(named))
+            .or_else(|| template.entry_of(started.path.as_deref()))
             .unwrap_or(&template.entry);
         let declarations: Vec<PublishDeclaration> = template
             .publishes(start_stage)
@@ -4515,12 +4719,9 @@ impl EngineRpc {
         // store's to assign, so a placeholder that never reaches the ledger is
         // enough — the text does not depend on it beyond naming the run.
         let cwd = self.resolve_cwd(started.cwd.as_deref());
-        // The stage the run will actually start in: a start on a path begins
-        // where that path begins (issue #419), and the issue's text says so.
-        let start_stage = template
-            .entry_of(started.path.as_deref())
-            .unwrap_or(&template.entry)
-            .to_string();
+        // The stage the run will actually start in, spelled as the template
+        // spells it; the issue's text and the draft history name that stage.
+        let start_stage = start_stage.to_string();
         let draft = WorkflowRun {
             id: "workflow-start".to_string(),
             task_id: started.task_id.clone(),
@@ -4528,6 +4729,7 @@ impl EngineRpc {
             cwd: started.cwd.clone(),
             workflow: template.id.clone(),
             path: started.path.clone(),
+            destination: None,
             template: Some(template.clone()),
             stage: start_stage.clone(),
             criteria: started.criteria.clone(),
@@ -4725,6 +4927,7 @@ impl EngineRpc {
             return Ok(PublishGate::Cleared);
         }
         let visit = run.visit_of(&run.stage);
+        let integration = template.integration_for(run.path.as_deref());
         let by = super::bot_threads::calling_chat();
         // The run as this gate currently sees it: a step that published has to
         // be visible to the next one (a stage that declares `publish-pr` and
@@ -4751,9 +4954,31 @@ impl EngineRpc {
             let verdict = current
                 .published_verdict(&current.stage)
                 .map(|verdict| verdict.id.clone());
-            let outcome = match self.publish_request(&current, &template, step, visit) {
-                Ok(request) => self.publish_with_retry(step, request).await,
-                Err(failure) => Err(failure),
+            let outcome = match (integration, step) {
+                // The local-ff strategy (issue #1146) keeps the same stage
+                // contracts and gates, but opens no pull request to publish a
+                // branch and no pull request to post a verdict to: both are
+                // recorded as `Unavailable` rows so the template's
+                // `on_unavailable` policy still decides whether that is fatal,
+                // and the verdict stays in the durable ledger.
+                (Integration::LocalFastForward, PublishStep::PullRequest) => {
+                    Err(PublishFailure::Unavailable(
+                        "local-ff integration opens no pull request: the work stays on its \
+                         branch and is integrated when the run finishes"
+                            .into(),
+                    ))
+                }
+                (Integration::LocalFastForward, PublishStep::Review) => {
+                    Err(PublishFailure::Unavailable(
+                        "local-ff integration has no pull request to post a review to: the \
+                         verdict is recorded in the workflow ledger"
+                            .into(),
+                    ))
+                }
+                _ => match self.publish_request(&current, &template, step, visit) {
+                    Ok(request) => self.publish_with_retry(step, request).await,
+                    Err(failure) => Err(failure),
+                },
             };
             let now = Utc::now();
             let (row, failure) = match &outcome {
@@ -5973,6 +6198,18 @@ impl EngineRpc {
             },
         );
         object.insert("paths".into(), json!(template.path_names()));
+        // The deposited destination is the parent's word for the engine, not
+        // the reviewer's input (issue #1206): a review thread never sees it.
+        let reviewer_viewing = super::bot_threads::calling_chat().is_some_and(|calling| {
+            run.thread_of_chat(&calling).is_some_and(|thread| {
+                run.chat_id.as_deref() != Some(thread.chat_id.as_str())
+            })
+        });
+        if reviewer_viewing {
+            object.remove("destination");
+        } else {
+            object.insert("destination".into(), json!(run.destination));
+        }
         object.insert(
             "nextStages".into(),
             if template.is_finished(&run.stage) {
@@ -6181,6 +6418,7 @@ fn finishing_note(
         .map(|step| step.to.as_str())
         .collect();
     let merges = !merge_targets.is_empty();
+    let integration = template.integration_for(path);
     let phrase = if merges {
         "finishes this stage's approval"
     } else {
@@ -6204,13 +6442,21 @@ fn finishing_note(
     Some(match mode {
         zeron_proto::workflow::MergeMode::Auto => {
             let closing = if let Some(merge_stage) = merge_targets.first() {
-                format!(
-                    "{when}, the engine moves it to `{merge_stage}` — the agent merges with the \
-                     checkout remote's forge CLI (after waiting for green CI with \
-                     `workflow_wait` when checks apply) and records the verified receipt with \
-                     `workflow_merge`, which hands over `merge-receipt` and moves the run to \
-                     `{terminal}`"
-                )
+                match integration {
+                    Integration::GitHubPullRequest => format!(
+                        "{when}, the engine moves it to `{merge_stage}` — the agent merges with \
+                         the checkout remote's forge CLI (after waiting for green CI with \
+                         `workflow_wait` when checks apply) and records the verified receipt with \
+                         `workflow_merge`, which hands over `merge-receipt` and moves the run to \
+                         `{terminal}`"
+                    ),
+                    Integration::LocalFastForward => format!(
+                        "{when}, the engine moves it to `{merge_stage}`, where `workflow_merge` \
+                         has the engine rebase the work branch onto the default branch and \
+                         fast-forward push it (no pull request) and records `merge-receipt`, \
+                         which moves the run to `{terminal}`"
+                    ),
+                }
             } else {
                 format!(
                     "{when}, the engine moves it to `{terminal}`: this template declares no \
@@ -6250,8 +6496,18 @@ fn finishing_note(
                 )
             } else {
                 let decision = if merges {
-                    "approve it (their verdict moves the run into the merge stage, where the \
-                     agent merges and records the receipt), ask for another round, or stop"
+                    match integration {
+                        Integration::GitHubPullRequest => {
+                            "approve it (their verdict moves the run into the merge stage, where \
+                             the agent merges and records the receipt), ask for another round, or \
+                             stop"
+                        }
+                        Integration::LocalFastForward => {
+                            "approve it (their verdict moves the run into the merge stage, where \
+                             the engine rebases and fast-forward pushes the work locally and \
+                             records the receipt), ask for another round, or stop"
+                        }
+                    }
                 } else {
                     "accept the work, ask for another round, or stop"
                 };
@@ -6295,16 +6551,24 @@ fn completion_brief(
         }
         prompt.push_str(".\n");
     }
+    let local = template.integration_for(run.path.as_deref()) == Integration::LocalFastForward;
     match run
         .publications
         .iter()
         .rev()
         .find(|row| row.step == PublicationStep::Merge)
     {
-        Some(row) if row.published => prompt.push_str(&format!(
-            "The merge receipt is on the record: {}\n",
-            row.url.as_deref().unwrap_or(row.detail.as_str())
-        )),
+        Some(row) if row.published => {
+            let landed = if local {
+                "The engine integrated the work locally and recorded the merge receipt"
+            } else {
+                "The merge receipt is on the record"
+            };
+            prompt.push_str(&format!(
+                "{landed}: {}\n",
+                row.url.as_deref().unwrap_or(row.detail.as_str())
+            ))
+        }
         Some(row) => prompt.push_str(&format!(
             "The merge receipt did not land: {}\n",
             row.detail
@@ -6314,14 +6578,117 @@ fn completion_brief(
              nothing to merge, or this template declares no merge stage.\n",
         ),
     }
+    let where_the_work_is = if local {
+        "the integrated default branch"
+    } else {
+        "the pull request"
+    };
     prompt.push_str(&format!(
         "\nThe run is done (`{}`, terminal stage `{}`). Report it in your own words — the result \
-         and where the work is (the pull request, or the artifact the run handed over) — and do \
+         and where the work is ({where_the_work_is}, or the artifact the run handed over) — and do \
          not ask the person to approve or merge what the engine has already finished. Read \
          `workflow_state` if you need the ledger's exact rows; do not move the run again.",
         template.title, template.terminal
     ));
     prompt
+}
+
+/// The compact ledger snapshot handed to every non-reviewer work node (issue
+/// #1206): purpose, acceptance criteria, the route so far with its intent and
+/// decisions, and the gates not yet passed. The reviewer is deliberately never
+/// given it — its brief carries only the criteria and the diff.
+fn ledger_snapshot(
+    run: &WorkflowRun,
+    template: &zeron_proto::workflow::WorkflowTemplate,
+) -> String {
+    let mut out = String::new();
+    out.push_str("\n### Ledger snapshot (compact)\n");
+    out.push_str(&format!("- Purpose: `{}` workflow, task `{}`\n", run.workflow, run.task_id));
+    out.push_str("- Acceptance criteria:\n");
+    if run.criteria.is_empty() {
+        out.push_str("  - (none were frozen)\n");
+    } else {
+        for criterion in &run.criteria {
+            out.push_str(&format!("  - {criterion}\n"));
+        }
+    }
+    out.push_str("- Route so far (intent and decisions):\n");
+    if run.history.is_empty() {
+        out.push_str("  - (no steps yet)\n");
+    } else {
+        for step in &run.history {
+            out.push_str(&format!(
+                "  - {} -> {}{}{}\n",
+                step.from.as_deref().unwrap_or("start"),
+                step.to,
+                step.edge
+                    .as_deref()
+                    .map(|edge| format!(" (edge `{edge}`)"))
+                    .unwrap_or_default(),
+                step.note
+                    .as_deref()
+                    .map(|note| format!(": {}", note.trim()))
+                    .unwrap_or_default()
+            ));
+        }
+        for verdict in &run.verdicts {
+            out.push_str(&format!(
+                "  - verdict on `{}`: {} ({}): {}\n",
+                verdict.stage,
+                verdict.word(),
+                verdict.id,
+                verdict.reason.trim()
+            ));
+        }
+    }
+    out.push_str("- Gates not yet passed:\n");
+    let mut any_gate = false;
+    for stage in &template.stages {
+        if !template.is_judged(stage) {
+            continue;
+        }
+        if stage.eq_ignore_ascii_case(&run.stage) && run.unspent_verdict(&run.stage).is_some() {
+            continue;
+        }
+        if template.is_finished(stage) {
+            continue;
+        }
+        // A judged stage the run has already left is a gate it passed: its
+        // verdict or route is in the history, and listing it again would say
+        // the gate still lies ahead. A stage revisited after a loop is not
+        // passed for the current visit.
+        let last_entry = run
+            .history
+            .iter()
+            .rposition(|step| step.to.eq_ignore_ascii_case(stage));
+        let last_leave = run.history.iter().rposition(|step| {
+            step.from
+                .as_deref()
+                .is_some_and(|from| from.eq_ignore_ascii_case(stage))
+        });
+        if let (Some(leave), entry) = (last_leave, last_entry)
+            && entry.is_none_or(|entry| leave > entry)
+        {
+            continue;
+        }
+        any_gate = true;
+        out.push_str(&format!(
+            "  - `{stage}` (judged{}{})\n",
+            if template.is_merge_stage(stage) { ", merge" } else { "" },
+            if template.is_merge_stage(stage) {
+                format!(
+                    ", mergeMode: {}",
+                    template.merge_mode_for(run.path.as_deref()).as_str()
+                )
+            } else {
+                String::new()
+            }
+        ));
+    }
+    if !any_gate {
+        out.push_str("  - (none)\n");
+    }
+    out
 }
 
 /// The brief the run's own chat gets when the engine moves the run out of its
@@ -6378,6 +6745,7 @@ fn stage_brief_from(
             ));
         }
     }
+    prompt.push_str(&ledger_snapshot(run, template));
     // The judgment that sent the run here is the actionable part of the move: a
     // `loopBack` says what to fix, an `advance` says why the round passed.
     if let Some(from) = from
@@ -6423,6 +6791,19 @@ fn stage_brief_from(
         }
     }
     if template.is_merge_stage(&run.stage) {
+        if template.integration_for(run.path.as_deref()) == Integration::LocalFastForward {
+            prompt.push_str(&format!(
+                "\nThis is the `{}` stage: the approval verdict that entered it is on the \
+                 ledger. This run uses `integration: local-ff` (no pull request): hand over \
+                 `{MERGE_RECEIPT}` by calling `workflow_merge` once with `method: \"local-ff\"` \
+                 and no `url`. The engine rebases the work branch onto the checkout's default \
+                 branch and fast-forward pushes it, and records the receipt that moves the run \
+                 to `{}`. Do not run `git rebase` or `git push` by hand, and do not call \
+                 `advance`: `workflow_merge` is the handover.\n",
+                run.stage, template.terminal
+            ));
+            return prompt;
+        }
         prompt.push_str(&format!(
             "\nThis is the `{}` stage: the approval verdict that entered it is on the ledger. \
              Hand over `{MERGE_RECEIPT}` by performing the merge and recording it with \
@@ -6480,14 +6861,35 @@ fn stage_brief_from(
         prompt.push('\n');
         prompt.push_str(&note);
     }
-    prompt.push_str(
-        "\nThe engine takes the next step itself: it sends the run to the next stage the template \
-         declares when this stage's deliverables are recorded, and it opens and briefs the \
-         reviewer for a judged stage. Do not ask for a review and do not call `advance` — the \
-         position is read back with `workflow_state`, and the engine wakes you only when it \
-         cannot take the step (a loop cap, an escalated verdict, or a wait the template declares \
-         for the person).",
-    );
+    if template.is_judged(&run.stage) {
+        prompt.push_str(
+            "\nTo choose where this judged gate moves on its OK, deposit that destination with \
+             `advance` (`deposit: \"<stage>\"`): it moves nothing now, the reviewer is not told \
+             it, its OK moves the run there, and its NG returns the work to you with its notes. \
+             A deposit is refused on the run's entry stage, where there is no earlier work stage \
+             to return an NG to.",
+        );
+    }
+    if template.is_judged(&run.stage) {
+        prompt.push_str(
+            "\nThe engine takes the next step itself: it sends the run to the next stage the \
+             template declares when this stage's deliverables are recorded, and it opens and \
+             briefs the reviewer for a judged stage. Do not ask for a review and do not call \
+             `advance` to move the run — the one `advance` call this stage asks of you is the \
+             `deposit` above, which moves nothing. The position is read back with \
+             `workflow_state`, and the engine wakes you only when it cannot take the step (a \
+             loop cap, an escalated verdict, or a wait the template declares for the person).",
+        );
+    } else {
+        prompt.push_str(
+            "\nThe engine takes the next step itself: it sends the run to the next stage the \
+             template declares when this stage's deliverables are recorded, and it opens and \
+             briefs the reviewer for a judged stage. Do not ask for a review and do not call \
+             `advance` — the position is read back with `workflow_state`, and the engine wakes \
+             you only when it cannot take the step (a loop cap, an escalated verdict, or a wait \
+             the template declares for the person).",
+        );
+    }
     prompt
 }
 
@@ -6509,7 +6911,7 @@ fn exception_brief(run: &WorkflowRun, reason: &str) -> String {
         run.workflow,
         run.stage,
         run.visit_of(&run.stage)
-    )
+    ) + &ledger_snapshot(run, &workflows::template_of(run))
 }
 
 /// A workflow thread's turn settled `completed`: if the run is still in a

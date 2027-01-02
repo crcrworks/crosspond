@@ -208,9 +208,11 @@ pub fn validate_harness_invocations(text: &str, harness: crate::HarnessId) -> Re
 /// Other providers receive readable Markdown and their advertised command text.
 pub fn harness_prompt(text: &str, harness: crate::HarnessId) -> String {
     // Browser annotations become plain text blocks for every provider.
-    let text = crate::annotation::annotation_prompt(&crate::file_mentions::file_mention_prompt(
-        &crate::attachment_mentions::attachment_mention_prompt(
-            &crate::chat_mentions::chat_mention_prompt(text),
+    let text = crate::annotation::annotation_prompt(&crate::tab_mentions::tab_mention_prompt(
+        &crate::file_mentions::file_mention_prompt(
+            &crate::attachment_mentions::attachment_mention_prompt(
+                &crate::chat_mentions::chat_mention_prompt(text),
+            ),
         ),
     ));
     if harness == crate::HarnessId::Codex {
@@ -255,9 +257,9 @@ pub fn harness_prompt(text: &str, harness: crate::HarnessId) -> String {
 }
 
 pub fn invocation_prompt(text: &str) -> String {
-    let text = &crate::annotation::annotation_prompt(
+    let text = &crate::annotation::annotation_prompt(&crate::tab_mentions::tab_mention_prompt(
         &crate::attachment_mentions::attachment_mention_prompt(text),
-    );
+    ));
     let mut result = String::new();
     let mut at = 0;
     for (range, invocation) in invocation_links(text) {
@@ -325,6 +327,26 @@ mod tests {
                 "compare Image 1 with Image 3",
                 "{harness:?}"
             );
+        }
+    }
+
+    #[test]
+    fn tab_chips_reach_every_provider_as_a_readable_reference() {
+        let raw = format!(
+            "look at {}",
+            crate::tab_mentions::tab_mention_link(
+                "panel-browser-tab-7",
+                "Example Domain",
+                Some("https://example.com/docs"),
+            )
+            .unwrap()
+        );
+        let expected = "look at the Crosspond browser tab \"Example Domain\" (tab id \
+            panel-browser-tab-7, url https://example.com/docs; read it with the browser \
+            tool's snapshot action passing tab panel-browser-tab-7)";
+        assert_eq!(invocation_prompt(&raw), expected);
+        for harness in HARNESSES {
+            assert_eq!(harness_prompt(&raw, harness), expected, "{harness:?}");
         }
     }
 

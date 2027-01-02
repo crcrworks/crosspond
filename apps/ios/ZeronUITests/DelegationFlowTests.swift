@@ -68,9 +68,18 @@ final class DelegationFlowTests: XCTestCase {
         let branch = delegatedRow(list, "chat-release-branch")
         XCTAssertTrue(branch.exists)
         branch.buttons["delegated-open"].tap()
-        // The child as a full chat, headed Subagent.
-        XCTAssertTrue(app.navigationBars.staticTexts["Subagent"].waitForExistence(timeout: 10))
+        // The child as a full chat, headed Thread.
+        XCTAssertTrue(app.navigationBars.staticTexts["Thread"].waitForExistence(timeout: 10))
         XCTAssertFalse(list.exists)
+    }
+
+    func testSubagentScreenKeepsItsSubagentSubtitle() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-veil", "-subagent", "toolu_veil_graphemes"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["subagent-transcript"].firstMatch.waitForExistence(timeout: 10))
+        let subtitle = app.navigationBars.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Subagent")).firstMatch
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 10))
     }
 
     private func launch() -> XCUIApplication {

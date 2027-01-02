@@ -11,15 +11,21 @@
 -- 9 pick one from the keys. Chosen, an option wears a ring, never a fill.
 -- An approval is ours to shape: what it wants to do (a command, in its
 -- face), a line on why, and Deny, Allow once, Always allow.
+-- A Vault secret card asks for one secret in a masked field (never the
+-- composer draft, which could hold plain text): the host writes it straight
+-- into the Local Vault and only its reference comes back.
 --
 --   Question { question = q, chosen = chosen, on_pick = … }
 --   Approval { approval = a }
+--   Vault { vault = v, value = state, on_submit = … }
+--   Privileged { privileged = p, value = state, on_submit = … }
 
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
 local Badge = require("@self/badge").Badge
 local control = require("@self/control")
 local SelectionMenu = require("@self/selection_menu")
+local TextField = require("@self/text_field")
 local locale = require("@self/locale")
 
 local M = {}
@@ -56,6 +62,37 @@ export type Approval = {
 	detail: string?,
 }
 export type ApprovalProps = { approval: Approval }
+
+export type Vault = {
+	-- What the secret is for ("openrouter", "github", "mail").
+	service: string,
+	-- A short name the person recognises in the Vault list.
+	label: string?,
+	-- api_key, password, oauth_bundle, …
+	secret_kind: string?,
+	title: string?,
+	detail: string?,
+	text: string?,
+}
+export type VaultProps = {
+	vault: Vault,
+	-- The masked entry's text (held apart from the chat draft).
+	value: State<string>,
+	on_submit: (() -> ())?,
+}
+
+export type Privileged = {
+	title: string?,
+	command: string,
+	cwd: string?,
+	detail: string?,
+	text: string?,
+}
+export type PrivilegedProps = {
+	privileged: Privileged,
+	value: State<string>,
+	on_submit: (() -> ())?,
+}
 
 -- A panel's head: its kind, small and tracked (the words alone: no glyph
 -- stands for a question or an approval, as Crosspond's panel has none), with
@@ -292,6 +329,143 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 				if a.detail
 					then ui.text { a.detail, wrap = true, grow = 1, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" }
 					else nil,
+			},
+		},
+	}
+end)
+
+M.Vault = ui.component(function(props: VaultProps): Node
+	local v = props.vault
+	local kind = v.secret_kind or "api_key"
+	local title = v.title or "Enter a secret"
+	local name = if v.label and v.label ~= ""
+		then `{v.service} · {v.label}`
+		else v.service
+	-- (Out of plugins' reach: what the person types is written straight into
+	-- this device's Local Vault by the host, never into the chat or a log.)
+	return ui.column {
+		hook = false,
+		w_full = true,
+		px = "$space.4",
+		pt = "$space.2",
+		gap = "$space.1",
+		head(function(): string
+			return locale.s("ds.composer_ask.vault")
+		end, nil, nil, nil),
+		ui.column {
+			pb = "$space.2",
+			gap = "$space.2",
+			ui.text {
+				title,
+				wrap = true,
+				text_size = "$font.size.lg",
+				line_height = "$font.line.lg",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+			ui.text {
+				`{name} · {kind}`,
+				wrap = true,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.secondary",
+			},
+			if v.detail
+				then ui.text {
+					v.detail,
+					wrap = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.tertiary",
+				}
+				else nil,
+			TextField {
+				value = props.value,
+				label = locale.t("ds.composer_ask.vault_field"),
+				placeholder = locale.t("ds.composer_ask.vault_placeholder"),
+				password = true,
+				w_full = true,
+				autofocus = true,
+				on_commit = function(_)
+					if props.on_submit then
+						props.on_submit()
+					end
+				end,
+			},
+			ui.text {
+				v.text or locale.s("ds.composer_ask.vault_note"),
+				wrap = true,
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
+			},
+		},
+	}
+end)
+
+M.Privileged = ui.component(function(props: PrivilegedProps): Node
+	local p = props.privileged
+	local title = p.title or "Run with administrator privileges"
+	return ui.column {
+		hook = false,
+		w_full = true,
+		px = "$space.4",
+		pt = "$space.2",
+		gap = "$space.1",
+		head(function(): string
+			return locale.s("ds.composer_ask.privileged")
+		end, nil, nil, nil),
+		ui.column {
+			pb = "$space.2",
+			gap = "$space.2",
+			ui.text {
+				title,
+				wrap = true,
+				text_size = "$font.size.lg",
+				line_height = "$font.line.lg",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+			SelectionMenu { w_full = true, ui.text {
+				p.command,
+				literal = true,
+				wrap = true,
+				font = "$font.mono",
+				text_size = "$zeron.prose.code.size",
+				line_height = "$zeron.prose.code.line",
+				color = "$text.primary",
+			} },
+			if p.cwd
+				then ui.text { p.cwd, literal = true, truncate = true, shrink = 1, min_w = 0, font = "$font.mono", text_size = "$font.size.xs", color = "$text.tertiary" }
+				else nil,
+			if p.detail
+				then ui.text {
+					p.detail,
+					wrap = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.secondary",
+				}
+				else nil,
+			TextField {
+				value = props.value,
+				label = locale.t("ds.composer_ask.privileged_field"),
+				placeholder = locale.t("ds.composer_ask.privileged_placeholder"),
+				password = true,
+				w_full = true,
+				autofocus = true,
+				on_commit = function(_)
+					if props.on_submit then
+						props.on_submit()
+					end
+				end,
+			},
+			ui.text {
+				p.text or locale.s("ds.composer_ask.privileged_note"),
+				wrap = true,
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
 			},
 		},
 	}

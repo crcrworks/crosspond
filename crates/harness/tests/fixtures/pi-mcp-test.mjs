@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync, readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import {createInterface} from 'node:readline';
 
 const TOOLS = [
@@ -43,7 +46,10 @@ if (process.argv[2] === 'server') {
     process.stdout.write(JSON.stringify({jsonrpc:'2.0', id:msg.id, result})+'\n');
   });
 } else {
-  const {default: extension, toolCallBound, toolCallTimeoutMessage, TOOL_CALL_FALLBACK_MS, CORE_TOOL_NAMES, searchTools} = await import(process.argv[2]);
+  const {
+    default: extension, toolCallBound, toolCallTimeoutMessage, TOOL_CALL_FALLBACK_MS, CORE_TOOL_NAMES, searchTools,
+    capToolResultPayload, pruneStaleToolResults, TOOL_RESULT_CAP_CHARS,
+  } = await import(process.argv[2]);
   // The transport bound follows the call's own `timeout_secs` (issue #390): a
   // wait the schema accepts up to 3600 s must not be cut by the bridge, and a
   // call that names nothing keeps the old fallback.
@@ -81,12 +87,68 @@ if (process.argv[2] === 'server') {
   assert.throws(() => searchTools(fixtures, 'zeron', {query: ''}), /query must not be empty/);
   assert.throws(() => searchTools(fixtures, 'zeron', {query: 'plugin', limit: 0}), /limit must be a positive integer/);
 
+  // Entry cap: normal results are untouched; reads are skipped so Pi's own
+  // read tool cannot loop; a huge result becomes a preview + pointer, and the
+  // pointer's file holds the exact full output.
+  const capDir = mkdtempSync(path.join(tmpdir(), 'zeron-pi-cap-'));
+  assert.equal(capToolResultPayload({toolName: 'bash', content: [{type: 'text', text: 'short'}]}, capDir, 'chat'), undefined);
+  const huge = '0123456789'.repeat(Math.ceil((TOOL_RESULT_CAP_CHARS + 500) / 10));
+  assert.equal(capToolResultPayload({toolName: 'read', content: [{type: 'text', text: huge}]}, capDir, 'chat'), undefined);
+  const capped = capToolResultPayload({
+    toolName: 'bash',
+    content: [{type: 'text', text: huge}, {type: 'image', mimeType: 'image/png', data: 'aGVsbG8='}],
+    details: {ok: true},
+    structuredContent: {text: huge},
+  }, capDir, 'chat');
+  assert.ok(capped);
+  const preview = capped.content[0].text;
+  assert.match(preview, /saved at /);
+  assert.match(preview, /do not re-run the tool/);
+  assert.ok(preview.length < TOOL_RESULT_CAP_CHARS);
+  assert.equal(capped.content[1].type, 'image');
+  assert.equal(capped.structuredContent, undefined);
+  assert.deepEqual(capped.details, {ok: true});
+  const savedPath = /saved at (.+?) \(\d+ bytes/.exec(preview)[1];
+  assert.equal(readFileSync(savedPath, 'utf8'), huge);
+
+  // Cache-safe stale pruning: below the savings threshold nothing changes;
+  // old huge tool results are cleared in one batch, recent ones preserved.
+  const oldHuge = 'o'.repeat(100_000); // ~25k tokens each
+  const oldMessages = [
+    {role: 'toolResult', toolCallId: 'old-1', toolName: 'bash', content: [{type: 'text', text: oldHuge}], isError: false},
+    {role: 'toolResult', toolCallId: 'old-2', toolName: 'bash', content: [{type: 'text', text: oldHuge}], isError: false},
+    {role: 'toolResult', toolCallId: 'old-3', toolName: 'bash', content: [{type: 'text', text: oldHuge}], isError: false},
+    {role: 'assistant', content: [{type: 'text', text: 'r'.repeat(240_000)}]},
+    {role: 'toolResult', toolCallId: 'recent', toolName: 'bash', content: [{type: 'text', text: 'small recent'}]},
+  ];
+  assert.equal(pruneStaleToolResults(oldMessages, {minSavingsTokens: 1_000_000}).changed, false);
+  const pruned = pruneStaleToolResults(oldMessages);
+  assert.equal(pruned.changed, true);
+  assert.ok(pruned.savedTokens >= 20_000);
+  assert.equal(pruned.messages[0].content[0].text, '[Output truncated - 25000 tokens]');
+  assert.equal(pruned.messages[4].content[0].text, 'small recent');
+  // Tiny results are not worth clearing.
+  const tiny = pruneStaleToolResults([
+    {role: 'toolResult', toolCallId: 'tiny', content: [{type: 'text', text: 't'.repeat(100)}]},
+    {role: 'assistant', content: [{type: 'text', text: 'r'.repeat(240_000)}]},
+  ], {minSavingsTokens: 1});
+  assert.equal(tiny.changed, false);
+
   for (const chat of ['first', 'second']) {
-    process.env.ZERON_PI_MCP = JSON.stringify({name:'zeron',command:process.execPath,args:[process.argv[1],'server'],env:{ZERON_CHAT_ID:chat}});
+    process.env.ZERON_PI_MCP = JSON.stringify({name:'zeron',command:process.execPath,args:[process.argv[1],'server'],env:{ZERON_CHAT_ID:chat,ZERON_TOOL_OUTPUT_DIR:capDir}});
     const handlers = {}, tools = {};
     extension({on:(event,fn)=>handlers[event]=fn,registerTool:tool=>tools[tool.name]=tool});
     try {
       await handlers.session_start();
+      // The registered hook caps oversized results for this chat; the context
+      // hook applies its remembered pruning stably on later requests.
+      const hooked = await handlers.tool_result({toolName:'bash',content:[{type:'text',text:'z'.repeat(25000)}],isError:false});
+      assert.ok(hooked && hooked.content[0].text.includes('saved at'));
+      assert.equal(typeof handlers.context, 'function');
+      const firstContext = await handlers.context({messages: oldMessages});
+      assert.equal(firstContext.messages[0].content[0].text, '[Output truncated - 25000 tokens]');
+      const secondContext = await handlers.context({messages: oldMessages});
+      assert.deepEqual(secondContext.messages, firstContext.messages, 'stable prefix across later requests');
       // Existing direct tools remain directly registered, so their
       // discoverability does not depend on search.
       for (const name of ['whoami','create_chat','create_chats','read_chat','send_message','wait_for_turn']) {

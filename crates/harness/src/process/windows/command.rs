@@ -77,11 +77,16 @@ impl Command {
     }
 
     pub(super) fn prepare(&self) -> io::Result<Prepared> {
+        let cwd = self
+            .metadata
+            .get_current_dir()
+            .map(crate::process::plain_current_dir)
+            .transpose()?;
         // CreateProcessW's error for a missing working directory reads like a
         // missing executable to callers that treat NotFound as "not installed".
         // A name no directory can have (an embedded NUL) is invalid input,
         // reported below with the other unencodable values.
-        if let Some(dir) = self.metadata.get_current_dir()
+        if let Some(dir) = &cwd
             && !dir.as_os_str().encode_wide().any(|unit| unit == 0)
             && !dir.is_dir()
         {
@@ -161,7 +166,7 @@ impl Command {
                         ),
                     ));
                 }
-                if let Some(cwd) = self.metadata.get_current_dir()
+                if let Some(cwd) = &cwd
                     && cwd.as_os_str().as_encoded_bytes().starts_with(br"\\")
                 {
                     tracing::warn!(
@@ -192,9 +197,8 @@ impl Command {
             executable: application,
             line,
             environment: block,
-            cwd: self
-                .metadata
-                .get_current_dir()
+            cwd: cwd
+                .as_deref()
                 .map(|dir| wide(dir.as_os_str()))
                 .transpose()?,
         })

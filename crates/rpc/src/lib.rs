@@ -158,6 +158,34 @@ pub mod methods {
     pub const LIST_INPUT_GRANTS: &str = "ListInputGrants";
     /// `RevokeInputGrant {id}` → `{grant}`: revoke an "Always allow" grant.
     pub const REVOKE_INPUT_GRANT: &str = "RevokeInputGrant";
+    /// `RequestVaultSecret {chatId?, service, label?, kind?, reason?}` →
+    /// `{request}`: ask the person for a secret in the chat's composer. The
+    /// card is answered only by the host's `RespondVaultSecret`; the secret
+    /// value never crosses this surface. A bot may ask in its own chat.
+    pub const REQUEST_VAULT_SECRET: &str = "RequestVaultSecret";
+    /// `GetVaultSecretRequest {requestId}` → `{request, status,
+    /// vaultSecretRef?}`: poll a Vault card. Carries only the created
+    /// reference (or cancellation), never the secret value.
+    pub const GET_VAULT_SECRET_REQUEST: &str = "GetVaultSecretRequest";
+    /// `RespondVaultSecret {requestId, secret}` → `{request, vaultSecretRef}`:
+    /// the person's masked Vault card submit. The engine writes the value
+    /// straight into this device's Local Vault and records only the created
+    /// reference; only this device's app may call it, never a peer or agent.
+    pub const RESPOND_VAULT_SECRET: &str = "RespondVaultSecret";
+    /// `RequestPrivilegedCommand {chatId?, command, cwd?, reason?, timeoutMs?}`
+    /// → `{request}`: ask the person to authorise one command with
+    /// administrator privileges. The host never stores the password; the
+    /// one-shot executor runs the command and returns only its exit status
+    /// and output. A bot may ask in its own chat when it has full access.
+    pub const REQUEST_PRIVILEGED_COMMAND: &str = "RequestPrivilegedCommand";
+    /// `GetPrivilegedCommandRequest {requestId}` → `{request, status, result?}`:
+    /// poll a privileged-command card and its outcome; never the password.
+    pub const GET_PRIVILEGED_COMMAND_REQUEST: &str = "GetPrivilegedCommandRequest";
+    /// `RespondPrivilegedCommand {requestId, secret}` → `{request, status}`:
+    /// the person's masked card submit. The engine hands the password in host
+    /// memory to its one-shot sudo executor and zeroizes it; only this
+    /// device's app may call it, never a peer or agent.
+    pub const RESPOND_PRIVILEGED_COMMAND: &str = "RespondPrivilegedCommand";
     /// `WarmStart {chatId, request, typed}` → `{outcome}`: start (or renew) a
     /// new chat's agent before its first message, for the id the chat will
     /// be created with (engine `warm_start`).
@@ -267,13 +295,16 @@ pub mod methods {
     /// change. The content they point at (`BOTS.md` / `MEMORY.md`) is plain
     /// markdown on the owning device, read and written by the `Bot*` calls.
     pub const WATCH_BOTS: &str = "WatchBots";
-    /// `CreateBot {botId, name, backend, conversationChatId?}` → the bot row:
-    /// makes its home directory (`BOTS.md`, `MEMORY.md`) and, when named, makes
-    /// that chat the bot's conversation — whether the chat exists already or is
-    /// created afterwards (`createChat` and `OpenBotConversation` both apply
-    /// the marker and the bot's binding). Idempotent by id. A subbot's id is
-    /// refused: the two are bot-shaped folders under one root, so a bot may not
-    /// take a subbot's id (`CreateSubbot` refuses the other direction).
+    /// `CreateBot {botId, name, backend, conversationChatId?, deviceId?,
+    /// targetDeviceId?}` → the bot row: makes its home directory (`BOTS.md`,
+    /// `MEMORY.md`) and, when named, makes that chat the bot's conversation —
+    /// whether the chat exists already or is created afterwards (`createChat`
+    /// and `OpenBotConversation` both apply the marker and the bot's binding).
+    /// Idempotent by id. `deviceId`/`targetDeviceId` names the owning engine
+    /// the bot is made on and its binding validated by (issue #1200). A
+    /// subbot's id is refused: the two are bot-shaped folders under one root,
+    /// so a bot may not take a subbot's id (`CreateSubbot` refuses the other
+    /// direction).
     pub const CREATE_BOT: &str = "CreateBot";
     /// `RenameBot {botId, name}`, `SetBotArchived {botId, archived}`,
     /// `DeleteBot {botId}` (the row only — its home and conversation stay).
@@ -286,9 +317,10 @@ pub mod methods {
     /// with. Refuses a model or effort the backend does not declare (native
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
-    /// `SetBotThreads {botId, model?, clearModel?, readOnly?}` → the bot row:
+    /// `SetBotThreads {botId, model?, clearModel?}` → the bot row:
     /// what its threads run when they run as the bot itself — the thread model
-    /// binding and the read-only capability flag (issue #639).
+    /// binding (issue #639). Bot-level read-only was removed; a legacy
+    /// `readOnly` parameter is ignored.
     pub const SET_BOT_THREADS: &str = "SetBotThreads";
     /// `SetBotDecisionModel {botId, model?, clearModel?}` → the bot row: the
     /// dedicated model a bot's workflow judged stages run on. Omitted/cleared
@@ -299,11 +331,11 @@ pub mod methods {
     /// inherits the device's title settings, then Auto.
     pub const SET_BOT_TITLE_MODEL: &str = "SetBotTitleModel";
     /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
-    /// deviceId?, model?, memory?, skills?, mcpServers?}` → the subbot row
-    /// (ADR 0046): an identity that acts in threads and never talks to the
+    /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
+    /// row (ADR 0046): an identity that acts in threads and never talks to the
     /// person, with its own home directory, model configuration, memory and
-    /// skills/servers. `description` says when to use it, in the person's words:
-    /// the one line a parent bot reads beside its name in its own prompt (issue
+    /// capability. `description` says when to use it, in the person's words: the
+    /// one line a parent bot reads beside its name in its own prompt (issue
     /// #452), so it can tell which specialist a piece of work belongs to.
     ///
     /// `scope` is `own` (the subbot answers only for `ownerBotId`, which is then
@@ -315,7 +347,8 @@ pub mod methods {
     /// tasks: `off` (the default — nothing read, nothing written, and a search
     /// says so by name), `inherit` (the parent bot's `MEMORY.md` and `memory/`),
     /// or `own` (a memory of its own, kept across tasks, with one bot's site
-    /// knowledge filed per bot when the subbot is shared).
+    /// knowledge filed per bot when the subbot is shared). `readOnly` narrows
+    /// every run of it to a read-only sandbox.
     ///
     /// `name` and `description` are each one line: whitespace in either — a
     /// newline, a blank line before a heading — is collapsed to a single space
@@ -338,8 +371,8 @@ pub mod methods {
     /// `doneAt` says so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
     /// `ConfigureSubbot {subbotId, name?, description?, clearDescription?,
-    /// model?, memory?, skills?, mcpServers?}` → the subbot row, each field
-    /// applied only when named (one call may change several).
+    /// model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot row, each
+    /// field applied only when named (one call may change several).
     /// `description` (issue #452) says when to use it, and `clearDescription`
     /// takes one away — a description left out is the one it keeps. `name` and
     /// `description` are written as one line, whitespace collapsed, for the same
@@ -352,13 +385,13 @@ pub mod methods {
     /// is the policy [`CREATE_SUBBOT`] describes (`inherit` / `own` / `off`).
     /// Skills and MCP servers are written whole, like a bot's, and are clamped to
     /// the acting bot's own set at run time: a subbot is never wider than the bot
-    /// it runs for. A bot whose threads are configured read-only has every run
-    /// clamped to a read-only sandbox, whichever identity acts.
+    /// it runs for. `readOnly` narrows further still (a reviewer's least
+    /// capability), and every run of it is executed read-only.
     ///
-    /// The `worker` may be configured too — its model and capability — but not
-    /// its name, skills or MCP servers: the name is the bot's reserved identity
-    /// and the rest are its parent bot's, so configuring them is configuring the
-    /// bot. Refused by name: an unknown subbot, the reserved `worker` name, a
+    /// The `worker` alias may configure the bot's threads model too — but not a
+    /// capability (read-only belongs to a named subbot) nor its name, skills or
+    /// MCP servers: the name is the bot's reserved identity and the rest are its
+    /// parent bot's, so configuring them is configuring the bot. Refused by name: an unknown subbot, the reserved `worker` name, a
     /// rename of a bot's `worker`, a shared subbot's owner, another bot's own
     /// subbot, a device other than the one holding the subbot's home, a skill or
     /// server this device does not offer, and a model configuration that names
@@ -452,6 +485,183 @@ pub mod methods {
     /// the device that runs the bot, so a skill is added with ordinary file
     /// tools and appears here at once.
     pub const LIST_SHARED_SKILLS: &str = "ListSharedSkills";
+    /// `CreateSharedBot {sharedBotId, title?, shareMessages?, shareMemory?}` →
+    /// the created `SharedBot`. Local app only: creates this device's owned
+    /// Shared Bot document and owner membership atomically.
+    pub const CREATE_SHARED_BOT: &str = "CreateSharedBot";
+    /// `SharedBotInvite {sharedBotId, memberId, peerDeviceId}` → the invited
+    /// `SharedBotMember`. Owner-side: records the invitation and delivers it to
+    /// the paired peer device over the pinned direct link.
+    pub const SHARED_BOT_INVITE: &str = "SharedBotInvite";
+    /// `AcceptSharedBotInvite {sharedBotId, memberId?}` → the active
+    /// `SharedBotMember`. Member-side: forwards the acceptance to the owner
+    /// device over the pinned direct link, which moves the membership to
+    /// `active`.
+    pub const ACCEPT_SHARED_BOT_INVITE: &str = "AcceptSharedBotInvite";
+    /// `RevokeSharedBotMember {sharedBotId, memberId}` → the revoked
+    /// `SharedBotMember`. Owner-side: future pulls and submissions from the
+    /// revoked device are refused.
+    pub const REVOKE_SHARED_BOT_MEMBER: &str = "RevokeSharedBotMember";
+    /// `RevokeSharedBotMemberDevice {sharedBotId, memberId, deviceId}` →
+    /// the revoked `SharedBotMemberDevice`. Owner-side only (Shared Bot v2
+    /// §3.5); distinct from direct-pairing bearer revocation. Other active
+    /// devices of the member keep working and the last device revokes the
+    /// member row too. The authoritative `ownerDeviceId` cannot be revoked.
+    pub const REVOKE_SHARED_BOT_MEMBER_DEVICE: &str = "RevokeSharedBotMemberDevice";
+    /// `LinkSharedBotDevice {sharedBotId, memberId, userId, deviceId,
+    /// devicePublicKey, nonce, existingDeviceId, existingDeviceSignature,
+    /// deviceSignature, grant}` → the active `SharedBotMemberDevice`. The
+    /// authenticated peer must be the device row being added, and both the
+    /// existing active device and the new device key must sign.
+    pub const LINK_SHARED_BOT_DEVICE: &str = "LinkSharedBotDevice";
+    /// Alias for [`LINK_SHARED_BOT_DEVICE`] named after the member operation.
+    pub const ADD_SHARED_BOT_MEMBER_DEVICE: &str = "AddSharedBotMemberDevice";
+    /// `ApproveSharedBotMemberDevice {sharedBotId, memberId, deviceId, grant}`
+    /// → the bound `SharedBotMemberDevice`. Local owner approval binding a v1
+    /// legacy device row to a verified DeviceGrant (§3.7).
+    pub const APPROVE_SHARED_BOT_MEMBER_DEVICE: &str = "ApproveSharedBotMemberDevice";
+    /// `ListSharedBotMemberDevices {sharedBotId, memberId?}` → `{devices}`:
+    /// this device's view of a Shared Bot's member device rows.
+    pub const LIST_SHARED_BOT_MEMBER_DEVICES: &str = "ListSharedBotMemberDevices";
+    /// `UpdateMySharedMemberProfile {sharedBotId, memberId?, displayName?, model?,
+    /// harness?, reasoning?, updatedAt?, profile?}` → the updated
+    /// `SharedMemberProfile`. The owner verifies the authenticated peer device
+    /// is bound to the member id before writing the profile.
+    pub const UPDATE_MY_SHARED_MEMBER_PROFILE: &str = "UpdateMySharedMemberProfile";
+    /// `SubmitSharedMessage {sharedBotId, memberId?, idempotencyKey, draft?,
+    /// roomId?, authorMemberId?, authorDeviceId?, kind?, text?, replyTo?,
+    /// createdAt?}` → the accepted `SharedMessage`. The owner verifies the
+    /// authenticated member/device, applies the shared redaction boundary, and
+    /// deduplicates by `(memberId, idempotencyKey)`.
+    pub const SUBMIT_SHARED_MESSAGE: &str = "SubmitSharedMessage";
+    /// `SubmitSharedMemoryProposal {sharedBotId, memberId?, idempotencyKey,
+    /// key, body, baseRevision?, note?, authorMemberId?, authorDeviceId?}` →
+    /// the stored `SharedMemoryProposal`. The sender and owner both run the
+    /// shared redaction boundary; the owner pins the author from the
+    /// authenticated peer and deduplicates by `(memberId, idempotencyKey)`.
+    /// App-only: never reachable by a model tool path.
+    pub const SUBMIT_SHARED_MEMORY_PROPOSAL: &str = "SubmitSharedMemoryProposal";
+    /// `DeclineSharedMemoryProposal {sharedBotId, proposalId}` → the updated
+    /// `SharedMemoryProposal` in the terminal `declined` state. Local owner
+    /// app only.
+    pub const DECLINE_SHARED_MEMORY_PROPOSAL: &str = "DeclineSharedMemoryProposal";
+    /// `WithdrawSharedMemoryProposal {sharedBotId, memberId?, proposalId}` →
+    /// the updated `SharedMemoryProposal` in the terminal `withdrawn` state.
+    /// Only the authoring member device may withdraw its own open proposal.
+    pub const WITHDRAW_SHARED_MEMORY_PROPOSAL: &str = "WithdrawSharedMemoryProposal";
+    /// `PullSharedBotDocument {sharedBotId, memberId?}` → `{sharedBotId,
+    /// bytes, ...}`: the owner's Shared Bot document as encoded
+    /// `RegistryDoc` bytes in base64 for a pull-only member replica.
+    pub const PULL_SHARED_BOT_DOCUMENT: &str = "PullSharedBotDocument";
+    /// `PullSharedMemoryDocument {sharedBotId, memberId?}` → `{sharedBotId,
+    /// bytes, ...}`: the owner's Shared Memory document as encoded
+    /// `RegistryDoc` bytes in base64 for a pull-only member replica.
+    pub const PULL_SHARED_MEMORY_DOCUMENT: &str = "PullSharedMemoryDocument";
+    /// `PullSharedBotReplica {sharedBotId, memberId?, haveEpoch?,
+    /// haveGeneration?}` → a verified `SharedBotRelease` and its generation
+    /// when available, `{status: "unchanged"}` when the caller already has
+    /// that epoch/generation, or `{status: "unavailable"}` when this peer
+    /// holds no verified release. Read-only peer serving to a directly
+    /// paired active member device; never accepts writes.
+    pub const PULL_SHARED_BOT_REPLICA: &str = "PullSharedBotReplica";
+    /// `WatchSharedBots {}` → `{sharedBots: [SharedBotDocumentView]}`: this
+    /// device's local Shared Bot documents (owner copies and pull-only member
+    /// replicas), current value first, then a frame whenever one changes. A
+    /// read-only projection for the Dashboard's shared-members widget; never
+    /// includes personal bot files, credentials, provider config, or paths.
+    pub const WATCH_SHARED_BOTS: &str = "WatchSharedBots";
+    /// `GetSharedBots {}` → `{sharedBots: [SharedBotDocumentView]}`: the
+    /// current value read once, as `WatchSharedBots` would send it first.
+    pub const GET_SHARED_BOTS: &str = "GetSharedBots";
+    /// `CreateSharedRoom {sharedBotId, roomId, title}` → the created
+    /// `SharedRoom`. Local owner only; members hold no `SharedRoom` `Write`.
+    pub const CREATE_SHARED_ROOM: &str = "CreateSharedRoom";
+    /// `UpdateSharedRoom {sharedBotId, roomId, title}` → the renamed
+    /// `SharedRoom`. Local owner only.
+    pub const UPDATE_SHARED_ROOM: &str = "UpdateSharedRoom";
+    /// `SetSharedRoomArchived {sharedBotId, roomId, archived?}` → the updated
+    /// `SharedRoom`. Local owner only; archiving rejects new posts and blocks
+    /// pending outbox rows targeting the room from automatic retries.
+    pub const SET_SHARED_ROOM_ARCHIVED: &str = "SetSharedRoomArchived";
+    /// `PreviewSharedMessage {sharedBotId, draft: {roomId?, kind?, text,
+    /// replyTo?}}` → the sender-boundary redaction preview: `{allowed,
+    /// blocked, preview, payload?, notice, redacted, requiresConfirmation,
+    /// ...}`. Local-only; writes nothing.
+    pub const PREVIEW_SHARED_MESSAGE: &str = "PreviewSharedMessage";
+    /// `EnqueueSharedOutboxItem {sharedBotId, idempotencyKey, draft:
+    /// {roomId?, kind?, text, replyTo?}}` → the pending `SharedOutboxItem`.
+    /// Runs the sender redaction boundary first; a blocked message writes
+    /// nothing and does not consume its idempotency key.
+    pub const ENQUEUE_SHARED_OUTBOX_ITEM: &str = "EnqueueSharedOutboxItem";
+    /// `ListSharedOutbox {sharedBotId?}` → `{items: [SharedOutboxItem]}`:
+    /// this member device's local outbox rows (pending and accepted).
+    pub const LIST_SHARED_OUTBOX: &str = "ListSharedOutbox";
+    /// `FlushSharedOutbox {sharedBotId?}` → `{accepted, items}`: submit
+    /// pending local outbox rows to the owner over the pinned peer link.
+    pub const FLUSH_SHARED_OUTBOX: &str = "FlushSharedOutbox";
+    /// `DiscardSharedOutboxItem {sharedBotId, idempotencyKey}` →
+    /// `{removed}`: withdraw one local outbox row.
+    pub const DISCARD_SHARED_OUTBOX_ITEM: &str = "DiscardSharedOutboxItem";
+    /// `LinkSharedBot {sharedBotId, localBotId}` → `SharedBotLink`: bind a
+    /// Shared Bot to a local bot on this device (device-local, never synced).
+    pub const LINK_SHARED_BOT: &str = "LinkSharedBot";
+    /// `UnlinkSharedBot {sharedBotId, localBotId}` → `{removed}`: remove a
+    /// device-local SharedBotLink.
+    pub const UNLINK_SHARED_BOT: &str = "UnlinkSharedBot";
+    /// `SendSharedMessageToLocalBot {sharedBotId, messageId, localBotId?,
+    /// chatId?}` → `{chatId, prompt}`: pass one shared message to a linked
+    /// local bot inside a provenance quote block. Never fetches URLs or runs
+    /// commands found in the shared text.
+    pub const SEND_SHARED_MESSAGE_TO_LOCAL_BOT: &str = "SendSharedMessageToLocalBot";
+    /// `PreviewSharedMemoryEdit {sharedBotId, key, body}` → `{sharedBotId,
+    /// key, isNew, changed, hasChanges, baseRevision, proposedRevision,
+    /// changes: [{item, changed, status, before, after}], diff: {added,
+    /// removed, more, lines}}`: the owner-side read-only preview of one shared
+    /// memory edit. Local-only; writes nothing and is never agent- or
+    /// peer-reachable.
+    pub const PREVIEW_SHARED_MEMORY_EDIT: &str = "PreviewSharedMemoryEdit";
+    /// `ApplySharedMemoryEdit {sharedBotId, key, body, approved: true,
+    /// baseRevision?}` → `{sharedBotId, entry, changes, diff}`: commit one
+    /// previewed shared memory edit. Refused unless the local app explicitly
+    /// approves and the preview's base revision still matches. A member
+    /// replica refuses every local write.
+    pub const APPLY_SHARED_MEMORY_EDIT: &str = "ApplySharedMemoryEdit";
+    /// `RollbackSharedMemoryEntry {sharedBotId, key, revision, approved:
+    /// true}` → `{sharedBotId, entry}`: restore one retained shared memory
+    /// revision as a new monotonic revision. Owner app only.
+    pub const ROLLBACK_SHARED_MEMORY_ENTRY: &str = "RollbackSharedMemoryEntry";
+    /// `SendSharedMemoryEntryToLocalBot {sharedBotId, key, localBotId?,
+    /// chatId?}` → `{chatId, prompt}`: explicitly pass one shared memory entry
+    /// to a linked local bot inside a provenance quote block. Never merges the
+    /// entry into system/developer prompts and never writes shared memory.
+    pub const SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT: &str =
+        "SendSharedMemoryEntryToLocalBot";
+    /// `CreateUserId {}` → `{userId, userPublicKey}`: create (or load) the
+    /// holding device's Ed25519 user key under `<dataDir>/identity/user-key`
+    /// and return the derived `uid:<hex>` User ID and public key. Local-only
+    /// and never agent-reachable; no private key is returned.
+    pub const CREATE_USER_ID: &str = "CreateUserId";
+    /// `GetUserId {}` → `{userId, userPublicKey}` or `{userId: null,
+    /// userPublicKey: null}`: this device's User ID from its user key, or from
+    /// its latest accepted DeviceGrant. Local-only.
+    pub const GET_USER_ID: &str = "GetUserId";
+    /// `CreateDeviceLinkOffer {deviceName?, platform?}` → `DeviceLinkOffer`:
+    /// make a short-lived, one-time-nonce offer carrying this device's id,
+    /// device public key, and name. Local-only.
+    pub const CREATE_DEVICE_LINK_OFFER: &str = "CreateDeviceLinkOffer";
+    /// `ApproveDeviceLinkOffer {offer}` → `DeviceLinkAnswer`: on the holding
+    /// device, verify the offer and sign a DeviceGrant containing the offer's
+    /// nonce and device public key. Refused when this device has no user key.
+    /// Local-only.
+    pub const APPROVE_DEVICE_LINK_OFFER: &str = "ApproveDeviceLinkOffer";
+    /// `AcceptDeviceLinkAnswer {answer, offer?}` → `DeviceGrant`: on the new
+    /// device, verify the nonce, device id, device public key, User ID
+    /// derivation, and user-key signature against its pending offer (or the
+    /// supplied offer) before saving the grant. Local-only.
+    pub const ACCEPT_DEVICE_LINK_ANSWER: &str = "AcceptDeviceLinkAnswer";
+    /// `ListDeviceGrants {}` → `{grants: [DeviceGrant]}`: every grant recorded
+    /// in `<dataDir>/identity/grants.json`. Local-only.
+    pub const LIST_DEVICE_GRANTS: &str = "ListDeviceGrants";
     /// `SetBotSkills {botId, skills: [libraryId]}` → the bot row: the shared
     /// skills this bot may use, **written whole** (last writer wins, like the
     /// linked projects). An empty list is a bot with no shared skill — never
@@ -752,6 +962,9 @@ pub mod methods {
     /// `publications` row. A step the forge refuses refuses the start — no run
     /// is left behind claiming an issue the forge does not have — while a run
     /// with nowhere to publish to skips it under `on_unavailable` (ADR 0061).
+    /// `start` names the start node directly (issue #1206): omitted is the
+    /// path's entry or the template's own entry, and an undeclared stage is
+    /// refused by name before any run is written.
     pub const START_WORKFLOW: &str = "StartWorkflow";
     /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when the task
     /// has none): the stage a task is in, its loop counts, whether a loop's
@@ -784,6 +997,11 @@ pub mod methods {
     /// repository, a remote that is not GitHub — is the one refusal the template
     /// can forgive: the step's `on_unavailable` (`skip` when omitted) decides
     /// between recording the omission and refusing the move.
+    ///
+    /// A judged gate's parent may instead deposit the intended destination
+    /// (`deposit`, issue #1206): it is held on the run and never shown to the
+    /// reviewer, whose `OK` moves the run there and whose `NG` returns the work
+    /// to the parent stage with its notes. A deposit alone moves nothing.
     pub const ADVANCE_WORKFLOW: &str = "AdvanceWorkflow";
     /// `SetWorkflowCriteria {run? | task?, criteria}` → the run: freeze the
     /// acceptance criteria. Accepted once (a run started without them), then
@@ -818,8 +1036,9 @@ pub mod methods {
     /// issue #240).
     ///
     /// The thread is a chat of the task — a child of the chat that did the
-    /// work, running as the reviewer subbot, read-only and supervised by
-    /// construction — recorded in the ledger by role before its brief is sent.
+    /// work, running as the reviewer subbot with that actor's own read-only
+    /// setting and normal conversation configuration — recorded in the ledger
+    /// by role before its brief is sent.
     /// It persists across this task's review rounds. That construction is the
     /// separation: the implementer's thread is never offered a verdict, the
     /// ledger refuses one from any chat but the recorded review thread, and the
@@ -1153,6 +1372,11 @@ pub mod methods {
     pub const ADD_DIRECT_HOST: &str = "AddDirectHost";
     /// Work with one of them from now on: `{id}` → `{ok, active}`. The
     /// engine dials the active host when it starts.
+    /// Ask a paired host to approve this engine as a peer (issue #1200):
+    /// `{id}` → `{ok, outcome: "approved" | "refused" | "timed_out", id?}`.
+    /// The host's person approves the ask in Settings → Devices there; the row
+    /// then carries the peer bearer and the host's engine device id.
+    pub const ENROLL_DIRECT_PEER: &str = "EnrollDirectPeer";
     pub const ACTIVATE_DIRECT_HOST: &str = "ActivateDirectHost";
     /// Work locally (this machine) instead of a paired host: `{}` →
     /// `{ok, active: null, local: true}`. Every paired host stays in the
@@ -1579,6 +1803,66 @@ pub mod methods {
     pub const VAULT_DISCONNECT: &str = "VaultDisconnect";
     /// `{deviceId}` → `VaultStatus`.
     pub const VAULT_REVOKE_DEVICE: &str = "VaultRevokeDevice";
+    // Local Vault (this device's `{data_dir}/vault/`, stage 1). All
+    // IPC-only: list/status are secret-free, reveal is the person-only
+    // dedicated-window action, and none are agent-callable.
+    /// `{}` → `LocalVaultStatus` (`storage`, `usingKeyFile`, `notice`,
+    /// `killSwitch`, record/connection counts).
+    pub const LOCAL_VAULT_STATUS: &str = "LocalVaultStatus";
+    /// `{}` → `{status, records: View[], connections: View[]}` — metadata only.
+    pub const LOCAL_VAULT_LIST: &str = "LocalVaultList";
+    /// `{id}` or `{id, connectionId}` → `{value}` — the dedicated reveal
+    /// window's one-shot read; recorded in the audit log.
+    pub const LOCAL_VAULT_REVEAL: &str = "LocalVaultReveal";
+    /// `{id}` → `{deleted}` — forget a record and its connections.
+    pub const LOCAL_VAULT_DELETE: &str = "LocalVaultDelete";
+    /// `{id}` → `{deleted}` — remove one connection while keeping its
+    /// sealed secret record (Settings → Vault).
+    pub const LOCAL_VAULT_DELETE_CONNECTION: &str = "LocalVaultDeleteConnection";
+    /// `{enabled}` → `LocalVaultStatus` — kill switch blocks all decryption
+    /// while keeping metadata listable.
+    pub const LOCAL_VAULT_SET_KILL_SWITCH: &str = "LocalVaultSetKillSwitch";
+    /// `{}` → `{entries: AuditEntry[]}` — secret-free operation log.
+    pub const LOCAL_VAULT_AUDIT: &str = "LocalVaultAudit";
+    // Stage 2 person-only host actions: browser Vault fill approval and
+    // plugin Vault connection sharing / external-action confirmation.
+    /// `{requestId, connectionId?, cancel?}` → `{requestId, outcome}` —
+    /// the person's trusted-screen approval of one browser Vault fill. Never
+    /// returns the value and never callable with an agent token.
+    pub const BROWSER_LOGIN_APPROVE: &str = "BrowserLoginApprove";
+    /// `{}` → `{ requests: [{requestId, tabId, generation, origin, service,
+    /// ref, fieldKind, accounts, expiresAt}] }` — metadata-only pending fill
+    /// requests for Crosspond's own trusted approval screen. Person-only.
+    pub const BROWSER_LOGIN_PENDING: &str = "BrowserLoginPending";
+    /// `{pluginId, connectionId, actions}` → metadata of the per-connection
+    /// plugin grant. A person's action in Settings; never auto-shared on
+    /// plugin install and never callable by an agent.
+    pub const PLUGIN_VAULT_ALLOW: &str = "PluginVaultAllow";
+    /// `{pluginId, connectionId}` → `{revoked: true}`.
+    pub const PLUGIN_VAULT_REVOKE: &str = "PluginVaultRevoke";
+    /// `{pluginId}` → `{connections: [{id, service, accountLabel, status}]}`
+    /// — metadata only for the trusted consent/settings screen.
+    pub const PLUGIN_VAULT_CONNECTIONS: &str = "PluginVaultConnections";
+    /// `{confirmationId}` → pending external-action metadata (content hash,
+    /// summary); never a secret.
+    pub const VAULT_ACTION_GET: &str = "VaultActionGet";
+    /// `{confirmationId, allow}` → `{confirmationId, confirmed}` — the
+    /// person's one-time confirmation of an exact external action content.
+    pub const VAULT_ACTION_CONFIRM: &str = "VaultActionConfirm";
+    /// `{service, accountLabel?, scopes, clientId, clientSecret?,
+    /// authorizationEndpoint, tokenEndpoint, redirectUri, allowedEndpoints}`
+    /// → `{authorizationUrl, state, expiresAt}` — start the person's PKCE
+    /// OAuth connect flow in Settings. Person-only.
+    pub const VAULT_OAUTH_START: &str = "VaultOAuthStart";
+    /// `{state, code}` → connection metadata — complete the person's PKCE
+    /// flow, store the OAuth bundle in the Vault (refresh stays there), and
+    /// never return tokens. Person-only.
+    pub const VAULT_OAUTH_COMPLETE: &str = "VaultOAuthComplete";
+    /// `{service, accountLabel?, username?, email?, secret, totpSecret?,
+    /// allowedEndpoints}` → connection metadata — save an app-specific
+    /// password connection from Settings. Never returns the secret.
+    /// Person-only.
+    pub const VAULT_CONNECTION_SAVE: &str = "VaultConnectionSave";
     /// `{authorizedDevices}` → `GithubDeviceFlow`.
     pub const GITHUB_CONNECT_START: &str = "GithubConnectStart";
     /// `{flowId}` → `GithubConnectProgress`.
@@ -1835,6 +2119,7 @@ pub fn local_only(method: &str) -> bool {
             // dial, and the book behind them is a credential store.
             | methods::LIST_DIRECT_HOSTS
             | methods::ADD_DIRECT_HOST
+            | methods::ENROLL_DIRECT_PEER
             | methods::ACTIVATE_DIRECT_HOST
             | methods::DEACTIVATE_DIRECT_HOST
             | methods::REMOVE_DIRECT_HOST
@@ -1888,6 +2173,26 @@ pub fn local_only(method: &str) -> bool {
             // another device (a Cloud machine among them) and never an agent.
             | methods::CLOUD_SET_REACH
             | methods::CLOUD_SESSION_SET_REACH
+            // Local Vault is this device's own secret store; reveal hands a
+            // secret to the person's dedicated window and never crosses IPC
+            // peers, the relay, or an agent.
+            | methods::LOCAL_VAULT_STATUS
+            | methods::LOCAL_VAULT_LIST
+            | methods::LOCAL_VAULT_REVEAL
+            | methods::LOCAL_VAULT_DELETE
+            | methods::LOCAL_VAULT_DELETE_CONNECTION
+            | methods::LOCAL_VAULT_SET_KILL_SWITCH
+            | methods::LOCAL_VAULT_AUDIT
+            | methods::BROWSER_LOGIN_APPROVE
+            | methods::BROWSER_LOGIN_PENDING
+            | methods::PLUGIN_VAULT_ALLOW
+            | methods::PLUGIN_VAULT_REVOKE
+            | methods::PLUGIN_VAULT_CONNECTIONS
+            | methods::VAULT_ACTION_GET
+            | methods::VAULT_ACTION_CONFIRM
+            | methods::VAULT_OAUTH_START
+            | methods::VAULT_OAUTH_COMPLETE
+            | methods::VAULT_CONNECTION_SAVE
             // Managed MCP server mutations and OAuth flows carry secrets or
             // drive loopback auth callbacks: never cross the peer relay.
             | methods::UPSERT_MCP_SERVER
@@ -1901,6 +2206,62 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
+            // Vault input cards: an agent may ask in its own chat and poll for
+            // the created reference; answering is the person's app alone
+            // (`RESPOND_VAULT_SECRET` is not in this list).
+            | methods::REQUEST_VAULT_SECRET
+            | methods::GET_VAULT_SECRET_REQUEST
+            | methods::RESPOND_VAULT_SECRET
+            // Privileged-command cards: same device-local card shape; only
+            // the app answers, handing the password to the host executor.
+            | methods::REQUEST_PRIVILEGED_COMMAND
+            | methods::GET_PRIVILEGED_COMMAND_REQUEST
+            | methods::RESPOND_PRIVILEGED_COMMAND
+            // Shared Bot v1 PR 4: the Dashboard's shared-members widget reads
+            // this device's local replica/owner documents. It is a local read
+            // only, never a peer-relay method.
+            | methods::WATCH_SHARED_BOTS
+            | methods::GET_SHARED_BOTS
+            // Shared Bot v2 PR 3: owner room management is local app only.
+            | methods::CREATE_SHARED_ROOM
+            | methods::UPDATE_SHARED_ROOM
+            | methods::SET_SHARED_ROOM_ARCHIVED
+            // Local owner creation is answered only on this device's app.
+            | methods::CREATE_SHARED_BOT
+            // Shared Bot v1 PR 5: member outbox, pre-send preview, local bot
+            // links and shared-to-local-bot quoting are this device's app.
+            | methods::PREVIEW_SHARED_MESSAGE
+            | methods::ENQUEUE_SHARED_OUTBOX_ITEM
+            | methods::LIST_SHARED_OUTBOX
+            | methods::FLUSH_SHARED_OUTBOX
+            | methods::DISCARD_SHARED_OUTBOX_ITEM
+            | methods::LINK_SHARED_BOT
+            | methods::UNLINK_SHARED_BOT
+            | methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT
+            // Shared Bot v1 PR 6: owner-only shared memory preview/apply/
+            // rollback and shared-memory-to-local-bot quoting stay on this
+            // device's own app. No member or model write path exists.
+            | methods::PREVIEW_SHARED_MEMORY_EDIT
+            | methods::APPLY_SHARED_MEMORY_EDIT
+            | methods::ROLLBACK_SHARED_MEMORY_ENTRY
+            | methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT
+            // Shared Bot v2 PR 4: an owner declining a member's shared memory
+            // proposal is local owner app only. Submissions and withdrawals
+            // travel over the authenticated peer link below.
+            | methods::DECLINE_SHARED_MEMORY_PROPOSAL
+            // Shared Bot v2 PR 1: user/device keys and device-link offers,
+            // answers and grants are local identity material. Never peer-,
+            // relay- or agent-reachable.
+            | methods::CREATE_USER_ID
+            | methods::GET_USER_ID
+            | methods::CREATE_DEVICE_LINK_OFFER
+            | methods::APPROVE_DEVICE_LINK_OFFER
+            | methods::ACCEPT_DEVICE_LINK_ANSWER
+            | methods::LIST_DEVICE_GRANTS
+            // Shared Bot v2 PR 2: legacy device grant binding is local owner
+            // approval, and the device list read is this device's own view.
+            | methods::APPROVE_SHARED_BOT_MEMBER_DEVICE
+            | methods::LIST_SHARED_BOT_MEMBER_DEVICES
     )
 }
 
@@ -1953,6 +2314,27 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             // target device still runs its own updater and refuses if it has
             // none.
             | methods::APPLY_UPDATE
+            // Shared Bot v1 (PR 3): invite/accept/revoke, profile and message
+            // submission, and pull-only document/memory replica sync travel
+            // over existing pinned direct peer links. The engine still
+            // verifies the authenticated peer device and membership state.
+            | methods::SHARED_BOT_INVITE
+            | methods::ACCEPT_SHARED_BOT_INVITE
+            | methods::REVOKE_SHARED_BOT_MEMBER
+            | methods::UPDATE_MY_SHARED_MEMBER_PROFILE
+            | methods::SUBMIT_SHARED_MESSAGE
+            | methods::SUBMIT_SHARED_MEMORY_PROPOSAL
+            | methods::WITHDRAW_SHARED_MEMORY_PROPOSAL
+            | methods::PULL_SHARED_BOT_DOCUMENT
+            | methods::PULL_SHARED_MEMORY_DOCUMENT
+            | methods::PULL_SHARED_BOT_REPLICA
+            // Shared Bot v2 PR 2: add-device carries both device-key
+            // signatures and a DeviceGrant; device revocation travels as the
+            // owner's notice to the revoked device. The engine still checks
+            // the authenticated peer against the device row and owner device.
+            | methods::REVOKE_SHARED_BOT_MEMBER_DEVICE
+            | methods::LINK_SHARED_BOT_DEVICE
+            | methods::ADD_SHARED_BOT_MEMBER_DEVICE
     )
 }
 
@@ -2265,6 +2647,16 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
+            // Vault input cards: an agent may ask in its own chat and poll for
+            // the created reference; answering is the person's app alone
+            // (`RespondVaultSecret` isn't here).
+            | methods::REQUEST_VAULT_SECRET
+            | methods::GET_VAULT_SECRET_REQUEST
+            // Privileged-command cards: an agent may ask in its own
+            // full-access chat and poll the run's status/output; only the
+            // person's app answers (`RespondPrivilegedCommand` isn't here).
+            | methods::REQUEST_PRIVILEGED_COMMAND
+            | methods::GET_PRIVILEGED_COMMAND_REQUEST
             // Themes: data only (no consent: a theme can't run anything),
             // read, made, changed, deleted (yours only) and worn. Not the
             // window's watch.
@@ -2717,6 +3109,36 @@ mod tests {
             &serde_json::Value::Null
         ));
         assert!(!agent_allowed(methods::RESOLVE_MCP_REQUEST));
+    }
+
+    #[test]
+    fn vault_secret_cards_are_device_local_and_only_the_app_answers_them() {
+        for method in [methods::REQUEST_VAULT_SECRET, methods::GET_VAULT_SECRET_REQUEST] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(agent_allowed(method), "{method}");
+        }
+        assert!(local_only(methods::RESPOND_VAULT_SECRET));
+        assert!(peer_refused(methods::RESPOND_VAULT_SECRET, &serde_json::Value::Null));
+        assert!(!agent_allowed(methods::RESPOND_VAULT_SECRET));
+    }
+
+    #[test]
+    fn privileged_command_cards_are_device_local_and_only_the_app_answers_them() {
+        for method in [
+            methods::REQUEST_PRIVILEGED_COMMAND,
+            methods::GET_PRIVILEGED_COMMAND_REQUEST,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(agent_allowed(method), "{method}");
+        }
+        assert!(local_only(methods::RESPOND_PRIVILEGED_COMMAND));
+        assert!(peer_refused(
+            methods::RESPOND_PRIVILEGED_COMMAND,
+            &serde_json::Value::Null
+        ));
+        assert!(!agent_allowed(methods::RESPOND_PRIVILEGED_COMMAND));
     }
 
     #[test]
@@ -3461,6 +3883,115 @@ mod tests {
             Err(error) => error.to_string(),
         };
         assert!(error.contains("rejected"), "{error}");
+    }
+
+    #[test]
+    fn shared_bot_pr3_methods_are_allowed_to_pinned_direct_peers() {
+        for method in [
+            methods::SHARED_BOT_INVITE,
+            methods::ACCEPT_SHARED_BOT_INVITE,
+            methods::REVOKE_SHARED_BOT_MEMBER,
+            methods::UPDATE_MY_SHARED_MEMBER_PROFILE,
+            methods::SUBMIT_SHARED_MESSAGE,
+            methods::SUBMIT_SHARED_MEMORY_PROPOSAL,
+            methods::WITHDRAW_SHARED_MEMORY_PROPOSAL,
+            methods::PULL_SHARED_BOT_DOCUMENT,
+            methods::PULL_SHARED_MEMORY_DOCUMENT,
+            methods::PULL_SHARED_BOT_REPLICA,
+        ] {
+            assert!(peer_allowed(method, &serde_json::json!({})), "{method}");
+            assert!(!local_only(method), "{method} crosses the peer seam");
+        }
+    }
+
+    #[test]
+    fn shared_bot_v2_pr5_replica_pull_is_peer_allowed_and_never_local_only_or_agent_allowed() {
+        let method = methods::PULL_SHARED_BOT_REPLICA;
+        assert!(peer_allowed(method, &serde_json::json!({})), "{method}");
+        assert!(!peer_refused(method, &serde_json::json!({})), "{method}");
+        assert!(!local_only(method), "{method}");
+        assert!(!agent_allowed(method), "{method}");
+    }
+
+    #[test]
+    fn shared_bot_pr4_read_is_local_only_and_never_peer_or_agent_allowed() {
+        for method in [methods::GET_SHARED_BOTS, methods::WATCH_SHARED_BOTS] {
+            assert!(local_only(method), "{method}");
+            assert!(
+                !peer_allowed(method, &serde_json::json!({})),
+                "{method}: never relayed to a peer"
+            );
+            assert!(!agent_allowed(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_bot_pr5_writer_methods_are_local_only_and_never_peer_or_agent_allowed() {
+        for method in [
+            methods::PREVIEW_SHARED_MESSAGE,
+            methods::ENQUEUE_SHARED_OUTBOX_ITEM,
+            methods::LIST_SHARED_OUTBOX,
+            methods::FLUSH_SHARED_OUTBOX,
+            methods::DISCARD_SHARED_OUTBOX_ITEM,
+            methods::LINK_SHARED_BOT,
+            methods::UNLINK_SHARED_BOT,
+            methods::SEND_SHARED_MESSAGE_TO_LOCAL_BOT,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(
+                !peer_allowed(method, &serde_json::json!({})),
+                "{method}: never relayed to a peer"
+            );
+            assert!(!agent_allowed(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_bot_pr6_memory_methods_are_local_only_and_never_peer_or_agent_allowed() {
+        for method in [
+            methods::PREVIEW_SHARED_MEMORY_EDIT,
+            methods::APPLY_SHARED_MEMORY_EDIT,
+            methods::ROLLBACK_SHARED_MEMORY_ENTRY,
+            methods::SEND_SHARED_MEMORY_ENTRY_TO_LOCAL_BOT,
+            methods::DECLINE_SHARED_MEMORY_PROPOSAL,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(
+                !peer_allowed(method, &serde_json::json!({})),
+                "{method}: never relayed to a peer"
+            );
+            assert!(!agent_allowed(method), "{method}: never a model tool path");
+        }
+    }
+
+    #[test]
+    fn shared_bot_v2_pr3_room_methods_are_local_only_and_never_peer_or_agent_allowed() {
+        for method in [
+            methods::CREATE_SHARED_ROOM,
+            methods::UPDATE_SHARED_ROOM,
+            methods::SET_SHARED_ROOM_ARCHIVED,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(!peer_allowed(method, &serde_json::Value::Null), "{method}");
+            assert!(!agent_allowed(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_bot_v2_pr1_identity_methods_are_local_only() {
+        for method in [
+            methods::CREATE_USER_ID,
+            methods::GET_USER_ID,
+            methods::CREATE_DEVICE_LINK_OFFER,
+            methods::APPROVE_DEVICE_LINK_OFFER,
+            methods::ACCEPT_DEVICE_LINK_ANSWER,
+            methods::LIST_DEVICE_GRANTS,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(!peer_allowed(method, &serde_json::Value::Null), "{method}");
+        }
     }
 
     #[tokio::test]

@@ -56,7 +56,7 @@ impl EngineRpc {
             // something the person chooses, not something birth guesses.
             thread_limits: zeron_proto::BotThreadLimits::default(),
             // Its threads run as the bot itself with its own binding until
-            // somebody gives them their own model or read-only flag (#639).
+            // somebody gives them their own model (#639).
             threads: zeron_proto::BotThreads::default(),
             // And how a mid-turn message reaches it (issue #428): this device's
             // default, like the limits.
@@ -78,7 +78,7 @@ impl EngineRpc {
     /// for something else). This is the standard (conversation/turn/title)
     /// check: a decision-only model cannot run a chat.
     pub(super) async fn check_binding(&self, binding: &BotBinding) -> Result<(), RpcError> {
-        self.check_binding_kind(binding, false).await
+        self.check_binding_kind(binding, false, false).await
     }
 
     /// The Decision Model check (Settings → Bot / ADR 0091): it accepts both
@@ -88,18 +88,37 @@ impl EngineRpc {
         &self,
         binding: &BotBinding,
     ) -> Result<(), RpcError> {
-        self.check_binding_kind(binding, true).await
+        self.check_binding_kind(binding, true, false).await
+    }
+
+    /// A preset's binding is account-wide, so it may name a harness or model
+    /// that lives on another device: when this device does not have that
+    /// harness installed, keep the declaration instead of refusing it with a
+    /// local binary-not-found error. Every check this device can run still
+    /// runs; on the owning device the full check runs as usual.
+    pub(super) async fn check_preset_binding(
+        &self,
+        binding: &BotBinding,
+        allow_decision: bool,
+    ) -> Result<(), RpcError> {
+        self.check_binding_kind(binding, allow_decision, true).await
     }
 
     async fn check_binding_kind(
         &self,
         binding: &BotBinding,
         allow_decision: bool,
+        allow_missing: bool,
     ) -> Result<(), RpcError> {
-        let harness = self
-            .registry
-            .resolve(binding.harness)
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let harness = match self.registry.resolve(binding.harness) {
+            Ok(harness) => harness,
+            Err(zeron_harness::HarnessError::NotInstalled(_)) if allow_missing => {
+                // The harness is not on this device; a preset is a recipe for
+                // devices that do have it. Its model is checked there.
+                return Ok(());
+            }
+            Err(error) => return Err(RpcError::Failed(error.to_string())),
+        };
         if harness.as_ref().id() != binding.harness {
             return Err(RpcError::Failed(format!(
                 "{} is not available on this device",
@@ -130,11 +149,11 @@ impl EngineRpc {
             }
             return Ok(());
         };
-        let models = self
-            .registry
-            .discover_models(binding.harness)
-            .await
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let models = match self.registry.discover_models(binding.harness).await {
+            Ok(models) => models,
+            Err(zeron_harness::HarnessError::NotInstalled(_)) if allow_missing => return Ok(()),
+            Err(error) => return Err(RpcError::Failed(error.to_string())),
+        };
         let Some(model) = models.iter().find(|model| model.id == model_id) else {
             return Err(RpcError::Failed(format!(
                 "{} does not offer the model {model_id}",
@@ -1243,7 +1262,7 @@ impl EngineRpc {
     /// (issue #455); a person's `NewBotChat` passes `None`. The id is never
     /// read from a foreign chat as a retry: a named id that is not this bot's
     /// own user-facing chat is refused by name.
-    fn make_bot_chat(
+    pub(super) fn make_bot_chat(
         &self,
         bot: &Bot,
         title: Option<String>,
@@ -1503,11 +1522,11 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "hits": hits, "topics": topics }))
     }
 
-    /// `SetBotThreads {botId, model?, clearModel?, readOnly?}` → the bot row:
-    /// the model binding and read-only capability a bot's threads run with
-    /// when they run as the bot itself (issue #639). `model` replaces the
-    /// thread binding (checked exactly as a bot's own), `clearModel` hands it
-    /// back to the bot's binding, and `readOnly` sets the capability flag.
+    /// `SetBotThreads {botId, model?, clearModel?}` → the bot row: the model
+    /// binding a bot's threads run with when they run as the bot itself (issue
+    /// #639). `model` replaces the thread binding (checked exactly as a bot's
+    /// own), and `clearModel` hands it back to the bot's binding. A legacy
+    /// `readOnly` parameter is ignored.
     pub(super) async fn set_bot_threads(
         &self,
         params: serde_json::Value,
@@ -1520,8 +1539,6 @@ impl EngineRpc {
             model: Option<BotBinding>,
             #[serde(default)]
             clear_model: bool,
-            #[serde(default)]
-            read_only: Option<bool>,
         }
         let p: Params = super::parse_params(params)?;
         let bot = self
@@ -1543,9 +1560,6 @@ impl EngineRpc {
             threads.model = Some(model);
         } else if p.clear_model {
             threads.model = None;
-        }
-        if let Some(read_only) = p.read_only {
-            threads.read_only = read_only;
         }
         self.workspace
             .set_bot_threads(&bot.id, &threads)

@@ -7,10 +7,10 @@
 //!                                      `worker` first); a `worker` is a bot's
 //!                                      own, so only that bot's listing holds it
 //!                                      (#316)
-//!   subbots.create { name, description?, scope, bot?, model?, memory? }
-//!                                      the row made
+//!   subbots.create { name, description?, scope, bot?, model?, memory?,
+//!                    readOnly? }       the row made
 //!   subbots.configure { subbot, name?, description?, clearDescription?,
-//!                       model?, memory? }
+//!                       model?, memory?, readOnly? }
 //!                                      the row as it now reads
 //!   subbots.archive { subbot, archived } the row, archived or back
 //!   subbots.done { subbot, done }       the old spelling of the same write
@@ -40,6 +40,7 @@ use crate::{auth::text, engine};
 pub fn install(host: &ScriptHost) {
     host.async_action("subbots.list", |arg| async move {
         let mut params = json!({});
+        target_device(&arg, &mut params);
         // The account's list is the subbots people made: no bot named, no
         // worker rows — a worker is read in its bot's own pane (#316).
         if let Some(bot) = arg.field("bot").map(text).filter(|bot| !bot.trim().is_empty()) {
@@ -62,6 +63,7 @@ pub fn install(host: &ScriptHost) {
             "name": name,
             "scope": if scope == "bot" { "own" } else { "shared" },
         });
+        target_device(&arg, &mut params);
         if scope == "bot" {
             let owner = arg.field("bot").map(text).unwrap_or_default();
             if owner.trim().is_empty() {
@@ -82,6 +84,7 @@ pub fn install(host: &ScriptHost) {
         if let Some(memory) = arg.field("memory").map(text).filter(|m| !m.trim().is_empty()) {
             params["memory"] = Json::from(memory);
         }
+        params["readOnly"] = Json::from(arg.field("readOnly").map(text).as_deref() == Some("true"));
         let made = engine::get().call("CreateSubbot", params).await?;
         Ok(value(&made))
     });
@@ -93,6 +96,7 @@ pub fn install(host: &ScriptHost) {
             return Err("no subbot".into());
         }
         let mut params = json!({ "subbotId": subbot });
+        target_device(&arg, &mut params);
         if let Some(name) = arg.field("name").map(text).filter(|name| !name.trim().is_empty()) {
             params["name"] = Json::from(name);
         }
@@ -115,6 +119,9 @@ pub fn install(host: &ScriptHost) {
         if let Some(memory) = arg.field("memory").map(text).filter(|m| !m.trim().is_empty()) {
             params["memory"] = Json::from(memory);
         }
+        if let Some(read_only) = arg.field("readOnly").map(text) {
+            params["readOnly"] = Json::from(read_only == "true");
+        }
         let saved = engine::get().call("ConfigureSubbot", params).await?;
         Ok(value(&saved))
     });
@@ -128,9 +135,9 @@ pub fn install(host: &ScriptHost) {
                 return Err("no subbot".into());
             }
             let flag = arg.field(field).map(text).as_deref() == Some("true");
-            let saved = engine::get()
-                .call("SetSubbotDone", json!({ "subbotId": subbot, "done": flag }))
-                .await?;
+            let mut params = json!({ "subbotId": subbot, "done": flag });
+            target_device(&arg, &mut params);
+            let saved = engine::get().call("SetSubbotDone", params).await?;
             Ok(value(&saved))
         });
     }
@@ -143,6 +150,7 @@ pub fn install(host: &ScriptHost) {
     // knowing its name.
     host.async_action("roles.list", |arg| async move {
         let mut params = json!({});
+        target_device(&arg, &mut params);
         // `bot` asks for one bot's view: the account's answers, that bot's
         // overrides, and the one resolved line per role.
         if let Some(bot) = arg.field("bot").map(text).filter(|bot| !bot.trim().is_empty()) {
@@ -160,6 +168,7 @@ pub fn install(host: &ScriptHost) {
             return Err("a role binding needs a role".into());
         }
         let mut params = json!({ "role": role });
+        target_device(&arg, &mut params);
         for key in ["bot", "subbot"] {
             if let Some(v) = arg.field(key).map(text).filter(|v| !v.trim().is_empty()) {
                 params[key] = Json::from(v);
@@ -184,6 +193,19 @@ pub fn install(host: &ScriptHost) {
         let saved = engine::get().call("SetRoleBinding", params).await?;
         Ok(value(&saved))
     });
+}
+
+/// The device whose engine should run this call when the caller selected one
+/// (issue #1180): a subbot's home device or the bot whose role override is
+/// being written. Omitted when nil.
+fn target_device(arg: &Value, params: &mut Json) {
+    if let Some(device) = arg
+        .field("targetDeviceId")
+        .map(text)
+        .filter(|device| !device.trim().is_empty())
+    {
+        params["targetDeviceId"] = Json::from(device);
+    }
 }
 
 /// A subbot's model configuration as the engine reads one: `inherit` (the

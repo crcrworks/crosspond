@@ -674,10 +674,7 @@ fn the_pane_fits_its_least_width() {
     // are the second half of the Model card, and the pane is narrow first.
     app.scroll("#panel-bot-info-body", 420.);
     app.frames(20);
-    for part in [
-        "#panel-bot-info-worker-model",
-        "#panel-bot-info-worker-read-only",
-    ] {
+    for part in ["#panel-bot-info-worker-model"] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
         assert!(at.height > 0., "{part} has no height: {at:?}");

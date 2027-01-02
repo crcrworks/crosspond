@@ -22,6 +22,7 @@ local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local ReplyAudio = require("@app/screens/chat/audio")
 local FileLinks = require("@app/screens/chat/file_links")
+local TabLinks = require("@app/screens/chat/tab_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
@@ -206,6 +207,15 @@ local function Session(id: Id?): Node
 	-- panel (a link outside its folder stays as it is); a chat mentioned,
 	-- that chat.
 	local function open_link(target: string)
+		local tab = TabLinks.parse(target)
+		if tab then
+			local panel: any = boundary.load("@app/screens/panel")
+			local id = which()
+			if panel and panel.focus_browser_tab and id then
+				(panel.focus_browser_tab :: any)(id, tab)
+			end
+			return
+		end
 		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if chat then
 			route.open_session(chat)
@@ -442,6 +452,16 @@ local function Session(id: Id?): Node
 						side = 20,
 						fade_lead = 12,
 						messages = store.messages,
+						-- A fork's copied prefix stays in the session for the
+						-- agent, but only its own new messages show in its
+						-- lane; the transcript applies this only when the
+						-- list it was handed actually has a fork seam, so
+						-- an ordinary conversation keeps the very list state
+						-- it had (an intermediary state flickers `at_end` on
+						-- a send, #1143 follow-up).
+						filter_messages = function(list: { any }): { any }
+							return Forks.display_messages(list)
+						end,
 						offset = offset,
 						-- Made again (a reload, a template saved), it comes
 						-- back where it was.
@@ -457,6 +477,12 @@ local function Session(id: Id?): Node
 						speaker = function(): T.Speaker?
 							local s = store.session:get()
 							return sessions.chat_speaker(if s then s.bot else nil, if s then s.subbot else nil)
+						end,
+						-- The host bot a row may be stamped with; a subbot thread's
+						-- speaker wins over that host stamp (issue #1134).
+						host = function(): string?
+							local s = store.session:get()
+							return if s then s.bot else nil
 						end,
 						-- A row that names its own speaker (a collaboration
 						-- thread's member, issue #159): named and given a handle
@@ -515,8 +541,8 @@ local function Session(id: Id?): Node
 								lanes.fork(s, message)
 							end
 						end,
-						on_row_pos = function(message: string, y: number, h: number)
-							Forks.note_row(which(), message, y, h)
+						on_row_pos = function(message: string, y: number, h: number, card_y: number, card_h: number)
+							Forks.note_row(which(), message, y, h, card_y, card_h)
 						end,
 						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)

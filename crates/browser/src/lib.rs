@@ -23,16 +23,22 @@
 //!   refused.
 //! - **One queue per tab.** A slow page blocks its own next call and nobody
 //!   else's.
-//! - **Ownership.** A tab belongs to the chat that opened it; another chat's
-//!   name for it is [`BrowserError::NoSuchTab`], never a peek at it.
+//! - **Ownership is attribution, not a barrier.** A tab records the chat that
+//!   opened it (or [`PERSON`] for a tab the person opened), and any chat may
+//!   list, inspect and act on any tab in Crosspond's window; a tab the person
+//!   took over still refuses acts until they let it go.
 
 pub mod door;
 mod registry;
 mod script;
 mod snapshot;
 
-pub use registry::{Limits, Pages, Registry};
-pub use script::{ACT, BASE, SNAPSHOT};
+pub use registry::{Limits, Pages, Registry, origin_of};
+pub use script::{ACT, BASE, HANDOFF, SNAPSHOT};
+
+/// The owner name of a tab the person opened in Crosspond's own browser: it
+/// belongs to no chat, and is still a tab every chat's `browser` may use.
+pub const PERSON: &str = "person";
 pub use snapshot::{RawNode, parse_snapshot};
 
 use std::time::Duration;
@@ -59,6 +65,13 @@ pub trait Page {
     fn forward(&self) -> Result<(), String>;
     /// Run one of this crate's scripts in the page and answer its JSON.
     async fn evaluate(&self, script: &str) -> Result<String, String>;
+    /// Deliver a person-approved one-time Vault value into its field. The
+    /// host fills and never reads the value back; only the fill's
+    /// `{ok}` answer is returned. Defaults to `evaluate` for hosts whose
+    /// page boundary is a single script channel.
+    async fn handoff(&self, script: &str) -> Result<String, String> {
+        self.evaluate(script).await
+    }
     /// Wait until the page stops loading, or `timeout` passes.
     async fn settle(&self, timeout: Duration) {
         let until = std::time::Instant::now() + timeout;

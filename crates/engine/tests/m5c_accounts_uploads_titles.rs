@@ -22,6 +22,7 @@ use zeron_engine::{
     AgentAccounts, AgentAccountsConfig, EngineCore, HarnessRegistry, Repos, Uploads,
     worktree_branch_from_title,
 };
+use zeron_engine::local_vault::{KEY_LEN, LocalVault, MemoryKeyProvider};
 use zeron_harness::mock::MockHarness;
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
@@ -49,7 +50,16 @@ fn test_accounts(root: &Path) -> (AgentAccounts, AgentAccountsConfig) {
         // Grok / Devin / OpenCode / Pi / Hermes: temp homes too.
         ..AgentAccountsConfig::isolated(root)
     };
-    (AgentAccounts::new(config.clone()), config)
+    let accounts = AgentAccounts::new(config.clone());
+    let vault = Arc::new(
+        LocalVault::with_provider(
+            &config.data_dir,
+            Arc::new(MemoryKeyProvider::new([53u8; KEY_LEN])),
+        )
+        .expect("test vault"),
+    );
+    accounts.attach_local_vault(vault);
+    (accounts, config)
 }
 
 fn write_claude_login(config: &AgentAccountsConfig, email: &str, uuid: &str, token: &str) {
@@ -466,7 +476,8 @@ async fn claude_account_switch_keeps_live_mcp_oauth() {
     let creds_file = config.claude_config_dir.join(".credentials.json");
 
     write_claude_login(&config, "alice@example.com", "uuid-alice", "token-alice");
-    // Alice's first snapshot includes a MCP token that will go stale.
+    // Alice's first snapshot includes a MCP token that will go stale and a
+    // legacy pluginSecrets generation that must migrate to the Local Vault.
     std::fs::write(
         &creds_file,
         serde_json::json!({
@@ -476,7 +487,7 @@ async fn claude_account_switch_keeps_live_mcp_oauth() {
                 "expiresAt": 4_102_444_800_000i64,
             },
             "mcpOAuth": { "github": { "accessToken": "stale-github" } },
-            "pluginSecrets": { "old": true },
+            "pluginSecrets": { "token": "alice-plugin-secret-value" },
             "trustedDeviceToken": "alice-device",
         })
         .to_string(),
@@ -490,6 +501,30 @@ async fn claude_account_switch_keeps_live_mcp_oauth() {
         .expect("alice listed")
         .id
         .clone();
+    // The saved slot must not duplicate CLI-native sibling secrets: their sole
+    // owner is the live Claude credentials blob.
+    let slot: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            config
+                .data_dir
+                .join("agent-accounts")
+                .join("claude-code")
+                .join(format!("{alice_id}.json")),
+        )
+        .expect("alice slot"),
+    )
+    .expect("alice slot json");
+    assert!(slot["credentials"].get("mcpOAuth").is_none());
+    assert!(slot["credentials"].get("pluginSecrets").is_none());
+    assert_eq!(slot["credentials"]["trustedDeviceToken"], "alice-device");
+    let live_after_alice: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&creds_file).expect("alice live creds"))
+            .expect("alice live json");
+    assert!(live_after_alice.get("pluginSecrets").is_none());
+    assert_eq!(
+        live_after_alice["mcpOAuth"]["github"]["accessToken"],
+        "stale-github"
+    );
 
     // Bob becomes live; MCP tokens rotate while he is the active login.
     write_claude_login(&config, "bob@example.com", "uuid-bob", "token-bob");
@@ -502,7 +537,7 @@ async fn claude_account_switch_keeps_live_mcp_oauth() {
                 "expiresAt": 4_102_444_800_000i64,
             },
             "mcpOAuth": { "github": { "accessToken": "live-github" } },
-            "pluginSecrets": { "live": true },
+            "pluginSecrets": { "token": "bob-plugin-secret-value" },
             "trustedDeviceToken": "bob-device",
         })
         .to_string(),
@@ -527,11 +562,40 @@ async fn claude_account_switch_keeps_live_mcp_oauth() {
         creds["mcpOAuth"]["github"]["accessToken"], "live-github",
         "live MCP OAuth must survive the switch, not Alice's stale snapshot"
     );
-    assert_eq!(creds["pluginSecrets"]["live"], true);
     assert!(
-        creds["pluginSecrets"].get("old").is_none(),
-        "slot plugin secrets must not clobber the live generation"
+        creds.get("pluginSecrets").is_none(),
+        "migrated pluginSecrets must not be restored from either side"
     );
+    let vault = LocalVault::with_provider(
+        &config.data_dir,
+        Arc::new(MemoryKeyProvider::new([53u8; KEY_LEN])),
+    )
+    .expect("reopen vault");
+    let connections = vault.list_connections().expect("connections");
+    let plugin: Vec<_> = connections
+        .iter()
+        .filter(|c| c.kind == zeron_proto::vault::ConnectionKind::Plugin)
+        .collect();
+    assert_eq!(plugin.len(), 2, "{connections:?}");
+    let mut revealed = std::collections::BTreeSet::new();
+    for connection in &plugin {
+        assert_eq!(connection.service, "claude-code");
+        assert_eq!(
+            connection.allowed_consumers,
+            vec!["host:claude-code".to_string()]
+        );
+        let secret_id = connection.auth_ref.as_deref().expect("secret ref");
+        revealed.insert(vault.reveal(secret_id).expect("reveal"));
+    }
+    assert!(revealed.contains(
+        &serde_json::json!({ "token": "alice-plugin-secret-value" }).to_string()
+    ));
+    assert!(revealed.contains(
+        &serde_json::json!({ "token": "bob-plugin-secret-value" }).to_string()
+    ));
+    let store = std::fs::read_to_string(vault.store_path()).expect("store");
+    assert!(!store.contains("alice-plugin-secret-value"));
+    assert!(!store.contains("bob-plugin-secret-value"));
 }
 
 #[tokio::test]

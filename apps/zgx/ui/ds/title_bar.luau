@@ -261,13 +261,18 @@ local CAPTION_GLYPH, CONTROL_INK = 10, 12
 -- the right, past them by one rhythm, measured by ink: from the last
 -- control's glyph to Minimize's as far as from one caption glyph to the
 -- next (a button's width less its glyph), so the two read as one group.
+-- (The host's error indicator (plugins/errors.rs) now stands left of these
+-- controls, at the room the page publishes as
+-- `zeron.titlebar_errors_cluster_left`; `zeron.titlebar_errors_room` stays as
+-- a manual offset for callers that reserve room at the right end.)
 local function actions_right(): number
+	local room = ui.shared("zeron.titlebar_errors_room", 0):get()
 	local side, buttons = window_buttons()
 	-- (Linux's buttons, circles in a strip the bar's height or more, keep
 	-- the row's padding before them. Windows' span the bar's whole 38 too,
 	-- as Crosspond's, src/main.rs `caption_height`: still one rhythm.)
 	if side == "right" and buttons.height >= H and not on_windows() then
-		return buttons.width + ROW_PAD
+		return buttons.width + ROW_PAD + room
 	end
 	if side == "right" then
 		-- (Three buttons: the main window's, which has the page's controls.)
@@ -277,9 +282,9 @@ local function actions_right(): number
 		-- last control's ink ends half its own spare room in from its box.
 		local into_caption = (pitch - CAPTION_GLYPH) / 2
 		local into_control = (island.metrics().control - CONTROL_INK) / 2
-		return buttons.width + ink_gap - into_caption - into_control
+		return buttons.width + ink_gap - into_caption - into_control + room
 	end
-	return ROW_PAD
+	return ROW_PAD + room
 end
 
 -- The title line's middle, from the window's top: where everything on the

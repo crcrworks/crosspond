@@ -173,6 +173,8 @@ return function(props: Props): Node
 					id = "onboarding-preset-model",
 					w = 280,
 					ds.ModelSetting {
+						-- (The field-shaped trigger every model setting shares.)
+						tone = "field",
 						model = function(): string
 							return wired(current())
 						end,

@@ -155,6 +155,11 @@ local TRANSCRIPTS: { [string]: { any } } = {
 			copy = "The import reads every line and the criteria hold.",
 			ms = 1700000600000,
 			answers = "r1",
+			-- (The host stamps every assistant row of a bot chat with the
+			-- chat's own bot id, even when the chat is a thread running as a
+			-- subbot: the row's speaker is the parent bot, and the thread's
+			-- subbot must still win over it.)
+			speaker = { kind = "bot", id = "Ada" },
 			blocks = { { id = "r2:t", kind = "text", text = "The import reads every line and the criteria hold." } },
 		},
 	},
@@ -1427,7 +1432,7 @@ do
 		id = "notice_ran_long",
 		title = "s2 has a notice with a long thread title",
 		run = function()
-			local long = "Development workflowを持たないbotにもWorkflow roles (implementer/reviewer/triage) が表示される問題を直す"
+			local long = "Development workflowを持たないbotにもWorkflow roles (implementer/reviewer/decision) が表示される問題を直す"
 			store.messages:push {
 				id = "notice-long",
 				role = "notice",
@@ -1816,6 +1821,12 @@ stub.paste_image = function()
 	note("paste_image")
 	return settled(if CLIPBOARD_IMAGE:peek() then "assets/favicons/zgx.png" else nil)
 end
+-- A sketch pad's PNG (base64) written out (noted): a picture of the app's
+-- own stands in for the written file.
+stub.save_sketch = function(png: string)
+	note(`sketch_save:{string.sub(png, 1, 12)}:{#png}`)
+	return settled("assets/favicons/zgx.png")
+end
 ui.command {
 	id = "clipboard_empty",
 	title = "The clipboard holds no picture",
@@ -1941,6 +1952,29 @@ stub.deny = function(id: string, request: string)
 	note(`deny:{id}:{request}`)
 end
 stub.answer = function() end
+-- A Vault secret card's submit: only its length is noted, never the value.
+stub.answer_vault = function(id: string, request: string, secret: string): any
+	note(`vault_submit:{id}:{request}:{#secret}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
+stub.cancel_vault = function(id: string, request: string): any
+	note(`vault_cancel:{id}:{request}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
+-- An administrator-command card's submit: only the password's length is
+-- noted, never its value.
+stub.answer_privileged = function(id: string, request: string, secret: string): any
+	note(`privileged_submit:{id}:{request}:{#secret}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
+stub.cancel_privileged = function(id: string, request: string): any
+	note(`privileged_cancel:{id}:{request}`)
+	publish(id, { ask = ui.null })
+	return settled({})
+end
 -- A queued message sent on (steered in): noted; `steer_fails` makes the
 -- next one not go.
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
@@ -2416,6 +2450,49 @@ ui.command {
 			who = "GPT-5.5",
 			from = "Sep 8, 1:43 PM",
 		}
+	end,
+}
+ui.command {
+	id = "ask_vault_secret",
+	title = "The agent asks for a Vault secret",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "v1",
+					kind = "vault",
+					vault = {
+						service = "openrouter",
+						label = "API key",
+						secret_kind = "api_key",
+						title = "Enter the API key secret for openrouter",
+						detail = "The assistant needs it to call the model.",
+						text = "This value is saved straight into this device's Local Vault. It never enters the chat, the model's context, or any log.",
+					},
+				},
+			})
+		end
+	end,
+}
+ui.command {
+	id = "ask_privileged_command",
+	title = "The agent asks to run an administrator command",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "p1",
+					kind = "privileged",
+					privileged = {
+						title = "Run with administrator privileges: brew services restart nginx",
+						command = "brew services restart nginx",
+						cwd = "/Users/test/project",
+						detail = "Restart nginx so the new site config takes effect.",
+						text = "This command runs once with administrator privileges using the password you type here. The password is used in memory only, never saved in the Vault, and cleared from sudo's cache afterwards.",
+					},
+				},
+			})
+		end
 	end,
 }
 ui.command {
@@ -3610,8 +3687,16 @@ ui.command {
 -- a line, one outside the chat's folder, one on the web), in a chat whose
 -- folder is /work/atlas; what opens a file there noted (`open_file:`).
 local panel_stub: any = (require :: any)("@app/screens/panel")
+-- (No Rust host here: the browser host's one-way actions are no-ops.)
+local browser_stub = require("@app/screens/panel/browser_api") :: any
+browser_stub.host_call = function(_name: string, _arg: any) end
 panel_stub.open_file = function(session: any, path: string)
 	note(`open_file:{if type(session) == "table" then session.id else session}:{path}`)
+end
+local focus_browser_tab = panel_stub.focus_browser_tab
+panel_stub.focus_browser_tab = function(session: any, tab: any): boolean
+	note(`focus_browser:{if type(session) == "table" then session.id else session}:{tab.id}`)
+	return focus_browser_tab(session, tab)
 end
 -- The app taking web links (ds/links, as the shell sets it for "Open links
 -- in Crosspond"): each link opened is noted, nothing else happens.

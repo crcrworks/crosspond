@@ -651,6 +651,36 @@ function M.open_bot_tab(session: any, tab: { [string]: any }): boolean
 	return true
 end
 
+-- A browser tab mentioned in a message: the panel tab showing that page, if
+-- it is still open (activated, its panel brought forward); otherwise, when
+-- the link knows its address, a browser tab opened on it again. The mention
+-- carries the page id the registry gave the tab (`panel-browser-<n>` or
+-- `bot-<owner>-<n>`).
+function M.focus_browser_tab(session: any, tab: { id: string, url: string? }): boolean
+	local k = state.key(session)
+	if not k then
+		return false
+	end
+	local found: string? = nil
+	for _, t in state.of(k).tabs do
+		if t.kind == "browser" and (t.web == tab.id or `panel-browser-{t.id}` == tab.id) then
+			found = t.id
+		end
+	end
+	if found then
+		state.activate(k, found)
+		local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+		if set_files then
+			set_files(true)
+		end
+		return true
+	end
+	if tab.url then
+		return M.open_url(session, tab.url)
+	end
+	return false
+end
+
 -- A bot's browser tabs, listed so the person can watch one (issue #535):
 -- the Browser's start page (issue #561: one Browser, for the person and for
 -- the agents), and a thread footer's own action. A thread's list is filtered

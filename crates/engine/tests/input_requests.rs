@@ -918,3 +918,418 @@ async fn expiry_seen_by_get_first_still_syncs_on_list_and_expire_is_read_only_wh
     let after = std::fs::metadata(&path).unwrap().modified().unwrap();
     assert_eq!(after, before, "expire rewrote a clean ledger");
 }
+
+fn dir_contains_bytes(dir: &std::path::Path, needle: &[u8]) -> Option<std::path::PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&path)
+            && bytes.windows(needle.len()).any(|window| window == needle)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vault_secret_card_ref_only_no_leak_and_app_only_resolution() {
+    let rig = Rig::new();
+    rig.chat("vault-chat", None);
+
+    // A bot asks in its own chat; the request carries only the card's shape.
+    let asked = rig
+        .agent_rpc(
+            "vault-chat",
+            methods::REQUEST_VAULT_SECRET,
+            json!({
+                "service": "openrouter",
+                "label": "API key",
+                "kind": "api_key",
+                "reason": "The assistant needs it to call the model."
+            }),
+        )
+        .await
+        .expect("agent asks for a Vault secret");
+    let request_id = asked["request"]["id"].as_str().expect("request id").to_owned();
+    assert_eq!(asked["request"]["kind"], "vault_secret");
+    assert_eq!(asked["request"]["requiresHuman"], true);
+    assert_eq!(asked["request"]["metadata"]["requiresHuman"], true);
+    assert_eq!(asked["request"]["metadata"]["vaultService"], "openrouter");
+    assert_eq!(asked["request"]["metadata"]["vaultKind"], "api_key");
+    assert_eq!(asked["request"]["metadata"]["vaultLabel"], "API key");
+
+    // A second ask for the same service/label waits on the same card.
+    let asked_again = rig
+        .agent_rpc(
+            "vault-chat",
+            methods::REQUEST_VAULT_SECRET,
+            json!({ "service": "openrouter", "label": "API key" }),
+        )
+        .await
+        .expect("repeat ask");
+    assert_eq!(asked_again["request"]["id"], request_id);
+
+    // Another chat's bot cannot see it.
+    rig.chat("other-chat", None);
+    let foreign = rig
+        .agent_rpc(
+            "other-chat",
+            methods::GET_VAULT_SECRET_REQUEST,
+            json!({ "requestId": request_id }),
+        )
+        .await
+        .expect_err("another chat's agent must not read the card");
+    assert!(
+        foreign.contains("only a Vault secret request of its own chat"),
+        "unexpected refusal: {foreign}"
+    );
+
+    // The common RespondInput path never resolves a Vault card (even the
+    // person's own app cannot answer it that way), and a bot cannot answer it.
+    let common = rig
+        .core
+        .sessions
+        .respond_input_as(
+            "vault-chat",
+            &request_id,
+            vec![zeron_proto::UserInputAnswer {
+                question_id: "q-vault-secret".into(),
+                labels: vec!["not-a-ref".into()],
+            }],
+            InputActor::human(Some(rig.core.device_id.clone()), "test"),
+            None,
+        )
+        .expect("respond_input_as");
+    assert!(
+        matches!(common, zeron_engine::sessions::RespondInputOutcome::Rejected(_)),
+        "RespondInput must reject VaultSecret: {common:?}"
+    );
+
+    // Only the app on this device can respond, and a bot's attempt is refused
+    // by the agent gate before any handler sees it.
+    let secret = "sk-or-v1-fixture-SECRET-1234567890-abcdef";
+    let bot_answer = rig
+        .agent_rpc(
+            "vault-chat",
+            methods::RESPOND_VAULT_SECRET,
+            json!({ "requestId": request_id, "secret": secret }),
+        )
+        .await
+        .expect_err("agent must not answer a Vault card");
+    assert!(
+        bot_answer.contains("isn't open to agents") || bot_answer.contains("only the person"),
+        "unexpected agent refusal: {bot_answer}"
+    );
+    assert!(rig.core.local_vault.record(&format!("chat-input-{request_id}")).unwrap().is_none());
+
+    // The pending view a bot polls while waiting still carries no value.
+    let pending = rig
+        .agent_rpc(
+            "vault-chat",
+            methods::GET_VAULT_SECRET_REQUEST,
+            json!({ "requestId": request_id }),
+        )
+        .await
+        .expect("poll pending");
+    assert_eq!(pending["status"], "pending");
+    assert!(pending["vaultSecretRef"].is_null(), "{pending}");
+
+    // The person's app submits the masked value: the host writes the Local
+    // Vault and returns only the created reference.
+    let answered = rig
+        .rpc(
+            methods::RESPOND_VAULT_SECRET,
+            json!({ "requestId": request_id, "secret": secret }),
+        )
+        .await
+        .expect("app answers the Vault card");
+    let reference = answered["vaultSecretRef"]
+        .as_str()
+        .expect("vault secret ref")
+        .to_owned();
+    assert_eq!(reference, format!("chat-input-{request_id}"));
+    assert_eq!(answered["request"]["status"], "answered");
+    assert_eq!(answered["request"]["vaultSecretRef"], reference);
+
+    // The secret is stored locally in the Vault (encrypted at rest) and can
+    // be opened by the host, while nothing on disk carries the raw value.
+    let record = rig
+        .core
+        .local_vault
+        .record(&reference)
+        .expect("read vault record")
+        .expect("vault record exists");
+    assert_eq!(record.id, reference);
+    let revealed = rig
+        .core
+        .local_vault
+        .reveal_material(&reference)
+        .expect("host reveals stored secret");
+    assert_eq!(
+        revealed.expose_for_grant().as_str(),
+        Some(secret),
+        "the stored value is the secret the person typed"
+    );
+    drop(revealed);
+    assert!(
+        dir_contains_bytes(rig.dir.path(), secret.as_bytes()).is_none(),
+        "raw secret leaked to disk: {:?}",
+        dir_contains_bytes(rig.dir.path(), secret.as_bytes())
+    );
+
+    // The ledger answer is the reference only — never the secret.
+    let ledger = rig.core.doc_host.input_ledger().unwrap();
+    let row = ledger.get(&request_id, chrono::Utc::now().timestamp_millis()).unwrap().unwrap();
+    assert_eq!(row.status, InputRequestStatus::Answered);
+    assert_eq!(
+        row.answers,
+        Some(vec![zeron_proto::UserInputAnswer {
+            question_id: "q-vault-secret".into(),
+            labels: vec![reference.clone()],
+        }])
+    );
+    assert!(!format!("{row:?}").contains(secret));
+
+    // The bot polling now receives the reference and status only.
+    let polled = rig
+        .agent_rpc(
+            "vault-chat",
+            methods::GET_VAULT_SECRET_REQUEST,
+            json!({ "requestId": request_id }),
+        )
+        .await
+        .expect("poll answered");
+    assert_eq!(polled["status"], "answered");
+    assert_eq!(polled["vaultSecretRef"], reference);
+    assert!(!polled.to_string().contains(secret), "poll leaked the secret");
+    assert!(!answered.to_string().contains(secret), "answer leaked the secret");
+    assert!(!asked.to_string().contains(secret), "ask leaked the secret");
+
+    // The transcript card shows the resolved card without the value.
+    let entries = rig
+        .core
+        .doc_host
+        .open("vault-chat")
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    let part = entries
+        .into_iter()
+        .flat_map(|e| e.parts.clone())
+        .find(|p| matches!(p, zeron_doc::MessagePart::Input { request_id: id, .. } if id == &request_id))
+        .expect("transcript card");
+    let zeron_doc::MessagePart::Input { resolved, answers, .. } = part else {
+        unreachable!()
+    };
+    assert!(resolved);
+    assert_eq!(
+        answers,
+        Some(vec![zeron_proto::UserInputAnswer {
+            question_id: "q-vault-secret".into(),
+            labels: vec![reference],
+        }])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vault_secret_card_cancelled_writes_no_secret_and_keeps_ledger_clean() {
+    let rig = Rig::new();
+    rig.chat("vault-cancel-chat", None);
+    let asked = rig
+        .agent_rpc(
+            "vault-cancel-chat",
+            methods::REQUEST_VAULT_SECRET,
+            json!({ "service": "github", "label": "Token", "kind": "api_key" }),
+        )
+        .await
+        .expect("ask");
+    let request_id = asked["request"]["id"].as_str().unwrap().to_owned();
+
+    let cancelled = rig
+        .rpc(methods::CANCEL_INPUT_REQUEST, json!({ "requestId": request_id }))
+        .await
+        .expect("cancel card");
+    assert_eq!(cancelled["request"]["status"], "cancelled");
+    assert_eq!(cancelled["request"]["answers"], json!([]));
+    assert!(
+        rig.core
+            .local_vault
+            .record(&format!("chat-input-{request_id}"))
+            .unwrap()
+            .is_none(),
+        "a cancelled card must not write the Local Vault"
+    );
+    let polled = rig
+        .agent_rpc(
+            "vault-cancel-chat",
+            methods::GET_VAULT_SECRET_REQUEST,
+            json!({ "requestId": request_id }),
+        )
+        .await
+        .expect("poll cancelled");
+    assert_eq!(polled["status"], "cancelled");
+    assert!(polled["vaultSecretRef"].is_null(), "{polled}");
+    let ledger = rig.core.doc_host.input_ledger().unwrap();
+    let path = ledger.path().to_path_buf();
+    let bytes = std::fs::read(&path).unwrap_or_default();
+    if let Ok(text) = String::from_utf8(bytes) {
+        assert!(!text.contains("chat-input-"), "cancelled ledger should carry no ref: {text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn privileged_command_card_is_human_only_never_stores_or_leaks_the_password() {
+    let rig = Rig::new();
+    rig.chat("sudo-chat", None);
+
+    // A bot asks in its own chat; the card carries the command, where, and why.
+    let asked = rig
+        .agent_rpc(
+            "sudo-chat",
+            methods::REQUEST_PRIVILEGED_COMMAND,
+            json!({
+                "command": "systemctl restart nginx",
+                "cwd": "/tmp",
+                "reason": "Restart nginx so the new site config takes effect.",
+                "timeout_ms": 30000
+            }),
+        )
+        .await
+        .expect("agent asks to run a privileged command");
+    let request_id = asked["request"]["id"].as_str().expect("request id").to_owned();
+    assert_eq!(asked["request"]["kind"], "privileged_command");
+    assert_eq!(asked["request"]["requiresHuman"], true);
+    assert_eq!(asked["request"]["command"], "systemctl restart nginx");
+    assert_eq!(asked["request"]["cwd"], "/tmp");
+    assert_eq!(asked["request"]["status"], "pending");
+    assert!(asked["request"]["result"].is_null(), "{asked}");
+
+    // A second ask for the same command and folder waits on the same card.
+    let asked_again = rig
+        .agent_rpc(
+            "sudo-chat",
+            methods::REQUEST_PRIVILEGED_COMMAND,
+            json!({ "command": "systemctl restart nginx", "cwd": "/tmp" }),
+        )
+        .await
+        .expect("repeat ask");
+    assert_eq!(asked_again["request"]["id"], request_id);
+
+    // Another chat's bot cannot see it.
+    rig.chat("other-sudo-chat", None);
+    let foreign = rig
+        .agent_rpc(
+            "other-sudo-chat",
+            methods::GET_PRIVILEGED_COMMAND_REQUEST,
+            json!({ "requestId": request_id }),
+        )
+        .await
+        .expect_err("another chat's agent must not read the card");
+    assert!(
+        foreign.contains("only a privileged command request of its own chat"),
+        "unexpected refusal: {foreign}"
+    );
+
+    // The common RespondInput path never resolves a privileged command card.
+    let common = rig
+        .core
+        .sessions
+        .respond_input_as(
+            "sudo-chat",
+            &request_id,
+            vec![zeron_proto::UserInputAnswer {
+                question_id: "q-privileged-command".into(),
+                labels: vec!["approved".into()],
+            }],
+            InputActor::human(Some(rig.core.device_id.clone()), "test"),
+            None,
+        )
+        .expect("respond_input_as");
+    assert!(
+        matches!(common, zeron_engine::sessions::RespondInputOutcome::Rejected(_)),
+        "RespondInput must reject PrivilegedCommand: {common:?}"
+    );
+
+    // Only the app on this device can respond, and a bot's attempt is refused
+    // by the agent gate before any handler sees it.
+    let secret = "sudo-fixture-SECRET-1234567890-abcdef";
+    let bot_answer = rig
+        .agent_rpc(
+            "sudo-chat",
+            methods::RESPOND_PRIVILEGED_COMMAND,
+            json!({ "requestId": request_id, "secret": secret }),
+        )
+        .await
+        .expect_err("agent must not answer a privileged command card");
+    assert!(
+        bot_answer.contains("isn't open to agents") || bot_answer.contains("Only the person"),
+        "unexpected agent refusal: {bot_answer}"
+    );
+
+    // The person's app reaches the device-local handler, which refuses an
+    // empty or oversized password without starting sudo.
+    let empty = rig
+        .rpc(
+            methods::RESPOND_PRIVILEGED_COMMAND,
+            json!({ "requestId": request_id, "secret": "" }),
+        )
+        .await
+        .expect_err("empty password");
+    assert_eq!(empty, "the password is empty");
+    let too_long = rig
+        .rpc(
+            methods::RESPOND_PRIVILEGED_COMMAND,
+            json!({ "requestId": request_id, "secret": "x".repeat(16 * 1024 + 1) }),
+        )
+        .await
+        .expect_err("oversized password");
+    assert_eq!(too_long, "the password is too long");
+
+    // The pending view a bot polls while waiting carries no value.
+    let pending = rig
+        .agent_rpc(
+            "sudo-chat",
+            methods::GET_PRIVILEGED_COMMAND_REQUEST,
+            json!({ "requestId": request_id }),
+        )
+        .await
+        .expect("poll pending");
+    assert_eq!(pending["status"], "pending");
+    assert!(pending["result"].is_null(), "{pending}");
+
+    // Nothing on disk holds the password: this flow never stores it.
+    assert!(
+        dir_contains_bytes(rig.dir.path(), secret.as_bytes()).is_none(),
+        "privileged command password leaked to disk"
+    );
+
+    // Cancelling the card leaves nothing in the ledger carrying a secret.
+    let cancelled = rig
+        .rpc(methods::CANCEL_INPUT_REQUEST, json!({ "requestId": request_id }))
+        .await
+        .expect("cancel card");
+    assert_eq!(cancelled["request"]["status"], "cancelled");
+    let polled = rig
+        .agent_rpc(
+            "sudo-chat",
+            methods::GET_PRIVILEGED_COMMAND_REQUEST,
+            json!({ "requestId": request_id }),
+        )
+        .await
+        .expect("poll cancelled");
+    assert_eq!(polled["status"], "cancelled");
+    assert!(polled["result"].is_null(), "{polled}");
+    assert!(dir_contains_bytes(rig.dir.path(), secret.as_bytes()).is_none());
+}

@@ -99,6 +99,8 @@ mod http_error;
 pub mod instance_lock;
 pub mod keep_running;
 pub mod local_import;
+pub mod local_vault;
+pub mod vault_host;
 pub mod managed;
 pub mod mcp_servers;
 mod model_catalogs;
@@ -109,6 +111,7 @@ pub mod peer_registries;
 mod plugin_agents;
 pub mod plugins;
 pub mod presets;
+pub mod privileged;
 pub mod profile;
 pub mod project_actions;
 pub mod registry;
@@ -122,10 +125,16 @@ pub mod run_journal;
 pub mod runner;
 pub mod self_schedule;
 mod send_mode;
+pub mod secret_redaction;
 pub mod sessions;
 mod unread;
 pub mod settings_bot;
 pub mod seeded;
+pub mod shared_bots;
+pub mod shared_bots_sync;
+pub mod shared_quote;
+pub mod shared_redaction;
+pub mod user_identity;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
@@ -171,6 +180,17 @@ pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
+pub use shared_bots::{
+    LocalSharedMembership, SharedBotMemorySnapshot, SharedBotSnapshot, SharedBotStore,
+    SharedBotSyncSource, SharedMessageDraft,
+};
+pub use shared_bots_sync::SharedBotSync;
+pub use shared_quote::{format_shared_memory_quote, format_shared_message_quote};
+pub use shared_redaction::SharedRedactionFilter;
+pub use user_identity::{
+    UserIdentityStore, UserIdentityView, derive_user_id, grant_signing_payload,
+    sign_device_grant, user_id_from_public_key, verify_device_grant, verify_user_id,
+};
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
@@ -205,6 +225,8 @@ pub enum EngineError {
     Harness(#[from] zeron_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("shared redaction blocked: {0}")]
+    SharedRedaction(#[from] zeron_proto::SharedRedactionBlocked),
     #[error("{0}")]
     Other(String),
 }
@@ -408,6 +430,8 @@ pub struct EngineCore {
     pub plugins: plugins::Plugins,
     /// Managed external MCP servers (Vault + local store + OAuth + loopback gateway).
     pub mcp_servers: Arc<mcp_servers::McpServers>,
+    /// Device-local Vault (`{data_dir}/vault/`).
+    pub local_vault: Arc<local_vault::LocalVault>,
     workspace_scope: WorkspaceScope,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
@@ -437,6 +461,10 @@ pub struct EngineCore {
         Arc<std::sync::Mutex<crate::workflow_publish::PublishRetryPolicy>>,
     /// The engine-side watcher for durable workflow waits (issue #845).
     workflow_waits: WorkflowWaits,
+    /// Owner/member Shared Bot persistence under this device's data dir.
+    shared_bots: shared_bots::SharedBotStore,
+    /// The member-side pull-only replica loop for Shared Bots, when peer links exist.
+    shared_bot_sync: std::sync::Mutex<Option<Arc<shared_bots_sync::SharedBotSync>>>,
     /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
     /// off until the runtime's listener starts and records the host it
     /// advertises.
@@ -506,6 +534,11 @@ impl EngineCore {
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
+        // A restart launched from inside an agent turn inherits that turn's
+        // per-run scratch root (and the previous engine deletes it on drop).
+        // Sanitize before any store, recovery, or child reads a dangling temp
+        // path.
+        zeron_launch::sanitize_process_temp_env();
         let data_dir = profile.device_root();
         std::fs::create_dir_all(data_dir)?;
         update_trial::refuse_mid_update(data_dir)?;
@@ -528,6 +561,7 @@ impl EngineCore {
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
+        sessions.set_tool_output_dir(data_dir.join("tool-outputs"));
         // Token usage and API-equivalent cost live in their own append-only
         // store, outside every chat document (issue #680).
         sessions.set_usage_store(usage::UsageStore::new(data_dir));
@@ -861,9 +895,38 @@ impl EngineCore {
             let repos = repos.clone();
             let threads = bot_threads.clone();
             let workflows = doc_host.workflows();
-            let hook_workspace = workspace.clone();
+            // The hook lives in the workspace, which the doc host holds, so a
+            // strong hold here would keep both graphs alive after shutdown.
+            let hook_workspace = workspace.downgrade();
+            let hook_doc_host = doc_host.downgrade();
             workspace.set_chat_archive_hook(Arc::new(move |chat_id| {
-                let workspace = hook_workspace.clone();
+                // Archiving a chat closes every open task tied to it — its
+                // parent conversation, one of its held threads, or a chat its
+                // workflow run works in — before the hook returns, so the task
+                // ledger and the archive flag cannot disagree. A task already
+                // done or cancelled is left untouched.
+                if let Some(host) = hook_doc_host.upgrade() {
+                    if let Some(tasks) = host.tasks() {
+                        match tasks.cancel_for_archived_chat(
+                            chat_id,
+                            host.workflows().as_ref(),
+                            chrono::Utc::now(),
+                        ) {
+                            Ok(moved) => {
+                                for task in &moved {
+                                    host.settle_closed_task(task);
+                                    tracing::info!(task = %task.task_id, chat = %chat_id,
+                                        "a task closed with its archived chat");
+                                }
+                            }
+                            Err(error) => tracing::warn!(chat = %chat_id, %error,
+                                "the archived chat's tasks could not be closed"),
+                        }
+                    }
+                }
+                let Some(workspace) = hook_workspace.upgrade() else {
+                    return;
+                };
                 let repos = repos.clone();
                 let threads = threads.clone();
                 let workflows = workflows.clone();
@@ -1049,9 +1112,19 @@ impl EngineCore {
         // the P2P service, which serves it to that device alone.
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
-        registry.set_account_environment(Arc::new(agent_accounts::PinRunEnvironment(
-            agent_accounts.clone(),
-        )));
+        let local_vault = Arc::new(
+            local_vault::LocalVault::open(data_dir)
+                .map_err(|err| EngineError::Other(format!("open Local Vault: {err}")))?,
+        );
+        agent_accounts.attach_local_vault(local_vault.clone());
+        registry.set_account_environment(Arc::new(
+            local_vault::CompositeRunEnvironment {
+                parts: vec![
+                    Arc::new(agent_accounts::PinRunEnvironment(agent_accounts.clone())),
+                    Arc::new(local_vault::LocalCredentialBroker::open(data_dir)),
+                ],
+            },
+        ));
         // A chat's first run asks the plugins that pin (`run.preparing`).
         {
             let agents = plugins.agents().clone();
@@ -1182,6 +1255,7 @@ impl EngineCore {
             local_import,
             plugins,
             mcp_servers,
+            local_vault,
             workspace_scope,
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
@@ -1193,6 +1267,8 @@ impl EngineCore {
             forge,
             publish_retry_policy,
             workflow_waits,
+            shared_bots: shared_bots::SharedBotStore::new(data_dir),
+            shared_bot_sync: std::sync::Mutex::new(None),
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             direct_hosts_file: std::sync::Mutex::new(None),
             viewer: std::sync::Mutex::new(false),
@@ -1369,6 +1445,19 @@ impl EngineCore {
             .clone()
     }
 
+    /// The Shared Bot store rooted under this device's data dir.
+    pub fn shared_bots(&self) -> shared_bots::SharedBotStore {
+        self.shared_bots.clone()
+    }
+
+    /// The member-side Shared Bot sync loop, when this engine has peer links.
+    pub(crate) fn shared_bot_sync(&self) -> Option<Arc<shared_bots_sync::SharedBotSync>> {
+        self.shared_bot_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Attach the release checker (before building the RPC service).
     pub fn set_updater_wake(&self, handle: tokio::task::JoinHandle<()>) {
         *self
@@ -1482,6 +1571,7 @@ impl EngineCore {
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
         .with_mcp_servers(self.mcp_servers.clone())
+        .with_local_vault(self.local_vault.clone())
         .with_github(self.github.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
@@ -1489,6 +1579,7 @@ impl EngineCore {
         if let Some(links) = self.peer_links() {
             rpc = rpc.with_peer_links(links);
         }
+        rpc = rpc.with_shared_bots(self.shared_bots(), self.shared_bot_sync());
         if let Some(updater) = self.updater() {
             rpc = rpc.with_updater(updater);
         }
@@ -2666,6 +2757,17 @@ impl Engine {
         if !runner::is_cloud_platform() {
             core.start_desktops(config.data_dir.clone());
         }
+        // A hosting engine reads the host book too: peers are additional
+        // links beside its edge, not a re-pointing of it (ADR 0084 §1).
+        // Installed before the direct peer handler's RPC service is built so
+        // that peer-facing RPCs served over the direct connection can check
+        // the same pinned host book.
+        let book_path = direct_hosts_book::HostBook::path_for(
+            &config.data_dir,
+            config.direct_hosts_file.as_deref(),
+        );
+        let peer_links = peer_links::PeerLinks::new(book_path.clone(), core.device_id.clone());
+        core.set_peer_links(peer_links.clone());
         // A hosting engine serves peer RPC over its own listener, through the
         // same RelayGuard the edge relay uses (ADR 0084 §1). Installed after
         // the core exists because the service does; until then the route
@@ -2713,14 +2815,6 @@ impl Engine {
                 }
             }));
         }
-        // A hosting engine reads the host book too: peers are additional
-        // links beside its edge, not a re-pointing of it (ADR 0084 §1).
-        let book_path = direct_hosts_book::HostBook::path_for(
-            &config.data_dir,
-            config.direct_hosts_file.as_deref(),
-        );
-        let peer_links = peer_links::PeerLinks::new(book_path.clone(), core.device_id.clone());
-        core.set_peer_links(peer_links.clone());
         // Each paired peer's registry is read-only here (ADR 0084 §2). The
         // replicas persist beside the local registry and keep their cursors,
         // so a peer that is offline reads as stale, never as an error.
@@ -2729,10 +2823,23 @@ impl Engine {
             book_path.clone(),
             core.device_id.clone(),
             core.workspace.org_id().to_string(),
-            peer_links,
+            peer_links.clone(),
         );
         peer_registries.set_wake(core.workspace.changed_watch());
         core.workspace.set_peer_registries(peer_registries);
+        // Member-side Shared Bot replicas pull from their owner over the same
+        // pinned peer links; the loop stops for a membership the owner revokes.
+        let shared_bot_sync = shared_bots_sync::SharedBotSync::new(
+            core.shared_bots.clone(),
+            core.workspace.docs_store(),
+            peer_links.clone(),
+            core.device_id.clone(),
+        );
+        shared_bot_sync.start();
+        *core
+            .shared_bot_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shared_bot_sync);
 
         // A `pairing_host` viewer rides the paired host's pinned direct
         // `/device/ws`, so it needs a `LinkCache` too (`targetDeviceId`

@@ -396,3 +396,39 @@ pub const ACT: &str = r#"
   }
 })()
 "#;
+
+/// One-shot autofill from a person-approved Vault handoff (§5.4).
+///
+/// `%GENERATION%`, `%ORIGIN%`, `%REF%` and `%VALUE%` are replaced with JSON
+/// literals (never caller JavaScript). The script fills the approved field
+/// and answers only `{ ok: true }` or a short reason; it never reads the
+/// value back, never returns it, and never accepts a field on another
+/// document or origin.
+pub const HANDOFF: &str = r#"
+(() => {
+  const generation = %GENERATION%, origin = %ORIGIN%, ref = %REF%, value = %VALUE%;
+  const state = window.__zeronBrowser;
+  if (!state) return JSON.stringify({ ok: false });
+  state.sync();
+  if (state.generation !== generation) return JSON.stringify({ ok: false });
+  if (location.origin !== origin) return JSON.stringify({ ok: false });
+  const held = ref ? state.refs.get(ref) : null;
+  const el = held ? held.el : null;
+  if (!el || !el.isConnected) return JSON.stringify({ ok: false });
+  try {
+    if (el.focus) el.focus();
+    if (el.isContentEditable) {
+      el.textContent = value;
+    } else {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (setter && setter.set) setter.set.call(el, value); else el.value = value;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return JSON.stringify({ ok: true });
+  } catch (_) {
+    return JSON.stringify({ ok: false });
+  }
+})()
+"#;

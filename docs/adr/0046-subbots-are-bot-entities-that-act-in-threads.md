@@ -828,3 +828,13 @@ concept:
   owns neither subbot nor model.
 - **Preset** — the combination recipes: preview and apply a recipe onto a bot,
   or duplicate the bundled Development preset.
+
+## Amendment (2026-12-17): bot-level read-only removed
+
+The bot-level read-only setting was removed from the Threads section of Bot
+settings and from `BotThreads`; the earlier amendments' `BotThreads.read_only`
+and preset `threads.readOnly` are gone. Read-only remains a capability of a
+named subbot (`Subbot.read_only`), enforced by the same dispatch clamp. Legacy
+rows carrying the removed bot-level field still decode and are ignored on load
+(an old preset declaring only `readOnly` reads as undeclared); a legacy worker
+row migrates only its model, and a bot's own threads are always write-capable.

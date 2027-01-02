@@ -45,6 +45,7 @@ local limits = require("@account/limits")
 local send_mode = require("@account/send_mode")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
+local route = require("@app/screens/shell/route")
 local ModelPicker = require("@ds/model_picker")
 local toast = require("@ds/toast")
 local Links = require("@ds/links")
@@ -774,13 +775,6 @@ local ThreadLimits = ui.component(function(props: { bot: string }): Node
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.limits.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 		row("openPerBot", "panel-bot-info-limits-open", locale.s("panel.bot_info.limits.open_per_bot")),
 		row("maxPerTask", "panel-bot-info-limits-task", locale.s("panel.bot_info.limits.max_per_task")),
 	}
@@ -904,46 +898,24 @@ local SendMode = ui.component(function(props: { bot: string }): Node
 				end,
 			}),
 		},
-		ui.text {
-			locale.t("panel.bot_info.send_mode.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 	}
 end)
 
 -- What **threads** run (issues #307, #316, #365, #387 and #639). This is the
 -- bot's own `threads` setting — the model its threads run when they run as the
--- bot itself, and whether they are read-only — not a subbot entity. It stands
--- in the Model group beside the bot's own conversation model, and it is the
--- layer a workflow role falls back to.
+-- bot itself — not a subbot entity. It stands in the Model group beside the
+-- bot's own conversation model, and it is the layer a workflow role falls back
+-- to.
 --
--- Its model and read-only capability are the person's to set through
--- `SetBotThreads`. A thread either runs as the bot itself or as a named subbot,
--- so there is no worker entity to read or configure.
+-- Its model is the person's to set through `SetBotThreads`. A thread either
+-- runs as the bot itself or as a named subbot, so there is no worker entity to
+-- read or configure, and read-only is a capability of a named subbot only.
 local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local live = ui.computed(function(): sessions.Bot?
 		return live_bot(props.bot)
 	end)
-	-- The switch is its own until the engine's row answers (a pick on its way),
-	-- as the page's controls are.
-	local read_only = ui.use_state(false)
-	local seen = ui.use_state("")
-	ui.effect(function()
-		local now = live:get()
-		local want = if now == nil or now.threads == nil then "" else tostring(now.threads.readOnly == true)
-		if want == seen:peek() then
-			return
-		end
-		seen:set(want)
-		read_only:set(now ~= nil and now.threads ~= nil and now.threads.readOnly == true)
-	end)
 	local function failed(): (any) -> ()
 		return function(err: any)
-			local now = live_bot(props.bot)
-			read_only:set(now ~= nil and now.threads ~= nil and now.threads.readOnly == true)
 			toast.show {
 				title = locale.s("panel.bot_info.worker.failed"),
 				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
@@ -973,7 +945,7 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 			device = now.device,
 			model = threads_model(),
 			memory = "inherit",
-			readOnly = now.threads ~= nil and now.threads.readOnly == true,
+			readOnly = false,
 			done = false,
 			worker = false,
 		} :: any
@@ -988,18 +960,12 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.worker.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 		ui.div {
 			id = "panel-bot-info-worker-model",
 			w_full = true,
 			py = "$space.1",
 			ds.ModelSetting {
+				tone = "field",
 				model = function(): string
 					return subbot_model(threads_subbot())
 				end,
@@ -1037,58 +1003,6 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 					end
 					write(sessions.set_bot_threads({ bot = now.id, model = { inherit = true } }))
 				end,
-			},
-			ui.show(function(): boolean
-				local now = live:get()
-				return now ~= nil and threads_model().inherit
-			end, ui.text {
-				function(): string
-					local s = threads_subbot()
-					return if s then subbots.describe(s) else ""
-				end,
-				w_full = true,
-				wrap = true,
-				text_size = SUB,
-				color = "$text.tertiary",
-			}),
-		},
-		ui.row {
-			w_full = true,
-			items = "center",
-			gap = "$space.2",
-			py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
-			ui.column {
-				grow = 1,
-				min_w = 0,
-				gap = "$zeron.space.hair",
-				ui.text {
-					locale.t("panel.bot_info.worker.read_only"),
-					w_full = true,
-					text_size = SUB,
-					color = "$text.tertiary",
-				},
-				ui.text {
-					locale.t("panel.bot_info.worker.read_only_note"),
-					w_full = true,
-					wrap = true,
-					text_size = SUB,
-					color = "$text.secondary",
-				},
-			},
-			ui.div {
-				id = "panel-bot-info-worker-read-only",
-				shrink = 0,
-				ds.Switch {
-					value = read_only,
-					label = locale.t("panel.bot_info.worker.read_only"),
-					on_change = function(value: boolean)
-						local now = live:peek()
-						if now == nil then
-							return
-						end
-						write(sessions.set_bot_threads({ bot = now.id, readOnly = value }))
-					end,
-				},
 			},
 		},
 		ui.text {
@@ -1134,13 +1048,13 @@ local function role_model_of_pick(value: string, effort: string?, fallback: stri
 	return { harness = harness, model = declared_id(harness, value), reasoning = reasoning }
 end
 
--- What a bot's workflow roles run, in the same words the account's page uses
--- (issue #387): one row per role the templates name, and a single picker per
--- role choosing either a named subbot (in the Subbot tab) or a direct model
--- binding (with reasoning), or resetting to the layer below. A subbot carries
--- its own model configuration; a direct model runs as the bot itself with that
--- model and reasoning. The two are mutually exclusive on the role binding, and
--- the resolved line under the picker says what a run uses.
+-- What a bot's workflow roles run (issue #387): one row per role the templates
+-- name, and a single picker per role choosing either a named subbot (in the
+-- Subbot tab) or a direct model binding (with reasoning), or resetting to the
+-- layer below. A subbot carries its own model configuration; a direct model
+-- runs as the bot itself with that model and reasoning. The two are mutually
+-- exclusive on the role binding; under the picker, only the resolved model is
+-- shown when the picker itself does not already name it.
 local BotRoles = ui.component(function(props: { bot: string }): Node
 	local rows = ui.computed(function(): { subbots.RoleRow }
 		return subbots.bot_roles(props.bot)
@@ -1213,33 +1127,33 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 		end
 		return out
 	end
-	local function layer_words(row: subbots.RoleRow): string
-		if row.override_model then
-			return locale.s("panel.bot_info.roles.override")
-		end
-		local r = row.resolved
-		if r == nil then
-			-- (No resolution to read — a role this device could not resolve yet.)
-			return locale.s("panel.bot_info.roles.unresolved")
-		end
-		local words = if r.layer == "its subbot"
-			then locale.s("panel.bot_info.roles.its_subbot")
-			else locale.s("panel.bot_info.roles.thread_model")
+	local function resolution(row: subbots.RoleRow): Node?
 		local model = subbots.resolved_model(row)
-		return if model == ""
-			then locale.s("panel.bot_info.roles.inherited_unset", { layer = words })
-			else locale.s("panel.bot_info.roles.inherited", { layer = words, model = model })
-	end
-	return ui.column {
-		w_full = true,
-		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.roles.note"),
+		if model == "" then
+			return nil
+		end
+		-- A direct model binding is the picker's own value, and a named subbot's
+		-- model is already shown beside its name: do not repeat what the Select
+		-- already names. Only the "The bot itself" picker leaves the resolved
+		-- model for the line below.
+		if row.override_model ~= nil and row.override_model.model ~= nil then
+			return nil
+		end
+		local subbot = if row.override_subbot then subbots.get(row.override_subbot) else nil
+		if subbot ~= nil and string.find(subbots.describe(subbot), model, 1, true) ~= nil then
+			return nil
+		end
+		return ui.text {
+			model,
 			w_full = true,
 			wrap = true,
 			text_size = SUB,
 			color = "$text.tertiary",
-		},
+		}
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
 		ui.each(rows, function(row: subbots.RoleRow): Node
 			return ui.column {
 				w_full = true,
@@ -1259,6 +1173,9 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 						weight = "$font.weight.medium",
 						color = "$text.primary",
 					},
+					if row.override_subbot ~= nil or row.override_model ~= nil
+						then badge.Badge { locale.t("panel.bot_info.roles.own"), tone = "accent", size = "sm", shape = "pill" }
+						else nil,
 				},
 				-- Who fills the role and what it runs: one picker whose opt-in
 				-- Subbot tab chooses a specialist (its own model configuration
@@ -1269,6 +1186,9 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 					id = `panel-bot-info-role-model-{row.role}`,
 					w_full = true,
 					ds.ModelSetting {
+						-- (The same field-shaped control as the Conversation and
+						-- Threads pickers: one trigger shape for every model row.)
+						tone = "field",
 						model = function(): string
 							return role_model_value(row.override_model)
 						end,
@@ -1283,8 +1203,8 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 							return subbot_options(row)
 						end,
 						allowSubbot = true,
-						none = locale.s("panel.bot_info.roles.bot_itself"),
-						clear_label = locale.s("panel.bot_info.roles.bot_itself"),
+						none = locale.s("panel.bot_info.roles.default"),
+						clear_label = locale.s("panel.bot_info.roles.default"),
 						label = locale.s("panel.bot_info.field.model"),
 						harnesses = function(): { ds.Harness }
 							return chat_store.catalog_for(device()).harnesses or {}
@@ -1323,15 +1243,7 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 						end,
 					},
 				},
-				ui.text {
-					function(): string
-						return layer_words(row)
-					end,
-					w_full = true,
-					wrap = true,
-					text_size = SUB,
-					color = "$text.tertiary",
-				},
+				resolution(row),
 			}
 		end, {
 			key = function(row: subbots.RoleRow): string
@@ -1571,6 +1483,9 @@ local function model_fields(id: string): Node
 		id = "panel-bot-info-model",
 		w_full = true,
 		ds.ModelSetting {
+			-- (A field-shaped control, as the workflow-role rows: a setting row
+			-- one reads as clickable without hovering it.)
+			tone = "field",
 			model = function(): string
 				return wired(binding())
 			end,
@@ -2165,6 +2080,7 @@ local McpServerRow = ui.component(function(props: { bot: string, server: any }):
 		elseif props.server.status == "needsAuth" or props.server.status == "reauthRequired" or props.server.status == "error"
 			then "$zeron.status.failed"
 			else "$text.tertiary"
+	local needs_attention = props.server.enabled and props.server.status ~= "connected"
 	local function revert()
 		local now = live_bot(props.bot)
 		on:set(uses_mcp_server(now, props.server.id))
@@ -2189,6 +2105,16 @@ local McpServerRow = ui.component(function(props: { bot: string, server: any }):
 			ui.text { name, w_full = true, truncate = true, text_size = "$font.size.sm" },
 			ui.text { status_word, w_full = true, truncate = true, text_size = SUB, color = "$text.tertiary" },
 		},
+		ui.show(needs_attention, IconButton {
+			id = `panel-bot-info-mcp-{props.server.id}-settings`,
+			icon = "settings",
+			label = locale.s("panel.bot_info.mcp.settings"),
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				route.settings("mcp")
+			end,
+		}),
 		ds.Switch {
 			value = on,
 			label = locale.s("panel.bot_info.mcp.attach", { name = name }),

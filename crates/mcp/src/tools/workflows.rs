@@ -131,6 +131,12 @@ pub(super) struct WorkflowStateArgs {
     /// `spec`, `eval`, `visual-parity`), when the workflow
     /// declares paths (issue #419).
     path: Option<String>,
+    /// For `start`: the start node the starter names directly (issue #1206):
+    /// the stage the run begins in (`implement`, `reproduce`, `observe`, …).
+    /// Omitted is the path's entry or the template's own entry. A name the
+    /// template does not declare is refused by name.
+    #[serde(alias = "startNode", alias = "entry")]
+    start: Option<String>,
     /// For `start`: the acceptance criteria, which the engine freezes.
     criteria: Option<Vec<String>>,
     /// For `start`: a task name of your own (`chat:<this chat>` when omitted).
@@ -143,7 +149,13 @@ pub(super) struct WorkflowStateArgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowAdvanceArgs {
     /// The stage it moves to (`review`, `fix`, `merge-proposal`, `merge`, `done`).
-    stage: String,
+    /// Omitted when `deposit` names the destination of the current judged gate.
+    stage: Option<String>,
+    /// The destination to deposit with the engine for the current judged gate
+    /// (issue #1206). The reviewer never sees it: its `OK` moves the run here,
+    /// its `NG` returns the work to the parent. A deposit alone moves nothing.
+    #[serde(alias = "destination", alias = "intended")]
+    deposit: Option<String>,
     /// The loop edge it crosses, when the move is a loop (`review-fix`,
     /// `fix-review`): this is what the machine counts, so a fix round is never
     /// reset by a restart. A capped edge is refused past its limit — `review-fix`
@@ -251,7 +263,10 @@ pub(super) struct WorkflowFanoutArgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowMergeArgs {
     /// The merged change request URL (https, in the checkout's repository).
-    url: String,
+    /// Required for `integration: github-pr`; omitted for `local-ff`, where
+    /// the engine performs the local rebase and fast-forward push itself.
+    #[serde(default)]
+    url: Option<String>,
     /// The commit head that was merged, pinned to the checkout HEAD when given.
     #[serde(alias = "head")]
     head_oid: Option<String>,
@@ -330,7 +345,7 @@ pub(super) struct WorkflowScoreArgs {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowVerdictArgs {
-    /// `advance`, `loopBack` or `escalate`.
+    /// `advance` (or `OK`), `loopBack` (or `NG`), or `escalate`.
     verdict: String,
     /// The named outcome the stage declares (`no-change`, `budget-met`), for a
     /// judged stage whose contract lists `outcomes`. A name the stage does not
@@ -370,6 +385,7 @@ impl Tools {
                     self.start_workflow(
                         args.workflow,
                         args.path,
+                        args.start,
                         args.criteria,
                         args.task,
                         args.note,
@@ -413,6 +429,7 @@ impl Tools {
         &self,
         workflow: Option<String>,
         path: Option<String>,
+        start: Option<String>,
         criteria: Option<Vec<String>>,
         task: Option<String>,
         note: Option<String>,
@@ -437,6 +454,7 @@ impl Tools {
                 json!({
                     "workflow": workflow,
                     "path": path,
+                    "start": start,
                     "criteria": criteria,
                     "task": task,
                     "note": note,
@@ -461,19 +479,21 @@ impl Tools {
         &self,
         args: WorkflowAdvanceArgs,
     ) -> anyhow::Result<Value> {
-        let stage = args.stage.trim();
+        let stage = args.stage.as_deref().map(str::trim).unwrap_or_default();
+        let deposit = args.deposit.as_deref().map(str::trim).unwrap_or_default();
         anyhow::ensure!(
-            !stage.is_empty(),
-            "advance needs the `stage` it moves to (the ones the workflow declares are in `workflow_state`)"
+            !stage.is_empty() || !deposit.is_empty(),
+            "advance needs the `stage` it moves to (the ones the workflow declares are in `workflow_state`), or a `deposit` destination for the current judged gate"
         );
         let reply = self
             .zeron
             .call(
                 methods::ADVANCE_WORKFLOW,
                 json!({
-                    "stage": stage,
+                    "stage": if stage.is_empty() { None } else { Some(stage) },
                     "edge": args.edge,
                     "note": args.note,
+                    "deposit": if deposit.is_empty() { None } else { Some(deposit) },
                 }),
             )
             .await?;
@@ -923,10 +943,6 @@ impl Tools {
     /// change request URL (and pinned head) so the engine can verify it and
     /// hand over `merge-receipt`.
     pub(super) async fn workflow_merge(&self, args: WorkflowMergeArgs) -> anyhow::Result<Value> {
-        anyhow::ensure!(
-            !args.url.trim().is_empty(),
-            "workflow_merge needs `url`: the merged change request's https URL in this run's repository"
-        );
         let reply = self
             .zeron
             .call(

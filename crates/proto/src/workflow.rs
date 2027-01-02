@@ -375,6 +375,52 @@ impl MergeMode {
     }
 }
 
+/// How approved work is integrated into the repository (issue #1146): the
+/// workflow's core (frozen criteria, independent reviewer, loop caps, durable
+/// ledger) is independent of the transport that lands the change.
+///
+/// The template declares the strategy, and a path may override it, so the same
+/// stage graph can land work either through a GitHub pull request or locally
+/// with no pull request at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Integration {
+    /// Publish a branch and pull request, post reviews there, and merge the
+    /// pull request on the last move. This is the existing path and the default
+    /// for templates that say nothing.
+    #[default]
+    #[serde(rename = "github-pr")]
+    GitHubPullRequest,
+    /// No pull request: `publish-pr` and `post-review` are recorded as skipped,
+    /// and the last move rebases the work branch onto the default branch and
+    /// fast-forward pushes it to the remote.
+    #[serde(rename = "local-ff")]
+    LocalFastForward,
+}
+
+impl Integration {
+    /// The strategy as a template spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Integration::GitHubPullRequest => "github-pr",
+            Integration::LocalFastForward => "local-ff",
+        }
+    }
+
+    /// The strategy a caller named, when it is one the engine knows.
+    pub fn named(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "github-pr" => Some(Integration::GitHubPullRequest),
+            "local-ff" => Some(Integration::LocalFastForward),
+            _ => None,
+        }
+    }
+
+    /// Every strategy, for a refusal that lists them.
+    pub fn all() -> &'static [Integration] {
+        &[Integration::GitHubPullRequest, Integration::LocalFastForward]
+    }
+}
+
 /// What makes a declared transition fire (issue #301): the trigger the engine
 /// watches, so a template can say where the walk goes without the run's chat
 /// narrating each move.
@@ -1542,18 +1588,17 @@ impl<'de> Deserialize<'de> for WorkflowWhen {
     }
 }
 
-/// One named route through a template (issue #419): `feature`, `tiny`,
-/// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`,
-/// `eval`, `visual-parity`. It names where the run
-/// starts and which stages it may occupy; the routes themselves are still the
-/// template's transitions,
-/// so a path is a name over stages that already exist rather than a graph of its
-/// own.
+/// One named route through a template (issue #419): `feature`, `bug-fix`,
+/// `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`,
+/// `visual-parity`. It names where the run starts and the stages it normally
+/// walks; the routes themselves are still the template's transitions, so a path
+/// is a name over stages that already exist rather than a graph of its own.
 ///
 /// It is a closed vocabulary: a name and a stage set, never a predicate over
-/// scores or artifact text (ADR 0021 rejected that compiler on purpose). A stage
-/// outside the chosen path is not entered, not offered by `next_stages`, and not
-/// recorded in history.
+/// scores or artifact text (ADR 0021 rejected that compiler on purpose). The
+/// path's stage set filters what `next_stages` offers and which declared
+/// transitions belong to the route; a dynamic move by the working AI may still
+/// enter any declared stage (issue #1206).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WorkflowPath {
@@ -1561,14 +1606,21 @@ pub struct WorkflowPath {
     pub name: String,
     /// The stage a run on this path starts in.
     pub entry: String,
-    /// The stages the run may occupy. One the template does not declare is a
-    /// load error; a stage the path leaves out is not walked.
+    /// The stages the route normally walks. One the template does not declare
+    /// is a load error; the path's stage set filters declared transitions and
+    /// `next_stages`, while dynamic moves may still enter other declared stages
+    /// (issue #1206).
     pub stages: Vec<String>,
     /// Who says done on this path, when the path differs from the template:
     /// `confirm` waits for the person's verdict before the terminal stage and
     /// `auto` takes the reviewer's. Absent means the template's `mergeMode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_mode: Option<MergeMode>,
+    /// How this path integrates approved work, when it differs from the
+    /// template (issue #1146): `github-pr` or `local-ff`. Absent means the
+    /// template's `integration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<Integration>,
 }
 
 /// A workflow template as data: the whole vocabulary the machine interprets —
@@ -1607,12 +1659,17 @@ pub struct WorkflowTemplate {
     /// it.
     #[serde(default)]
     pub merge_mode: MergeMode,
+    /// How approved work is integrated (issue #1146): `github-pr` (default) or
+    /// `local-ff`. A path's own `integration` overrides this for runs on it.
+    #[serde(default)]
+    pub integration: Integration,
     /// The edges the machine counts, with the skill's documented limit.
     pub loops: Vec<WorkflowLoop>,
     /// The named routes a run may take (issue #419): a path names an entry
-    /// stage and the stage set the run walks. A run started on one freezes it
-    /// beside the criteria, and no stage the path excludes is entered, offered
-    /// by `next_stages` or recorded in history. Empty means the template has one
+    /// stage and the stages it normally walks. A run started on one freezes it
+    /// beside the criteria; its stage set filters what `next_stages` offers and
+    /// which declared transitions are eligible, while a dynamic move may still
+    /// enter any declared stage (issue #1206). Empty means the template has one
     /// route, its own `entry` and every stage it declares — what every template
     /// was before paths existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1658,10 +1715,11 @@ impl WorkflowTemplate {
         }
     }
 
-    /// Whether `stage` is one the named path may occupy (issue #419): a stage
-    /// the path excludes is not entered, not offered and not recorded. With no
-    /// path named every stage the template declares is walkable, which is what
-    /// a run did before paths existed.
+    /// Whether `stage` is one the named path lists (issue #419): its stage set
+    /// filters what `next_stages` offers and which declared transitions belong
+    /// to the route, though a dynamic move may still enter any declared stage
+    /// (issue #1206). With no path named every stage the template declares is
+    /// included, which is what a run did before paths existed.
     pub fn path_includes(&self, path: Option<&str>, stage: &str) -> bool {
         let Some(name) = path.map(str::trim).filter(|path| !path.is_empty()) else {
             return true;
@@ -1873,7 +1931,6 @@ impl WorkflowTemplate {
                         (TransitionOn::Outcome, None) => false,
                         _ => true,
                     }
-                    && self.path_includes(path, &step.to)
             })
             .collect();
         if let Some(named) = path {
@@ -1922,19 +1979,20 @@ impl WorkflowTemplate {
         self.next_stages_on(None, from)
     }
 
-    /// The stages a run **on `path`** may move to from `from` (issue #419): the
+    /// The stages a run **on `path`** is offered from `from` (issue #419): the
     /// template's transitions resolved through
     /// [`WorkflowTemplate::transition_candidates`], so a path modifier wins
     /// over an unqualified fallback and another path's modifier is never
     /// offered, and targets are filtered to the path's stage set. Without a path
     /// every declared target is offered, which is what a run did before paths
-    /// existed, and a stage the path excludes is never one of them.
+    /// existed. This lists declared transitions only: a dynamic move may still
+    /// enter any declared stage (issue #1206).
     pub fn next_stages_on(&self, path: Option<&str>, from: &str) -> Vec<&str> {
         // Whether the template declares any step out of this stage at all: a
         // template that declares none is walked by its bot, and only then is
-        // "every stage the path allows" the right answer. A stage whose steps
-        // all land outside the path offers nothing, which is the truth rather
-        // than a list the run cannot take.
+        // every other declared stage the right answer. A stage whose steps all
+        // land outside the path offers nothing, which is the truth rather than
+        // a list the run cannot take.
         let declared_here = self
             .transitions
             .iter()
@@ -1946,11 +2004,10 @@ impl WorkflowTemplate {
             .iter()
             .map(String::as_str)
             .filter(|stage| !stage.eq_ignore_ascii_case(from.trim()))
-            .filter(|stage| self.path_includes(path, stage))
             .collect()
     }
 
-    /// The declared stages a run on `path` may move to from `from`, resolved
+    /// The declared transition targets offered from `from` on `path`, resolved
     /// through [`WorkflowTemplate::transition_candidates`] so path modifiers
     /// win over unqualified fallbacks and the path's stage set filters targets.
     /// Empty for a template that declares no transitions from `from`.
@@ -2040,9 +2097,6 @@ impl WorkflowTemplate {
         stage: &str,
         path: Option<&str>,
     ) -> Vec<&WorkflowTransition> {
-        if !self.path_includes(path, stage) {
-            return Vec::new();
-        }
         self.transitions
             .iter()
             .filter(|step| {
@@ -2065,6 +2119,16 @@ impl WorkflowTemplate {
             .and_then(|name| self.path(name))
             .and_then(|path| path.merge_mode)
             .unwrap_or(self.merge_mode)
+    }
+
+    /// How a run on `path` integrates approved work (issue #1146): the path's
+    /// own `integration` when it sets one, otherwise the template's.
+    pub fn integration_for(&self, path: Option<&str>) -> Integration {
+        path.map(str::trim)
+            .filter(|path| !path.is_empty())
+            .and_then(|name| self.path(name))
+            .and_then(|path| path.integration)
+            .unwrap_or(self.integration)
     }
 
     /// Who says the last word for the moves out of `stage` on `path` that end
@@ -2097,6 +2161,7 @@ impl WorkflowTemplate {
             // Who says done (issue #298): read back rather than inferred from
             // a refusal, so a caller knows whether it still owes a person.
             "mergeMode": self.merge_mode.as_str(),
+            "integration": self.integration.as_str(),
             "stages": self.stages,
             // The named routes a run may take (issue #419): read back so a
             // caller choosing one sees where each starts and what it covers.
@@ -2108,6 +2173,9 @@ impl WorkflowTemplate {
                 });
                 if let Some(mode) = path.merge_mode {
                     view["mergeMode"] = serde_json::json!(mode.as_str());
+                }
+                if let Some(integration) = path.integration {
+                    view["integration"] = serde_json::json!(integration.as_str());
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -2258,8 +2326,10 @@ impl Verdict {
 
     pub fn parse(text: &str) -> Option<Verdict> {
         match text.trim().to_ascii_lowercase().as_str() {
-            "advance" | "pass" | "done" => Some(Verdict::Advance),
-            "loopback" | "loop-back" | "loop_back" | "loop" | "fix" => Some(Verdict::LoopBack),
+            "advance" | "pass" | "done" | "ok" => Some(Verdict::Advance),
+            "loopback" | "loop-back" | "loop_back" | "loop" | "fix" | "ng" => {
+                Some(Verdict::LoopBack)
+            }
             "escalate" | "escalation" | "human" => Some(Verdict::Escalate),
             _ => None,
         }
@@ -2733,15 +2803,21 @@ pub struct WorkflowRun {
     pub cwd: Option<String>,
     /// The workflow's id (`development`, or a template the bot wrote).
     pub workflow: String,
-    /// The named route the run walks (issue #419): `feature`, `tiny`,
-    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`,
-    /// `spec`, `eval`, `visual-parity`. Frozen with the
-    /// criteria at start, so the stages it excludes are never entered, offered
-    /// or recorded. `None` for a
+    /// The named route the run walks (issue #419): `feature`, `bug-fix`,
+    /// `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`,
+    /// `visual-parity`. Frozen with the
+    /// criteria at start. `None` for a
     /// run that named none (the template's own default route) and for a row
     /// written before paths existed: those walk every stage, as they always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The destination the parent work thread deposited with the engine for
+    /// the current judged gate (issue #1206). It is held here rather than shown
+    /// to the reviewer, so the reviewer judges only the criteria and the diff;
+    /// an `OK` verdict advances to this stage and an `NG` returns the work to
+    /// the parent. Cleared when the run moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
     /// The template as it stood when the run started (issue #145): the stages,
     /// the counted edges, the contracts. It is a copy rather than a lookup, so
     /// editing the YAML afterwards does not change a run in flight. `None` for a
@@ -3425,6 +3501,7 @@ mod tests {
             cwd: None,
             workflow: "development".into(),
             path: None,
+            destination: None,
             stage: "implement".into(),
             criteria: vec!["tests pass".into()],
             criteria_frozen_at: Some(now),
@@ -3611,12 +3688,11 @@ mod tests {
             template.next_stages_on(Some("feature"), "implement"),
             vec!["review"]
         );
-        // A stage whose steps all land outside the path offers nothing, which
-        // is the truth rather than a list the run cannot take.
-        assert!(
-            template
-                .next_stages_on(Some("perf"), "implement")
-                .is_empty()
+        // Issue #1206: the path's stage set no longer hard-blocks a
+        // destination; the working AI may choose any declared transition target.
+        assert_eq!(
+            template.next_stages_on(Some("perf"), "implement"),
+            vec!["review"]
         );
         assert_eq!(
             template.next_stages_on(Some("perf"), "measure"),

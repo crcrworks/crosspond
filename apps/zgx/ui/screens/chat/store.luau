@@ -43,9 +43,11 @@ export type Draft = Transcript.Draft
 -- What the agent asks, waiting on an answer: an approval, or a question.
 export type Ask = {
 	request: string,
-	kind: "approval" | "question",
+	kind: "approval" | "question" | "vault" | "privileged",
 	approval: any?,
 	question: any?,
+	vault: any?,
+	privileged: any?,
 }
 export type Session = {
 	id: string,
@@ -295,6 +297,12 @@ function M.paste_image(): any
 	return ui.call("chat.paste_image", nil)
 end
 
+-- A sketch pad's picture (base64 PNG) written out as a file to attach
+-- (src/sketch.rs): a promise of its path.
+function M.save_sketch(png: string): any
+	return ui.call("chat.sketch_save", png)
+end
+
 -- A send in this device's outbox (still uploading, or stopped) taken out for
 -- good, with its prompt shown as on its way: a promise of whether it was
 -- still there. An engine from before it can refuses it "unsupported".
@@ -342,6 +350,37 @@ function M.answer(id: string, request: string, answer: { values: { string }, tex
 		values = answer.values,
 		text = answer.text,
 	}))
+end
+
+-- A Vault secret card's masked submit: the host writes the value straight
+-- into this device's Local Vault and closes the card with only its reference.
+function M.answer_vault(id: string, request: string, secret: string)
+	quietly(ui.call("chat.respond", {
+		id = id,
+		request = request,
+		decision = "secret",
+		text = secret,
+	}))
+end
+
+-- A Vault secret card closed without entering anything.
+function M.cancel_vault(id: string, request: string)
+	quietly(ui.call("chat.cancel_vault", { id = id, request = request }))
+end
+
+-- An administrator-command card's masked submit: the host hands the
+-- password in memory to its one-shot sudo executor; it is never stored.
+function M.answer_privileged(id: string, request: string, secret: string)
+	quietly(ui.call("chat.respond", {
+		id = id,
+		request = request,
+		decision = "privileged",
+		text = secret,
+	}))
+end
+
+function M.cancel_privileged(id: string, request: string)
+	quietly(ui.call("chat.cancel_privileged", { id = id, request = request }))
 end
 
 function M.configure(id: string, patch: { [string]: any })

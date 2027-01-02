@@ -23,14 +23,12 @@ mod tests {
     #[test]
     fn configure_loads_the_default_timeout_extension() {
         let source = include_str!("bash_timeout.mjs");
-        let marker = "DEFAULT_BASH_TIMEOUT_SECS = ";
+        let marker = "export const DEFAULT_BASH_TIMEOUT_SECS = ";
         let start = source.find(marker).expect("extension names its default") + marker.len();
         let end = source[start..].find(';').expect("default is a complete value");
         let default: u64 = source[start..start + end].parse().expect("default is a number");
-        assert!(
-            (600..=900).contains(&default),
-            "the default stays in the agreed 10-15 minute range"
-        );
+        assert_eq!(default, zeron_proto::THREAD_TOOL_TIMEOUT_SECS);
+        assert!(source.contains("MAIN_CHAT_BASH_TIMEOUT_SECS = 30"));
         assert!(
             source.contains("event.toolName !== \"bash\""),
             "only Pi's bash tool gets the guard"
@@ -39,6 +37,8 @@ mod tests {
             source.contains("event.input.timeout === undefined"),
             "only an omitted timeout is replaced"
         );
+        assert!(source.contains("tool_result"), "the timeout result gets a notice");
+        assert!(source.contains("thread: child"), "the notice names existing automation");
 
         let mut cmd = Command::new("pi");
         let scratch = configure(&mut cmd).unwrap();

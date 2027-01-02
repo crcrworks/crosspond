@@ -65,9 +65,12 @@ fn clean_binding(mut binding: BotBinding) -> BotBinding {
     binding
 }
 
-fn clean_threads(mut threads: BotThreads) -> BotThreads {
+/// Clean a declared threads setting. An empty declaration — including a legacy
+/// payload carrying only the removed `readOnly` field — is no declaration at
+/// all, so applying the preset leaves the bot's threads setting alone.
+fn clean_threads(mut threads: BotThreads) -> Option<BotThreads> {
     threads.model = threads.model.map(clean_binding);
-    threads
+    (!threads.is_empty()).then_some(threads)
 }
 
 fn clean_tool_profile(mut profile: zeron_proto::BotToolProfile) -> Result<zeron_proto::BotToolProfile, String> {
@@ -107,18 +110,22 @@ impl EngineRpc {
     /// Make sure every model a preset names is offered by this device exactly
     /// as a bot's own binding is checked (native parity, never swapped).
     pub(super) async fn validate_preset_bindings(&self, preset: &Preset) -> Result<(), RpcError> {
+        // Presets are account-level recipes, so a declared binding may belong
+        // to a harness installed on another device. Check everything this
+        // device can check, and leave a harness it lacks installed to the
+        // device that has it (instead of a local binary-not-found refusal).
         if let Some(binding) = preset.backend.as_ref() {
-            self.check_binding(binding).await?;
+            self.check_preset_binding(binding, false).await?;
         }
         if let Some(binding) = preset.threads.as_ref().and_then(|threads| threads.model.as_ref()) {
-            self.check_binding(binding).await?;
+            self.check_preset_binding(binding, false).await?;
         }
         for binding in &preset.roles {
             if let Some(model) = binding.model.as_ref() {
                 // A role is a model binding where it is used: a work role runs a
                 // standard model, a decision role may name a Decision Model
                 // (Gemini, Jev, …), capability checked through the catalog.
-                self.check_decision_binding(model).await?;
+                self.check_preset_binding(model, true).await?;
             }
         }
         Ok(())
@@ -311,7 +318,7 @@ impl EngineRpc {
         let description =
             recipes::clean_description(p.description.as_deref()).map_err(RpcError::BadParams)?;
         let backend = p.backend.map(clean_binding);
-        let threads = p.threads.map(clean_threads);
+        let threads = p.threads.and_then(clean_threads);
         let tool_profile = p
             .tool_profile
             .map(clean_tool_profile)
@@ -448,7 +455,7 @@ impl EngineRpc {
             changed = true;
         } else if let Some(backend) = p.backend {
             let backend = clean_binding(backend);
-            self.check_binding(&backend).await?;
+            self.check_preset_binding(&backend, false).await?;
             preset.backend = Some(backend);
             changed = true;
         }
@@ -457,10 +464,10 @@ impl EngineRpc {
             changed = true;
         } else if let Some(threads) = p.threads {
             let threads = clean_threads(threads);
-            if let Some(model) = threads.model.as_ref() {
-                self.check_binding(model).await?;
+            if let Some(model) = threads.as_ref().and_then(|threads| threads.model.as_ref()) {
+                self.check_preset_binding(model, false).await?;
             }
-            preset.threads = Some(threads);
+            preset.threads = threads;
             changed = true;
         }
         if p.clear_tool_profile {
@@ -476,7 +483,7 @@ impl EngineRpc {
                 recipes::clean_roles(clean_role_models(roles)).map_err(RpcError::BadParams)?;
             for binding in &roles {
                 if let Some(model) = binding.model.as_ref() {
-                    self.check_decision_binding(model).await?;
+                    self.check_preset_binding(model, true).await?;
                 }
             }
             preset.roles = roles;
