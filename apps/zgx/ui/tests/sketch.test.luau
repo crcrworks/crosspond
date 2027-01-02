@@ -132,7 +132,7 @@ test("sketch: toolbar and footer controls nest inside the pill's corners", funct
 end)
 
 test("sketch: every toolbar glyph is centered inside its circular button", function()
-	local app = chat(1000, 1200)
+	local app = chat(1239, 821)
 	open_sketch(app)
 	local buttons = {
 		"composer-sketch-tool-select",
@@ -146,19 +146,26 @@ test("sketch: every toolbar glyph is centered inside its circular button", funct
 		"composer-sketch-clear",
 		"composer-sketch-minimize",
 	}
-	for _, id in ipairs(buttons) do
-		local button = box(app, `#{id}`)
-		local glyph = glyph_box(app, `#{id}`)
-		expect(button[3]).to_be(24)
-		expect(button[4]).to_be(24)
-		expect(glyph[3]).to_be(16)
-		expect(glyph[4]).to_be(16)
-		-- A 16-point glyph in a 24-point circle leaves the same 4-point
-		-- inset on all four sides; any asymmetry moves the glyph off centre.
-		expect(glyph[1] - button[1]).to_be(4)
-		expect(glyph[2] - button[2]).to_be(4)
-		expect(button[1] + button[3] - glyph[1] - glyph[3]).to_be(4)
-		expect(button[2] + button[4] - glyph[2] - glyph[4]).to_be(4)
+	-- Odd window sizes leave the toolbar's centered row on a half-point, so
+	-- check that the glyph and its circular button still share one grid at
+	-- odd and even widths alike.
+	for _, size in ipairs({ { 1239, 821 }, { 1240, 820 }, { 1241, 821 }, { 1000, 1200 }, { 1239, 821 } }) do
+		app:resize(size[1], size[2])
+		app:frames(30)
+		for _, id in ipairs(buttons) do
+			local button = box(app, `#{id}`)
+			local glyph = glyph_box(app, `#{id}`)
+			expect(button[3]).to_be(24)
+			expect(button[4]).to_be(24)
+			expect(glyph[3]).to_be(16)
+			expect(glyph[4]).to_be(16)
+			-- A 16-point glyph in a 24-point circle leaves the same 4-point
+			-- inset on all four sides; any asymmetry moves the glyph off centre.
+			expect(glyph[1] - button[1]).to_be(4)
+			expect(glyph[2] - button[2]).to_be(4)
+			expect(button[1] + button[3] - glyph[1] - glyph[3]).to_be(4)
+			expect(button[2] + button[4] - glyph[2] - glyph[4]).to_be(4)
+		end
 	end
 	expect(app:error()).to_be(nil)
 end)

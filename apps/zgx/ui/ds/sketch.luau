@@ -787,6 +787,11 @@ function M.Sketch(props: Props): Node
 		ui.row {
 			id = "composer-sketch-toolbar",
 			theme = nested_theme(tool_radius),
+			-- Snap the whole toolbar to whole points: the centered row otherwise
+			-- lands on a half-point at odd widths, its rounded button boxes and
+			-- its rasterized glyphs snap to whole pixels differently and the
+			-- glyph drifts ~1 point right of the button's center.
+			snap = true,
 			w_full = true,
 			shrink = 0,
 			items = "center",

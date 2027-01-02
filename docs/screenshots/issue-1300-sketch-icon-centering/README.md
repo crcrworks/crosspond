@@ -1,9 +1,9 @@
 # Center Sketch toolbar glyphs in their circular buttons (issue #1300)
 
 Offscreen `audit_shots` captures of the chat composer at a 1240×820 viewport,
-2x pixels, with a pen dot on the paper so Undo/Redo/Clear are enabled. The
-Rectangle tool is hovered in the toolbar shots; Undo is hovered in the undo
-shots.
+2x pixels, with a pen dot on the paper so Undo/Redo/Clear are enabled, plus
+1x toolbar captures at an odd 1239×820 viewport. The Rectangle tool is hovered
+in the toolbar shots; Undo is hovered in the undo shots.
 
 - `before-toolbar-dark.png`, `after-toolbar-dark.png`: the whole Sketch toolbar
   with Rectangle hovered, dark scheme, before and after the glyph bounds
@@ -18,6 +18,15 @@ shots.
   the history buttons with Undo hovered. Before, the Undo arrow sat about 1
   point below the circle's centre (and its mirror, Redo, did too); after, both
   history arrows and the Clear bin are centered in their circles.
+- `before-odd-width-toolbar-dark.png`, `after-odd-width-toolbar-dark.png`: a
+  658 × 51 crop of the toolbar at 1x from a 1239-wide window with Rectangle
+  hovered. At an odd width the centered row landed on a half-point, so the
+  button circles and their rasterized glyphs snapped to different pixels and
+  every glyph drifted 1 point right of its circle (visible even on Rectangle,
+  which was already centered at the even 2x viewport). Snapping the toolbar
+  row to whole points puts both on the same grid: before → after x offsets
+  from each 24-point button's centre for all ten buttons are +1.0 px → 0.0 px,
+  with the y offsets unchanged at 0.0 px.
 
 The painted glyph bounds were measured relative to each 24-point button center
 at 2x (2480×1640). Before → after offsets in pixels from the button center:
@@ -36,8 +45,11 @@ at 2x (2480×1640). Before → after offsets in pixels from the button center:
 | Minimize | (0.0, 0.0) | (0.0, 0.0) |
 
 The layout inset is unchanged: every button is 24×24 with its 16×16 glyph
-inset 4 points on all four sides, preserving the 24-point circle and the
-pill's concentric corner alignment.
+inset 4 points on all four sides at odd and even widths alike, preserving the
+24-point circle and the pill's concentric corner alignment. The two parts of
+the fix are the four SVG glyph bounds above (ink centers) and `snap = true` on
+`#composer-sketch-toolbar` (whole-point alignment of the centered row at odd
+widths).
 
 Captured from this branch (`after`) and with the four changed SVG assets
 restored to `bda7849b8` (`before`) using the same fixture and steps:
