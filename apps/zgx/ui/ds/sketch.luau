@@ -49,6 +49,14 @@ type Gesture = {
 	moved: boolean?,
 }
 
+-- Pointer bookkeeping stays out of signals: a gesture is read by handlers,
+-- never drawn; the drawing's own state carries what shows. `space` is the
+-- held-Space pan, regardless of the tool chosen.
+local gesture: Gesture? = nil
+local space = false
+local next_id = 0
+local cursor = ui.state("composer_sketch_cursor", "crosshair" :: Cursor)
+
 local function idle_cursor(tool: Tool): Cursor
 	if tool == "pan" then
 		return "grab"
@@ -210,6 +218,9 @@ end
 local M = {}
 
 export type Props = {
+	-- The chat whose pad this is: its drawing, history, tool and view are kept
+	-- per chat, so switching away and back preserves this session alone.
+	chat: string?,
 	-- Cancel/Escape: discard the drawing and close the session.
 	on_close: () -> (),
 	-- Minimize: hide the pad, keeping its drawing, history and view in memory.
@@ -217,38 +228,48 @@ export type Props = {
 	-- Whether the pad is put away (it stays mounted while minimized).
 	minimized: () -> boolean,
 	on_attach: (png: string) -> (),
-	-- The chat this pad belongs to; its state is keyed by it so it survives
-	-- switching to another chat and back.
-	session: string?,
 	class: string?,
 }
 
 function M.Sketch(props: Props): Node
-	local session = props.session or ""
-	local function stored<T>(name: string, initial: T): State<T>
-		return ui.state(`composer_sketch:{session}:{name}`, initial)
+	-- A chat's drawing outlives this component being put away for another chat
+	-- (the composer swaps nodes by chat), so its signals are keyed by chat.
+	-- A finished session (Cancel, Escape, Attach) resets them below.
+	local chat = props.chat or ""
+	local owner = if chat == "" then "new" else "chat:" .. chat
+	local function kept<T>(key: string, initial: T): State<T>
+		return ui.state(`composer_sketch:{owner}:{key}`, initial)
 	end
-	local items = stored("items", {} :: { Stroke })
-	local past = stored("past", {} :: { { Stroke } })
-	local future = stored("future", {} :: { { Stroke } })
-	local tool = stored("tool", "pen" :: Tool)
-	local selected = stored("selected", {} :: { number })
-	local view = stored("view", { x = 0, y = 0, zoom = 1 })
-	local board = stored("board", { w = 640, h = 360 })
-	local generating = stored("generating", false)
-	-- Pointer bookkeeping stays out of signals: a gesture is read by handlers,
-	-- never drawn; the drawing's own state carries what shows. `space` is the
-	-- held-Space pan, regardless of the tool chosen. All of it belongs to this
-	-- pad instance, not to the module, so another chat's pad cannot touch it.
+	local items = kept("items", {} :: { Stroke })
+	local past = kept("past", {} :: { { Stroke } })
+	local future = kept("future", {} :: { { Stroke } })
+	local tool = kept("tool", "pen" :: Tool)
+	local selected = kept("selected", {} :: { number })
 	local marquee = ui.use_state(nil :: { x: number, y: number, w: number, h: number }?)
-	local gesture: Gesture? = nil
-	local space = false
-	local next_id = 0
-	for _, s in items:peek() do
-		next_id = math.max(next_id, s.id)
-	end
-	local cursor = ui.use_state(idle_cursor(tool:peek()) :: Cursor)
+	local view = kept("view", { x = 0, y = 0, zoom = 1 })
+	local board = ui.use_state({ w = 640, h = 360 })
+	local generating = ui.use_state(false)
 	local alive = true
+
+	local function reset_session()
+		ui.batch(function()
+			items:set({})
+			past:set({})
+			future:set({})
+			tool:set("pen")
+			selected:set({})
+			marquee:set(nil)
+			view:set({ x = 0, y = 0, zoom = 1 })
+		end)
+		gesture = nil
+		space = false
+		cursor:set(idle_cursor("pen"))
+	end
+
+	local function close()
+		reset_session()
+		props.on_close()
+	end
 
 	ui.on_cleanup(function()
 		alive = false
@@ -374,27 +395,6 @@ function M.Sketch(props: Props): Node
 		items:set(kept)
 		selected:set({})
 		return true
-	end
-
-	local function discard()
-		items:set({})
-		past:set({})
-		future:set({})
-		tool:set("pen")
-		selected:set({})
-		marquee:set(nil)
-		view:set({ x = 0, y = 0, zoom = 1 })
-		board:set({ w = 640, h = 360 })
-		generating:set(false)
-		next_id = 0
-		gesture = nil
-		space = false
-		cursor:set("crosshair")
-	end
-
-	local function close()
-		discard()
-		props.on_close()
 	end
 
 	local function zoom_about(factor: number, sx: number, sy: number)
@@ -735,7 +735,7 @@ function M.Sketch(props: Props): Node
 			end
 			generating:set(false)
 			if ok and type(result) == "string" and result ~= "" then
-				discard()
+				reset_session()
 				props.on_attach(result)
 			end
 		end)
@@ -876,9 +876,6 @@ function M.Sketch(props: Props): Node
 		on_mount = function(el: any)
 			board_el = el
 			cursor:set(idle_cursor(tool:peek()))
-			if props.minimized() then
-				return
-			end
 			-- (The menu that opened the pad takes focus back as it closes; try
 			-- again over the next frames until the board has the keys.)
 			if el:focus() then
@@ -886,7 +883,7 @@ function M.Sketch(props: Props): Node
 			end
 			local tries = 0
 			local function take()
-				if not alive or props.minimized() then
+				if not alive then
 					return
 				end
 				tries += 1
