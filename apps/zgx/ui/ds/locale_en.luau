@@ -565,6 +565,7 @@ return {
 	["ds.composer.sketch.zoom_out"] = "Zoom out",
 	["ds.composer.sketch.cancel"] = "Cancel",
 	["ds.composer.sketch.confirm"] = "Attach sketch",
+	["ds.composer.sketch.minimize"] = "Minimize",
 	["ds.markdown.fit_content"] = "Fit content",
 	["ds.markdown.copy_code"] = "Copy code",
 	["ds.markdown.copied"] = "Copied",

@@ -710,7 +710,8 @@
         "zoom_in": "Zoom in",
         "zoom_out": "Zoom out",
         "cancel": "Cancel",
-        "confirm": "Attach sketch"
+        "confirm": "Attach sketch",
+        "minimize": "Minimize"
       }
     },
     "markdown": {

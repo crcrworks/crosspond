@@ -19,8 +19,10 @@
 -- (`notice`), never words to parse: `chat.rs` `message_in`.
 --
 -- `test_bot_card_streaming`: Ada's reply is being written (its work live, its
--- working state in the card), else settled. `test_bot_card_scroll`: the
--- conversation's length, for a view whose rows move.
+-- working state in the card), else settled. `test_bot_card_last_streaming`:
+-- the conversation's last reply is being written, so settling it exercises
+-- the lane a reply keeps. `test_bot_card_scroll`: the conversation's length,
+-- for a view whose rows move.
 --
 -- Here, beside app.luau, as a mounted script loads modules from its own
 -- directory down.
@@ -31,6 +33,7 @@ ds.setup()
 local T = require("@ds/transcript")
 
 local streaming = ui.state("test_bot_card_streaming", false)
+local last_streaming = ui.state("test_bot_card_last_streaming", false)
 -- (What the outbound mail row opened: the chat id and its title, so a test can
 -- see the target-chat link reach the app's own open-chat seam.)
 local opened = ui.state("test_bot_open_chat", "")
@@ -91,6 +94,7 @@ end
 
 local messages = ui.computed(function(): { any }
 	local live = streaming:get()
+	local last_live = last_streaming:get()
 	return {
 		{
 			id = "p1",
@@ -236,8 +240,9 @@ local messages = ui.computed(function(): { any }
 			id = "a5",
 			role = "assistant",
 			text = "The migration failed at the schema dump; I'll try it again narrower.",
-			at = "9:23 AM",
-			copy = "The migration failed at the schema dump; I'll try it again narrower.",
+			streaming = last_live,
+			at = if last_live then nil else "9:23 AM",
+			copy = if last_live then nil else "The migration failed at the schema dump; I'll try it again narrower.",
 			speaker = { kind = "bot", id = "Ada" },
 			turn = "n3",
 		},

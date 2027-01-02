@@ -5,6 +5,7 @@
 -- strokes, framed to their bounds and sent as a PNG.
 
 local Button = require("@self/button")
+local control = require("@self/control")
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
 local locale = require("@self/locale")
@@ -210,7 +211,12 @@ end
 local M = {}
 
 export type Props = {
+	-- Cancel/Escape: discard the drawing and close the session.
 	on_close: () -> (),
+	-- Minimize: hide the pad, keeping its drawing, history and view in memory.
+	on_minimize: () -> (),
+	-- Whether the pad is put away (it stays mounted while minimized).
+	minimized: () -> boolean,
 	on_attach: (png: string) -> (),
 	class: string?,
 }
@@ -475,7 +481,7 @@ function M.Sketch(props: Props): Node
 	end
 
 	local function key(e: KeyEvent): boolean
-		if e.editing then
+		if props.minimized() or e.editing then
 			return false
 		end
 		if e.key == "Escape" then
@@ -527,12 +533,22 @@ function M.Sketch(props: Props): Node
 	end
 
 	local function key_up(k: string): boolean
+		if props.minimized() then
+			return false
+		end
 		if k == " " and space then
 			space = false
 			cursor:set(if gesture and gesture.kind == "pan" then "grabbing" else idle_cursor(tool:peek()))
 			return true
 		end
 		return false
+	end
+
+	local function minimize()
+		gesture = nil
+		space = false
+		cursor:set(idle_cursor(tool:peek()))
+		props.on_minimize()
 	end
 
 	local function attach()
@@ -582,6 +598,7 @@ function M.Sketch(props: Props): Node
 
 	local function tool_button(name: Tool, icon: Icon.Name, label_key: string): Node
 		return IconButton {
+			id = "composer-sketch-tool-" .. name,
 			icon = icon,
 			label = locale.t(label_key),
 			size = "md",
@@ -659,6 +676,7 @@ function M.Sketch(props: Props): Node
 		rounded = "$radius.sm",
 	}
 
+	local board_el: any = nil
 	local board_node = ui.overlay {
 		id = "composer-sketch-board",
 		grow = 1,
@@ -672,6 +690,7 @@ function M.Sketch(props: Props): Node
 			return cursor:get()
 		end,
 		on_mount = function(el: any)
+			board_el = el
 			cursor:set(idle_cursor(tool:peek()))
 			-- (The menu that opened the pad takes focus back as it closes; try
 			-- again over the next frames until the board has the keys.)
@@ -716,6 +735,38 @@ function M.Sketch(props: Props): Node
 		marks,
 	}
 
+	-- Restored from its chip: the board takes the keys again.
+	ui.effect(function()
+		if props.minimized() then
+			return
+		end
+		local el = board_el
+		if el then
+			ui.after(0, function()
+				if alive and not props.minimized() then
+					el:focus()
+				end
+			end)
+		end
+	end)
+
+	-- The toolbar and attach row sit inside the pill's 1-point edge. Make
+	-- each control a full pill/circle whose corner meets the pill's own at
+	-- the same centre: its padding is the pill's inner corner less the
+	-- control's half height, so the curves nest instead of fighting.
+	local shell_corner = control.nest("$zeron.composer.radius", 1)
+	local tool_height = (ui.theme.get("zeron.icon_button.md") :: number?) or 24
+	local tool_radius = math.min(tool_height / 2, shell_corner)
+	local tool_pad = math.max(0, shell_corner - tool_radius)
+	local action_radius = math.min(control.H.sm / 2, shell_corner)
+	local action_pad = math.max(0, shell_corner - action_radius)
+	local function nested_theme(radius: number): { [string]: any }
+		return {
+			radius = { sm = radius, md = radius, lg = radius, xl = radius },
+			zeron = { icon_button = { radius = radius } },
+		}
+	end
+
 	return ui.column {
 		id = "composer-sketch",
 		class = props.class,
@@ -726,18 +777,21 @@ function M.Sketch(props: Props): Node
 		bottom = 0,
 		bg = chrome,
 		overflow = "hidden",
+		hidden = function(): boolean
+			return props.minimized()
+		end,
 		-- Keys bubble here from the board and the toolbar alike: they are the
 		-- open pad's only while focus is in it, never the window's behind it.
 		on_key = key,
 		on_key_up = key_up,
 		ui.row {
 			id = "composer-sketch-toolbar",
+			theme = nested_theme(tool_radius),
 			w_full = true,
 			shrink = 0,
 			items = "center",
 			gap = "$space.1",
-			px = "$space.2",
-			py = "$space.1",
+			p = ui.raw(tool_pad, "the pill's inner corner less a 24-point tool's half height"),
 			border_sides = { 0, 0, 1, 0 },
 			border_color = "$border",
 			bg = chrome,
@@ -786,22 +840,23 @@ function M.Sketch(props: Props): Node
 			},
 			ui.div { grow = 1, min_w = 0 },
 			IconButton {
-				icon = "close",
-				label = locale.t("common.close"),
+				id = "composer-sketch-minimize",
+				icon = "alt-arrow-down",
+				label = locale.t("ds.composer.sketch.minimize"),
 				size = "md",
 				tone = "quiet",
-				on_click = props.on_close,
+				on_click = minimize,
 			},
 		},
 		board_node,
 		ui.row {
 			id = "composer-sketch-actions",
+			theme = nested_theme(action_radius),
 			w_full = true,
 			shrink = 0,
 			items = "center",
 			gap = "$space.2",
-			px = "$space.2",
-			py = "$space.2",
+			p = ui.raw(action_pad, "the pill's inner corner less a 28-point action's half height"),
 			border_sides = { 1, 0, 0, 0 },
 			border_color = "$border",
 			bg = chrome,
@@ -813,6 +868,7 @@ function M.Sketch(props: Props): Node
 				on_click = props.on_close,
 			},
 			Button {
+				id = "composer-sketch-attach",
 				locale.t("ds.composer.sketch.confirm"),
 				tone = "primary",
 				size = "sm",
