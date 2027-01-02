@@ -36,16 +36,16 @@ type Stroke = {
 	y2: number,
 }
 
+type MoveStart = { index: number, stroke: Stroke }
+
 type Gesture = {
-	kind: "draw" | "pan" | "move",
+	kind: "draw" | "pan" | "move" | "marquee",
 	sx: number,
 	sy: number,
 	wx: number?,
 	wy: number?,
 	view: { x: number, y: number, zoom: number },
-	index: number?,
-	id: number?,
-	start: Stroke?,
+	starts: { MoveStart }?,
 	moved: boolean?,
 }
 
@@ -166,6 +166,13 @@ local function bounds_of(strokes: { Stroke }): { x: number, y: number, w: number
 	}
 end
 
+-- Whether world rectangle (`x1`, `y1`)-(`x2`, `y2`) overlaps stroke `s`:
+-- its painted bounds, stroke width included, meet the marquee.
+local function box_hit(s: Stroke, x1: number, y1: number, x2: number, y2: number): boolean
+	local b = bounds_of({ s })
+	return b.x <= x2 and b.x + b.w >= x1 and b.y <= y2 and b.y + b.h >= y1
+end
+
 local function draw_stroke(c: Canvas, s: Stroke)
 	if s.kind == "pen" and s.points then
 		local points = s.points
@@ -225,7 +232,7 @@ function M.Sketch(props: Props): Node
 	local past = stored("past", {} :: { { Stroke } })
 	local future = stored("future", {} :: { { Stroke } })
 	local tool = stored("tool", "pen" :: Tool)
-	local selected = stored("selected", 0 :: number)
+	local selected = stored("selected", {} :: { number })
 	local view = stored("view", { x = 0, y = 0, zoom = 1 })
 	local board = stored("board", { w = 640, h = 360 })
 	local generating = stored("generating", false)
@@ -233,6 +240,7 @@ function M.Sketch(props: Props): Node
 	-- never drawn; the drawing's own state carries what shows. `space` is the
 	-- held-Space pan, regardless of the tool chosen. All of it belongs to this
 	-- pad instance, not to the module, so another chat's pad cannot touch it.
+	local marquee = ui.use_state(nil :: { x: number, y: number, w: number, h: number }?)
 	local gesture: Gesture? = nil
 	local space = false
 	local next_id = 0
@@ -251,20 +259,44 @@ function M.Sketch(props: Props): Node
 	local function set_tool(next: Tool)
 		tool:set(next)
 		gesture = nil
+		marquee:set(nil)
 		cursor:set(idle_cursor(next))
 	end
 
-	local function drop_stale_selection()
-		local id = selected:peek()
-		if id == 0 then
-			return
-		end
-		for _, s in items:peek() do
-			if s.id == id then
-				return
+	local function is_selected(list: { number }, id: number): boolean
+		for _, chosen in list do
+			if chosen == id then
+				return true
 			end
 		end
-		selected:set(0)
+		return false
+	end
+
+	local function drop_stale_selection()
+		local current = selected:peek()
+		if #current == 0 then
+			return
+		end
+		local list = items:peek()
+		local kept = {}
+		local changed = false
+		for _, id in current do
+			local found = false
+			for _, s in list do
+				if s.id == id then
+					found = true
+					break
+				end
+			end
+			if found then
+				table.insert(kept, id)
+			else
+				changed = true
+			end
+		end
+		if changed then
+			selected:set(kept)
+		end
 	end
 
 	local function remember()
@@ -313,7 +345,35 @@ function M.Sketch(props: Props): Node
 		end
 		remember()
 		items:set({})
-		selected:set(0)
+		selected:set({})
+	end
+
+	local function delete_selected()
+		local chosen = selected:peek()
+		if #chosen == 0 then
+			return false
+		end
+		local remove = {}
+		for _, id in chosen do
+			remove[id] = true
+		end
+		local kept = {}
+		local removed = false
+		for _, s in items:peek() do
+			if remove[s.id] then
+				removed = true
+			else
+				table.insert(kept, s)
+			end
+		end
+		if not removed then
+			selected:set({})
+			return false
+		end
+		remember()
+		items:set(kept)
+		selected:set({})
+		return true
 	end
 
 	local function discard()
@@ -321,7 +381,8 @@ function M.Sketch(props: Props): Node
 		past:set({})
 		future:set({})
 		tool:set("pen")
-		selected:set(0)
+		selected:set({})
+		marquee:set(nil)
 		view:set({ x = 0, y = 0, zoom = 1 })
 		board:set({ w = 640, h = 360 })
 		generating:set(false)
@@ -362,7 +423,17 @@ function M.Sketch(props: Props): Node
 			local index = shape_at(list, wx, wy, slack)
 			local s = index and list[index]
 			if index and s then
-				selected:set(s.id)
+				local chosen = selected:peek()
+				if not is_selected(chosen, s.id) then
+					chosen = { s.id }
+					selected:set(chosen)
+				end
+				local starts: { MoveStart } = {}
+				for i, item in list do
+					if is_selected(chosen, item.id) then
+						table.insert(starts, { index = i, stroke = item })
+					end
+				end
 				gesture = {
 					kind = "move",
 					sx = e.local_x,
@@ -370,19 +441,26 @@ function M.Sketch(props: Props): Node
 					wx = wx,
 					wy = wy,
 					view = v,
-					index = index,
-					id = s.id,
-					start = s,
+					starts = starts,
 					moved = false,
 				}
 				cursor:set("move")
 			else
-				selected:set(0)
-				gesture = nil
+				selected:set({})
+				marquee:set(nil)
+				gesture = {
+					kind = "marquee",
+					sx = e.local_x,
+					sy = e.local_y,
+					wx = wx,
+					wy = wy,
+					view = v,
+					moved = false,
+				}
 			end
 			return
 		end
-		selected:set(0)
+		selected:set({})
 		next_id += 1
 		local s: Stroke = {
 			id = next_id,
@@ -416,9 +494,8 @@ function M.Sketch(props: Props): Node
 			return
 		end
 		if gesture.kind == "move" then
-			local start = gesture.start
-			local index = gesture.index
-			if not start or not index then
+			local starts = gesture.starts
+			if not starts or #starts == 0 then
 				return
 			end
 			if not gesture.moved then
@@ -432,10 +509,36 @@ function M.Sketch(props: Props): Node
 			local wx, wy = to_world(v, e.local_x, e.local_y)
 			local dx, dy = wx - (gesture.wx or 0), wy - (gesture.wy or 0)
 			local list = items:peek()
-			local current = list[index]
-			if current and current.id == gesture.id then
-				items:set_key(index, translated(start, dx, dy))
+			for _, start in starts do
+				local current = list[start.index]
+				if current and current.id == start.stroke.id then
+					items:set_key(start.index, translated(start.stroke, dx, dy))
+				end
 			end
+			return
+		end
+		if gesture.kind == "marquee" then
+			if not gesture.moved then
+				if math.abs(e.local_x - gesture.sx) + math.abs(e.local_y - gesture.sy) < 2 then
+					return
+				end
+				gesture.moved = true
+			end
+			local v = gesture.view
+			local sx2, sy2 = e.local_x, e.local_y
+			local x1, x2 = math.min(gesture.sx, sx2), math.max(gesture.sx, sx2)
+			local y1, y2 = math.min(gesture.sy, sy2), math.max(gesture.sy, sy2)
+			marquee:set({ x = x1, y = y1, w = x2 - x1, h = y2 - y1 })
+			local wx, wy = to_world(v, sx2, sy2)
+			local wx1, wx2 = math.min(gesture.wx or wx, wx), math.max(gesture.wx or wx, wx)
+			local wy1, wy2 = math.min(gesture.wy or wy, wy), math.max(gesture.wy or wy, wy)
+			local picked = {}
+			for _, s in items:peek() do
+				if box_hit(s, wx1, wy1, wx2, wy2) then
+					table.insert(picked, s.id)
+				end
+			end
+			selected:set(picked)
 			return
 		end
 		local v = view:peek()
@@ -491,6 +594,12 @@ function M.Sketch(props: Props): Node
 			cursor:set(idle_cursor(tool:peek()))
 			return
 		end
+		if gesture.kind == "marquee" then
+			gesture = nil
+			marquee:set(nil)
+			cursor:set(idle_cursor(tool:peek()))
+			return
+		end
 		-- Drop a click that never moved from the shape tools (a pen click is a
 		-- dot, a real mark).
 		local list = items:peek()
@@ -540,6 +649,10 @@ function M.Sketch(props: Props): Node
 		if e.cmd or e.ctrl or e.meta or e.alt then
 			return false
 		end
+		if lower == "backspace" or lower == "delete" then
+			delete_selected()
+			return true
+		end
 		if lower == "v" then
 			set_tool("select")
 		elseif lower == "b" or lower == "p" then
@@ -576,6 +689,7 @@ function M.Sketch(props: Props): Node
 
 	local function minimize()
 		gesture = nil
+		marquee:set(nil)
 		space = false
 		cursor:set(idle_cursor(tool:peek()))
 		props.on_minimize()
@@ -662,21 +776,22 @@ function M.Sketch(props: Props): Node
 		if tool:get() ~= "select" then
 			return nil
 		end
-		local id = selected:get()
-		if id == 0 then
+		local chosen = selected:get()
+		local picked = {}
+		for _, s in items:get() do
+			if is_selected(chosen, s.id) then
+				table.insert(picked, s)
+			end
+		end
+		if #picked == 0 then
 			return nil
 		end
 		local v = view:get()
 		local zoom = math.max(v.zoom, 0.01)
-		for _, s in items:get() do
-			if s.id == id then
-				local b = bounds_of({ s })
-				local pad = 4 / zoom
-				local x, y = to_screen(v, b.x - pad, b.y - pad)
-				return { x = x, y = y, w = (b.w + pad * 2) * zoom, h = (b.h + pad * 2) * zoom }
-			end
-		end
-		return nil
+		local b = bounds_of(picked)
+		local pad = 4 / zoom
+		local x, y = to_screen(v, b.x - pad, b.y - pad)
+		return { x = x, y = y, w = (b.w + pad * 2) * zoom, h = (b.h + pad * 2) * zoom }
 	end
 	local selection = ui.computed(selection_rect)
 	local marks = ui.div {
@@ -705,6 +820,44 @@ function M.Sketch(props: Props): Node
 		border = 1.5,
 		border_color = "$accent",
 		rounded = "$radius.sm",
+	}
+
+	local marquee_box = ui.div {
+		id = "composer-sketch-marquee",
+		absolute = true,
+		pointer_events = "none",
+		hidden = function(): boolean
+			return marquee:get() == nil
+		end,
+		left = function(): number?
+			local r = marquee:get()
+			return if r then r.x else nil
+		end,
+		top = function(): number?
+			local r = marquee:get()
+			return if r then r.y else nil
+		end,
+		w = function(): number?
+			local r = marquee:get()
+			return if r then r.w else nil
+		end,
+		h = function(): number?
+			local r = marquee:get()
+			return if r then r.h else nil
+		end,
+		border = 1.5,
+		border_color = "$accent",
+		rounded = "$radius.sm",
+		ui.div {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			bg = "$accent",
+			opacity = 0.12,
+			rounded = "$radius.sm",
+		},
 	}
 
 	local board_el: any = nil
@@ -767,6 +920,7 @@ function M.Sketch(props: Props): Node
 		end,
 		drawing,
 		marks,
+		marquee_box,
 	}
 
 	-- Restored from its chip: the board takes the keys again.
