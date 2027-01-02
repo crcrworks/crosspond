@@ -82,6 +82,30 @@ test("sketch: + offers Sketch, opening it grows the pill and keeps a roomy new c
 	expect(app:error()).to_be(nil)
 end)
 
+test("sketch: toolbar and footer controls nest inside the pill's corners", function()
+	local app = chat(1000, 1200)
+	open_sketch(app)
+	local toolbar = box(app, "#composer-sketch-toolbar")
+	local actions = box(app, "#composer-sketch-actions")
+	local select = box(app, "#composer-sketch-tool-select")
+	local close = box(app, "#composer-sketch-close")
+	local attach = box(app, "#composer-sketch-attach")
+	-- The 26-point pill's 1-point edge leaves a 25-point inner corner: the
+	-- 24-point tool/close buttons are full circles inset 13, the 28-point
+	-- attach pill is inset 11, so both share the pill's corner centre.
+	expect(select[3]).to_be(24)
+	expect(select[4]).to_be(24)
+	expect(close[3]).to_be(24)
+	expect(attach[4]).to_be(28)
+	expect(math.abs(select[1] - toolbar[1] - 13) <= 1).to_be(true)
+	expect(math.abs(select[2] - toolbar[2] - 13) <= 1).to_be(true)
+	expect(math.abs(toolbar[1] + toolbar[3] - close[1] - close[3] - 13) <= 1).to_be(true)
+	expect(math.abs(close[2] - toolbar[2] - 13) <= 1).to_be(true)
+	expect(math.abs(actions[1] + actions[3] - attach[1] - attach[3] - 11) <= 1).to_be(true)
+	expect(math.abs(actions[2] + actions[4] - attach[2] - attach[4] - 11) <= 1).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("sketch: drawing, undo/redo/clear, and attaching the sketch as an image chip", function()
 	local app = chat(1000, 900)
 	open_sketch(app)
