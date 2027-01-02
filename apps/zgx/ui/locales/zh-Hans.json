@@ -710,7 +710,8 @@
         "zoom_in": "放大",
         "zoom_out": "缩小",
         "cancel": "取消",
-        "confirm": "附上草图"
+        "confirm": "附上草图",
+        "minimize": "最小化"
       }
     },
     "markdown": {

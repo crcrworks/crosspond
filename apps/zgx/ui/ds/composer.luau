@@ -1432,7 +1432,11 @@ return ui.component(function(props: Props): Node
 	-- A pure calculation owns all target geometry. The effect commits the
 	-- explicit text-hysteresis state; rendering/computeds mutate no history.
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
+	-- The pad is visible while open; minimizing hides it without unmounting,
+	-- so its strokes, undo/redo history and view stay in memory until Cancel,
+	-- Escape or Attach clears the session.
 	local sketch_open = ui.use_state(false)
+	local sketch_live = ui.use_state(false)
 	local attach_menu = ui.use_state(false)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
@@ -1609,6 +1613,7 @@ return ui.component(function(props: Props): Node
 						label = locale.t("ds.composer.sketch.open"),
 						on_click = function()
 							attach_menu:set(false)
+							sketch_live:set(true)
 							sketch_open:set(true)
 						end,
 					},
@@ -2722,14 +2727,25 @@ return ui.component(function(props: Props): Node
 			}
 			else nil,
 		-- The sketch pad, over everything in the pill while chosen from +.
-		ui.show(sketch_open, function(): Node
+		-- Minimized, it stays mounted (hidden) so its drawing survives; Cancel,
+		-- Escape and Attach end the session and unmount it.
+		ui.show(sketch_live, function(): Node
 			return Sketch.Sketch {
+				minimized = function(): boolean
+					return not sketch_open:get()
+				end,
+				on_minimize = function()
+					sketch_open:set(false)
+					refocus_draft()
+				end,
 				on_close = function()
 					sketch_open:set(false)
+					sketch_live:set(false)
 					refocus_draft()
 				end,
 				on_attach = function(png: string)
 					sketch_open:set(false)
+					sketch_live:set(false)
 					if props.on_sketch then
 						props.on_sketch(png)
 					end
@@ -3048,7 +3064,7 @@ return ui.component(function(props: Props): Node
 			return out
 		end)
 	end
-	if props.queue or props.todos or props.tasks or props.work or alerts then
+	if props.queue or props.todos or props.tasks or props.work or alerts or props.on_sketch then
 		trays, tray_pill = dock.parts {
 			queue = props.queue,
 			can_steer = props.can_steer,
@@ -3096,6 +3112,13 @@ return ui.component(function(props: Props): Node
 				elseif props.on_dismiss_alert then
 					props.on_dismiss_alert(id)
 				end
+			end,
+			-- Minimized Sketch: its chip shares the folded row with the trays.
+			sketch = function(): boolean
+				return sketch_live:get() and not sketch_open:get()
+			end,
+			on_open_sketch = function()
+				sketch_open:set(true)
 			end,
 			on_pill_width = props.on_pill_width,
 		}

@@ -242,6 +242,10 @@ export type Props = {
 	-- The folded pill's width while it shows, nil while it doesn't (so the
 	-- other pill can move aside for it in turn).
 	on_pill_width: ((w: number?) -> ())?,
+	-- A minimized Sketch pad: its chip shares the folded pill row with what
+	-- waits, and a click restores the pad with its drawing intact.
+	sketch: (() -> boolean)?,
+	on_open_sketch: (() -> ())?,
 }
 
 -- The trays' geometry, in points, read as the dock is built (the theme's).
@@ -424,7 +428,7 @@ M.PILL_H, M.PILL_GAP = PILL_H, 6
 -- tap opening that one. Open, the
 -- composer's own top: a header of tabs (one alone reads as a title), the
 -- open tab's rows, a rule, then the pill. Returns the top, then the pill.
-local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: number }, narrow: () -> boolean, aside: (() -> number?)?, on_pill_width: ((w: number?) -> ())?): (Node, Node)
+local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: number }, narrow: () -> boolean, aside: (() -> number?)?, on_pill_width: ((w: number?) -> ())?, sketch: (() -> boolean)?, on_open_sketch: (() -> ())?): (Node, Node)
 	local inset, tab_h, gap = geometry.inset, geometry.tab, geometry.tab_gap
 	local function present(): { Tab }
 		local out: { Tab } = {}
@@ -435,8 +439,16 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 		end
 		return out
 	end
-	local function any(): boolean
+	local function trays_any(): boolean
 		return #present() > 0
+	end
+	local function sketch_minimized(): boolean
+		return sketch ~= nil and on_open_sketch ~= nil and sketch()
+	end
+	-- What shows in the folded pill row: the trays waiting and a minimized
+	-- Sketch pad's chip.
+	local function any(): boolean
+		return trays_any() or sketch_minimized()
 	end
 	local function many(): boolean
 		return #present() > 1
@@ -461,7 +473,7 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 		return if list[1] then list[1].id else nil
 	end
 	local function is_open(): boolean
-		return open:get() ~= nil and any()
+		return open:get() ~= nil and trays_any()
 	end
 	-- The top is laid out while open, and until its fold has played.
 	local laid = ui.use_state(is_open())
@@ -726,34 +738,7 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 	local pill_w = ui.use_state(0)
 	local function pill(): Node
 		local inner = PILL_H - PILL_PAD * 2
-		-- (Read in rank's order, each rank as it was made: the tasks, then the
-		-- threads, then the processes; the alerted and the queued ahead of
-		-- them.)
-		local ordered: { { tab: Tab, at: number } } = {}
-		for i, t in tabs do
-			table.insert(ordered, { tab = t, at = i })
-		end
-		table.sort(ordered, function(a, b): boolean
-			local ra, rb = a.tab.rank or 0, b.tab.rank or 0
-			return if ra ~= rb then ra < rb else a.at < b.at
-		end)
-		local row: { [any]: any } = {
-			h = PILL_H,
-			shrink = 0,
-			-- A pill's width apart: separate pills, not one surface's parts.
-			gap = ui.raw(PILL_PAIR_GAP, "a pill's width apart, as the pair over the transcript"),
-			items = "center",
-			role = "toolbar",
-			label = locale.t("ds.composer_dock.waiting"),
-		}
-		for _, o in ordered do
-			local t = o.tab
-			local id = t.id
-			local function title_key(): string
-				local k = t.title
-				return if type(k) == "function" then k() else k
-			end
-			local tone = t.tone
+		local function capsule(id: string, glyph: Node, title: () -> string, count: (() -> string)?, tone: (() -> AlertTone)?, on_click: () -> ()): Node
 			local glass_pill = glass.style({
 				id = `composer-pill-{id}`,
 				h = PILL_H,
@@ -783,11 +768,9 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 				active = { bg = "$pressed", color = "$text.primary" },
 				focus = control.ring,
 				label = function()
-					return locale.s("ds.composer_dock.open", { title = locale.s(title_key()) })
+					return locale.s("ds.composer_dock.open", { title = title() })
 				end,
-				on_click = function()
-					open:set(id)
-				end,
+				on_click = on_click,
 				-- (Something wrong: on its tone's wash, under the touch's.)
 				if tone
 					then ui.div {
@@ -803,32 +786,84 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 						end,
 					}
 					else nil,
-				ui.div { w = 16, h = 16, shrink = 0, items = "center", justify = "center", t.pill_glyph },
+				ui.div { w = 16, h = 16, shrink = 0, items = "center", justify = "center", glyph },
 				-- (Its name, always: two things waiting are two pills saying
 				-- what they are, not a row of shapes a tap has to explain.)
 				ui.text {
 					function(): string
-						return locale.s(title_key())
+						return title()
 					end,
 					shrink = 0,
 					text_size = "$font.size.sm",
 					weight = "$font.weight.medium",
 					color = "$text.primary",
 				},
-				RollText {
-					t.count,
-					shrink = 0,
-					tabular = true,
-					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
-					color = if tone
-						then function(): string
-							return `$zeron.tone.{tone()}.ink`
-						end
-						else nil,
-				},
+				if count
+					then RollText {
+						count,
+						shrink = 0,
+						tabular = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = if tone
+							then function(): string
+								return `$zeron.tone.{tone()}.ink`
+							end
+							else nil,
+					}
+					else nil,
 			})
-			table.insert(row, ui.show(t.present, ui.row(glass_pill)))
+			return ui.row(glass_pill)
+		end
+		-- (Read in rank's order, each rank as it was made: the tasks, then the
+		-- threads, then the processes; the alerted and the queued ahead of
+		-- them.)
+		local ordered: { { tab: Tab, at: number } } = {}
+		for i, t in tabs do
+			table.insert(ordered, { tab = t, at = i })
+		end
+		table.sort(ordered, function(a, b): boolean
+			local ra, rb = a.tab.rank or 0, b.tab.rank or 0
+			return if ra ~= rb then ra < rb else a.at < b.at
+		end)
+		local row: { [any]: any } = {
+			h = PILL_H,
+			shrink = 0,
+			-- A pill's width apart: separate pills, not one surface's parts.
+			gap = ui.raw(PILL_PAIR_GAP, "a pill's width apart, as the pair over the transcript"),
+			items = "center",
+			role = "toolbar",
+			label = locale.t("ds.composer_dock.waiting"),
+		}
+		for _, o in ordered do
+			local t = o.tab
+			local id = t.id
+			local function title_key(): string
+				local k = t.title
+				return if type(k) == "function" then k() else k
+			end
+			local function title(): string
+				return locale.s(title_key())
+			end
+			local node = capsule(id, t.pill_glyph, title, t.count, t.tone, function()
+				open:set(id)
+			end)
+			table.insert(row, ui.show(t.present, node))
+		end
+		-- A minimized Sketch pad is the row's chip too, beside what waits: a
+		-- click restores the pad with its drawing still in memory.
+		if on_open_sketch then
+			local restore = on_open_sketch
+			table.insert(row, ui.show(sketch_minimized, capsule(
+				"sketch",
+				Icon { name = "pen", size = 14 },
+				function(): string
+					return locale.s("ds.composer.sketch.title")
+				end,
+				nil,
+				nil,
+				restore
+			)))
 		end
 		row.on_resize = function(size: { w: number, h: number })
 			if math.abs(pill_w:peek() - size.w) >= 1 then
@@ -2699,7 +2734,7 @@ end
 -- the pill), and the folded pill (floating over the conversation).
 function M.parts(props: Props): (Node, Node)
 	local tabs, open, geometry, narrow = build(props)
-	return deck(tabs, open, geometry, narrow, props.aside, props.on_pill_width)
+	return deck(tabs, open, geometry, narrow, props.aside, props.on_pill_width, props.sketch, props.on_open_sketch)
 end
 
 -- The deck alone (a fixture's): the pill over the top.
