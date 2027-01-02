@@ -914,3 +914,57 @@ test("sketch: an open sketch is hidden in another chat and each chat draws its o
 	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
 	expect(app:error()).to_be(nil)
 end)
+
+test("sketch: middle-button pan applies the host's cumulative delta and restores the cursor", function()
+	local app = chat(1000, 900)
+	open_sketch(app)
+	app:click('role:button "Rectangle"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	app:click('role:button "Select"')
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	local initial = box(app, "#composer-sketch-selection")
+	expect(initial[3] > 0 and initial[4] > 0).to_be(true)
+	expect(app:state("composer_sketch_cursor")).to_be("default")
+
+	-- The host's sketch.pan signal carries cumulative offsets from the drag's
+	-- start; the pad pans against its starting view without compounding them.
+	app:set_state("sketch.pan", { active = true, dx = 0, dy = 0 })
+	app:frames(5)
+	expect(app:state("composer_sketch_cursor")).to_be("grabbing")
+	app:set_state("sketch.pan", { active = true, dx = 24, dy = 30 })
+	app:frames(10)
+	local panned = box(app, "#composer-sketch-selection")
+	expect(math.abs(panned[1] - (initial[1] + 24)) <= 1.5).to_be(true)
+	expect(math.abs(panned[2] - (initial[2] + 30)) <= 1.5).to_be(true)
+	expect(math.abs(panned[3] - initial[3]) <= 1.5).to_be(true)
+	expect(math.abs(panned[4] - initial[4]) <= 1.5).to_be(true)
+
+	-- Ending at the last offset keeps the view there and restores the cursor.
+	app:set_state("sketch.pan", { active = false, dx = 24, dy = 30 })
+	app:frames(10)
+	expect(app:state("composer_sketch_cursor")).to_be("default")
+	local ended = box(app, "#composer-sketch-selection")
+	expect(math.abs(ended[1] - panned[1]) <= 1.5).to_be(true)
+	expect(math.abs(ended[2] - panned[2]) <= 1.5).to_be(true)
+
+	-- A second drag starts from wherever the view was left.
+	app:set_state("sketch.pan", { active = true, dx = 0, dy = 0 })
+	app:frames(5)
+	app:set_state("sketch.pan", { active = true, dx = -10, dy = 8 })
+	app:frames(10)
+	local again = box(app, "#composer-sketch-selection")
+	expect(math.abs(again[1] - (ended[1] - 10)) <= 1.5).to_be(true)
+	expect(math.abs(again[2] - (ended[2] + 8)) <= 1.5).to_be(true)
+
+	-- Closing mid-drag resets the shared signal.
+	app:click('role:button "Cancel"')
+	app:frames(40)
+	expect(app:has("#composer-sketch")).to_be(false)
+	expect(app:state("sketch.pan")).to_be(nil)
+	expect(app:state("composer_sketch_cursor")).to_be("crosshair")
+	expect(app:error()).to_be(nil)
+end)

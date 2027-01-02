@@ -9,7 +9,13 @@
 use std::path::{Path, PathBuf};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use zgx_script::{ScriptHost, Value};
+use zgx::{
+    compose::ViewHandle,
+    input::{EventPhase, InputBinding, InputEvent, PointerButton},
+    scene::NodeId,
+    widgets::Ui,
+};
+use zgx_script::{ScriptHost, Shared, Value};
 
 pub fn install(host: &ScriptHost) {
     host.async_action("chat.sketch_save", move |value| async move {
@@ -26,6 +32,104 @@ pub fn install(host: &ScriptHost) {
             .ok_or("The sketch couldn't be saved")??;
         Ok(Value::from(path.to_string_lossy().as_ref()))
     });
+}
+
+/// Middle-button drag panning over the sketch board. The host listens before
+/// the script because zgx's pointer events carry no button for moves, and
+/// publishes the cumulative drag in the shared `sketch.pan` state:
+/// `{ active = true, dx, dy }` while dragging, then `{ active = false, dx, dy }`
+/// with the last delta when it ends. The Luau pad applies the deltas to its
+/// view (ds/sketch.luau), so the widget needs no zgx changes.
+pub fn pan(host: &ScriptHost, view: &ViewHandle, ui: &Ui) -> InputBinding {
+    let signal = host.shared("sketch.pan", Value::Nil);
+    let view = view.clone();
+    let scene = ui.scene.clone();
+    let mut primary_down = false;
+    let mut active: Option<(PointerButton, f32, f32, NodeId)> = None;
+    let mut last = (0.0_f32, 0.0_f32);
+    ui.input.listen_first(view.node(), move |cx| {
+        // A board replaced or removed mid-drag ends the pan with its last
+        // delta (a reload remounts the board under a new node).
+        if let Some((_, _, _, board)) = active
+            && matches!(
+                cx.event,
+                InputEvent::PointerDown { .. }
+                    | InputEvent::PointerUp { .. }
+                    | InputEvent::PointerMove { .. }
+                    | InputEvent::PointerCancel
+                    | InputEvent::PointerLeave
+                    | InputEvent::PointerEnter
+                    | InputEvent::Scroll { .. }
+                    | InputEvent::Pinch { .. }
+            )
+            && view.find("composer-sketch-board") != Some(board)
+        {
+            active = None;
+            publish_pan(&signal, false, last.0, last.1);
+            cx.release_pointer();
+        }
+        match &cx.event {
+            InputEvent::PointerDown {
+                button: PointerButton::Primary,
+                ..
+            } => primary_down = true,
+            InputEvent::PointerUp {
+                button: PointerButton::Primary,
+                ..
+            }
+            | InputEvent::PointerCancel
+            | InputEvent::Blur => primary_down = false,
+            _ => {}
+        }
+        if active.is_some() {
+            match &cx.event {
+                InputEvent::PointerMove { x, y } => {
+                    if let Some((_, sx, sy, _)) = active {
+                        last = (x - sx, y - sy);
+                        publish_pan(&signal, true, last.0, last.1);
+                    }
+                }
+                InputEvent::PointerUp { button, .. } => {
+                    if active.is_some_and(|(held, _, _, _)| held == *button) {
+                        active = None;
+                        publish_pan(&signal, false, last.0, last.1);
+                        cx.release_pointer();
+                    }
+                }
+                InputEvent::PointerCancel | InputEvent::Blur => {
+                    active = None;
+                    publish_pan(&signal, false, last.0, last.1);
+                    cx.release_pointer();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let InputEvent::PointerDown {
+            x,
+            y,
+            button: PointerButton::Middle,
+        } = &cx.event
+            && cx.phase == EventPhase::Capture
+            && !primary_down
+            && let Some(board) = view.find("composer-sketch-board").filter(|board| {
+                *board == cx.target || scene.borrow().ancestors(cx.target).any(|id| id == *board)
+            })
+        {
+            active = Some((PointerButton::Middle, *x, *y, board));
+            last = (0.0, 0.0);
+            publish_pan(&signal, true, 0.0, 0.0);
+            cx.capture_pointer();
+        }
+    })
+}
+
+fn publish_pan(signal: &Shared, active: bool, dx: f32, dy: f32) {
+    signal.set(Value::record([
+        ("active", Value::Bool(active)),
+        ("dx", Value::Num(f64::from(dx))),
+        ("dy", Value::Num(f64::from(dy))),
+    ]));
 }
 
 /// Where sketches are kept until they're sent: this app's own folder in the
@@ -47,7 +151,11 @@ fn write_png(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         .unwrap_or_default();
     let mut n = 0;
     let path = loop {
-        let name = if n == 0 { format!("Sketch {stamp}.png") } else { format!("Sketch {stamp}-{n}.png") };
+        let name = if n == 0 {
+            format!("Sketch {stamp}.png")
+        } else {
+            format!("Sketch {stamp}-{n}.png")
+        };
         let path = dir.join(name);
         if !path.exists() {
             break path;
@@ -120,7 +228,8 @@ mod tests {
 
     #[test]
     fn a_sketch_is_written_as_a_png_of_its_own() {
-        let dir = std::env::temp_dir().join(format!("zeron-zgx-sketch-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("zeron-zgx-sketch-test-{}", std::process::id()));
         let bytes = b"\x89PNG\r\n\x1a\nnot-really-a-picture";
         let a = write_png(&dir, bytes).expect("written");
         let b = write_png(&dir, bytes).expect("written again");
