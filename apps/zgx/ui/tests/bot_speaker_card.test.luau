@@ -114,6 +114,25 @@ test("its work and its status are inside the card, and it is one working state",
 	expect(app:error()).to_be(nil)
 end)
 
+test("a card's working lane goes with its turn: settled, it matches a card opened from history", function()
+	local app = open()
+	local last = app:count(".message-bot-speech")
+	local function last_card_height(): number
+		local first: string = string.match(app:tree(`.message-bot-speech[{last}]`), "[^\n]+") or ""
+		local _, _, _, h = string.match(first, " (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")
+		return tonumber(h) :: number
+	end
+	local history = last_card_height()
+	app:set_state("test_bot_card_last_streaming", true)
+	app:frames(30)
+	expect(app:has(`.message-bot-speech[{last}] >> "Working"`)).to_be(true)
+	app:set_state("test_bot_card_last_streaming", false)
+	app:frames(30)
+	expect(app:count('"Working"')).to_be(0)
+	expect(last_card_height()).to_be(history)
+	expect(app:error()).to_be(nil)
+end)
+
 test("mail from another bot is its sender's card, on the page with no disclosure", function()
 	local app = open()
 	-- Pond's message and reply, each drawn where it stands: never the person's

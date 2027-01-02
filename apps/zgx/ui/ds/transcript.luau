@@ -1658,9 +1658,16 @@ local function reply(
 		if view then view.footer else nil,
 		-- Its working line, in the lane under the words. A reply that showed
 		-- the lane keeps its height after settling, so the end of a turn moves
-		-- nothing; a reply opened from history reserves no empty lane.
+		-- nothing; a reply opened from history reserves no empty lane, and a
+		-- speaker card shows the lane only while streaming and reclaims it.
 		ui.show(function(): boolean
-			return row:get().streaming == true or (view ~= nil and view.lane_kept ~= nil and view.lane_kept())
+			if row:get().streaming == true then
+				return true
+			end
+			if card then
+				return false
+			end
+			return view ~= nil and view.lane_kept ~= nil and view.lane_kept()
 		end, ui.overlay {
 			w_full = true,
 			h = LANE,
