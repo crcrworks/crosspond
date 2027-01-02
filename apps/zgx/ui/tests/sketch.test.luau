@@ -965,6 +965,6 @@ test("sketch: middle-button pan applies the host's cumulative delta and restores
 	app:frames(40)
 	expect(app:has("#composer-sketch")).to_be(false)
 	expect(app:state("sketch.pan")).to_be(nil)
-	expect(app:state("composer_sketch_cursor")).to_be("default")
+	expect(app:state("composer_sketch_cursor")).to_be("crosshair")
 	expect(app:error()).to_be(nil)
 end)

@@ -51,6 +51,17 @@ pub fn pan(host: &ScriptHost, view: &ViewHandle, ui: &Ui) -> InputBinding {
         // A board replaced or removed mid-drag ends the pan with its last
         // delta (a reload remounts the board under a new node).
         if let Some((_, _, _, board)) = active
+            && matches!(
+                cx.event,
+                InputEvent::PointerDown { .. }
+                    | InputEvent::PointerUp { .. }
+                    | InputEvent::PointerMove { .. }
+                    | InputEvent::PointerCancel
+                    | InputEvent::PointerLeave
+                    | InputEvent::PointerEnter
+                    | InputEvent::Scroll { .. }
+                    | InputEvent::Pinch { .. }
+            )
             && view.find("composer-sketch-board") != Some(board)
         {
             active = None;
@@ -140,7 +151,11 @@ fn write_png(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         .unwrap_or_default();
     let mut n = 0;
     let path = loop {
-        let name = if n == 0 { format!("Sketch {stamp}.png") } else { format!("Sketch {stamp}-{n}.png") };
+        let name = if n == 0 {
+            format!("Sketch {stamp}.png")
+        } else {
+            format!("Sketch {stamp}-{n}.png")
+        };
         let path = dir.join(name);
         if !path.exists() {
             break path;
@@ -213,7 +228,8 @@ mod tests {
 
     #[test]
     fn a_sketch_is_written_as_a_png_of_its_own() {
-        let dir = std::env::temp_dir().join(format!("zeron-zgx-sketch-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("zeron-zgx-sketch-test-{}", std::process::id()));
         let bytes = b"\x89PNG\r\n\x1a\nnot-really-a-picture";
         let a = write_png(&dir, bytes).expect("written");
         let b = write_png(&dir, bytes).expect("written again");

@@ -321,7 +321,7 @@ function M.Sketch(props: Props): Node
 		end)
 		gesture = nil
 		space = false
-		cursor:set(idle_cursor("pen"))
+		sync_cursor()
 	end
 
 	local function close()
