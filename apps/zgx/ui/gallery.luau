@@ -433,6 +433,12 @@ local GROUPS: { Group } = {
 							border_color = "$border",
 							ui.show(open, function(): Node
 								return ds.Sketch {
+									minimized = function(): boolean
+										return false
+									end,
+									on_minimize = function()
+										open:set(false)
+									end,
 									on_close = function()
 										open:set(false)
 									end,
