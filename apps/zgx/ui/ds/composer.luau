@@ -1434,9 +1434,36 @@ return ui.component(function(props: Props): Node
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
 	-- The pad is visible while open; minimizing hides it without unmounting,
 	-- so its strokes, undo/redo history and view stay in memory until Cancel,
-	-- Escape or Attach clears the session.
-	local sketch_open = ui.use_state(false)
-	local sketch_live = ui.use_state(false)
+	-- Escape or Attach clears the session. Each chat (the draft key: a
+	-- session's id, or "" for a new chat) owns its own live/open flags, so a
+	-- sketch minimized or open in one chat never appears in another.
+	local sketches = ui.use_state({} :: { [string]: { live: boolean, open: boolean } })
+	local sketch_idle = { live = false, open = false }
+	local function sketch_chat(): string
+		local key = if props.draft_key then props.draft_key() else ""
+		return if key == nil then "" else tostring(key)
+	end
+	local function sketch_at(key: string): { live: boolean, open: boolean }
+		return sketches:get()[key] or sketch_idle
+	end
+	local function sketch_write(key: string, live: boolean, open: boolean)
+		local all = sketches:peek()
+		local old = all[key]
+		if old and old.live == live and old.open == open then
+			return
+		end
+		local next = table.clone(all)
+		if live then
+			next[key] = { live = true, open = open }
+		else
+			next[key] = nil
+		end
+		sketches:set(next)
+	end
+	local function sketch_is_open(): boolean
+		local old = sketches:peek()[sketch_chat()]
+		return old ~= nil and old.open
+	end
 	local attach_menu = ui.use_state(false)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
@@ -1453,7 +1480,7 @@ return ui.component(function(props: Props): Node
 			asking = asking(),
 			dictating = dictating(),
 			multiline = Draft.multiline(value),
-			sketch = sketch_open:get(),
+			sketch = sketch_at(sketch_chat()).open,
 		}
 	end
 	local target_geometry = ui.use_state(Layout.calculate(layout_input(), previous_text_expanded:peek()))
@@ -1535,7 +1562,7 @@ return ui.component(function(props: Props): Node
 	local function refocus_draft()
 		local tries = 0
 		local function again()
-			if sketch_open:peek() then
+			if sketch_is_open() then
 				return
 			end
 			local el = field:peek()
@@ -1613,8 +1640,7 @@ return ui.component(function(props: Props): Node
 						label = locale.t("ds.composer.sketch.open"),
 						on_click = function()
 							attach_menu:set(false)
-							sketch_live:set(true)
-							sketch_open:set(true)
+							sketch_write(sketch_chat(), true, true)
 						end,
 					},
 				}
@@ -2728,24 +2754,31 @@ return ui.component(function(props: Props): Node
 			else nil,
 		-- The sketch pad, over everything in the pill while chosen from +.
 		-- Minimized, it stays mounted (hidden) so its drawing survives; Cancel,
-		-- Escape and Attach end the session and unmount it.
-		ui.show(sketch_live, function(): Node
+		-- Escape and Attach end the session and unmount it. The presence is keyed
+		-- by the chat, so switching chats swaps pads and leaves each chat's
+		-- strokes, history and view keyed to its own session.
+		ui.presence(function(): string?
+			local key = sketch_chat()
+			if not sketch_at(key).live then
+				return nil
+			end
+			return key
+		end, function(session: string): Node
 			return Sketch.Sketch {
+				session = session,
 				minimized = function(): boolean
-					return not sketch_open:get()
+					return not sketch_at(session).open
 				end,
 				on_minimize = function()
-					sketch_open:set(false)
+					sketch_write(session, true, false)
 					refocus_draft()
 				end,
 				on_close = function()
-					sketch_open:set(false)
-					sketch_live:set(false)
+					sketch_write(session, false, false)
 					refocus_draft()
 				end,
 				on_attach = function(png: string)
-					sketch_open:set(false)
-					sketch_live:set(false)
+					sketch_write(session, false, false)
 					if props.on_sketch then
 						props.on_sketch(png)
 					end
@@ -3115,10 +3148,11 @@ return ui.component(function(props: Props): Node
 			end,
 			-- Minimized Sketch: its chip shares the folded row with the trays.
 			sketch = function(): boolean
-				return sketch_live:get() and not sketch_open:get()
+				local s = sketch_at(sketch_chat())
+				return s.live and not s.open
 			end,
 			on_open_sketch = function()
-				sketch_open:set(true)
+				sketch_write(sketch_chat(), true, true)
 			end,
 			on_pill_width = props.on_pill_width,
 		}

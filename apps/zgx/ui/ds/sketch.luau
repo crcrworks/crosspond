@@ -49,14 +49,6 @@ type Gesture = {
 	moved: boolean?,
 }
 
--- Pointer bookkeeping stays out of signals: a gesture is read by handlers,
--- never drawn; the drawing's own state carries what shows. `space` is the
--- held-Space pan, regardless of the tool chosen.
-local gesture: Gesture? = nil
-local space = false
-local next_id = 0
-local cursor = ui.state("composer_sketch_cursor", "crosshair" :: Cursor)
-
 local function idle_cursor(tool: Tool): Cursor
 	if tool == "pan" then
 		return "grab"
@@ -218,18 +210,36 @@ export type Props = {
 	-- Whether the pad is put away (it stays mounted while minimized).
 	minimized: () -> boolean,
 	on_attach: (png: string) -> (),
+	-- The chat this pad belongs to; its state is keyed by it so it survives
+	-- switching to another chat and back.
+	session: string?,
 	class: string?,
 }
 
 function M.Sketch(props: Props): Node
-	local items = ui.use_state({} :: { Stroke })
-	local past = ui.use_state({} :: { { Stroke } })
-	local future = ui.use_state({} :: { { Stroke } })
-	local tool = ui.use_state("pen" :: Tool)
-	local selected = ui.use_state(0 :: number)
-	local view = ui.use_state({ x = 0, y = 0, zoom = 1 })
-	local board = ui.use_state({ w = 640, h = 360 })
-	local generating = ui.use_state(false)
+	local session = props.session or ""
+	local function stored<T>(name: string, initial: T): State<T>
+		return ui.state(`composer_sketch:{session}:{name}`, initial)
+	end
+	local items = stored("items", {} :: { Stroke })
+	local past = stored("past", {} :: { { Stroke } })
+	local future = stored("future", {} :: { { Stroke } })
+	local tool = stored("tool", "pen" :: Tool)
+	local selected = stored("selected", 0 :: number)
+	local view = stored("view", { x = 0, y = 0, zoom = 1 })
+	local board = stored("board", { w = 640, h = 360 })
+	local generating = stored("generating", false)
+	-- Pointer bookkeeping stays out of signals: a gesture is read by handlers,
+	-- never drawn; the drawing's own state carries what shows. `space` is the
+	-- held-Space pan, regardless of the tool chosen. All of it belongs to this
+	-- pad instance, not to the module, so another chat's pad cannot touch it.
+	local gesture: Gesture? = nil
+	local space = false
+	local next_id = 0
+	for _, s in items:peek() do
+		next_id = math.max(next_id, s.id)
+	end
+	local cursor = ui.use_state(idle_cursor(tool:peek()) :: Cursor)
 	local alive = true
 
 	ui.on_cleanup(function()
@@ -304,6 +314,26 @@ function M.Sketch(props: Props): Node
 		remember()
 		items:set({})
 		selected:set(0)
+	end
+
+	local function discard()
+		items:set({})
+		past:set({})
+		future:set({})
+		tool:set("pen")
+		selected:set(0)
+		view:set({ x = 0, y = 0, zoom = 1 })
+		board:set({ w = 640, h = 360 })
+		generating:set(false)
+		next_id = 0
+		gesture = nil
+		space = false
+		cursor:set("crosshair")
+	end
+
+	local function close()
+		discard()
+		props.on_close()
 	end
 
 	local function zoom_about(factor: number, sx: number, sy: number)
@@ -485,7 +515,7 @@ function M.Sketch(props: Props): Node
 			return false
 		end
 		if e.key == "Escape" then
-			props.on_close()
+			close()
 			return true
 		end
 		if e.key == " " then
@@ -591,6 +621,7 @@ function M.Sketch(props: Props): Node
 			end
 			generating:set(false)
 			if ok and type(result) == "string" and result ~= "" then
+				discard()
 				props.on_attach(result)
 			end
 		end)
@@ -692,6 +723,9 @@ function M.Sketch(props: Props): Node
 		on_mount = function(el: any)
 			board_el = el
 			cursor:set(idle_cursor(tool:peek()))
+			if props.minimized() then
+				return
+			end
 			-- (The menu that opened the pad takes focus back as it closes; try
 			-- again over the next frames until the board has the keys.)
 			if el:focus() then
@@ -699,7 +733,7 @@ function M.Sketch(props: Props): Node
 			end
 			local tries = 0
 			local function take()
-				if not alive then
+				if not alive or props.minimized() then
 					return
 				end
 				tries += 1
@@ -873,7 +907,7 @@ function M.Sketch(props: Props): Node
 				locale.t("ds.composer.sketch.cancel"),
 				tone = "ghost",
 				size = "sm",
-				on_click = props.on_close,
+				on_click = close,
 			},
 			Button {
 				id = "composer-sketch-attach",
