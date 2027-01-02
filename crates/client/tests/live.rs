@@ -127,10 +127,19 @@ impl HostRegistry {
         let doc = Arc::new(Mutex::new(RegistryDoc::new(HOST)));
         {
             let (device, space, chat) = host_rows(Utc::now());
+            let bot: zeron_proto::Bot = serde_json::from_value(serde_json::json!({
+                "id": "ada",
+                "name": "Ada",
+                "deviceId": HOST,
+                "backend": { "harness": "claude-code" },
+                "createdAt": Utc::now(),
+            }))
+            .unwrap();
             let mut doc = doc.lock().unwrap();
             doc.upsert_device(&device).unwrap();
             doc.upsert_space(&space).unwrap();
             doc.upsert_chat(&chat).unwrap();
+            doc.upsert_bot(&bot).unwrap();
         }
         let client = RegistryClient::connect(&edge.registry.url(), doc.clone(), HOST)
             .await
@@ -584,6 +593,18 @@ struct HostService {
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
     send_mode: Mutex<Option<SendMode>>,
+    hold_new_bot_chat: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    new_bot_chat_answered: std::sync::atomic::AtomicUsize,
+    new_bot_chat_ids: Mutex<Vec<String>>,
+}
+
+impl HostService {
+    /// Hold `NewBotChat` at the host until the test releases the returned gate.
+    fn hold_new_bot_chat(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.hold_new_bot_chat.lock().unwrap() = Some(gate.clone());
+        gate
+    }
 }
 
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
@@ -658,13 +679,24 @@ impl zeron_rpc::RpcService for HostService {
                 json!({ "ok": true })
             }
             m::NEW_BOT_CHAT => {
+                let gate = self.hold_new_bot_chat.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    let _ = gate.acquire().await;
+                }
                 let (_, _, mut chat) = host_rows(Utc::now());
-                chat.id = "chat-ada-new".into();
+                chat.id = params["chatId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or("chat-ada-new")
+                    .to_owned();
                 chat.title = Some("Ada 2".into());
                 chat.bot_id = Some(params["botId"].as_str().unwrap_or("ada").to_owned());
                 chat.bot_chat_kind = Some(zeron_proto::BotChatKind::Chat);
                 chat.last_message_at = None;
                 chat.room_gen = Some(2);
+                self.new_bot_chat_ids.lock().unwrap().push(chat.id.clone());
+                self.new_bot_chat_answered
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 json!({ "chatId": chat.id, "chat": chat })
             }
             m::GET_SEND_MODE => {
@@ -885,10 +917,9 @@ async fn host_rpcs_ride_the_device_relay() {
     client.shutdown();
 }
 
-/// The phone's bot-row `+`: the host writes the chat's row and answers
-/// `NewBotChat` with it. Even when that row has not reached this device's
-/// registry yet, the client holds the reply's copy so the chat can open at
-/// once instead of waiting for the next sync frame.
+/// The phone's bot-row `+`: the client mints and holds the chat's row before
+/// the host answers, so the chat opens at once instead of waiting for the
+/// host or the next registry sync frame.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_bot_conversation_holds_its_chat_row_before_registry_sync() {
     let edge = MockEdge::start().await;
@@ -907,7 +938,8 @@ async fn new_bot_conversation_holds_its_chat_row_before_registry_sync() {
     let client = phone(&edge, dir.path());
     let start = Instant::now();
     while !(edge.relay_host_connected(HOST)
-        && client.workspace().device(HOST).is_some_and(|d| d.online))
+        && client.workspace().device(HOST).is_some_and(|d| d.online)
+        && client.workspace().bot("ada").is_some())
     {
         assert!(
             start.elapsed() < Duration::from_secs(10),
@@ -922,11 +954,94 @@ async fn new_bot_conversation_holds_its_chat_row_before_registry_sync() {
         .expect("NewBotChat crosses the relay");
     assert!(
         client.workspace().session(&made.chat_id).is_some(),
-        "the chat row from the reply is held before registry sync"
+        "the chat row is held before the host answers and before registry sync"
     );
     assert!(
         client.open_session(&made.chat_id).is_ok(),
         "the new chat opens at once, without waiting for the row to sync"
+    );
+    client.shutdown();
+}
+
+/// The `+` on a mobile bot row must open the chat at once, even before the
+/// host answers `NewBotChat`: the row is held locally, the screen opens with a
+/// composer, and a message typed right away is accepted while the host call is
+/// still in flight (issue #963 fixed only the post-reply registry wait).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_plus_opens_a_local_chat_before_new_bot_chat_answers() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let release = service.hold_new_bot_chat();
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let start = Instant::now();
+    while !(edge.relay_host_connected(HOST)
+        && client.workspace().device(HOST).is_some_and(|d| d.online)
+        && client.workspace().bot("ada").is_some())
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "host never reachable"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let made = match tokio::time::timeout(
+        Duration::from_millis(500),
+        client.new_bot_conversation(HOST, "ada", None),
+    )
+    .await
+    {
+        Ok(result) => result.expect("the local chat is handed back"),
+        Err(_) => panic!(
+            "pressing + waited on the host's NewBotChat answer ({:?})",
+            start.elapsed()
+        ),
+    };
+    assert!(
+        client.workspace().session(&made.chat_id).is_some(),
+        "the new bot chat's row is held before the host answers"
+    );
+    let session = client
+        .open_session(&made.chat_id)
+        .expect("the new bot chat opens at once, with its composer");
+    assert!(
+        session
+            .send(SendRequest::text("typed before the host answered"))
+            .is_ok(),
+        "a message typed as the screen opens is accepted and waits for delivery"
+    );
+
+    // Let the background host call finish before shutting the test client down.
+    release.add_permits(1);
+    tokio::task::spawn_blocking({
+        let service = service.clone();
+        move || {
+            wait_for("host answered NewBotChat", Duration::from_secs(5), || {
+                service
+                    .new_bot_chat_answered
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    > 0
+            })
+        }
+    })
+    .await
+    .unwrap();
+    let asked = service.new_bot_chat_ids.lock().unwrap().clone();
+    assert_eq!(
+        asked,
+        vec![made.chat_id.clone()],
+        "the host creates the same chat the screen opened"
     );
     client.shutdown();
 }

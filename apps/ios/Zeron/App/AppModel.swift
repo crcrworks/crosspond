@@ -1011,10 +1011,10 @@ final class AppModel {
     /// One more conversation of the bot (`NewBotChat`, issue #180), for the
     /// Dashboard's `+` (issue #496): a chat running the bot's identity, with
     /// its own transcript and turn order. The bot's main conversation is not
-    /// touched. The new chat's row reaches this device with the next registry
-    /// frame, so this waits for it before answering, the way an open does.
-    /// `completion` gets nil when the host refused the call (an unknown or
-    /// archived bot, a leader that went away).
+    /// touched. The client mints and holds the row before calling the host,
+    /// so this answers at once and the chat opens without waiting for the
+    /// connection or registry sync (issue #1126). `completion` gets nil when
+    /// the bot is unknown or archived.
     ///
     /// Desktop's `+` rule (ADR 0044, issue #212): a chat with nothing said in
     /// it yet is reopened rather than making a second empty chat, and an
@@ -1036,15 +1036,7 @@ final class AppModel {
                     botId: bot.id,
                     title: nil
                 )
-                // The client holds the row from the reply, so the first look
-                // finds it. The wait only covers an older host that answers
-                // `chatId` alone and leaves the row to registry sync.
                 self.refreshWorkspace()
-                for _ in 0..<12 {
-                    if self.client?.sessionRow(chatId: conversation.chatId) != nil { break }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    self.refreshWorkspace()
-                }
                 completion(conversation.chatId)
             } catch {
                 NSLog("new bot conversation failed: \(error)")
