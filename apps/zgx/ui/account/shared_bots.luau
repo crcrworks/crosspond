@@ -970,6 +970,116 @@ function M.discard(shared_bot_id: string, idempotency_key: string): any
 	})
 end
 
+-- Create this device's owned Shared Bot document and owner membership.
+function M.create(shared_bot_id: string, title: string, share_messages: boolean, share_memory: boolean): any
+	return host.call("settings.engine", {
+		method = "CreateSharedBot",
+		params = {
+			sharedBotId = shared_bot_id,
+			title = title,
+			shareMessages = share_messages,
+			shareMemory = share_memory,
+		},
+	})
+end
+
+-- Owner-side: invite a paired peer device as a member of a Shared Bot.
+function M.invite(shared_bot_id: string, member_id: string, peer_device_id: string, grant: any?): any
+	local params: any = {
+		sharedBotId = shared_bot_id,
+		memberId = member_id,
+		peerDeviceId = peer_device_id,
+	}
+	if grant ~= nil then
+		params.grant = grant
+	end
+	return host.call("settings.engine", {
+		method = "SharedBotInvite",
+		params = params,
+	})
+end
+
+-- Member-side: accept a local invitation and forward it to the owner device.
+function M.accept(shared_bot_id: string, owner_device_id: string?, member_id: string?): any
+	local params: any = { sharedBotId = shared_bot_id }
+	if owner_device_id then
+		params.ownerDeviceId = owner_device_id
+	end
+	if member_id then
+		params.memberId = member_id
+	end
+	return host.call("settings.engine", {
+		method = "AcceptSharedBotInvite",
+		params = params,
+	})
+end
+
+-- Owner-side: revoke one member's whole membership (all devices).
+function M.revoke_member(shared_bot_id: string, member_id: string): any
+	return host.call("settings.engine", {
+		method = "RevokeSharedBotMember",
+		params = { sharedBotId = shared_bot_id, memberId = member_id },
+	})
+end
+
+function M.list_member_devices(shared_bot_id: string, member_id: string?): any
+	local params: any = { sharedBotId = shared_bot_id }
+	if member_id then
+		params.memberId = member_id
+	end
+	return host.call("settings.engine", {
+		method = "ListSharedBotMemberDevices",
+		params = params,
+	})
+end
+
+-- This device's User ID (holding device or linked device). `userId` is nil
+-- before either exists.
+function M.get_user_id(): any
+	return host.call("settings.engine", { method = "GetUserId", params = {} })
+end
+
+function M.create_user_id(): any
+	return host.call("settings.engine", { method = "CreateUserId", params = {} })
+end
+
+-- Start linking a new device: the offer is shown/copied to the holding device.
+function M.create_device_link_offer(device_name: string?, platform: string?): any
+	local params: any = {}
+	if device_name then
+		params.deviceName = device_name
+	end
+	if platform then
+		params.platform = platform
+	end
+	return host.call("settings.engine", {
+		method = "CreateDeviceLinkOffer",
+		params = params,
+	})
+end
+
+function M.approve_device_link_offer(offer: any): any
+	return host.call("settings.engine", {
+		method = "ApproveDeviceLinkOffer",
+		params = { offer = offer },
+	})
+end
+
+function M.accept_device_link_answer(answer: any, offer: any?): any
+	local params: any = { answer = answer }
+	if offer ~= nil then
+		params.offer = offer
+	end
+	return host.call("settings.engine", {
+		method = "AcceptDeviceLinkAnswer",
+		params = params,
+	})
+end
+
+function M.device_grants(): any
+	return host.call("settings.engine", { method = "ListDeviceGrants", params = {} })
+end
+
 -- Stop shared-bot access for one device row. This is separate from the
 -- direct-pairing bearer revoke: it stops shared RPC only and leaves the
 -- remaining replica on that device as a future-delivery stop, not a wipe.

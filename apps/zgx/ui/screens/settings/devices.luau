@@ -66,6 +66,7 @@ search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"
 	{ key = "direct_sync", title = ui.t("settings.devices.direct_sync.search_label"), terms = ui.t("settings.devices.direct_sync.terms") },
 	{ key = "pairing", title = ui.t("settings.devices.pairing.search_label"), terms = ui.t("settings.devices.pairing.terms") },
 	{ key = "connect", title = ui.t("settings.devices.connect.search_label"), terms = ui.t("settings.devices.connect.terms") },
+	{ key = "identity", title = ui.t("settings.devices.identity.search_label"), terms = ui.t("settings.devices.identity.terms") },
 })
 
 local PLATFORMS: { [string]: string } = {
@@ -1052,6 +1053,428 @@ local DirectToggle = ui.component(function(_: {}): Node
 	}
 end)
 
+-- User ID and device linking (Shared Bot v2 PR 1). This is the local
+-- identity itself, distinct from direct-sync pairing and from Shared Bot
+-- per-device revocation. Low-text: User ID creation/copy, three compact
+-- link steps (new offer → holding-device approve → answer), and grants.
+local identity_view = ui.state("settings_identity_view", { loading = true } :: any)
+local identity_grants = ui.state("settings_identity_grants", {} :: { any })
+local identity_busy = ui.state("settings_identity_busy", false)
+local identity_error = ui.state("settings_identity_error", nil :: string?)
+local identity_offer = ui.state("settings_identity_offer", nil :: any)
+local identity_offer_text = ui.state("settings_identity_offer_text", "")
+local identity_answer_text = ui.state("settings_identity_answer_text", "")
+local link_offer_input = ui.state("settings_identity_offer_input", "")
+local link_answer_input = ui.state("settings_identity_answer_input", "")
+local identity_copied = ui.state("settings_identity_copied", "")
+
+local function identity_word(err: any): string
+	if type(err) == "table" and err.message ~= nil then
+		return err.message
+	end
+	return tostring(err)
+end
+
+local function identity_short(value: string?): string
+	if value == nil or value == "" then
+		return ""
+	end
+	if string.sub(value, 1, 4) == "uid:" then
+		local hex = string.sub(value, 5)
+		if #hex > 8 then
+			return "uid:" .. string.sub(hex, 1, 8) .. "\u{2026}"
+		end
+	end
+	return value
+end
+
+local function identity_call(method: string, params: any?, ok: (any) -> (), bad: (any) -> ())
+	local p = params or {}
+	host.call("settings.engine", { method = method, params = p }):after(ok, bad)
+end
+
+local function load_identity()
+	identity_call("GetUserId", {}, function(v: any)
+		local view = if type(v) == "table" then v else {}
+		view.loading = false
+		ui.batch(function()
+			identity_view:set(view)
+			identity_error:set(nil)
+		end)
+		identity_call("ListDeviceGrants", {}, function(g: any)
+			local grants = if type(g) == "table" and type(g.grants) == "table" then g.grants
+				elseif type(g) == "table" and #g > 0 then g
+				else {}
+			identity_grants:set(grants)
+		end, function()
+			identity_grants:set({})
+		end)
+	end, function(err: any)
+		ui.batch(function()
+			identity_view:set({ loading = false })
+			identity_error:set(identity_word(err))
+		end)
+	end)
+end
+
+local function identity_copy(what: string, text: string)
+	if text == "" then
+		return
+	end
+	ui.clipboard.write(text)
+	identity_copied:set(what)
+	ui.after(1400, function()
+		if identity_copied:peek() == what then
+			identity_copied:set("")
+		end
+	end)
+end
+
+local function create_user_id()
+	if identity_busy:peek() then
+		return
+	end
+	identity_busy:set(true)
+	identity_error:set(nil)
+	identity_call("CreateUserId", {}, function(v: any)
+		local view = if type(v) == "table" then v else {}
+		view.loading = false
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_view:set(view)
+			identity_error:set(nil)
+		end)
+		load_identity()
+	end, function(err: any)
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_error:set(identity_word(err))
+		end)
+	end)
+end
+
+local function create_link_offer()
+	if identity_busy:peek() then
+		return
+	end
+	local here: sessions.Device? = nil
+	for _, d in sessions.devices:get() or {} do
+		if d.here then
+			here = d
+		end
+	end
+	identity_busy:set(true)
+	identity_error:set(nil)
+	identity_call("CreateDeviceLinkOffer", {
+		deviceName = if here then here.name else "Crosspond",
+		platform = if here then here.platform else "",
+	}, function(v: any)
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_offer:set(v)
+			identity_offer_text:set(if type(v) == "string" then v else ui.json.encode(v))
+			identity_answer_text:set("")
+		end)
+	end, function(err: any)
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_error:set(identity_word(err))
+		end)
+	end)
+end
+
+local function approve_link_offer()
+	if identity_busy:peek() then
+		return
+	end
+	local offer = string.match(link_offer_input:peek(), "^%s*(.-)%s*$") or ""
+	if offer == "" then
+		return
+	end
+	identity_busy:set(true)
+	identity_error:set(nil)
+	identity_call("ApproveDeviceLinkOffer", { offer = offer }, function(v: any)
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_answer_text:set(if type(v) == "string" then v else ui.json.encode(v))
+		end)
+		load_identity()
+	end, function(err: any)
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_error:set(identity_word(err))
+		end)
+	end)
+end
+
+local function accept_link_answer()
+	if identity_busy:peek() then
+		return
+	end
+	local answer = string.match(link_answer_input:peek(), "^%s*(.-)%s*$") or ""
+	if answer == "" then
+		return
+	end
+	identity_busy:set(true)
+	identity_error:set(nil)
+	identity_call("AcceptDeviceLinkAnswer", { answer = answer }, function()
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_error:set(nil)
+		end)
+		load_identity()
+	end, function(err: any)
+		ui.batch(function()
+			identity_busy:set(false)
+			identity_error:set(identity_word(err))
+		end)
+	end)
+end
+
+local function identity_section(): Node
+	local function view(): any
+		return identity_view:get()
+	end
+	local function copied(what: string): boolean
+		return identity_copied:get() == what
+	end
+	local function copy_button(id: string, what: string, text: () -> string, label: string): Node
+		return ds.IconButton {
+			id = id,
+			icon = function()
+				return if copied(what) then "check" else "copy"
+			end,
+			label = function(): string
+				return if copied(what) then locale.s("settings.devices.identity.copied") else label
+			end,
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				identity_copy(what, text())
+			end,
+		}
+	end
+	local function mono_text(id: string, text: () -> string): Node
+		return ui.text {
+			text,
+			id = id,
+			grow = 1,
+			min_w = 0,
+			w_full = true,
+			font = "$font.mono",
+			text_size = "$font.size.xs",
+			line_height = "$font.line.sm",
+			color = "$text.secondary",
+			wrap = true,
+			selectable = true,
+		}
+	end
+	return ds.Settings.Section {
+		title = ui.t("settings.devices.identity.title"),
+		ui.show(function(): boolean
+			return identity_error:get() ~= nil
+		end, ds.Callout {
+			tone = "danger",
+			title = function(): string
+				return identity_error:get() or ""
+			end,
+		}),
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.identity.user_id"),
+				icon = "user-rounded",
+				description = function(): string
+					local v = view()
+					if v.userId == nil then
+						return locale.s("settings.devices.identity.not_created")
+					end
+					return identity_short(v.userId)
+				end,
+				control = ui.row {
+					gap = "$space.1",
+					items = "center",
+					ui.show(function(): boolean
+						return view().userId ~= nil
+					end, copy_button(
+						"settings-identity-copy-user",
+						"user",
+						function(): string
+							return view().userId or ""
+						end,
+						locale.s("settings.devices.identity.copy")
+					)),
+					ui.show(function(): boolean
+						return view().userId == nil
+					end, ds.Button {
+						ui.t("settings.devices.identity.create"),
+						id = "settings-identity-create",
+						tone = "secondary",
+						size = "sm",
+						busy = identity_busy,
+						on_click = create_user_id,
+					}),
+				},
+			},
+		},
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.identity.link_device"),
+				icon = "plug-circle",
+				stacked = true,
+				control = ui.column {
+					w_full = true,
+					gap = "$space.2",
+					-- Step 1: the new device makes an offer.
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.2",
+						ui.text {
+							ui.t("settings.devices.identity.new_offer"),
+							grow = 1,
+							text_size = "$font.size.sm",
+							color = "$text.primary",
+						},
+						ds.Button {
+							ui.t("settings.devices.identity.new_offer"),
+							id = "settings-identity-offer-new",
+							tone = "secondary",
+							size = "sm",
+							busy = identity_busy,
+							on_click = create_link_offer,
+						},
+					},
+					ui.show(function(): boolean
+						return identity_offer_text:get() ~= ""
+					end, ui.row {
+						id = "settings-identity-offer-row",
+						w_full = true,
+						items = "center",
+						gap = "$space.1",
+						pl = "$space.2",
+						pr = "$space.1",
+						py = "$space.1",
+						rounded = "$radius.lg",
+						bg = "$zeron.secondary.bg",
+						mono_text("settings-identity-offer-text", function(): string
+							return identity_offer_text:get()
+						end),
+						copy_button("settings-identity-copy-offer", "offer", function(): string
+							return identity_offer_text:get()
+						end, locale.s("settings.devices.identity.copy")),
+					}),
+					-- Step 2: the holding device approves a pasted offer.
+					ui.row {
+						w_full = true,
+						items = "end",
+						gap = "$space.2",
+						ds.TextField {
+							id = "settings-identity-offer-input",
+							value = link_offer_input,
+							name = ui.t("settings.devices.identity.offer_input"),
+							placeholder = ui.t("settings.devices.identity.offer_input"),
+							mono = true,
+							size = "sm",
+							grow = 1,
+						},
+						ds.Button {
+							ui.t("settings.devices.identity.approve"),
+							id = "settings-identity-approve",
+							tone = "secondary",
+							size = "sm",
+							disabled = function(): boolean
+								return link_offer_input:get() == "" or identity_busy:get()
+							end,
+							on_click = approve_link_offer,
+						},
+					},
+					ui.show(function(): boolean
+						return identity_answer_text:get() ~= ""
+					end, ui.row {
+						id = "settings-identity-answer-row",
+						w_full = true,
+						items = "center",
+						gap = "$space.1",
+						pl = "$space.2",
+						pr = "$space.1",
+						py = "$space.1",
+						rounded = "$radius.lg",
+						bg = "$zeron.secondary.bg",
+						mono_text("settings-identity-answer-text", function(): string
+							return identity_answer_text:get()
+						end),
+						copy_button("settings-identity-copy-answer", "answer", function(): string
+							return identity_answer_text:get()
+						end, locale.s("settings.devices.identity.copy")),
+					}),
+					-- Step 3: the new device accepts the holding device's answer.
+					ui.row {
+						w_full = true,
+						items = "end",
+						gap = "$space.2",
+						ds.TextField {
+							id = "settings-identity-answer-input",
+							value = link_answer_input,
+							name = ui.t("settings.devices.identity.answer_input"),
+							placeholder = ui.t("settings.devices.identity.answer_input"),
+							mono = true,
+							size = "sm",
+							grow = 1,
+						},
+						ds.Button {
+							ui.t("settings.devices.identity.link"),
+							id = "settings-identity-link",
+							tone = "secondary",
+							size = "sm",
+							disabled = function(): boolean
+								return link_answer_input:get() == "" or identity_busy:get()
+							end,
+							on_click = accept_link_answer,
+						},
+					},
+				},
+			},
+		},
+		ds.Settings.Group {
+			ui.show(function(): boolean
+				return #identity_grants:get() == 0
+			end, ds.Settings.Row {
+				label = ui.t("settings.devices.identity.linked_devices"),
+				description = ui.t("settings.devices.identity.no_grants"),
+				icon = "smartphone",
+			}),
+			ds.Settings.Each(identity_grants, function(_g: any, _i: number, g: State<any>): Node
+							return ds.Settings.Row {
+					label = function(): string
+						local r = g:get()
+						return r.deviceName or r.deviceId or ""
+					end,
+					description = function(): string
+						local r = g:get()
+						return identity_short(r.userId)
+					end,
+					icon = "smartphone",
+					control = ds.Badge {
+						ui.t("settings.devices.identity.linked"),
+						size = "sm",
+						tone = "success",
+					},
+				}
+			end, {
+				key = function(g: any): string
+					return tostring(g.grantId or g.deviceId)
+				end,
+			}),
+		},
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.identity.shared_bot_note"),
+				icon = "info-circle",
+			},
+		},
+	}
+end
+
 -- The section, with a skeleton while the engine hasn't answered and the
 -- reason when it can't answer at all.
 local function direct_section(): Node
@@ -1808,6 +2231,8 @@ function M.view(): Node
 		-- (issue #436): both asked once a visit, and again after a decision.
 		load_direct_devices()
 		direct.load(true)
+		identity_copied:set("")
+		load_identity()
 	end)
 	return ui.column {
 		w_full = true,
@@ -1855,6 +2280,7 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
+			search.anchor("identity", identity_section()),
 			search.anchor("pairing", host_section()),
 			search.anchor("direct_sync", direct_section()),
 			search.anchor("connect", connect_section()),
