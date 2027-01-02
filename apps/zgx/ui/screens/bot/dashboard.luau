@@ -29,6 +29,7 @@ local sections = require("@app/screens/panel/bot_sections")
 local dashboard = require("@app/screens/panel/bot_dashboard_state")
 local Widgets = require("@app/screens/bot/widgets")
 local BotInfo = require("@app/screens/panel/bot_info")
+local SharedBotsStore = require("@account/shared_bots")
 
 
 local PAD = "$space.2"
@@ -90,10 +91,392 @@ local function open_chat(id: string)
 	route.open_session(id)
 end
 
--- The gear, and the words beside it: the Dashboard's own settings, entered
--- and left by the same control the pane's gear is. What it says of the bot
--- (its name, its handle, the device) is read as the row now has it, so a
--- rename reaches the head without the page being made again.
+-- Sharing is a first-class part of the Bot's head, not only a removable
+-- widget: a compact status line and a persistent Invite button (Shared Bot
+-- v2 §1, §3). Create, invite and incoming invitation are all low-text:
+-- switches, device rows with a status dot, and an optional local-bot picker.
+local share_create_open = ui.state("bot_dashboard_share_create_open", false)
+local share_invite_open = ui.state("bot_dashboard_share_invite_open", false)
+local share_messages_on = ui.state("bot_dashboard_share_messages", true)
+local share_memory_on = ui.state("bot_dashboard_share_memory", true)
+local share_busy = ui.state("bot_dashboard_share_busy", false)
+local share_error = ui.state("bot_dashboard_share_error", "" :: string)
+local share_inviting = ui.state("bot_dashboard_share_inviting", "" :: string)
+local share_declined = ui.state("bot_dashboard_share_declined", {} :: { [string]: boolean })
+local share_accept_bot = ui.state("bot_dashboard_share_accept_bot", "" :: string)
+local share_accept_busy = ui.state("bot_dashboard_share_accept_busy", false)
+
+local function share_track(result: any, ok: (any) -> (), bad: (any) -> ())
+	if result == nil then
+		bad({ message = "shared bots: the engine did not answer" })
+		return
+	end
+	result:after(ok, bad)
+end
+
+local function share_error_text(err: any): string
+	if type(err) == "string" then
+		return err
+	elseif type(err) == "table" then
+		return err.message or err.error or tostring(err)
+	end
+	return tostring(err)
+end
+
+local function share_owned(doc: any): boolean
+	return doc ~= nil and SharedBotsStore.is_owner(doc) == true
+end
+
+local function share_toggle_row(label_id: string, title: any, value: State<boolean>): Node
+	return ui.row {
+		id = label_id,
+		w_full = true,
+		items = "center",
+		justify = "between",
+		gap = "$space.2",
+		ui.text { title, text_size = "$font.size.sm", color = "$text.primary" },
+		ds.Switch { value = value, label = title },
+	}
+end
+
+-- The sharing summary, pending invitation card, and compact dialogs. Built
+-- once into the header column so the Invite control stays on the Bot screen
+-- even when the Shared members widget is removed or hidden.
+local function sharing_area(id: string): Node
+	local doc = ui.computed(function(): any
+		return SharedBotsStore.for_bot(id)
+	end)
+	local pending = ui.computed(function(): any
+		local declined = share_declined:get()
+		for _, item in SharedBotsStore.now:get().sharedBots or {} do
+			if item.localMembership ~= nil
+				and item.localMembership.state == "invited"
+				and not declined[item.id]
+			then
+				return item
+			end
+		end
+		return nil
+	end)
+	ui.effect(function()
+		if pending:get() ~= nil and share_accept_bot:get() == "" then
+			share_accept_bot:set(id)
+		end
+	end)
+
+	local function create_shared()
+		if share_busy:peek() then
+			return
+		end
+		local b = sections.live_bot(id)
+		local title = if b then b.name else id
+		share_busy:set(true)
+		share_error:set("")
+		local result = SharedBotsStore.create(id, title, share_messages_on:peek(), share_memory_on:peek())
+		share_track(result, function(created: any)
+			local shared_id = if type(created) == "table" and created.id then created.id else id
+			local linked = SharedBotsStore.link(shared_id, id)
+			share_track(linked, function()
+				ui.batch(function()
+					share_busy:set(false)
+					share_create_open:set(false)
+				end)
+			end, function(err: any)
+				share_busy:set(false)
+				share_error:set(share_error_text(err))
+			end)
+		end, function(err: any)
+			share_busy:set(false)
+			share_error:set(share_error_text(err))
+		end)
+	end
+
+	local function invite_device(device_id: string)
+		local current = doc:get()
+		if current == nil or share_inviting:peek() ~= "" then
+			return
+		end
+		share_inviting:set(device_id)
+		share_error:set("")
+		share_track(SharedBotsStore.invite(current.id, device_id, device_id), function()
+			share_inviting:set("")
+		end, function(err: any)
+			share_inviting:set("")
+			share_error:set(share_error_text(err))
+		end)
+	end
+
+	local function accept_pending()
+		local item = pending:get()
+		if item == nil or share_accept_busy:peek() then
+			return
+		end
+		local membership = item.localMembership or {}
+		share_accept_busy:set(true)
+		share_track(SharedBotsStore.accept(item.id, membership.ownerDeviceId, membership.memberId), function()
+			local bot = share_accept_bot:peek()
+			if bot ~= "" then
+				share_track(SharedBotsStore.link(item.id, bot), function()
+					share_accept_busy:set(false)
+				end, function()
+					share_accept_busy:set(false)
+				end)
+			else
+				share_accept_busy:set(false)
+			end
+		end, function(err: any)
+			share_accept_busy:set(false)
+			share_error:set(share_error_text(err))
+		end)
+	end
+
+	local function decline_pending()
+		local item = pending:get()
+		if item ~= nil then
+			share_declined:set_key(item.id, true)
+		end
+	end
+
+	local function summary(): Node?
+		local current = doc:get()
+		if current == nil then
+			return nil
+		end
+		return ui.row {
+			id = "bot-dashboard-sharing-summary",
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			px = PAD,
+			pb = "$space.1",
+			ds.Dot { tone = if current.replica then "info" else "success" },
+			ui.text {
+				locale.t("bot_dashboard.sharing.shared"),
+				text_size = SUB,
+				color = "$text.secondary",
+			},
+			ds.Badge {
+				function(): string
+					local d = doc:get()
+					return tostring(SharedBotsStore.active_count(d))
+				end,
+				size = "sm",
+				tone = "neutral",
+				tabular = true,
+			},
+			ui.show(function(): boolean
+				local d = doc:get()
+				return d ~= nil and d.shareMessages == true
+			end, ds.Badge {
+				locale.t("bot_dashboard.sharing.messages"),
+				size = "sm",
+				tone = "neutral",
+			}),
+			ui.show(function(): boolean
+				local d = doc:get()
+				return d ~= nil and d.shareMemory == true
+			end, ds.Badge {
+				locale.t("bot_dashboard.sharing.memory"),
+				size = "sm",
+				tone = "neutral",
+			}),
+		}
+	end
+
+	local function pending_card(): Node?
+		local item = pending:get()
+		if item == nil then
+			return nil
+		end
+		local membership = item.localMembership or {}
+		local owner = SharedBotsStore.short_user_id(membership.ownerUserId)
+			or tostring(membership.ownerDeviceId or "")
+		return ui.row {
+			id = "bot-dashboard-sharing-pending",
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			px = PAD,
+			pb = "$space.1",
+			ds.Dot { tone = "accent" },
+			ui.text {
+				owner,
+				id = "bot-dashboard-sharing-owner",
+				text_size = SUB,
+				font = "$font.mono",
+				color = "$text.secondary",
+			},
+			ds.Select {
+				value = share_accept_bot,
+				size = "sm",
+				w = 150,
+				name = locale.s("bot_dashboard.sharing.local_bot"),
+				options = function()
+					local options = {
+						{ value = "", label = locale.s("bot_dashboard.sharing.no_bot") },
+					}
+					for _, b in sessions.bots:get() do
+						table.insert(options, { value = b.id, label = b.name })
+					end
+					return options
+				end,
+			},
+			ds.Button {
+				locale.t("bot_dashboard.sharing.accept"),
+				id = "shared-bot-accept",
+				tone = "primary",
+				size = "xs",
+				busy = share_accept_busy,
+				on_click = accept_pending,
+			},
+			ds.Button {
+				locale.t("bot_dashboard.sharing.decline"),
+				id = "shared-bot-decline",
+				tone = "ghost",
+				size = "xs",
+				on_click = decline_pending,
+			},
+		}
+	end
+
+	local create_dialog = ds.Dialog {
+		open = share_create_open,
+		size = "sm",
+		title = locale.t("bot_dashboard.sharing.create_title"),
+		body = locale.t("bot_dashboard.sharing.create_body"),
+		cancel = locale.t("bot_dashboard.sharing.cancel"),
+		confirm = {
+			label = locale.t("bot_dashboard.sharing.create"),
+			keep_open = true,
+			busy = function(): boolean
+				return share_busy:get()
+			end,
+			on_click = create_shared,
+		},
+		ui.column {
+			id = "shared-bot-create-body",
+			w_full = true,
+			gap = "$space.2",
+			share_toggle_row("shared-bot-create-messages", locale.t("bot_dashboard.sharing.messages"), share_messages_on),
+			share_toggle_row("shared-bot-create-memory", locale.t("bot_dashboard.sharing.memory"), share_memory_on),
+			ui.show(function(): boolean
+				return share_error:get() ~= ""
+			end, ui.text {
+				id = "shared-bot-share-error",
+				share_error,
+				text_size = SUB,
+				color = "$danger",
+			}),
+		},
+	}
+
+	local paired_devices = ui.computed(function(): { sessions.Device }
+		local out: { sessions.Device } = {}
+		for _, d in sessions.devices:get() or {} do
+			if not d.here and not d.cloud then
+				table.insert(out, d)
+			end
+		end
+		return out
+	end)
+
+	local invite_dialog = ds.Dialog {
+		open = share_invite_open,
+		size = "sm",
+		title = locale.t("bot_dashboard.sharing.invite_title"),
+		cancel = locale.t("bot_dashboard.sharing.close"),
+		ui.column {
+			id = "shared-bot-invite-body",
+			w_full = true,
+			gap = "$space.1",
+			ui.show(function(): boolean
+				return share_error:get() ~= ""
+			end, ui.text {
+				id = "shared-bot-invite-error",
+				share_error,
+				text_size = SUB,
+				color = "$danger",
+			}),
+			ui.show(function(): boolean
+				return #paired_devices:get() == 0
+			end, ui.text {
+				locale.t("bot_dashboard.sharing.no_devices"),
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
+			ui.each(paired_devices, function(d: sessions.Device): Node
+				local function state(): string?
+					local current = doc:get()
+					for _, member in SharedBotsStore.members(current) do
+						if member.memberId == d.id or member.peerDeviceId == d.id then
+							return member.state
+						end
+					end
+					return nil
+				end
+				return ui.row {
+					id = `shared-bot-invite-row-{d.id}`,
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ds.Dot { tone = if d.online then "success" else "neutral" },
+					ui.text {
+						d.name,
+						grow = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$font.size.sm",
+						color = "$text.primary",
+					},
+					ds.Button {
+						function()
+							local s = state()
+							if s == "active" or s == "invited" then
+								return locale.s(if s == "active" then "bot_dashboard.sharing.shared" else "bot_dashboard.sharing.invited")
+							end
+							return locale.s("bot_dashboard.sharing.invite")
+						end,
+						id = `shared-bot-invite-{d.id}`,
+						tone = "secondary",
+						size = "xs",
+						disabled = function(): boolean
+							return state() == "active" or state() == "invited" or share_inviting:get() ~= ""
+						end,
+						busy = function(): boolean
+							return share_inviting:get() == d.id
+						end,
+						on_click = function()
+							invite_device(d.id)
+						end,
+					},
+				}
+			end),
+		},
+	}
+
+	return ui.column {
+		w_full = true,
+		ui.presence(function(): string
+			return if doc:get() == nil then "none" else "shared"
+		end, function(kind: string): Node
+			if kind == "shared" then
+				return summary() or ui.div {}
+			end
+			return ui.div {}
+		end, { w_full = true }),
+		ui.presence(function(): string
+			return if pending:get() == nil then "none" else "pending"
+		end, function(kind: string): Node
+			if kind == "pending" then
+				return pending_card() or ui.div {}
+			end
+			return ui.div {}
+		end, { w_full = true }),
+		create_dialog,
+		invite_dialog,
+	}
+end
+
 local function header(id: string): Node
 	local function in_settings(): boolean
 		return dashboard.of(id) == dashboard.SETTINGS
@@ -101,75 +484,103 @@ local function header(id: string): Node
 	local function row(): sessions.Bot?
 		return sections.live_bot(id)
 	end
-	return ui.row {
-		id = "bot-dashboard-head",
+	return ui.column {
+		id = "bot-dashboard-header",
 		w_full = true,
-		items = "center",
-		gap = "$space.2",
-		px = PAD,
-		pt = "$space.2",
-		pb = "$space.1",
-		ds.Avatar {
-			seed = id,
-			size = 32,
-			label = function(): string
-				local b = row()
-				return if b then b.name else ""
-			end,
-		},
-		ui.column {
-			grow = 1,
-			min_w = 0,
-			gap = "$zeron.space.hair",
-			ui.text {
-				function(): string
+		ui.row {
+			id = "bot-dashboard-head",
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			px = PAD,
+			pt = "$space.2",
+			pb = "$space.1",
+			ds.Avatar {
+				seed = id,
+				size = 32,
+				label = function(): string
 					local b = row()
 					return if b then b.name else ""
 				end,
-				w_full = true,
-				truncate = true,
-				text_size = "$font.size.lg",
-				weight = "$font.weight.semibold",
-				color = "$text.primary",
 			},
-			ui.text {
-				function(): string
-					local b = row()
-					if b == nil then
-						return ""
-					end
-					local parts = { `@{b.handle}` }
-					for _, d in sessions.devices:get() do
-						if d.id == b.device then
-							table.insert(parts, d.name)
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.text {
+					function(): string
+						local b = row()
+						return if b then b.name else ""
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = "$font.size.lg",
+					weight = "$font.weight.semibold",
+					color = "$text.primary",
+				},
+				ui.text {
+					function(): string
+						local b = row()
+						if b == nil then
+							return ""
 						end
+						local parts = { `@{b.handle}` }
+						for _, d in sessions.devices:get() do
+							if d.id == b.device then
+								table.insert(parts, d.name)
+							end
+						end
+						return table.concat(parts, " · ")
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			},
+			-- (The default Dashboard's layout is editable in place; a bot's own
+			-- dashboard.luau is not this surface, so the button hides itself there.)
+			Widgets.EditButton { bot = id },
+			-- Persistent top-right Invite control: creating sharing or inviting a
+			-- paired device starts here, never only from a removable widget.
+			ds.Button {
+				locale.t("bot_dashboard.sharing.invite"),
+				id = "bot-dashboard-invite",
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					share_error:set("")
+					local current = SharedBotsStore.for_bot(id)
+					if current ~= nil and share_owned(current) then
+						share_invite_open:set(true)
+					elseif current ~= nil and not current.replica and current.localMembership ~= nil
+						and current.localMembership.memberId == current.ownerMemberId
+					then
+						share_invite_open:set(true)
+					else
+						share_messages_on:set(true)
+						share_memory_on:set(true)
+						share_create_open:set(true)
 					end
-					return table.concat(parts, " · ")
 				end,
-				w_full = true,
-				truncate = true,
-				text_size = SUB,
-				color = "$text.tertiary",
+			},
+			-- (`+` above is the only way a chat is opened from here: since issue
+			-- #425's Phase 3 there is no main conversation to link to, and the
+			-- bot's own chats are the list below — every one the person talks to it
+			-- in, with no "main" among them.)
+			IconButton {
+				id = "bot-dashboard-gear",
+				icon = "settings",
+				label = locale.s("panel.bot_info.gear"),
+				size = "sm",
+				tone = "quiet",
+				lit = in_settings,
+				on_click = function()
+					dashboard.show(id, if in_settings() then dashboard.HOME else dashboard.SETTINGS)
+				end,
 			},
 		},
-		-- (The default Dashboard's layout is editable in place; a bot's own
-		-- dashboard.luau is not this surface, so the button hides itself there.)
-		Widgets.EditButton { bot = id },
-		-- (`+` above is the only way a chat is opened from here: since issue
-		-- #425's Phase 3 there is no main conversation to link to, and the
-		-- bot's own chats are the list below — every one the person talks to it
-		-- in, with no "main" among them.)
-		IconButton {
-			id = "bot-dashboard-gear",
-			icon = "settings",
-			label = locale.s("panel.bot_info.gear"),
-			size = "sm",
-			tone = "quiet",
-			lit = in_settings,
-			on_click = function()
-				dashboard.show(id, if in_settings() then dashboard.HOME else dashboard.SETTINGS)
-			end,
-		},
+		sharing_area(id),
 	}
 end
 

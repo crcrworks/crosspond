@@ -444,6 +444,15 @@ end
 -- and appends the shared-log row, offline flush keeps it pending.
 local shared_offline = ui.state("settings_stub_shared_offline", false)
 local shared_block_next = ui.state("settings_stub_shared_block_next", false)
+-- Shared Bot v2 PR 7 / PR 1 fixture state: this device's User ID, a pending
+-- device-link offer/answer, and accepted DeviceGrants.
+local identity = ui.state("settings_stub_identity", {
+	userId = nil,
+	userPublicKey = nil,
+	offer = nil,
+	answer = nil,
+	grants = {},
+} :: any)
 
 local function shared_trim(value: any): string
 	if type(value) ~= "string" then
@@ -498,6 +507,7 @@ local function shared_copy_doc(doc: any): any
 	for _, proposal in doc.memoryProposals or {} do
 		table.insert(copy.memoryProposals, table.clone(proposal))
 	end
+	copy.localMembership = if doc.localMembership then table.clone(doc.localMembership) else nil
 	return copy
 end
 
@@ -664,8 +674,307 @@ local function shared_next_seq(doc: any): number
 	return max + 1
 end
 
+local function identity_copy(): any
+	local now = identity:peek()
+	local grants = {}
+	for _, g in now.grants or {} do
+		table.insert(grants, table.clone(g))
+	end
+	return {
+		userId = now.userId,
+		userPublicKey = now.userPublicKey,
+		offer = if now.offer then table.clone(now.offer) else nil,
+		answer = if now.answer then table.clone(now.answer) else nil,
+		grants = grants,
+	}
+end
+
+local function shared_decode(value: any): any
+	if type(value) == "string" then
+		local ok, decoded = pcall(ui.json.decode, value)
+		if ok and type(decoded) == "table" then
+			return decoded
+		end
+		return nil
+	end
+	return value
+end
+
+local function identity_engine(method: string, p: any): any
+	if method == "CreateUserId" then
+		local now = identity_copy()
+		if now.userId == nil then
+			now.userId = "uid:" .. string.rep("a", 64)
+			now.userPublicKey = "fixture-user-public-key"
+		end
+		identity:set(now)
+		return settled({ userId = now.userId, userPublicKey = now.userPublicKey })
+	elseif method == "GetUserId" then
+		local now = identity:peek()
+		return settled({ userId = now.userId, userPublicKey = now.userPublicKey })
+	elseif method == "CreateDeviceLinkOffer" then
+		local now = identity_copy()
+		local offer = {
+			version = 1,
+			deviceId = "mac",
+			devicePublicKey = "fixture-device-public-key",
+			nonce = "fixture-link-nonce",
+			deviceName = p.deviceName or p.name or "MacBook Pro",
+			platform = p.platform or "macos",
+			issuedAt = shared_stamp(),
+			expiresAt = os.date("!%Y-%m-%dT%H:%M:%SZ", (os.time() + 600)),
+		}
+		now.offer = offer
+		identity:set(now)
+		return settled(offer)
+	elseif method == "ApproveDeviceLinkOffer" then
+		local now = identity_copy()
+		if now.userId == nil then
+			return settled(nil, "this device has no user key; only the holding device can issue a device grant")
+		end
+		local offer = shared_decode(p.offer)
+		if offer == nil then
+			return settled(nil, "offer: invalid device link offer")
+		end
+		local grant = {
+			version = 1,
+			grantId = "grant-fixture-1",
+			userId = now.userId,
+			userPublicKey = now.userPublicKey or "fixture-user-public-key",
+			deviceId = offer.deviceId,
+			devicePublicKey = offer.devicePublicKey,
+			deviceName = offer.deviceName or "",
+			platform = offer.platform or "",
+			issuedAt = shared_stamp(),
+			signature = "fixture-signature",
+		}
+		local answer = { nonce = offer.nonce, grant = grant }
+		now.answer = answer
+		local exists = false
+		for i, g in now.grants do
+			if g.grantId == grant.grantId then
+				now.grants[i] = table.clone(grant)
+				exists = true
+			end
+		end
+		if not exists then
+			table.insert(now.grants, table.clone(grant))
+		end
+		identity:set(now)
+		return settled(answer)
+	elseif method == "AcceptDeviceLinkAnswer" then
+		local now = identity_copy()
+		local answer = shared_decode(p.answer)
+		if answer == nil or type(answer.grant) ~= "table" then
+			return settled(nil, "answer: invalid device link answer")
+		end
+		local offer = shared_decode(p.offer) or now.offer
+		if offer ~= nil and answer.nonce ~= offer.nonce then
+			return settled(nil, "device link answer nonce does not match the offer")
+		end
+		local grant = table.clone(answer.grant)
+		if now.userId == nil then
+			now.userId = grant.userId
+			now.userPublicKey = grant.userPublicKey
+		end
+		local exists = false
+		for i, g in now.grants do
+			if g.grantId == grant.grantId then
+				now.grants[i] = grant
+				exists = true
+			end
+		end
+		if not exists then
+			table.insert(now.grants, grant)
+		end
+		identity:set(now)
+		local out = table.clone(grant)
+		out.grant = table.clone(grant)
+		return settled(out)
+	elseif method == "ListDeviceGrants" then
+		local now = identity:peek()
+		local grants = {}
+		for _, g in now.grants or {} do
+			table.insert(grants, table.clone(g))
+		end
+		return settled({ grants = grants })
+	end
+	return nil
+end
+
 local function shared_engine(method: string, p: any): any
-	if method == "CreateSharedRoom" then
+	if method == "CreateSharedBot" then
+		local id = shared_trim(p.sharedBotId or p.botId or p.id)
+		if id == "" or not string.match(id, "^[%w]") or string.find(id, "[/\\]") then
+			return settled(nil, "invalid shared bot id \"" .. id .. "\"")
+		end
+		local store = shared_store()
+		local docs = store.now:peek().sharedBots or {}
+		for _, doc in docs do
+			if doc.id == id then
+				return settled(nil, "shared bot \"" .. id .. "\" already exists")
+			end
+		end
+		local now = identity:peek()
+		local owner_user = now.userId or ("uid:" .. string.rep("a", 64))
+		local owner_key = now.userPublicKey or "fixture-user-public-key"
+		local stamp = shared_stamp()
+		local doc = {
+			id = id,
+			title = shared_trim(p.title or p.name) ~= "" and shared_trim(p.title or p.name) or id,
+			ownerMemberId = p.ownerMemberId or p.memberId or "owner",
+			ownerDeviceId = "mac",
+			status = "active",
+			shareMessages = p.shareMessages == true,
+			shareMemory = p.shareMemory == true,
+			members = {
+				{ sharedBotId = id, memberId = p.ownerMemberId or p.memberId or "owner", peerDeviceId = "mac", userId = owner_user, role = "owner", state = "active", joinedAt = stamp },
+			},
+			devices = {
+				{ sharedBotId = id, memberId = p.ownerMemberId or p.memberId or "owner", userId = owner_user, deviceId = "mac", state = "active", linkedAt = stamp, legacy = false },
+			},
+			profiles = {},
+			rooms = {
+				{ id = "shared", sharedBotId = id, title = "Shared", createdAt = stamp, updatedAt = stamp },
+			},
+			links = {},
+			messages = {},
+			outbox = {},
+			memoryEntries = {},
+			memoryRevisions = {},
+			memoryProposals = {},
+			localMembership = {
+				sharedBotId = id,
+				ownerDeviceId = "mac",
+				memberId = p.ownerMemberId or p.memberId or "owner",
+				deviceId = "mac",
+				userId = owner_user,
+				ownerUserId = owner_user,
+				ownerDevicePublicKey = owner_key,
+				state = "active",
+			},
+			replica = false,
+		}
+		local next_docs = {}
+		for _, existing in docs do
+			table.insert(next_docs, existing)
+		end
+		table.insert(next_docs, doc)
+		store.now:set({ state = "ready", sharedBots = next_docs })
+		return settled(doc)
+	elseif method == "SharedBotInvite" then
+		local doc = shared_doc(p.sharedBotId or p.botId)
+		if not doc then
+			return settled(nil, "shared bots: shared bot " .. tostring(p.sharedBotId) .. " does not exist or is not owned by this device")
+		end
+		local member_id = shared_trim(p.memberId)
+		local peer_device_id = shared_trim(p.peerDeviceId)
+		if member_id == "" then
+			return settled(nil, "an invite needs a memberId")
+		end
+		if peer_device_id == "" then
+			return settled(nil, "missing peerDeviceId")
+		end
+		if peer_device_id == doc.ownerDeviceId then
+			return settled(nil, "an invited member must be a paired peer device, not this owner device")
+		end
+		local stamp = shared_stamp()
+		local member = nil
+		for _, row in doc.members or {} do
+			if row.memberId == member_id then
+				row.peerDeviceId = peer_device_id
+				row.state = "invited"
+				row.joinedAt = nil
+				row.revokedAt = nil
+				member = row
+				break
+			end
+		end
+		if member == nil then
+			member = {
+				sharedBotId = doc.id,
+				memberId = member_id,
+				peerDeviceId = peer_device_id,
+				role = "member",
+				state = "invited",
+			}
+			table.insert(doc.members, member)
+		end
+		local device = nil
+		for _, row in doc.devices or {} do
+			if row.memberId == member_id and row.deviceId == peer_device_id then
+				row.state = "invited"
+				row.revokedAt = nil
+				device = row
+				break
+			end
+		end
+		if device == nil then
+			device = {
+				sharedBotId = doc.id,
+				memberId = member_id,
+				deviceId = peer_device_id,
+				state = "invited",
+				legacy = true,
+			}
+			table.insert(doc.devices, device)
+		end
+		shared_put(doc)
+		return settled(table.clone(member))
+	elseif method == "AcceptSharedBotInvite" then
+		local doc = shared_doc(p.sharedBotId or p.botId)
+		if not doc or not doc.localMembership then
+			return settled(nil, "shared bots: no local invitation for \"" .. tostring(p.sharedBotId) .. "\"")
+		end
+		if doc.localMembership.state == "revoked" then
+			return settled(nil, "shared bots: member \"" .. tostring(doc.localMembership.memberId) .. "\" is revoked")
+		end
+		doc.localMembership.state = "active"
+		for _, member in doc.members or {} do
+			if member.memberId == doc.localMembership.memberId then
+				member.state = "active"
+				member.joinedAt = member.joinedAt or shared_stamp()
+			end
+		end
+		for _, device in doc.devices or {} do
+			if device.memberId == doc.localMembership.memberId and device.deviceId == doc.localMembership.deviceId then
+				device.state = "active"
+			end
+		end
+		shared_put(doc)
+		return settled({
+			sharedBotId = doc.id,
+			memberId = doc.localMembership.memberId,
+			state = "active",
+			ownerDeviceId = doc.localMembership.ownerDeviceId,
+			ownerUserId = doc.localMembership.ownerUserId,
+			ownerDevicePublicKey = doc.localMembership.ownerDevicePublicKey,
+		})
+	elseif method == "RevokeSharedBotMember" then
+		local doc = shared_doc(p.sharedBotId or p.botId)
+		if not doc then
+			return settled(nil, "shared bots: shared bot " .. tostring(p.sharedBotId) .. " does not exist or is not owned by this device")
+		end
+		local member = nil
+		for _, row in doc.members or {} do
+			if row.memberId == p.memberId or (p.peerDeviceId ~= nil and row.peerDeviceId == p.peerDeviceId) then
+				row.state = "revoked"
+				row.revokedAt = shared_stamp()
+				member = row
+			end
+		end
+		if member == nil then
+			return settled(nil, "shared bots: member " .. tostring(p.memberId or p.peerDeviceId) .. " does not exist")
+		end
+		for _, row in doc.devices or {} do
+			if row.memberId == member.memberId and row.state ~= "revoked" then
+				row.state = "revoked"
+				row.revokedAt = shared_stamp()
+			end
+		end
+		shared_put(doc)
+		return settled(table.clone(member))
+	elseif method == "CreateSharedRoom" then
 		local doc = shared_doc(p.sharedBotId)
 		local err = shared_room_owner_error(doc, p.sharedBotId)
 		if err then
@@ -1859,6 +2168,10 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		local identity_answer = identity_engine(m, arg.params or {})
+		if identity_answer ~= nil then
+			return identity_answer
+		end
 		local shared = shared_engine(m, arg.params or {})
 		if shared ~= nil then
 			return shared

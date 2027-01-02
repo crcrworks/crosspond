@@ -94,6 +94,24 @@ type Outcome = &'static str;
 
 /// The engine's methods Settings may call: this Mac's own settings.
 const ENGINE_METHODS: &[&str] = &[
+    // Shared Bot v2 (PR 7): create a Shared Bot, invite and accept invitations,
+    // and revoke a member's whole membership (device revoke is separate).
+    "CreateSharedBot",
+    "SharedBotInvite",
+    "AcceptSharedBotInvite",
+    "RevokeSharedBotMember",
+    "RevokeSharedBotMemberDevice",
+    "ApproveSharedBotMemberDevice",
+    "LinkSharedBotDevice",
+    "ListSharedBotMemberDevices",
+    // Shared Bot v2 (PR 1): this device's User ID, device-link offer/answer,
+    // and accepted device grants. Local app only.
+    "CreateUserId",
+    "GetUserId",
+    "CreateDeviceLinkOffer",
+    "ApproveDeviceLinkOffer",
+    "AcceptDeviceLinkAnswer",
+    "ListDeviceGrants",
     // Shared Bot v2 (PR 3): owner-only room management.
     "CreateSharedRoom",
     "UpdateSharedRoom",

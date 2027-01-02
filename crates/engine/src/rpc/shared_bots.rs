@@ -570,6 +570,69 @@ impl EngineRpc {
         )))
     }
 
+    /// `CreateSharedBot {sharedBotId, title?, shareMessages?, shareMemory?}` →
+    /// the created `SharedBot`. Local app only: this device is the owner.
+    fn create_shared_bot(&self, params: Value) -> Result<RpcReply, RpcError> {
+        require_local()?;
+        let shared_bot_id = required_str(&params, &["sharedBotId", "botId", "id"])?;
+        let title = optional_str(&params, &["title", "name"])
+            .map(str::to_string)
+            .unwrap_or_else(|| shared_bot_id.clone());
+        let owner_member_id = optional_str(&params, &["ownerMemberId", "memberId"])
+            .map(str::to_string)
+            .unwrap_or_else(|| "owner".to_string());
+        let share_messages = params
+            .get("shareMessages")
+            .or_else(|| params.get("share_messages"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let share_memory = params
+            .get("shareMemory")
+            .or_else(|| params.get("share_memory"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let this_device = self.doc_host.device_id().to_string();
+        let now = Utc::now();
+        let owner_member = SharedBotMember {
+            shared_bot_id: shared_bot_id.clone(),
+            member_id: owner_member_id.clone(),
+            peer_device_id: this_device.clone(),
+            user_id: None,
+            role: SharedBotRole::Owner,
+            state: SharedMemberState::Active,
+            joined_at: Some(now),
+            revoked_at: None,
+        };
+        let owner_device = SharedBotMemberDevice {
+            shared_bot_id: shared_bot_id.clone(),
+            member_id: owner_member_id.clone(),
+            user_id: None,
+            device_id: this_device.clone(),
+            device_public_key: None,
+            state: SharedMemberState::Active,
+            grant_id: None,
+            linked_at: Some(now),
+            revoked_at: None,
+            approved_by_device_id: None,
+            legacy: false,
+        };
+        let owner = SharedSubject::from_member_device(&owner_member, &owner_device);
+        let bot = SharedBot {
+            id: shared_bot_id,
+            title,
+            owner_member_id,
+            owner_device_id: this_device,
+            status: SharedBotStatus::Active,
+            share_messages,
+            share_memory,
+        };
+        let created = self
+            .shared_bots
+            .create_shared_bot(&owner, bot)
+            .map_err(failed)?;
+        RpcReply::value(&created)
+    }
+
     /// `CreateSharedRoom {sharedBotId, roomId, title}` → the created
     /// `SharedRoom`. Local owner only.
     fn create_shared_room(&self, params: Value) -> Result<RpcReply, RpcError> {
@@ -1287,6 +1350,7 @@ impl EngineRpc {
         params: Value,
     ) -> Result<RpcReply, RpcError> {
         match method {
+            methods::CREATE_SHARED_BOT => self.create_shared_bot(params),
             methods::SHARED_BOT_INVITE => self.shared_bot_invite(params).await,
             methods::ACCEPT_SHARED_BOT_INVITE => self.accept_shared_bot_invite(params).await,
             methods::REVOKE_SHARED_BOT_MEMBER => self.revoke_shared_bot_member(params).await,

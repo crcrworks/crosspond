@@ -485,6 +485,10 @@ pub mod methods {
     /// the device that runs the bot, so a skill is added with ordinary file
     /// tools and appears here at once.
     pub const LIST_SHARED_SKILLS: &str = "ListSharedSkills";
+    /// `CreateSharedBot {sharedBotId, title?, shareMessages?, shareMemory?}` →
+    /// the created `SharedBot`. Local app only: creates this device's owned
+    /// Shared Bot document and owner membership atomically.
+    pub const CREATE_SHARED_BOT: &str = "CreateSharedBot";
     /// `SharedBotInvite {sharedBotId, memberId, peerDeviceId}` → the invited
     /// `SharedBotMember`. Owner-side: records the invitation and delivers it to
     /// the paired peer device over the pinned direct link.
@@ -2222,6 +2226,8 @@ pub fn local_only(method: &str) -> bool {
             | methods::CREATE_SHARED_ROOM
             | methods::UPDATE_SHARED_ROOM
             | methods::SET_SHARED_ROOM_ARCHIVED
+            // Local owner creation is answered only on this device's app.
+            | methods::CREATE_SHARED_BOT
             // Shared Bot v1 PR 5: member outbox, pre-send preview, local bot
             // links and shared-to-local-bot quoting are this device's app.
             | methods::PREVIEW_SHARED_MESSAGE
