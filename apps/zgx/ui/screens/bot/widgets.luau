@@ -961,6 +961,16 @@ local SharedMembersWidget = ui.component(function(props: {
 	local memory_proposals = ui.computed(function(): { SharedBotsStore.SharedMemoryProposal }
 		return SharedBotsStore.memory_proposals(doc:get())
 	end)
+	local sync = ui.computed(function(): SharedBotsStore.SyncState
+		return SharedBotsStore.sync(doc:get())
+	end)
+	local sync_verified = ui.computed(function(): { { at: number } }
+		local at = sync:get().verifiedAt
+		if at == nil then
+			return {}
+		end
+		return { { at = at } }
+	end)
 
 	local function local_bot_name(id: string): string
 		for _, b in sessions.bots:get() do
@@ -2629,6 +2639,118 @@ local SharedMembersWidget = ui.component(function(props: {
 						end,
 						w_full = true,
 					}),
+				}),
+				ui.show(function(): boolean
+					return doc:get() ~= nil and sync:get().shown
+				end, ui.column {
+					id = "bot-dashboard-shared-sync",
+					class = "bot-dashboard-shared-sync",
+					w_full = true,
+					gap = ui.raw(3, "compact sync source and verification lines"),
+					px = "$space.2",
+					pt = "$space.2",
+					pb = "$space.1",
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.1",
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_members.sync_label"),
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+						ui.show(function(): boolean
+							return sync:get().source == "owner"
+						end, badge.Badge {
+							locale.t("bot_dashboard.widgets.shared_members.sync_source_owner"),
+							tone = "accent",
+							size = "sm",
+							shape = "pill",
+							class = "bot-dashboard-shared-sync-source-owner",
+						}),
+						ui.show(function(): boolean
+							return sync:get().source == "peer"
+						end, badge.Badge {
+							function(): string
+								local state = sync:get()
+								return locale.s("bot_dashboard.widgets.shared_members.sync_source_peer", {
+									device = state.peerDeviceName or state.peerDeviceId or "",
+								})
+							end,
+							tone = "info",
+							size = "sm",
+							shape = "pill",
+							class = "bot-dashboard-shared-sync-source-peer",
+						}),
+						ui.show(function(): boolean
+							return sync:get().source == nil
+						end, badge.Badge {
+							locale.t("bot_dashboard.widgets.shared_members.sync_source_unknown"),
+							tone = "neutral",
+							size = "sm",
+							shape = "pill",
+							class = "bot-dashboard-shared-sync-source-unknown",
+						}),
+						ui.show(function(): boolean
+							return sync:get().stale
+						end, badge.Badge {
+							locale.t("bot_dashboard.widgets.shared_members.stale"),
+							tone = "warning",
+							size = "sm",
+							shape = "pill",
+							class = "bot-dashboard-shared-sync-stale",
+						}),
+					},
+					ui.text {
+						id = "bot-dashboard-shared-sync-generation",
+						class = "bot-dashboard-shared-sync-generation",
+						function(): string
+							local state = sync:get()
+							if state.epoch ~= nil and state.generation ~= nil then
+								return locale.s("bot_dashboard.widgets.shared_members.sync_epoch_generation", {
+									epoch = state.epoch,
+									generation = state.generation,
+								})
+							end
+							if state.generation ~= nil then
+								return locale.s("bot_dashboard.widgets.shared_members.sync_generation", {
+									generation = state.generation,
+								})
+							end
+							return locale.s("bot_dashboard.widgets.shared_members.sync_generation_unknown")
+						end,
+						w_full = true,
+						text_size = SUB,
+						color = "$text.secondary",
+					},
+					ui.row {
+						id = "bot-dashboard-shared-sync-verified",
+						class = "bot-dashboard-shared-sync-verified",
+						w_full = true,
+						items = "center",
+						gap = ui.raw(3, "a timestamp's label and its relative words"),
+						ui.text {
+							locale.t("bot_dashboard.widgets.shared_members.sync_last_verified"),
+							text_size = SUB,
+							color = "$text.tertiary",
+							opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
+						},
+						ui.show(function(): boolean
+							return sync:get().verifiedAt == nil
+						end, ui.text {
+							id = "bot-dashboard-shared-sync-never",
+							locale.t("bot_dashboard.widgets.shared_members.sync_never_verified"),
+							text_size = SUB,
+							color = "$text.tertiary",
+						}),
+						ui.each(sync_verified, function(slot: { at: number }): Node
+							return people.Timestamp { at = slot.at, compact = false, size = "xs", tone = "tertiary" }
+						end, {
+							key = function(slot: { at: number }): string
+								return tostring(slot.at)
+							end,
+						}),
+					},
 				}),
 				-- SharedBotLink: bind this Shared Bot to a local bot here.
 				ui.column {

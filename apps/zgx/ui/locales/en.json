@@ -4610,7 +4610,16 @@
         "legacy_device": "Legacy device",
         "revoked_device": "Revoked",
         "revoke_device": "Revoke shared access",
-        "device_revoke_note": "Device revoke stops Shared Bot access only; direct-pairing revocation is separate."
+        "device_revoke_note": "Device revoke stops Shared Bot access only; direct-pairing revocation is separate.",
+        "sync_label": "Sync",
+        "sync_source_owner": "Synced from owner device",
+        "sync_source_peer": "Synced from peer {device}",
+        "sync_source_unknown": "Not verified yet",
+        "sync_epoch_generation": "Epoch {epoch} · Generation {generation}",
+        "sync_generation": "Generation {generation}",
+        "sync_generation_unknown": "No verified generation yet",
+        "sync_last_verified": "Last verified",
+        "sync_never_verified": "not yet"
       },
       "shared_room": {
         "rooms_heading": "Rooms",

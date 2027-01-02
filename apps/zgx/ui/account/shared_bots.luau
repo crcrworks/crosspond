@@ -89,6 +89,14 @@ export type Membership = {
 	state: string,
 	deviceId: string?,
 	userId: string?,
+	ownerUserId: string?,
+	ownerDevicePublicKey: string?,
+	ownerDeviceGrant: any,
+	syncSource: string?,
+	syncPeerDeviceId: string?,
+	lastVerifiedEpoch: number?,
+	lastVerifiedGeneration: number?,
+	lastVerifiedAt: string?,
 }
 
 export type Message = {
@@ -174,6 +182,19 @@ export type SharedBot = {
 }
 
 export type Now = { state: string, sharedBots: { SharedBot } }
+
+export type SyncState = {
+	shown: boolean,
+	replica: boolean,
+	-- "owner" or "peer" when the last verified copy came from that source.
+	source: string?,
+	peerDeviceId: string?,
+	peerDeviceName: string?,
+	epoch: number?,
+	generation: number?,
+	verifiedAt: number?,
+	stale: boolean,
+}
 
 export type Row = {
 	member: Member,
@@ -477,6 +498,48 @@ function M.stale(doc: SharedBot?, row: { member: Member, updatedAt: number? }, n
 		return false
 	end
 	return at - row.updatedAt > STALE_AFTER
+end
+
+-- Device-local sync state for a member replica (Shared Bot v2 §6.3): where
+-- the last verified copy came from (the owner or a paired active peer), the
+-- verified epoch and generation, when it was verified, and whether that
+-- verification is now old. Owner documents carry no replica sync state.
+function M.sync(doc: SharedBot?, now: number?): SyncState
+	local at = now or os.time()
+	local state: SyncState = {
+		shown = false,
+		replica = false,
+		source = nil,
+		peerDeviceId = nil,
+		peerDeviceName = nil,
+		epoch = nil,
+		generation = nil,
+		verifiedAt = nil,
+		stale = false,
+	}
+	if doc == nil or doc.localMembership == nil then
+		return state
+	end
+	local membership = doc.localMembership
+	state.replica = doc.replica == true
+	local source = trimmed(membership.syncSource)
+	if source ~= "owner" and source ~= "peer" then
+		source = nil
+	end
+	state.source = source
+	if source == "peer" then
+		local peer_id = trimmed(membership.syncPeerDeviceId)
+		if peer_id ~= nil then
+			state.peerDeviceId = peer_id
+			state.peerDeviceName = M.device_name(peer_id)
+		end
+	end
+	state.epoch = membership.lastVerifiedEpoch
+	state.generation = membership.lastVerifiedGeneration
+	state.verifiedAt = M.time(membership.lastVerifiedAt)
+	state.stale = state.verifiedAt ~= nil and at - state.verifiedAt > STALE_AFTER
+	state.shown = doc.replica == true or source ~= nil
+	return state
 end
 
 function M.rows(doc: SharedBot?, state: string?): { Row }

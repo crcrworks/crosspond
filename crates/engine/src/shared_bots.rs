@@ -153,6 +153,15 @@ pub struct SharedBotMemorySnapshot {
     pub revisions: Vec<SharedMemoryRevision>,
 }
 
+/// Where the last verified copy of a member's Shared Bot replica came from.
+/// Device-local bookkeeping only: it is never synced or sent to a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SharedBotSyncSource {
+    Owner,
+    Peer,
+}
+
 /// Device-local bookkeeping for a Shared Bot this device follows as a member.
 /// It is deliberately separate from the shared documents and is never synced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +189,23 @@ pub struct LocalSharedMembership {
     /// The verified owner-device DeviceGrant observed at invite acceptance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_device_grant: Option<DeviceGrant>,
+    /// The source of the last verified replica (Shared Bot v2 §6.3): the
+    /// owner device directly, or a paired active peer device fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_source: Option<SharedBotSyncSource>,
+    /// The peer device that served the last verified release, when
+    /// `sync_source` is `Peer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_peer_device_id: Option<String>,
+    /// The last verified release epoch and generation, when the replica uses
+    /// signed releases (legacy v1 owner-pull replicas have neither).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_generation: Option<u64>,
+    /// When this device last verified its replica against the owner or a peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_at: Option<DateTime<Utc>>,
 }
 
 /// The read-only Shared Bot projection the app subscribes to for the
@@ -876,6 +902,37 @@ impl SharedBotStore {
         membership.owner_user_id = Some(owner_user_id.to_string());
         membership.owner_device_public_key = Some(owner_device_public_key.to_string());
         membership.owner_device_grant = owner_device_grant.cloned();
+        self.save_membership(&membership)?;
+        Ok(membership)
+    }
+
+    /// Record a successful replica verification (Shared Bot v2 §6.3). The
+    /// source, verified epoch/generation, and timestamp are device-local: the
+    /// UI uses them to distinguish owner sync from peer fallback and to show
+    /// when the replica has gone stale. This never changes membership state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_local_sync_state(
+        &self,
+        shared_bot_id: &str,
+        source: SharedBotSyncSource,
+        peer_device_id: Option<&str>,
+        epoch: Option<u64>,
+        generation: Option<u64>,
+        verified_at: DateTime<Utc>,
+    ) -> Result<LocalSharedMembership, EngineError> {
+        let _guard = self.lock();
+        let mut membership = self
+            .local_membership(shared_bot_id)?
+            .ok_or_else(|| denied(format!("no local membership for shared bot {shared_bot_id:?}")))?;
+        membership.sync_source = Some(source);
+        membership.sync_peer_device_id = if source == SharedBotSyncSource::Peer {
+            peer_device_id.map(str::to_string)
+        } else {
+            None
+        };
+        membership.last_verified_epoch = epoch;
+        membership.last_verified_generation = generation;
+        membership.last_verified_at = Some(verified_at);
         self.save_membership(&membership)?;
         Ok(membership)
     }
@@ -3022,6 +3079,11 @@ impl SharedBotStore {
             owner_user_id: None,
             owner_device_public_key: None,
             owner_device_grant: None,
+            sync_source: None,
+            sync_peer_device_id: None,
+            last_verified_epoch: None,
+            last_verified_generation: None,
+            last_verified_at: None,
         };
         self.save_membership(&membership)?;
         Ok(membership)

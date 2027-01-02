@@ -182,7 +182,7 @@ pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
 pub use shared_bots::{
     LocalSharedMembership, SharedBotMemorySnapshot, SharedBotSnapshot, SharedBotStore,
-    SharedMessageDraft,
+    SharedBotSyncSource, SharedMessageDraft,
 };
 pub use shared_bots_sync::SharedBotSync;
 pub use shared_quote::{format_shared_memory_quote, format_shared_message_quote};
