@@ -787,6 +787,11 @@ function M.Sketch(props: Props): Node
 		ui.row {
 			id = "composer-sketch-toolbar",
 			theme = nested_theme(tool_radius),
+			-- Snap the whole toolbar to whole points: the centered row otherwise
+			-- lands on a half-point at odd widths, its rounded button boxes and
+			-- its rasterized glyphs snap to whole pixels differently and the
+			-- glyph drifts ~1 point right of the button's center.
+			snap = true,
 			w_full = true,
 			shrink = 0,
 			items = "center",
@@ -809,6 +814,7 @@ function M.Sketch(props: Props): Node
 				bg = "$border",
 			},
 			IconButton {
+				id = "composer-sketch-undo",
 				icon = "sketch-undo",
 				label = locale.t("ds.composer.sketch.undo"),
 				size = "md",
@@ -819,6 +825,7 @@ function M.Sketch(props: Props): Node
 				on_click = undo,
 			},
 			IconButton {
+				id = "composer-sketch-redo",
 				icon = "sketch-redo",
 				label = locale.t("ds.composer.sketch.redo"),
 				size = "md",
@@ -829,6 +836,7 @@ function M.Sketch(props: Props): Node
 				on_click = redo,
 			},
 			IconButton {
+				id = "composer-sketch-clear",
 				icon = "trash-bin-minimalistic",
 				label = locale.t("ds.composer.sketch.clear"),
 				size = "md",

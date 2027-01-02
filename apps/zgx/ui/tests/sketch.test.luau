@@ -17,6 +17,20 @@ local function box(app: any, sel: string): { number }
 	return { tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1 }
 end
 
+-- The glyph inside an icon button is its one child image node.
+local function glyph_box(app: any, sel: string): { number }
+	local first = true
+	for line in string.gmatch(app:tree(sel), "[^\n]+") do
+		if first then
+			first = false
+		elseif string.find(line, " img ", 1, true) then
+			local x, y, w, h = string.match(line, " (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+			return { tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1 }
+		end
+	end
+	return { -1, -1, -1, -1 }
+end
+
 local function open_sketch(app: any)
 	app:click('role:button "Attach"')
 	app:frames(20)
@@ -114,6 +128,45 @@ test("sketch: toolbar and footer controls nest inside the pill's corners", funct
 	expect(math.abs(minimize[2] - toolbar[2] - 13) <= 1).to_be(true)
 	expect(math.abs(actions[1] + actions[3] - attach[1] - attach[3] - 11) <= 1).to_be(true)
 	expect(math.abs(actions[2] + actions[4] - attach[2] - attach[4] - 11) <= 1).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: every toolbar glyph is centered inside its circular button", function()
+	local app = chat(1239, 821)
+	open_sketch(app)
+	local buttons = {
+		"composer-sketch-tool-select",
+		"composer-sketch-tool-pen",
+		"composer-sketch-tool-line",
+		"composer-sketch-tool-rect",
+		"composer-sketch-tool-ellipse",
+		"composer-sketch-tool-pan",
+		"composer-sketch-undo",
+		"composer-sketch-redo",
+		"composer-sketch-clear",
+		"composer-sketch-minimize",
+	}
+	-- Odd window sizes leave the toolbar's centered row on a half-point, so
+	-- check that the glyph and its circular button still share one grid at
+	-- odd and even widths alike.
+	for _, size in ipairs({ { 1239, 821 }, { 1240, 820 }, { 1241, 821 }, { 1000, 1200 }, { 1239, 821 } }) do
+		app:resize(size[1], size[2])
+		app:frames(30)
+		for _, id in ipairs(buttons) do
+			local button = box(app, `#{id}`)
+			local glyph = glyph_box(app, `#{id}`)
+			expect(button[3]).to_be(24)
+			expect(button[4]).to_be(24)
+			expect(glyph[3]).to_be(16)
+			expect(glyph[4]).to_be(16)
+			-- A 16-point glyph in a 24-point circle leaves the same 4-point
+			-- inset on all four sides; any asymmetry moves the glyph off centre.
+			expect(glyph[1] - button[1]).to_be(4)
+			expect(glyph[2] - button[2]).to_be(4)
+			expect(button[1] + button[3] - glyph[1] - glyph[3]).to_be(4)
+			expect(button[2] + button[4] - glyph[2] - glyph[4]).to_be(4)
+		end
+	end
 	expect(app:error()).to_be(nil)
 end)
 
