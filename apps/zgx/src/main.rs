@@ -96,6 +96,8 @@ mod menu_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
+mod sketch_tests;
+#[cfg(test)]
 mod label_fade_tests;
 #[cfg(test)]
 mod waiting_toast_tests;
@@ -1257,6 +1259,10 @@ fn serve_with(
             None => view,
         }
     }));
+    // Middle-button drag pans the sketch pad: the host hears the moves
+    // (script pointer events don't carry a middle button on moves) and the
+    // pad applies the shared `sketch.pan` deltas (sketch::pan).
+    let pan = sketch::pan(&host, &handle, &cx.ui);
     let devtools = if inspect {
         let session = zgx_script::inspect::Session::new(
             &cx.ui,
@@ -1323,10 +1329,12 @@ fn serve_with(
             told.set(Value::from(if square { 0. } else { radius.get() }));
         })
     });
-    let keep = RefCell::new(Some((host, devtools, commands, corner)));
+    let keep = RefCell::new(Some((host, devtools, commands, corner, pan)));
     cx.on_closed(move || {
         reloading.borrow_mut().take();
-        if let Some((host, devtools, commands, corner)) = keep.borrow_mut().take() {
+        if let Some((host, devtools, commands, corner, pan)) = keep.borrow_mut().take() {
+            // A drag cut off by closing leaves no active pan behind.
+            host.shared("sketch.pan", Value::Nil).set(Value::Nil);
             // The scripts' last word before what they saved is written: a
             // save still waiting on a timer (the new chat's draft,
             // ui/screens/chat/shared.luau) goes now, as no timer fires
@@ -1337,6 +1345,7 @@ fn serve_with(
             drop(devtools);
             drop(commands);
             drop(corner);
+            drop(pan);
         }
     });
     handle

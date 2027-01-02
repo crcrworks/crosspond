@@ -250,6 +250,64 @@ function M.Sketch(props: Props): Node
 	local board = ui.use_state({ w = 640, h = 360 })
 	local generating = ui.use_state(false)
 	local alive = true
+	local pan_signal = ui.shared("sketch.pan", nil :: any)
+	local panning = false
+	local pan_base: { x: number, y: number, zoom: number }? = nil
+
+	local function sync_cursor()
+		if panning or (gesture and gesture.kind == "pan") then
+			cursor:set("grabbing")
+		elseif gesture and gesture.kind == "move" then
+			cursor:set("move")
+		elseif space then
+			cursor:set("grab")
+		else
+			cursor:set(idle_cursor(tool:peek()))
+		end
+	end
+
+	-- The host publishes a middle-button drag's cumulative offset in
+	-- `sketch.pan` (src/sketch.rs: pan); each move is applied against the
+	-- view it started from, so the signal stays a pure delta.
+	local function apply_pan(pan: any)
+		local active = type(pan) == "table" and pan.active == true
+		local dx = if type(pan) == "table" and type(pan.dx) == "number" then pan.dx else 0
+		local dy = if type(pan) == "table" and type(pan.dy) == "number" then pan.dy else 0
+		local base = pan_base
+		if active then
+			if not base then
+				local v = view:peek()
+				base = { x = v.x, y = v.y, zoom = v.zoom }
+				pan_base = base
+			end
+			local current = view:peek()
+			local x, y = base.x + dx, base.y + dy
+			if current.x ~= x or current.y ~= y or current.zoom ~= base.zoom then
+				view:set({ x = x, y = y, zoom = base.zoom })
+			end
+			if not panning then
+				panning = true
+				sync_cursor()
+			end
+		else
+			if base then
+				local current = view:peek()
+				local x, y = base.x + dx, base.y + dy
+				if current.x ~= x or current.y ~= y or current.zoom ~= base.zoom then
+					view:set({ x = x, y = y, zoom = base.zoom })
+				end
+				pan_base = nil
+			end
+			if panning then
+				panning = false
+				sync_cursor()
+			end
+		end
+	end
+
+	ui.effect(function()
+		apply_pan(pan_signal:get())
+	end)
 
 	local function reset_session()
 		ui.batch(function()
@@ -275,13 +333,18 @@ function M.Sketch(props: Props): Node
 		alive = false
 		gesture = nil
 		space = false
+		panning = false
+		pan_base = nil
+		if pan_signal:peek() ~= nil then
+			pan_signal:set(nil)
+		end
 	end)
 
 	local function set_tool(next: Tool)
 		tool:set(next)
 		gesture = nil
 		marquee:set(nil)
-		cursor:set(idle_cursor(next))
+		sync_cursor()
 	end
 
 	local function is_selected(list: { number }, id: number): boolean
@@ -407,13 +470,11 @@ function M.Sketch(props: Props): Node
 	local function press(e: PointerEvent)
 		local v = view:peek()
 		local current = tool:peek()
-		-- The Hand tool, or Space held over any tool, drags the view.
-		-- (Middle-button drag is not offered by zgx's pointer events: a
-		-- PointerEvent names its position, never its button, and a canvas's
-		-- `on_aux_click` hears a middle press only once it is released.)
+		-- The Hand tool, or Space held over any tool, drags the view. A
+		-- middle-button drag arrives through `sketch.pan` above.
 		if current == "pan" or space then
 			gesture = { kind = "pan", sx = e.local_x, sy = e.local_y, view = v }
-			cursor:set("grabbing")
+			sync_cursor()
 			return
 		end
 		local wx, wy = to_world(v, e.local_x, e.local_y)
@@ -444,7 +505,7 @@ function M.Sketch(props: Props): Node
 					starts = starts,
 					moved = false,
 				}
-				cursor:set("move")
+				sync_cursor()
 			else
 				selected:set({})
 				marquee:set(nil)
@@ -586,18 +647,18 @@ function M.Sketch(props: Props): Node
 		end
 		if gesture.kind == "pan" then
 			gesture = nil
-			cursor:set(if space then "grab" else idle_cursor(tool:peek()))
+			sync_cursor()
 			return
 		end
 		if gesture.kind == "move" then
 			gesture = nil
-			cursor:set(idle_cursor(tool:peek()))
+			sync_cursor()
 			return
 		end
 		if gesture.kind == "marquee" then
 			gesture = nil
 			marquee:set(nil)
-			cursor:set(idle_cursor(tool:peek()))
+			sync_cursor()
 			return
 		end
 		-- Drop a click that never moved from the shape tools (a pen click is a
@@ -632,9 +693,7 @@ function M.Sketch(props: Props): Node
 				return false
 			end
 			space = true
-			if gesture == nil then
-				cursor:set("grab")
-			end
+			sync_cursor()
 			return true
 		end
 		local lower = string.lower(e.key)
@@ -681,7 +740,7 @@ function M.Sketch(props: Props): Node
 		end
 		if k == " " and space then
 			space = false
-			cursor:set(if gesture and gesture.kind == "pan" then "grabbing" else idle_cursor(tool:peek()))
+			sync_cursor()
 			return true
 		end
 		return false
@@ -691,7 +750,7 @@ function M.Sketch(props: Props): Node
 		gesture = nil
 		marquee:set(nil)
 		space = false
-		cursor:set(idle_cursor(tool:peek()))
+		sync_cursor()
 		props.on_minimize()
 	end
 
@@ -875,7 +934,7 @@ function M.Sketch(props: Props): Node
 		end,
 		on_mount = function(el: any)
 			board_el = el
-			cursor:set(idle_cursor(tool:peek()))
+			sync_cursor()
 			-- (The menu that opened the pad takes focus back as it closes; try
 			-- again over the next frames until the board has the keys.)
 			if el:focus() then
