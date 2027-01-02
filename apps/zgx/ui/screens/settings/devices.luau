@@ -2280,10 +2280,10 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
-			search.anchor("identity", identity_section()),
 			search.anchor("pairing", host_section()),
 			search.anchor("direct_sync", direct_section()),
 			search.anchor("connect", connect_section()),
+			search.anchor("identity", identity_section()),
 		},
 		ds.Dialog {
 			open = removing_open,

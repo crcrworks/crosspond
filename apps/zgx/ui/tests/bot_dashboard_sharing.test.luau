@@ -99,7 +99,7 @@ test("sharing UI: Settings Identity creates a User ID and runs the three compact
 	app:frames(20)
 	app:click(`{NAV} >> role:tab "Devices"`)
 	app:frames(30)
-	app:scroll(PAGE, 300)
+	app:scroll(PAGE, 2000)
 	expect(app:has("#settings-identity-create")).to_be(true)
 	app:click("#settings-identity-create")
 	app:frames(30)
