@@ -73,6 +73,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn toolbar_glyphs_are_centered_in_their_circles() {
+        // Every Sketch toolbar IconButton is a 24-point circle with a 16-point
+        // glyph; the toolbar draws these ten icons. Rasterize each at 8 px per
+        // viewBox unit and measure its visible ink bounds: the glyph's centre
+        // must sit on the viewBox centre (12, 12), or the icon looks off-centre
+        // in its circle even though its layout box is centered.
+        let icons = [
+            "cursor",
+            "pen",
+            "sketch-line",
+            "sketch-rect",
+            "sketch-ellipse",
+            "sketch-hand",
+            "sketch-undo",
+            "sketch-redo",
+            "trash-bin-minimalistic",
+            "alt-arrow-down",
+        ];
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/assets/icons/ui");
+        let side = 192u32;
+        for icon in icons {
+            let svg = std::fs::read(dir.join(format!("{icon}.svg"))).expect("icon asset");
+            let image = zgx_gpu::assets::decode_svg(&svg, side, side).expect("rasterized icon");
+            let (mut x0, mut y0, mut x1, mut y1) = (side, side, 0, 0);
+            for y in 0..side {
+                for x in 0..side {
+                    let alpha = image.pixels()[((y * side + x) * 4 + 3) as usize];
+                    if alpha > 16 {
+                        x0 = x0.min(x);
+                        y0 = y0.min(y);
+                        x1 = x1.max(x + 1);
+                        y1 = y1.max(y + 1);
+                    }
+                }
+            }
+            let cx = (x0 + x1) as f32 / 2.0;
+            let cy = (y0 + y1) as f32 / 2.0;
+            let centre = side as f32 / 2.0;
+            assert!(
+                (cx - centre).abs() <= 1.0 && (cy - centre).abs() <= 1.0,
+                "{icon}: ink centre ({cx}, {cy}) is off the {side}px centre ({centre}, {centre})"
+            );
+        }
+    }
+
+    #[test]
     fn a_sketch_is_written_as_a_png_of_its_own() {
         let dir = std::env::temp_dir().join(format!("zeron-zgx-sketch-test-{}", std::process::id()));
         let bytes = b"\x89PNG\r\n\x1a\nnot-really-a-picture";

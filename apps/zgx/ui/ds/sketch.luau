@@ -809,6 +809,7 @@ function M.Sketch(props: Props): Node
 				bg = "$border",
 			},
 			IconButton {
+				id = "composer-sketch-undo",
 				icon = "sketch-undo",
 				label = locale.t("ds.composer.sketch.undo"),
 				size = "md",
@@ -819,6 +820,7 @@ function M.Sketch(props: Props): Node
 				on_click = undo,
 			},
 			IconButton {
+				id = "composer-sketch-redo",
 				icon = "sketch-redo",
 				label = locale.t("ds.composer.sketch.redo"),
 				size = "md",
@@ -829,6 +831,7 @@ function M.Sketch(props: Props): Node
 				on_click = redo,
 			},
 			IconButton {
+				id = "composer-sketch-clear",
 				icon = "trash-bin-minimalistic",
 				label = locale.t("ds.composer.sketch.clear"),
 				size = "md",
