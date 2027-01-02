@@ -1469,6 +1469,51 @@ ui.command {
 		end
 	end,
 }
+-- Shared Bot v2 (PR 7): an incoming invitation this device has not answered:
+-- the Bot Dashboard shows the owner's short User ID and Accept/Decline.
+ui.command {
+	id = "fixture.shared_invite_incoming",
+	title = "Fixture: an incoming Shared Bot invitation",
+	run = function()
+		local shared_bots = require("@account/shared_bots")
+		local function stamp(seconds: number): string
+			return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+		end
+		local at = NOW
+		local owner_user = "uid:" .. string.rep("4", 64)
+		shared_bots.seed({
+			{
+				id = "studio-shared",
+				title = "Studio shared",
+				ownerMemberId = "owner",
+				ownerDeviceId = "mac-mini",
+				status = "active",
+				shareMessages = true,
+				shareMemory = false,
+				members = {
+					{ sharedBotId = "studio-shared", memberId = "owner", peerDeviceId = "mac-mini", userId = owner_user, role = "owner", state = "active", joinedAt = stamp(at - 2 * DAY) },
+					{ sharedBotId = "studio-shared", memberId = "me", peerDeviceId = "mac", role = "member", state = "invited" },
+				},
+				devices = {
+					{ sharedBotId = "studio-shared", memberId = "owner", userId = owner_user, deviceId = "mac-mini", state = "active", linkedAt = stamp(at - 2 * DAY), legacy = false },
+					{ sharedBotId = "studio-shared", memberId = "me", deviceId = "mac", state = "invited", legacy = true },
+				},
+				rooms = {
+					{ id = "shared", sharedBotId = "studio-shared", title = "Shared", createdAt = stamp(at - 2 * DAY), updatedAt = stamp(at - 2 * DAY) },
+				},
+				localMembership = {
+					sharedBotId = "studio-shared",
+					ownerDeviceId = "mac-mini",
+					ownerUserId = owner_user,
+					memberId = "me",
+					state = "invited",
+					deviceId = "mac",
+				},
+				replica = true,
+			},
+		})
+	end,
+}
 -- The engine's title for a bot's additional chat lands on its row (issue
 -- #225): a chat's row reads the title the engine gave it, whenever it got it,
 -- and the UI makes up no "bot name N" of its own.

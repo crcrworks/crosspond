@@ -4669,6 +4669,7 @@ impl RpcService for EngineRpc {
                 | methods::CREATE_SHARED_ROOM
                 | methods::UPDATE_SHARED_ROOM
                 | methods::SET_SHARED_ROOM_ARCHIVED
+                | methods::CREATE_SHARED_BOT
                 | methods::GET_SHARED_BOTS
                 | methods::WATCH_SHARED_BOTS
                 | methods::PREVIEW_SHARED_MESSAGE
