@@ -1424,6 +1424,71 @@ async fn new_bot_chat_answers_with_the_chat_row_it_made() {
     rig.core.shutdown().await;
 }
 
+/// A phone mints and holds the bot chat's row before `NewBotChat` reaches
+/// the host (issue #1126). The host completes the fields the phone could not
+/// know — binding, home and placeholder — without making a second chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_bot_chat_completes_a_client_held_optimistic_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({ "botId": "ada", "name": "Ada", "backend": Rig::binding() }),
+    )
+    .await
+    .unwrap();
+    let device = rig.core.device_id.clone();
+    rig.core
+        .workspace
+        .create_chat_hosted(
+            "chat-optimistic",
+            None,
+            Some(&device),
+            Some(&device),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    rig.core
+        .workspace
+        .set_chat_bot_as(
+            "chat-optimistic",
+            "ada",
+            zeron_proto::BotChatKind::Chat,
+        )
+        .unwrap();
+
+    let made = rig
+        .rpc(
+            methods::NEW_BOT_CHAT,
+            json!({ "botId": "ada", "chatId": "chat-optimistic" }),
+        )
+        .await
+        .expect("NewBotChat names the optimistic chat");
+    assert_eq!(made["chatId"], json!("chat-optimistic"));
+    let row = rig
+        .core
+        .workspace
+        .chat("chat-optimistic")
+        .unwrap()
+        .expect("the optimistic row stays the one chat");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(row.bot_chat_kind, Some(zeron_proto::BotChatKind::Chat));
+    assert!(
+        row.config.is_some(),
+        "the host fills the bot's binding the phone did not know"
+    );
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(zeron_proto::projectless::bot_home_cwd("ada").as_str())
+    );
+    assert!(row.title.is_some(), "the host fills the bot placeholder");
+    assert!(row.bot_chat_number.is_some());
+    rig.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn memory_topic_files_are_searchable_and_the_index_rebuilds_from_them() {
     let dir = tempfile::tempdir().unwrap();

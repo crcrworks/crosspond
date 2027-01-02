@@ -1080,6 +1080,28 @@ impl DemoHost {
                         bot_id.unwrap_or_default()
                     )));
                 };
+                let named = params["chatId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                // The phone mints and holds the row before this call arrives
+                // (issue #1126); a named id already there is the same chat.
+                if let Some(id) = named.as_deref()
+                    && let Some(existing) = state.chats.iter().find(|c| c.id == id)
+                {
+                    if existing.bot_id.as_deref() == Some(bot.id.as_str())
+                        && existing.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+                    {
+                        return Ok(Some(serde_json::json!({
+                            "chatId": existing.id,
+                            "chat": existing,
+                        })));
+                    }
+                    return Err(ClientError::InvalidArgument(format!(
+                        "NewBotChat: chat {id} is not a chat of {}",
+                        bot.id
+                    )));
+                }
                 let main = bot
                     .conversation_chat_id
                     .as_deref()
@@ -1092,7 +1114,8 @@ impl DemoHost {
                         ))
                     })?;
                 let seq = self.bot_chat_seq.fetch_add(1, Ordering::Relaxed);
-                let new_id = format!("chat-{}-{seq}", bot.id.trim_start_matches("bot-"));
+                let new_id = named
+                    .unwrap_or_else(|| format!("chat-{}-{seq}", bot.id.trim_start_matches("bot-")));
                 let mut chat = main;
                 chat.id = new_id.clone();
                 chat.title = None;

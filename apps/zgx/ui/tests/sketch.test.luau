@@ -17,6 +17,20 @@ local function box(app: any, sel: string): { number }
 	return { tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1 }
 end
 
+-- The glyph inside an icon button is its one child image node.
+local function glyph_box(app: any, sel: string): { number }
+	local first = true
+	for line in string.gmatch(app:tree(sel), "[^\n]+") do
+		if first then
+			first = false
+		elseif string.find(line, " img ", 1, true) then
+			local x, y, w, h = string.match(line, " (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+			return { tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1 }
+		end
+	end
+	return { -1, -1, -1, -1 }
+end
+
 local function open_sketch(app: any)
 	app:click('role:button "Attach"')
 	app:frames(20)
@@ -52,6 +66,22 @@ local function attach_and_len(app: any): number
 	end
 	expect(last).never.to_be_nil()
 	return tonumber(string.match(last, ":(%d+)$")) or -1
+end
+
+-- Two distinct pen dots, then a marquee from the board's empty top-left
+-- across both: panning between the dots puts them at different places.
+local function two_dots_marquee(app: any)
+	open_sketch(app)
+	app:click("#composer-sketch-board")
+	app:frames(10)
+	app:wheel("#composer-sketch-board", { dx = 30, dy = 40 })
+	app:frames(10)
+	app:click("#composer-sketch-board")
+	app:frames(10)
+	app:key("v")
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
 end
 
 -- Two strokes crossing at the board's drag start: a long rectangle to the
@@ -114,6 +144,45 @@ test("sketch: toolbar and footer controls nest inside the pill's corners", funct
 	expect(math.abs(minimize[2] - toolbar[2] - 13) <= 1).to_be(true)
 	expect(math.abs(actions[1] + actions[3] - attach[1] - attach[3] - 11) <= 1).to_be(true)
 	expect(math.abs(actions[2] + actions[4] - attach[2] - attach[4] - 11) <= 1).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: every toolbar glyph is centered inside its circular button", function()
+	local app = chat(1239, 821)
+	open_sketch(app)
+	local buttons = {
+		"composer-sketch-tool-select",
+		"composer-sketch-tool-pen",
+		"composer-sketch-tool-line",
+		"composer-sketch-tool-rect",
+		"composer-sketch-tool-ellipse",
+		"composer-sketch-tool-pan",
+		"composer-sketch-undo",
+		"composer-sketch-redo",
+		"composer-sketch-clear",
+		"composer-sketch-minimize",
+	}
+	-- Odd window sizes leave the toolbar's centered row on a half-point, so
+	-- check that the glyph and its circular button still share one grid at
+	-- odd and even widths alike.
+	for _, size in ipairs({ { 1239, 821 }, { 1240, 820 }, { 1241, 821 }, { 1000, 1200 }, { 1239, 821 } }) do
+		app:resize(size[1], size[2])
+		app:frames(30)
+		for _, id in ipairs(buttons) do
+			local button = box(app, `#{id}`)
+			local glyph = glyph_box(app, `#{id}`)
+			expect(button[3]).to_be(24)
+			expect(button[4]).to_be(24)
+			expect(glyph[3]).to_be(16)
+			expect(glyph[4]).to_be(16)
+			-- A 16-point glyph in a 24-point circle leaves the same 4-point
+			-- inset on all four sides; any asymmetry moves the glyph off centre.
+			expect(glyph[1] - button[1]).to_be(4)
+			expect(glyph[2] - button[2]).to_be(4)
+			expect(button[1] + button[3] - glyph[1] - glyph[3]).to_be(4)
+			expect(button[2] + button[4] - glyph[2] - glyph[4]).to_be(4)
+		end
+	end
 	expect(app:error()).to_be(nil)
 end)
 
@@ -452,6 +521,164 @@ test("sketch: the selection box stays on the selected shape across pan", functio
 	expect(math.abs(restored[2] - moved[2]) <= 1.5).to_be(true)
 	expect(math.abs(restored[3] - moved[3]) <= 1.5).to_be(true)
 	expect(math.abs(restored[4] - moved[4]) <= 1.5).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: marquee selects several strokes and Select drags them as one step", function()
+	local app = chat(1000, 900)
+	two_dots_marquee(app)
+	expect(shown(app, "#composer-sketch-marquee")).to_be(false)
+	expect(shown(app, "#composer-sketch-selection")).to_be(true)
+	local before = box(app, "#composer-sketch-selection")
+	-- Two dots 30x40 apart: the combined outline is far larger than one dot.
+	expect(before[3] >= 30 and before[4] >= 40).to_be(true)
+
+	-- Dragging from the selection box starts on one selected dot and moves both.
+	app:drag("#composer-sketch-selection", "#composer-sketch-board")
+	app:frames(20)
+	local moved = box(app, "#composer-sketch-selection")
+	expect(moved[1] ~= before[1] or moved[2] ~= before[2]).to_be(true)
+	-- The outline keeps its size: both dots moved together, not just one.
+	expect(math.abs(moved[3] - before[3]) <= 1.5).to_be(true)
+	expect(math.abs(moved[4] - before[4]) <= 1.5).to_be(true)
+
+	-- One Undo returns the whole group; one Redo moves the whole group again.
+	app:click('role:button "Undo"')
+	app:frames(10)
+	local undone = box(app, "#composer-sketch-selection")
+	expect(math.abs(undone[1] - before[1]) <= 1.5).to_be(true)
+	expect(math.abs(undone[2] - before[2]) <= 1.5).to_be(true)
+	app:click('role:button "Redo"')
+	app:frames(10)
+	local redone = box(app, "#composer-sketch-selection")
+	expect(math.abs(redone[1] - moved[1]) <= 1.5).to_be(true)
+	expect(math.abs(redone[2] - moved[2]) <= 1.5).to_be(true)
+
+	-- Clicking empty space clears the selection without removing any mark.
+	app:click('role:button "Undo"')
+	app:frames(10)
+	app:wheel("#composer-sketch-board", { dx = 100 })
+	app:frames(10)
+	app:click("#composer-sketch-board")
+	app:frames(10)
+	expect(shown(app, "#composer-sketch-selection")).to_be(false)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: Backspace deletes the marquee selection as one history step", function()
+	local app = chat(1000, 900)
+	two_dots_marquee(app)
+	local before = box(app, "#composer-sketch-selection")
+	expect(before[3] >= 30 and before[4] >= 40).to_be(true)
+
+	app:key("Backspace")
+	app:frames(20)
+	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
+	expect(shown(app, "#composer-sketch-selection")).to_be(false)
+
+	-- One Undo puts both dots back and leaves the cleared selection cleared.
+	app:click('role:button "Undo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	expect(shown(app, "#composer-sketch-selection")).to_be(false)
+
+	-- Marquee them again: the combined box proves both came back together.
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	local restored = box(app, "#composer-sketch-selection")
+	expect(math.abs(restored[1] - before[1]) <= 1.5).to_be(true)
+	expect(math.abs(restored[3] - before[3]) <= 1.5).to_be(true)
+	expect(math.abs(restored[4] - before[4]) <= 1.5).to_be(true)
+
+	-- Redo deletes the group again and drops the now-stale selection.
+	app:click('role:button "Redo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
+	expect(shown(app, "#composer-sketch-selection")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: Delete is scoped to the open pad, not closed Sketch or the draft", function()
+	local app = chat(1000, 900)
+	-- With Sketch closed, Backspace edits the composer draft as usual.
+	app:type('role:textbox "Message"', "ab")
+	app:frames(10)
+	app:key("Backspace")
+	app:frames(10)
+	expect(app:text('role:textbox "Message"')).to_be("a")
+
+	open_sketch(app)
+	app:click("#composer-sketch-board")
+	app:frames(10)
+	app:key("v")
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	expect(shown(app, "#composer-sketch-selection")).to_be(true)
+
+	-- Minimized, the keys belong to the focused draft, not the sketch behind it.
+	app:click('role:button "Minimize"')
+	app:frames(30)
+	app:key("Backspace")
+	app:frames(10)
+	expect(app:text('role:textbox "Message"')).to_be("")
+	app:key("Delete")
+	app:frames(10)
+	expect(app:text('role:textbox "Message"')).to_be("")
+	app:click('role:button "Open Sketch"')
+	app:frames(30)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+
+	-- Restored and focused, Delete removes the selected mark and clears it.
+	app:key("Delete")
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
+	expect(shown(app, "#composer-sketch-selection")).to_be(false)
+	app:click('role:button "Undo"')
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	expect(app:error()).to_be(nil)
+end)
+
+test("sketch: Backspace and Delete leave another focused field alone", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Fix the build"')
+	app:frames(30)
+	open_sketch(app)
+	app:click("#composer-sketch-board")
+	app:frames(10)
+	app:key("v")
+	app:frames(10)
+	app:drag("#composer-sketch-board", "#composer-sketch-actions")
+	app:frames(20)
+	expect(shown(app, "#composer-sketch-selection")).to_be(true)
+
+	app:command("shell.palette")
+	app:frames(30)
+	app:type("#palette-search", "ab")
+	app:frames(10)
+	app:key("Left")
+	app:key("Delete")
+	app:frames(10)
+	expect(app:text("#palette-search")).to_be("a")
+	app:key("Backspace")
+	app:frames(10)
+	expect(app:text("#palette-search")).to_be("")
+
+	-- Escape returns to the pad, with its mark and selection intact.
+	app:key("Escape")
+	app:frames(30)
+	expect(app:has("#composer-sketch-board")).to_be(true)
+	expect(app:tree('role:button "Attach sketch"')).never.to_contain("disabled")
+	expect(shown(app, "#composer-sketch-selection")).to_be(true)
+	app:click("#composer-sketch-board")
+	app:frames(10)
+	app:key("Delete")
+	app:frames(10)
+	expect(app:tree('role:button "Attach sketch"')).to_contain("disabled")
 	expect(app:error()).to_be(nil)
 end)
 
