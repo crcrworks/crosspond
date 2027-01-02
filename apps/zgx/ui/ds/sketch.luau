@@ -338,6 +338,9 @@ function M.Sketch(props: Props): Node
 		if pan_signal:peek() ~= nil then
 			pan_signal:set(nil)
 		end
+		-- The cursor state outlives this mount: restore it even when the
+		-- board went away mid-pan.
+		sync_cursor()
 	end)
 
 	local function set_tool(next: Tool)

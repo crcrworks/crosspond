@@ -72,6 +72,14 @@ fn board_center(app: &mut TestApp) -> (f32, f32) {
     (b.x + b.width / 2., b.y + b.height / 2.)
 }
 
+fn attach_line(app: &mut TestApp) -> String {
+    app.tree()
+        .lines()
+        .find(|line| line.contains("#composer-sketch-attach"))
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn assert_pan(app: &TestApp, active: bool, dx: f64, dy: f64) {
     let got = pan_state(app).unwrap_or_else(|| panic!("no sketch.pan state published"));
     assert_eq!(got.0, active, "pan active: {got:?}");
@@ -83,6 +91,10 @@ fn assert_pan(app: &TestApp, active: bool, dx: f64, dy: f64) {
 fn middle_drag_publishes_cumulative_pan_and_ends_on_release() {
     let (mut app, _binding) = mount_with_sketch();
     let (sx, sy) = board_center(&mut app);
+    assert!(
+        attach_line(&mut app).contains("disabled"),
+        "the pad starts with no marks"
+    );
 
     send_move(&mut app, sx, sy);
     send(
@@ -108,6 +120,10 @@ fn middle_drag_publishes_cumulative_pan_and_ends_on_release() {
     assert_pan(&app, true, 10., 6.);
     send_move(&mut app, sx + 25., sy - 4.);
     assert_pan(&app, true, 25., -4.);
+    assert!(
+        attach_line(&mut app).contains("disabled"),
+        "a middle-button drag over the pen tool draws nothing"
+    );
 
     // The middle release ends it at the last offset, letting the pointer go.
     send(
@@ -122,6 +138,10 @@ fn middle_drag_publishes_cumulative_pan_and_ends_on_release() {
     assert!(
         app.ui.input.captured().is_none(),
         "the pan releases the pointer"
+    );
+    assert!(
+        attach_line(&mut app).contains("disabled"),
+        "the middle release leaves the pad without marks"
     );
     let ended = pan_state(&app).unwrap();
 
@@ -205,6 +225,10 @@ fn middle_pan_does_not_start_during_a_primary_button_drag() {
         app.error().is_none(),
         "the primary drag errored: {:?}",
         app.error()
+    );
+    assert!(
+        !attach_line(&mut app).contains("disabled"),
+        "the primary drag itself still draws"
     );
 
     // Once the primary button is up, a middle drag pans.
