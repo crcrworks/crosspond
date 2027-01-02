@@ -5,6 +5,7 @@
 -- strokes, framed to their bounds and sent as a PNG.
 
 local Button = require("@self/button")
+local control = require("@self/control")
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
 local locale = require("@self/locale")
@@ -582,6 +583,7 @@ function M.Sketch(props: Props): Node
 
 	local function tool_button(name: Tool, icon: Icon.Name, label_key: string): Node
 		return IconButton {
+			id = "composer-sketch-tool-" .. name,
 			icon = icon,
 			label = locale.t(label_key),
 			size = "md",
@@ -716,6 +718,23 @@ function M.Sketch(props: Props): Node
 		marks,
 	}
 
+	-- The toolbar and attach row sit inside the pill's 1-point edge. Make
+	-- each control a full pill/circle whose corner meets the pill's own at
+	-- the same centre: its padding is the pill's inner corner less the
+	-- control's half height, so the curves nest instead of fighting.
+	local shell_corner = control.nest("$zeron.composer.radius", 1)
+	local tool_height = (ui.theme.get("zeron.icon_button.md") :: number?) or 24
+	local tool_radius = math.min(tool_height / 2, shell_corner)
+	local tool_pad = math.max(0, shell_corner - tool_radius)
+	local action_radius = math.min(control.H.sm / 2, shell_corner)
+	local action_pad = math.max(0, shell_corner - action_radius)
+	local function nested_theme(radius: number): { [string]: any }
+		return {
+			radius = { sm = radius, md = radius, lg = radius, xl = radius },
+			zeron = { icon_button = { radius = radius } },
+		}
+	end
+
 	return ui.column {
 		id = "composer-sketch",
 		class = props.class,
@@ -732,12 +751,12 @@ function M.Sketch(props: Props): Node
 		on_key_up = key_up,
 		ui.row {
 			id = "composer-sketch-toolbar",
+			theme = nested_theme(tool_radius),
 			w_full = true,
 			shrink = 0,
 			items = "center",
 			gap = "$space.1",
-			px = "$space.2",
-			py = "$space.1",
+			p = ui.raw(tool_pad, "the pill's inner corner less a 24-point tool's half height"),
 			border_sides = { 0, 0, 1, 0 },
 			border_color = "$border",
 			bg = chrome,
@@ -786,6 +805,7 @@ function M.Sketch(props: Props): Node
 			},
 			ui.div { grow = 1, min_w = 0 },
 			IconButton {
+				id = "composer-sketch-close",
 				icon = "close",
 				label = locale.t("common.close"),
 				size = "md",
@@ -796,12 +816,12 @@ function M.Sketch(props: Props): Node
 		board_node,
 		ui.row {
 			id = "composer-sketch-actions",
+			theme = nested_theme(action_radius),
 			w_full = true,
 			shrink = 0,
 			items = "center",
 			gap = "$space.2",
-			px = "$space.2",
-			py = "$space.2",
+			p = ui.raw(action_pad, "the pill's inner corner less a 28-point action's half height"),
 			border_sides = { 1, 0, 0, 0 },
 			border_color = "$border",
 			bg = chrome,
@@ -813,6 +833,7 @@ function M.Sketch(props: Props): Node
 				on_click = props.on_close,
 			},
 			Button {
+				id = "composer-sketch-attach",
 				locale.t("ds.composer.sketch.confirm"),
 				tone = "primary",
 				size = "sm",
